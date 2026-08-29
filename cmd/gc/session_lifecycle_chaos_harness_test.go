@@ -84,11 +84,11 @@ func (h *sessionChaosHarness) reconcileTickWithIdle(it idleTracker) {
 			poolDesired[tp.TemplateName]++
 		}
 	}
-	woken := reconcileSessionBeads(
-		context.Background(), sessions, h.env.desiredState, configuredSessionNames(h.env.cfg, "", h.env.store),
-		h.env.cfg, h.env.sp, h.env.store, nil, nil, nil, h.env.dt, poolDesired, false, nil, "",
-		it, h.env.clk, h.env.rec, 0, 0, &h.env.stdout, &h.env.stderr,
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: h.env.desiredState, configuredNames: configuredSessionNames(h.env.cfg, "", h.env.store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: h.env.cfg, sp: h.env.sp, store: h.env.store, dops: nil, dt: h.env.dt, it: it, clk: h.env.clk, rec: h.env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &h.env.stdout, stderr: &h.env.stderr},
+	})
 	h.record("reconcile-with-idle open=%d woken=%d", len(sessions), woken)
 	h.assertPostReconcileInvariants()
 }
@@ -104,11 +104,11 @@ func (h *sessionChaosHarness) reconcileTickWithDrainOps() {
 			poolDesired[tp.TemplateName]++
 		}
 	}
-	woken := reconcileSessionBeads(
-		context.Background(), sessions, h.env.desiredState, configuredSessionNames(h.env.cfg, "", h.env.store),
-		h.env.cfg, h.env.sp, h.env.store, newDrainOps(h.env.sp), nil, nil, h.env.dt, poolDesired, false, nil, "",
-		nil, h.env.clk, h.env.rec, 0, 0, &h.env.stdout, &h.env.stderr,
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: h.env.desiredState, configuredNames: configuredSessionNames(h.env.cfg, "", h.env.store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: h.env.cfg, sp: h.env.sp, store: h.env.store, dops: newDrainOps(h.env.sp), dt: h.env.dt, it: nil, clk: h.env.clk, rec: h.env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &h.env.stdout, stderr: &h.env.stderr},
+	})
 	h.record("reconcile-with-drain-ops open=%d woken=%d", len(sessions), woken)
 	h.assertPostReconcileInvariants()
 }
@@ -124,11 +124,11 @@ func (h *sessionChaosHarness) reconcileTickWithReadyWait(readyWaitSet map[string
 			poolDesired[tp.TemplateName]++
 		}
 	}
-	woken := reconcileSessionBeads(
-		context.Background(), sessions, h.env.desiredState, configuredSessionNames(h.env.cfg, "", h.env.store),
-		h.env.cfg, h.env.sp, h.env.store, nil, nil, readyWaitSet, h.env.dt, poolDesired, false, nil, "",
-		nil, h.env.clk, h.env.rec, 0, 0, &h.env.stdout, &h.env.stderr,
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: h.env.desiredState, configuredNames: configuredSessionNames(h.env.cfg, "", h.env.store), assignedWorkBeads: nil, readyWaitSet: readyWaitSet, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: h.env.cfg, sp: h.env.sp, store: h.env.store, dops: nil, dt: h.env.dt, it: nil, clk: h.env.clk, rec: h.env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &h.env.stdout, stderr: &h.env.stderr},
+	})
 	h.record("reconcile-with-ready-wait open=%d woken=%d", len(sessions), woken)
 	h.assertPostReconcileInvariants()
 }

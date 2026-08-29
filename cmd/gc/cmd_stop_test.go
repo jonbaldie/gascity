@@ -59,7 +59,12 @@ func TestCmdStopWaitsForStandaloneControllerExit(t *testing.T) {
 	var controllerStdout, controllerStderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
-		runController(dir, tomlPath, cfg, "", buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &controllerStdout, &controllerStderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: "",
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &controllerStdout, stderr: &controllerStderr},
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -281,7 +286,12 @@ func TestCmdStopMarginExhaustion(t *testing.T) {
 	var controllerStdout, controllerStderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
-		runController(dir, filepath.Join(dir, "city.toml"), cfg, "", buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &controllerStdout, &controllerStderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: filepath.Join(dir, "city.toml"), cfg: cfg, configRev: "",
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &controllerStdout, stderr: &controllerStderr},
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {

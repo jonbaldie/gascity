@@ -45,7 +45,12 @@ func TestControllerLoopCancel(t *testing.T) {
 		cancel()
 	}()
 
-	controllerLoop(ctx, time.Hour, cfg, "test", "", nil, buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+	controllerLoop(controllerLoopParams{
+		ctx: ctx, interval: time.Hour, cfg: cfg, cityName: "test", tomlPath: "", watchTargets: nil,
+		buildFn: buildFn, sp: sp,
+		deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+		stdout: &stdout, stderr: &stderr,
+	})
 
 	if reconcileCount.Load() < 1 {
 		t.Error("expected at least one reconciliation")
@@ -80,7 +85,12 @@ func TestControllerLoopTick(t *testing.T) {
 		cancel()
 	}()
 
-	controllerLoop(ctx, 10*time.Millisecond, cfg, "test", "", nil, buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+	controllerLoop(controllerLoopParams{
+		ctx: ctx, interval: 10 * time.Millisecond, cfg: cfg, cityName: "test", tomlPath: "", watchTargets: nil,
+		buildFn: buildFn, sp: sp,
+		deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+		stdout: &stdout, stderr: &stderr,
+	})
 
 	if got := reconcileCount.Load(); got < 2 {
 		t.Errorf("reconcile count = %d, want >= 2", got)
@@ -180,7 +190,12 @@ func TestControllerShutdown(t *testing.T) {
 	done := make(chan struct{})
 	var exitCode int
 	go func() {
-		exitCode = runController(dir, tomlPath, cfg, "", buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &stdout, &stderr)
+		exitCode = runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: "",
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &stdout, stderr: &stderr},
+		})
 		close(done)
 	}()
 
@@ -454,8 +469,12 @@ func TestControllerReloadsConfig(t *testing.T) {
 
 	loopDone := make(chan struct{})
 	go func() {
-		controllerLoop(ctx, 20*time.Millisecond, cfg, "test", tomlPath, nil,
-			buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+		controllerLoop(controllerLoopParams{
+			ctx: ctx, interval: 20 * time.Millisecond, cfg: cfg, cityName: "test", tomlPath: tomlPath, watchTargets: nil,
+			buildFn: buildFn, sp: sp,
+			deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+			stdout: &stdout, stderr: &stderr,
+		})
 		close(loopDone)
 	}()
 
@@ -550,8 +569,12 @@ func TestControllerReloadsConfigImmediatelyOnWatchEvent(t *testing.T) {
 
 	loopDone := make(chan struct{})
 	go func() {
-		controllerLoop(ctx, 30*time.Second, cfg, "test", tomlPath, nil,
-			buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+		controllerLoop(controllerLoopParams{
+			ctx: ctx, interval: 30 * time.Second, cfg: cfg, cityName: "test", tomlPath: tomlPath, watchTargets: nil,
+			buildFn: buildFn, sp: sp,
+			deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+			stdout: &stdout, stderr: &stderr,
+		})
 		close(loopDone)
 	}()
 
@@ -1091,8 +1114,12 @@ func TestControllerReloadsNamedSessionModeAndAppliesIdleTimeout(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		controllerLoop(ctx, 20*time.Millisecond, cfg, "test", tomlPath, config.WatchTargets(prov, cfg, dir),
-			buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+		controllerLoop(controllerLoopParams{
+			ctx: ctx, interval: 20 * time.Millisecond, cfg: cfg, cityName: "test", tomlPath: tomlPath, watchTargets: config.WatchTargets(prov, cfg, dir),
+			buildFn: buildFn, sp: sp,
+			deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+			stdout: &stdout, stderr: &stderr,
+		})
 		close(done)
 	}()
 	var shutdownOnce sync.Once
@@ -1279,8 +1306,12 @@ func TestControllerReloadInvalidConfig(t *testing.T) {
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 
-	go controllerLoop(ctx, 20*time.Millisecond, cfg, "test", tomlPath, nil,
-		buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+	go controllerLoop(controllerLoopParams{
+		ctx: ctx, interval: 20 * time.Millisecond, cfg: cfg, cityName: "test", tomlPath: tomlPath, watchTargets: nil,
+		buildFn: buildFn, sp: sp,
+		deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+		stdout: &stdout, stderr: &stderr,
+	})
 
 	// Wait for initial reconcile.
 	for reconcileCount.Load() < 1 {
@@ -1347,8 +1378,12 @@ func TestControllerReloadCityNameChange(t *testing.T) {
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 
-	go controllerLoop(ctx, 20*time.Millisecond, cfg, "test", tomlPath, nil,
-		buildFn, sp, nil, nil, nil, nil, nil, events.Discard, nil, nil, nil, nil, &stdout, &stderr)
+	go controllerLoop(controllerLoopParams{
+		ctx: ctx, interval: 20 * time.Millisecond, cfg: cfg, cityName: "test", tomlPath: tomlPath, watchTargets: nil,
+		buildFn: buildFn, sp: sp,
+		deps:   controllerLoopDeps{dops: nil, ct: nil, it: nil, wg: nil, od: nil, rec: events.Discard, poolSessions: nil, poolDeathHandlers: nil, suspendedNames: nil, cs: nil},
+		stdout: &stdout, stderr: &stderr,
+	})
 
 	// Wait for initial reconcile.
 	for reconcileCount.Load() < 1 {
@@ -1446,7 +1481,12 @@ func TestControllerReloadCommandReloadsConfigImmediately(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
-		runController(dir, tomlPath, cfg, "", buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &stdout, &stderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: "",
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &stdout, stderr: &stderr},
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -1523,7 +1563,12 @@ func TestControllerPokeTriggersImmediate(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runController(dir, tomlPath, cfg, "", buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &stdout, &stderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: "",
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &stdout, stderr: &stderr},
+		})
 		close(done)
 	}()
 

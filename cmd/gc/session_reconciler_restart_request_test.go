@@ -72,30 +72,11 @@ func (e *restartRequestTestEnv) reconcile(sessions []beads.Bead) {
 		}
 	}
 	cfgNames := configuredSessionNames(e.cfg, "", e.store)
-	_ = reconcileSessionBeads(
-		context.Background(),
-		sessions,
-		e.desiredState,
-		cfgNames,
-		e.cfg,
-		e.sp,
-		e.store,
-		nil,
-		nil,
-		nil,
-		e.dt,
-		poolDesired,
-		false,
-		nil,
-		"",
-		nil,
-		e.clk,
-		e.rec,
-		0,
-		0,
-		&e.stdout,
-		&e.stderr,
-	)
+	_ = reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: e.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: e.cfg, sp: e.sp, store: e.store, dops: nil, dt: e.dt, it: nil, clk: e.clk, rec: e.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &e.stdout, stderr: &e.stderr},
+	})
 }
 
 func TestReconcileSessionBeads_RestartRequestRotatesKeyForSessionIDProviders(t *testing.T) {

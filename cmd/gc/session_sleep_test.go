@@ -235,22 +235,22 @@ func TestReconcileSessionBeads_StartsIdleDrainAfterGrace(t *testing.T) {
 
 	poolDesired := map[string]int{"worker": 1}
 	cfgNames := configuredSessionNames(env.cfg, "", env.store)
-	reconcileSessionBeads(
-		context.Background(), []beads.Bead{session}, env.desiredState, cfgNames, env.cfg, env.sp,
-		env.store, nil, nil, nil, env.dt, poolDesired, false, nil, "",
-		nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
-	)
+	reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{session}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: nil, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 	close(idleGate)
 	waitForIdleProbeReady(t, env.dt, session.ID)
 	fresh, err := env.store.Get(session.ID)
 	if err != nil {
 		t.Fatalf("store.Get(session): %v", err)
 	}
-	reconcileSessionBeads(
-		context.Background(), []beads.Bead{fresh}, env.desiredState, cfgNames, env.cfg, env.sp,
-		env.store, nil, nil, nil, env.dt, poolDesired, false, nil, "",
-		nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
-	)
+	reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{fresh}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: nil, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 
 	ds := env.dt.get(session.ID)
 	if ds == nil {
@@ -502,30 +502,11 @@ func TestReconcileSessionBeads_IdleTimeoutLeavesImmediateSleepPolicyAsleep(t *te
 	it := newFakeIdleTracker()
 	it.idle["worker"] = true
 	cfgNames := configuredSessionNames(env.cfg, "", env.store)
-	got := reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{session},
-		env.desiredState,
-		cfgNames,
-		env.cfg,
-		env.sp,
-		env.store,
-		nil,
-		nil,
-		nil,
-		env.dt,
-		map[string]int{},
-		false,
-		nil,
-		"",
-		it,
-		env.clk,
-		env.rec,
-		0,
-		0,
-		&env.stdout,
-		&env.stderr,
-	)
+	got := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{session}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{}, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: it, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 	if got != 0 {
 		t.Fatalf("planned wakes = %d, want 0", got)
 	}
@@ -564,30 +545,11 @@ func TestReconcileSessionBeads_IdleTimeoutDoesNotRetryWithoutExplicitWakeReason(
 	it := newFakeIdleTracker()
 	it.idle["worker"] = true
 	cfgNames := configuredSessionNames(env.cfg, "", env.store)
-	got := reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{session},
-		env.desiredState,
-		cfgNames,
-		env.cfg,
-		env.sp,
-		env.store,
-		nil,
-		nil,
-		nil,
-		env.dt,
-		map[string]int{},
-		false,
-		nil,
-		"",
-		it,
-		env.clk,
-		env.rec,
-		0,
-		0,
-		&env.stdout,
-		&env.stderr,
-	)
+	got := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{session}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{}, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: it, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 	if got != 0 {
 		t.Fatalf("planned wakes after failed restart = %d, want 0", got)
 	}
@@ -606,30 +568,11 @@ func TestReconcileSessionBeads_IdleTimeoutDoesNotRetryWithoutExplicitWakeReason(
 	}
 
 	delete(env.sp.StartErrors, "worker")
-	got = reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{failed},
-		env.desiredState,
-		cfgNames,
-		env.cfg,
-		env.sp,
-		env.store,
-		nil,
-		nil,
-		nil,
-		env.dt,
-		map[string]int{},
-		false,
-		nil,
-		"",
-		nil,
-		env.clk,
-		env.rec,
-		0,
-		0,
-		&env.stdout,
-		&env.stderr,
-	)
+	got = reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{failed}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{}, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: nil, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 	if got != 0 {
 		t.Fatalf("planned wakes after retry = %d, want 0", got)
 	}
@@ -840,30 +783,11 @@ func TestReconcileSessionBeads_AsleepSingletonsDoNotWakeViaScaleCheck(t *testing
 	apiSession := env.createSessionBead("api", "api")
 	cfgNames := configuredSessionNames(env.cfg, "", env.store)
 
-	got := reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{dbSession, apiSession},
-		env.desiredState,
-		cfgNames,
-		env.cfg,
-		env.sp,
-		env.store,
-		nil,
-		nil,
-		nil,
-		env.dt,
-		map[string]int{"api": 1, "db": 1},
-		false,
-		nil,
-		"",
-		nil,
-		env.clk,
-		env.rec,
-		0,
-		0,
-		&env.stdout,
-		&env.stderr,
-	)
+	got := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{dbSession, apiSession}, desiredState: env.desiredState, configuredNames: cfgNames, assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{"api": 1, "db": 1}, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: env.cfg, sp: env.sp, store: env.store, dops: nil, dt: env.dt, it: nil, clk: env.clk, rec: env.rec},
+		output:   reconcileSessionOutput{startupTimeout: 0, driftDrainTimeout: 0, stdout: &env.stdout, stderr: &env.stderr},
+	})
 	if got != 0 {
 		t.Fatalf("planned wakes = %d, want 0 (asleep sessions stay asleep)", got)
 	}

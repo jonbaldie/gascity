@@ -12,19 +12,13 @@ import (
 	"github.com/gastownhall/gascity/internal/fsys"
 )
 
-func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx PromptContext, sessionTemplate string, stderr io.Writer, packDirs []string, injectFragments []string, store beads.Store) string {
-	return renderPromptWithOptions(fs, cityPath, cityName, templatePath, ctx, promptRenderOptions{
-		sessionTemplate: sessionTemplate,
-		stderr:          stderr,
-		packDirs:        packDirs,
-		injectFragments: injectFragments,
-		store:           store,
-	})
+func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx PromptContext, opts promptRenderOptions) string {
+	return renderPromptWithOptions(fs, cityPath, cityName, templatePath, ctx, opts)
 }
 
 func TestRenderPromptEmptyPath(t *testing.T) {
 	f := fsys.NewFake()
-	got := renderPrompt(f, "/city", "", "", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "" {
 		t.Errorf("renderPrompt(empty path) = %q, want empty", got)
 	}
@@ -32,7 +26,7 @@ func TestRenderPromptEmptyPath(t *testing.T) {
 
 func TestRenderPromptMissingFile(t *testing.T) {
 	f := fsys.NewFake()
-	got := renderPrompt(f, "/city", "", "prompts/missing.md", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/missing.md", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "" {
 		t.Errorf("renderPrompt(missing) = %q, want empty", got)
 	}
@@ -42,7 +36,7 @@ func TestRenderPromptNoExpressions(t *testing.T) {
 	f := fsys.NewFake()
 	content := "# Simple Prompt\n\nNo template expressions here.\n"
 	f.Files["/city/prompts/plain.md"] = []byte(content)
-	got := renderPrompt(f, "/city", "", "prompts/plain.md", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/plain.md", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != content {
 		t.Errorf("renderPrompt(plain) = %q, want %q", got, content)
 	}
@@ -52,7 +46,7 @@ func TestRenderPromptPlainMarkdownDoesNotExecuteTemplates(t *testing.T) {
 	f := fsys.NewFake()
 	content := "Hello {{ .AgentName }}\n"
 	f.Files["/city/prompts/plain.md"] = []byte(content)
-	got := renderPrompt(f, "/city", "", "prompts/plain.md", PromptContext{AgentName: "mayor"}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/plain.md", PromptContext{AgentName: "mayor"}, promptRenderOptions{stderr: io.Discard})
 	if got != content {
 		t.Errorf("renderPrompt(plain markdown) = %q, want raw content %q", got, content)
 	}
@@ -65,7 +59,7 @@ func TestRenderPromptBasicVars(t *testing.T) {
 		CityRoot:  "/home/user/bright-lights",
 		AgentName: "hello-world/polecat-1",
 	}
-	got := renderPrompt(f, "/city", "bright-lights", "prompts/test.template.md", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "bright-lights", "prompts/test.template.md", ctx, promptRenderOptions{stderr: io.Discard})
 	want := "City: /home/user/bright-lights\nAgent: hello-world/polecat-1\n"
 	if got != want {
 		t.Errorf("renderPrompt(vars) = %q, want %q", got, want)
@@ -75,7 +69,7 @@ func TestRenderPromptBasicVars(t *testing.T) {
 func TestRenderPromptAbsolutePath(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/agents/ada/prompt.template.md"] = []byte("Agent: {{ .AgentName }}\n")
-	got := renderPrompt(f, "/city", "", "/city/agents/ada/prompt.template.md", PromptContext{AgentName: "ada"}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "/city/agents/ada/prompt.template.md", PromptContext{AgentName: "ada"}, promptRenderOptions{stderr: io.Discard})
 	if got != "Agent: ada\n" {
 		t.Errorf("renderPrompt(absolute path) = %q, want %q", got, "Agent: ada\n")
 	}
@@ -84,7 +78,7 @@ func TestRenderPromptAbsolutePath(t *testing.T) {
 func TestRenderPromptLegacyTemplateSuffixStillRenders(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Agent: {{ .AgentName }}\n")
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{AgentName: "mayor"}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{AgentName: "mayor"}, promptRenderOptions{stderr: io.Discard})
 	if got != "Agent: mayor\n" {
 		t.Errorf("renderPrompt(legacy suffix) = %q, want %q", got, "Agent: mayor\n")
 	}
@@ -95,7 +89,7 @@ func TestRenderPromptCanonicalSharedTemplateOverridesLegacy(t *testing.T) {
 	f.Files["/city/prompts/test.template.md"] = []byte(`Hello {{ template "footer" . }}`)
 	f.Files["/city/prompts/shared/footer.md.tmpl"] = []byte(`{{ define "footer" }}legacy{{ end }}`)
 	f.Files["/city/prompts/shared/footer.template.md"] = []byte(`{{ define "footer" }}canonical{{ end }}`)
-	got := renderPrompt(f, "/city", "", "prompts/test.template.md", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.template.md", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "Hello canonical" {
 		t.Errorf("renderPrompt(canonical shared override) = %q, want %q", got, "Hello canonical")
 	}
@@ -120,7 +114,7 @@ prompt_template = "agents/mayor/prompt.template.md"
 	f := fsys.NewFake()
 	f.Files["/city/agents/mayor/prompt.template.md"] = []byte("Hello")
 	f.Files["/city/agents/mayor/template-fragments/footer.template.md"] = []byte(`{{ define "footer" }}Goodbye{{ end }}`)
-	got := renderPrompt(f, "/city", "", "agents/mayor/prompt.template.md", PromptContext{}, "", io.Discard, nil, cfg.AgentDefaults.AppendFragments, nil)
+	got := renderPrompt(f, "/city", "", "agents/mayor/prompt.template.md", PromptContext{}, promptRenderOptions{stderr: io.Discard, injectFragments: cfg.AgentDefaults.AppendFragments})
 	if got != "Hello\n\nGoodbye" {
 		t.Errorf("renderPrompt(agents alias append_fragments) = %q, want %q", got, "Hello\n\nGoodbye")
 	}
@@ -145,7 +139,7 @@ prompt_template = "agents/mayor/prompt.template.md"
 	f := fsys.NewFake()
 	f.Files["/city/agents/mayor/prompt.template.md"] = []byte("Hello")
 	f.Files["/city/agents/mayor/template-fragments/footer.template.md"] = []byte(`{{ define "footer" }}Goodbye{{ end }}`)
-	got := renderPrompt(f, "/city", "", "agents/mayor/prompt.template.md", PromptContext{}, "", io.Discard, nil, cfg.AgentDefaults.AppendFragments, nil)
+	got := renderPrompt(f, "/city", "", "agents/mayor/prompt.template.md", PromptContext{}, promptRenderOptions{stderr: io.Discard, injectFragments: cfg.AgentDefaults.AppendFragments})
 	if got != "Hello\n\nGoodbye" {
 		t.Errorf("renderPrompt(agent_defaults append_fragments) = %q, want %q", got, "Hello\n\nGoodbye")
 	}
@@ -154,7 +148,7 @@ prompt_template = "agents/mayor/prompt.template.md"
 func TestRenderPromptPatchedTemplateSuffixRenders(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/patches/gastown-mayor-prompt.template.md"] = []byte("Hello {{ .AgentName }}")
-	got := renderPrompt(f, "/city", "", "patches/gastown-mayor-prompt.template.md", PromptContext{AgentName: "gastown.mayor"}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "patches/gastown-mayor-prompt.template.md", PromptContext{AgentName: "gastown.mayor"}, promptRenderOptions{stderr: io.Discard})
 	if got != "Hello gastown.mayor" {
 		t.Errorf("renderPrompt(patched template suffix) = %q, want %q", got, "Hello gastown.mayor")
 	}
@@ -164,7 +158,7 @@ func TestRenderPromptPatchedPlainMarkdownStaysInert(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/patches/gastown-mayor-prompt.md"] = []byte("Hello {{ .AgentName }}")
 	f.Files["/city/patches/template-fragments/footer.template.md"] = []byte(`{{ define "footer" }}Goodbye{{ end }}`)
-	got := renderPrompt(f, "/city", "", "patches/gastown-mayor-prompt.md", PromptContext{AgentName: "gastown.mayor"}, "", io.Discard, nil, []string{"footer"}, nil)
+	got := renderPrompt(f, "/city", "", "patches/gastown-mayor-prompt.md", PromptContext{AgentName: "gastown.mayor"}, promptRenderOptions{stderr: io.Discard, injectFragments: []string{"footer"}})
 	if got != "Hello {{ .AgentName }}" {
 		t.Errorf("renderPrompt(patched plain markdown) = %q, want raw markdown", got)
 	}
@@ -174,7 +168,7 @@ func TestRenderPromptTemplateName(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Template: {{ .TemplateName }}")
 	ctx := PromptContext{TemplateName: "polecat"}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Template: polecat" {
 		t.Errorf("renderPrompt(template name) = %q, want %q", got, "Template: polecat")
 	}
@@ -184,7 +178,7 @@ func TestRenderPromptBasenameFunction(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Instance: {{ basename .AgentName }}")
 	ctx := PromptContext{AgentName: "hello-world/polecat-3"}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Instance: polecat-3" {
 		t.Errorf("renderPrompt(basename) = %q, want %q", got, "Instance: polecat-3")
 	}
@@ -194,7 +188,7 @@ func TestRenderPromptBasenameSingleton(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Instance: {{ basename .AgentName }}")
 	ctx := PromptContext{AgentName: "mayor"}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Instance: mayor" {
 		t.Errorf("renderPrompt(basename singleton) = %q, want %q", got, "Instance: mayor")
 	}
@@ -203,7 +197,7 @@ func TestRenderPromptBasenameSingleton(t *testing.T) {
 func TestRenderPromptCmdFunction(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Run `{{ cmd }}` to start")
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	// cmd returns filepath.Base(os.Args[0]) — in tests this is the test binary name.
 	// Just verify it doesn't contain "{{ cmd }}" (i.e., the function was called).
 	if strings.Contains(got, "{{ cmd }}") {
@@ -217,7 +211,7 @@ func TestRenderPromptCmdFunction(t *testing.T) {
 func TestRenderPromptSessionFunction(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte(`Session: {{ session "deacon" }}`)
-	got := renderPrompt(f, "/city", "gastown", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "gastown", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "Session: deacon" {
 		t.Errorf("renderPrompt(session) = %q, want %q", got, "Session: deacon")
 	}
@@ -226,7 +220,7 @@ func TestRenderPromptSessionFunction(t *testing.T) {
 func TestRenderPromptSessionFunctionCustomTemplate(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte(`Session: {{ session "deacon" }}`)
-	got := renderPrompt(f, "/city", "gastown", "prompts/test.md.tmpl", PromptContext{}, "{{.City}}-{{.Agent}}", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "gastown", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{sessionTemplate: "{{.City}}-{{.Agent}}", stderr: io.Discard})
 	if got != "Session: gastown-deacon" {
 		t.Errorf("renderPrompt(session custom) = %q, want %q", got, "Session: gastown-deacon")
 	}
@@ -236,7 +230,7 @@ func TestRenderPromptMissingKeyEmptyString(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Branch: {{ .Branch }}")
 	// Branch not set → should be empty string (missingkey=zero).
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "Branch: " {
 		t.Errorf("renderPrompt(missing key) = %q, want %q", got, "Branch: ")
 	}
@@ -248,7 +242,7 @@ func TestRenderPromptEnvMerge(t *testing.T) {
 	ctx := PromptContext{
 		Env: map[string]string{"MyCustomVar": "hello"},
 	}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Custom: hello" {
 		t.Errorf("renderPrompt(env) = %q, want %q", got, "Custom: hello")
 	}
@@ -258,7 +252,7 @@ func TestRenderPromptDefaultBranch(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Branch: {{ .DefaultBranch }}")
 	ctx := PromptContext{DefaultBranch: "main"}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Branch: main" {
 		t.Errorf("renderPrompt(DefaultBranch) = %q, want %q", got, "Branch: main")
 	}
@@ -271,7 +265,7 @@ func TestRenderPromptEnvOverridePriority(t *testing.T) {
 		CityRoot: "/real/path",
 		Env:      map[string]string{"CityRoot": "/env/path"},
 	}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	// SDK vars take priority over Env.
 	if got != "Root: /real/path" {
 		t.Errorf("renderPrompt(override) = %q, want %q", got, "Root: /real/path")
@@ -282,7 +276,7 @@ func TestRenderPromptParseErrorFallback(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/bad.md.tmpl"] = []byte("Bad: {{ .Unclosed")
 	var stderr strings.Builder
-	got := renderPrompt(f, "/city", "", "prompts/bad.md.tmpl", PromptContext{}, "", &stderr, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/bad.md.tmpl", PromptContext{}, promptRenderOptions{stderr: &stderr})
 	// Should return raw text on parse error.
 	if got != "Bad: {{ .Unclosed" {
 		t.Errorf("renderPrompt(parse error) = %q, want raw text", got)
@@ -295,7 +289,7 @@ func TestRenderPromptParseErrorFallback(t *testing.T) {
 func TestRenderPromptReadError(t *testing.T) {
 	f := fsys.NewFake()
 	f.Errors["/city/prompts/broken.md"] = errExit
-	got := renderPrompt(f, "/city", "", "prompts/broken.md", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/broken.md", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "" {
 		t.Errorf("renderPrompt(read error) = %q, want empty", got)
 	}
@@ -325,7 +319,7 @@ Custom: {{ .DefaultBranch }}
 		Branch:        "feature/foo",
 		DefaultBranch: "main",
 	}
-	got := renderPrompt(f, "/city", "gastown", "prompts/full.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "gastown", "prompts/full.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if !strings.Contains(got, "# myrig/polecat-1 in myrig") {
 		t.Errorf("missing agent/rig: %q", got)
 	}
@@ -359,7 +353,7 @@ func TestRenderPromptWorkQuery(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Work: {{ .WorkQuery }}")
 	ctx := PromptContext{WorkQuery: "bd ready --assignee=mayor"}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if got != "Work: bd ready --assignee=mayor" {
 		t.Errorf("renderPrompt(WorkQuery) = %q, want %q", got, "Work: bd ready --assignee=mayor")
 	}
@@ -451,7 +445,7 @@ func TestRenderPromptSharedTemplates(t *testing.T) {
 	f.Files["/city/prompts/test.template.md"] = []byte(
 		`# Prompt\n{{ template "greeting" . }}`)
 	ctx := PromptContext{AgentName: "mayor"}
-	got := renderPrompt(f, "/city", "", "prompts/test.template.md", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.template.md", ctx, promptRenderOptions{stderr: io.Discard})
 	if !strings.Contains(got, "Hello, mayor!") {
 		t.Errorf("shared template not rendered: %q", got)
 	}
@@ -461,7 +455,7 @@ func TestRenderPromptSharedMissingDir(t *testing.T) {
 	f := fsys.NewFake()
 	// No shared/ directory — should render normally without error.
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("No shared templates here.")
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "No shared templates here." {
 		t.Errorf("renderPrompt(no shared) = %q, want plain text", got)
 	}
@@ -473,7 +467,7 @@ func TestRenderPromptSharedParseError(t *testing.T) {
 	f.Files["/city/prompts/shared/bad.md.tmpl"] = []byte(`{{ define "broken" }}{{ .Unclosed`)
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Main template works.")
 	var stderr strings.Builder
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", &stderr, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: &stderr})
 	if got != "Main template works." {
 		t.Errorf("renderPrompt(bad shared) = %q, want main text", got)
 	}
@@ -491,7 +485,7 @@ func TestRenderPromptSharedVariableAccess(t *testing.T) {
 		TemplateName: "polecat",
 		WorkQuery:    "bd ready --label=pool:rig/polecat",
 	}
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", ctx, promptRenderOptions{stderr: io.Discard})
 	if !strings.Contains(got, "Template: polecat") {
 		t.Errorf("missing TemplateName in shared: %q", got)
 	}
@@ -508,7 +502,7 @@ func TestRenderPromptSharedMultipleFiles(t *testing.T) {
 		`{{ define "beta" }}B{{ end }}`)
 	f.Files["/city/prompts/test.md.tmpl"] = []byte(
 		`{{ template "alpha" . }}-{{ template "beta" . }}`)
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "A-B" {
 		t.Errorf("renderPrompt(multi shared) = %q, want %q", got, "A-B")
 	}
@@ -519,7 +513,7 @@ func TestRenderPromptSharedIgnoresNonTemplate(t *testing.T) {
 	// A .md file (not .template.md or legacy .md.tmpl) should be ignored.
 	f.Files["/city/prompts/shared/readme.md"] = []byte(`{{ define "oops" }}should not load{{ end }}`)
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Plain text.")
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "Plain text." {
 		t.Errorf("renderPrompt(non-template) = %q, want plain text", got)
 	}
@@ -532,7 +526,7 @@ func TestRenderPromptSharedCanonicalOverridesLegacy(t *testing.T) {
 	f.Files["/city/prompts/shared/info.template.md"] = []byte(
 		`{{ define "info" }}canonical{{ end }}`)
 	f.Files["/city/prompts/test.template.md"] = []byte(`{{ template "info" . }}`)
-	got := renderPrompt(f, "/city", "", "prompts/test.template.md", PromptContext{}, "", io.Discard, nil, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.template.md", PromptContext{}, promptRenderOptions{stderr: io.Discard})
 	if got != "canonical" {
 		t.Errorf("canonical shared template = %q, want %q", got, "canonical")
 	}
@@ -546,8 +540,7 @@ func TestRenderPromptCrossPackShared(t *testing.T) {
 		`{{ define "greet" }}Hi from cross-pack!{{ end }}`)
 	// Main template references it.
 	f.Files["/city/prompts/test.md.tmpl"] = []byte(`{{ template "greet" . }}`)
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard,
-		[]string{"/extra"}, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard, packDirs: []string{"/extra"}})
 	if got != "Hi from cross-pack!" {
 		t.Errorf("cross-pack shared = %q, want %q", got, "Hi from cross-pack!")
 	}
@@ -563,8 +556,7 @@ func TestRenderPromptCrossPackPriority(t *testing.T) {
 	f.Files["/city/prompts/shared/info.md.tmpl"] = []byte(
 		`{{ define "info" }}sibling{{ end }}`)
 	f.Files["/city/prompts/test.md.tmpl"] = []byte(`{{ template "info" . }}`)
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard,
-		[]string{"/extra"}, nil, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard, packDirs: []string{"/extra"}})
 	if got != "sibling" {
 		t.Errorf("priority = %q, want %q (sibling wins)", got, "sibling")
 	}
@@ -576,8 +568,7 @@ func TestRenderPromptInjectFragments(t *testing.T) {
 	f.Files["/city/prompts/shared/frag.md.tmpl"] = []byte(
 		`{{ define "footer" }}--- footer ---{{ end }}`)
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Main body.")
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard,
-		nil, []string{"footer"}, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard, injectFragments: []string{"footer"}})
 	want := "Main body.\n\n--- footer ---"
 	if got != want {
 		t.Errorf("inject = %q, want %q", got, want)
@@ -588,8 +579,7 @@ func TestRenderPromptInjectMissing(t *testing.T) {
 	f := fsys.NewFake()
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Main body.")
 	var stderr strings.Builder
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", &stderr,
-		nil, []string{"nonexistent"}, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: &stderr, injectFragments: []string{"nonexistent"}})
 	// Should not crash, just warn.
 	if got != "Main body." {
 		t.Errorf("inject missing = %q, want %q", got, "Main body.")
@@ -606,8 +596,7 @@ func TestRenderPromptGlobalAndPerAgent(t *testing.T) {
 	f.Files["/city/prompts/test.md.tmpl"] = []byte("Body.")
 	// Global fragments come before per-agent.
 	fragments := mergeFragmentLists([]string{"global-frag"}, []string{"agent-frag"})
-	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, "", io.Discard,
-		nil, fragments, nil)
+	got := renderPrompt(f, "/city", "", "prompts/test.md.tmpl", PromptContext{}, promptRenderOptions{stderr: io.Discard, injectFragments: fragments})
 	want := "Body.\n\nGLOBAL\n\nAGENT"
 	if got != want {
 		t.Errorf("global+agent = %q, want %q", got, want)
@@ -632,7 +621,7 @@ func TestRenderPromptMaintenanceDogPromptHasRequiredSharedTemplates(t *testing.T
 		CityRoot:  "/tmp/city",
 		AgentName: "dog",
 		WorkQuery: "bd ready",
-	}, "", &stderr, []string{maintenanceDir}, nil, nil)
+	}, promptRenderOptions{stderr: &stderr, packDirs: []string{maintenanceDir}})
 
 	if strings.Contains(stderr.String(), "template not defined") {
 		t.Fatalf("renderPrompt emitted missing-template warning: %s", stderr.String())

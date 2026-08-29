@@ -341,24 +341,12 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 			Command:      "trace-worker --resume",
 		},
 	}
-	wakeCount := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{startCand},
-		cfg,
-		map[string]TemplateParams{
-			"worker-1": startCand.tp,
-		},
-		sp,
-		store,
-		"trace-town",
-		"",
-		clock.Real{},
-		events.NewFake(),
-		5*time.Second,
-		io.Discard,
-		io.Discard,
-		cycle,
-	)
+	wakeCount := executePlannedStartsTracedTest(context.Background(), []startCandidate{startCand}, cfg, map[string]TemplateParams{
+		"worker-1": startCand.tp,
+	}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "trace-town", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clock.Real{}, rec: events.NewFake(), startupTimeout: 5 * time.Second, stdout: io.Discard, stderr: io.Discard, trace: cycle},
+	})
 	if wakeCount != 1 {
 		t.Fatalf("wakeCount = %d, want 1", wakeCount)
 	}

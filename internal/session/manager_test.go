@@ -25,28 +25,6 @@ type noImmediateProvider struct {
 	runtime.Provider
 }
 
-func testCreateRequest(explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config) CreateRequest {
-	return CreateRequest{
-		ExplicitName: explicitName,
-		Template:     template,
-		Title:        title,
-		Command:      command,
-		WorkDir:      workDir,
-		Provider:     provider,
-		Transport:    transport,
-		Env:          env,
-		Resume:       resume,
-		Hints:        hints,
-	}
-}
-
-func testAliasedCreateRequest(alias, explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config, extraMeta map[string]string) CreateRequest {
-	req := testCreateRequest(explicitName, template, title, command, workDir, provider, transport, env, resume, hints)
-	req.Alias = alias
-	req.ExtraMeta = extraMeta
-	return req
-}
-
 func (p *startOverrideProvider) Start(ctx context.Context, name string, cfg runtime.Config) error {
 	if p.startErr != nil {
 		return p.startErr
@@ -377,7 +355,14 @@ func TestCreateNamedWithTransport_UsesExplicitSessionName(t *testing.T) {
 	sp := runtime.NewFake()
 	mgr := NewManager(store, sp)
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "my chat", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "my chat",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("CreateNamedWithTransport: %v", err)
 	}
@@ -394,10 +379,24 @@ func TestCreateNamedWithTransport_RejectsReusedName(t *testing.T) {
 	sp := runtime.NewFake()
 	mgr := NewManager(store, sp)
 
-	if _, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "first", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{})); err != nil {
+	if _, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "first",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	}); err != nil {
 		t.Fatalf("first CreateNamedWithTransport: %v", err)
 	}
-	if _, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "second", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{})); err == nil {
+	if _, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "second",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	}); err == nil {
 		t.Fatal("expected session name conflict")
 	} else if !errors.Is(err, ErrSessionNameExists) {
 		t.Fatalf("expected ErrSessionNameExists, got %v", err)
@@ -409,7 +408,14 @@ func TestCreateNamedWithTransport_ClosedSessionStillReservesName(t *testing.T) {
 	sp := runtime.NewFake()
 	mgr := NewManager(store, sp)
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "first", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "first",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("first CreateNamedWithTransport: %v", err)
 	}
@@ -417,7 +423,14 @@ func TestCreateNamedWithTransport_ClosedSessionStillReservesName(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	if _, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "second", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{})); err == nil {
+	if _, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "second",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	}); err == nil {
 		t.Fatal("expected closed session to keep reserving its explicit name")
 	} else if !errors.Is(err, ErrSessionNameExists) {
 		t.Fatalf("expected ErrSessionNameExists, got %v", err)
@@ -430,7 +443,14 @@ func TestCreateNamedWithTransport_FailedStartDoesNotBurnExplicitName(t *testing.
 	sp.StartErrors["sky"] = errors.New("boom")
 	mgr := NewManager(store, sp)
 
-	if _, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "first", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{})); err == nil {
+	if _, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "first",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	}); err == nil {
 		t.Fatal("expected start failure")
 	}
 	if err := ensureSessionNameAvailable(store, "sky"); err != nil {
@@ -438,7 +458,14 @@ func TestCreateNamedWithTransport_FailedStartDoesNotBurnExplicitName(t *testing.
 	}
 
 	delete(sp.StartErrors, "sky")
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "second", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "second",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("retry CreateNamedWithTransport: %v", err)
 	}
@@ -455,7 +482,14 @@ func TestCreateNamedWithTransport_ConvergesLateSuccessStartError(t *testing.T) {
 	}
 	mgr := NewManager(store, sp)
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "first", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "first",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("CreateNamedWithTransport: %v", err)
 	}
@@ -484,7 +518,15 @@ func TestCreateNamedWithTransport_ClearsACPRouteAfterDuplicateRuntimeFailure(t *
 	if err := acpSP.Start(context.Background(), "sky", runtime.Config{}); err != nil {
 		t.Fatalf("seed acp start: %v", err)
 	}
-	if _, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "first", "claude", "/tmp", "claude", "acp", nil, ProviderResume{}, runtime.Config{})); err == nil {
+	if _, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "first",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+		Transport:    "acp",
+	}); err == nil {
 		t.Fatal("expected duplicate runtime failure")
 	} else if !errors.Is(err, ErrSessionNameExists) {
 		t.Fatalf("expected ErrSessionNameExists, got %v", err)
@@ -493,7 +535,14 @@ func TestCreateNamedWithTransport_ClearsACPRouteAfterDuplicateRuntimeFailure(t *
 		t.Fatalf("seed acp stop: %v", err)
 	}
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "second", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "second",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("retry CreateNamedWithTransport: %v", err)
 	}
@@ -553,7 +602,14 @@ func TestCreateRoutesACPSessionsThroughAutoProvider(t *testing.T) {
 	acpSP := runtime.NewFake()
 	mgr := NewManager(store, sessionauto.New(defaultSP, acpSP))
 
-	info, err := mgr.CreateWithTransport(context.Background(), testCreateRequest("", "helper", "acp chat", "claude", "/tmp", "claude", "acp", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateWithTransport(context.Background(), CreateRequest{
+		Template:  "helper",
+		Title:     "acp chat",
+		Command:   "claude",
+		WorkDir:   "/tmp",
+		Provider:  "claude",
+		Transport: "acp",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -700,10 +756,19 @@ func TestClose_ConfiguredNamedSessionRetiresIdentifiers(t *testing.T) {
 
 	info, err := mgr.CreateAliasedNamedWithTransportAndMetadata(
 		context.Background(),
-		testAliasedCreateRequest("mayor", "test-city--mayor", "mayor", "Mayor", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}, map[string]string{
-			"configured_named_session":  "true",
-			"configured_named_identity": "mayor",
-		}),
+		CreateRequest{
+			Alias:        "mayor",
+			ExplicitName: "test-city--mayor",
+			Template:     "mayor",
+			Title:        "Mayor",
+			Command:      "claude",
+			WorkDir:      "/tmp",
+			Provider:     "claude",
+			ExtraMeta: map[string]string{
+				"configured_named_session":  "true",
+				"configured_named_identity": "mayor",
+			},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateAliasedNamedWithTransportAndMetadata: %v", err)
@@ -741,11 +806,21 @@ func TestCreateInjectsUnifiedSessionRuntimeEnv(t *testing.T) {
 
 	info, err := mgr.CreateAliasedNamedWithTransportAndMetadata(
 		context.Background(),
-		testAliasedCreateRequest("mayor", "test-city--mayor", "reviewer", "Mayor", "claude", "/tmp", "claude", "", map[string]string{"GC_AGENT": "stale"}, ProviderResume{}, runtime.Config{}, map[string]string{
-			"configured_named_session":  "true",
-			"configured_named_identity": "mayor",
-			"session_origin":            "named",
-		}),
+		CreateRequest{
+			Alias:        "mayor",
+			ExplicitName: "test-city--mayor",
+			Template:     "reviewer",
+			Title:        "Mayor",
+			Command:      "claude",
+			WorkDir:      "/tmp",
+			Provider:     "claude",
+			Env:          map[string]string{"GC_AGENT": "stale"},
+			ExtraMeta: map[string]string{
+				"configured_named_session":  "true",
+				"configured_named_identity": "mayor",
+				"session_origin":            "named",
+			},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateAliasedNamedWithTransportAndMetadata: %v", err)
@@ -783,11 +858,20 @@ func TestCreateUsesBuiltinAncestorForGCProviderEnv(t *testing.T) {
 
 	info, err := mgr.CreateAliasedNamedWithTransportAndMetadata(
 		context.Background(),
-		testAliasedCreateRequest("mayor", "test-city--mayor", "reviewer", "Mayor", "claude", "/tmp", "claude-max", "", nil, ProviderResume{}, runtime.Config{}, map[string]string{
-			"builtin_ancestor": "claude",
-			"provider_kind":    "claude-max",
-			"session_origin":   "named",
-		}),
+		CreateRequest{
+			Alias:        "mayor",
+			ExplicitName: "test-city--mayor",
+			Template:     "reviewer",
+			Title:        "Mayor",
+			Command:      "claude",
+			WorkDir:      "/tmp",
+			Provider:     "claude-max",
+			ExtraMeta: map[string]string{
+				"builtin_ancestor": "claude",
+				"provider_kind":    "claude-max",
+				"session_origin":   "named",
+			},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateAliasedNamedWithTransportAndMetadata: %v", err)
@@ -844,10 +928,18 @@ func TestCreateAliaslessMultiSessionUsesConcreteRuntimeIdentity(t *testing.T) {
 
 	info, err := mgr.CreateAliasedNamedWithTransportAndMetadata(
 		context.Background(),
-		testAliasedCreateRequest("", "ant-adhoc-123", "demo/ant", "Ant", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}, map[string]string{
-			"agent_name":     "demo/ant-adhoc-123",
-			"session_origin": "manual",
-		}),
+		CreateRequest{
+			ExplicitName: "ant-adhoc-123",
+			Template:     "demo/ant",
+			Title:        "Ant",
+			Command:      "claude",
+			WorkDir:      "/tmp",
+			Provider:     "claude",
+			ExtraMeta: map[string]string{
+				"agent_name":     "demo/ant-adhoc-123",
+				"session_origin": "manual",
+			},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateAliasedNamedWithTransportAndMetadata: %v", err)
@@ -1494,7 +1586,14 @@ func TestUpdatePresentationSyncsRuntimeAlias(t *testing.T) {
 
 	info, err := mgr.CreateAliasedNamedWithTransport(
 		context.Background(),
-		testAliasedCreateRequest("old-alias", "", "helper", "old title", "echo test", "/tmp", "test", "", nil, ProviderResume{}, runtime.Config{}, nil),
+		CreateRequest{
+			Alias:    "old-alias",
+			Template: "helper",
+			Title:    "old title",
+			Command:  "echo test",
+			WorkDir:  "/tmp",
+			Provider: "test",
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -2017,7 +2116,13 @@ func TestSendResumesSuspendedACPSessionOnACPBackend(t *testing.T) {
 	acpSP := runtime.NewFake()
 	mgr := NewManager(store, sessionauto.New(defaultSP, acpSP))
 
-	info, err := mgr.CreateWithTransport(context.Background(), testCreateRequest("", "helper", "", "claude", "/tmp", "claude", "acp", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateWithTransport(context.Background(), CreateRequest{
+		Template:  "helper",
+		Command:   "claude",
+		WorkDir:   "/tmp",
+		Provider:  "claude",
+		Transport: "acp",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -2054,7 +2159,13 @@ func TestSendReRoutesActiveACPSessionBeforeNudge(t *testing.T) {
 	autoSP := sessionauto.New(defaultSP, acpSP)
 	mgr := NewManager(store, autoSP)
 
-	info, err := mgr.CreateWithTransport(context.Background(), testCreateRequest("", "helper", "", "claude", "/tmp", "claude", "acp", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateWithTransport(context.Background(), CreateRequest{
+		Template:  "helper",
+		Command:   "claude",
+		WorkDir:   "/tmp",
+		Provider:  "claude",
+		Transport: "acp",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -2860,7 +2971,14 @@ func TestKill_ActiveState(t *testing.T) {
 	sp := runtime.NewFake()
 	mgr := NewManager(store, sp)
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "test", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "test",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -2874,7 +2992,14 @@ func TestKill_AwakeState(t *testing.T) {
 	sp := runtime.NewFake()
 	mgr := NewManager(store, sp)
 
-	info, err := mgr.CreateNamedWithTransport(context.Background(), testCreateRequest("sky", "helper", "test", "claude", "/tmp", "claude", "", nil, ProviderResume{}, runtime.Config{}))
+	info, err := mgr.CreateNamedWithTransport(context.Background(), CreateRequest{
+		ExplicitName: "sky",
+		Template:     "helper",
+		Title:        "test",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}

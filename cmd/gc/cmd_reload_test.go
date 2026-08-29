@@ -405,7 +405,12 @@ func TestSendReloadControlRequestNoChange(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
-		runController(dir, tomlPath, cfg, configRev, buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &stdout, &stderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: configRev,
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &stdout, stderr: &stderr},
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -472,7 +477,12 @@ func TestSendReloadControlRequestInvalidConfig(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
-		runController(dir, tomlPath, cfg, configRev, buildFn, nil, sp, nil, nil, nil, nil, events.Discard, nil, &stdout, &stderr)
+		runController(controllerRunParams{
+			cityPath: dir, tomlPath: tomlPath, cfg: cfg, configRev: configRev,
+			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
+			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
+			output:  controllerRunOutput{stdout: &stdout, stderr: &stderr},
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {

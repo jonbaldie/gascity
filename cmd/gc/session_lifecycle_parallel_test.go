@@ -31,27 +31,9 @@ func executePlannedStartsTest(
 	candidates []startCandidate,
 	cfg *config.City,
 	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	store beads.Store,
-	cityName string,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	stdout, stderr io.Writer,
+	exec plannedStartExecution,
 ) int {
-	return executePlannedStarts(
-		ctx,
-		candidates,
-		cfg,
-		desiredState,
-		plannedStartExecution{
-			environment: plannedStartEnvironment{sp: sp, store: store, cityName: cityName},
-			reporting: plannedStartReporting{
-				clk: clk, rec: rec, startupTimeout: startupTimeout,
-				stdout: stdout, stderr: stderr,
-			},
-		},
-	)
+	return executePlannedStarts(ctx, candidates, cfg, desiredState, exec)
 }
 
 func executePlannedStartsTracedTest(
@@ -59,31 +41,10 @@ func executePlannedStartsTracedTest(
 	candidates []startCandidate,
 	cfg *config.City,
 	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	store beads.Store,
-	cityName string,
-	cityPath string,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	stdout, stderr io.Writer,
-	trace *sessionReconcilerTraceCycle,
+	exec plannedStartExecution,
 	options ...startExecutionOption,
 ) int {
-	return executePlannedStartsTraced(
-		ctx,
-		candidates,
-		cfg,
-		desiredState,
-		plannedStartExecution{
-			environment: plannedStartEnvironment{sp: sp, store: store, cityName: cityName, cityPath: cityPath},
-			reporting: plannedStartReporting{
-				clk: clk, rec: rec, startupTimeout: startupTimeout,
-				stdout: stdout, stderr: stderr, trace: trace,
-			},
-		},
-		options...,
-	)
+	return executePlannedStartsTraced(ctx, candidates, cfg, desiredState, exec, options...)
 }
 
 type failingMetadataBatchStore struct {
@@ -563,11 +524,11 @@ func TestReconcileSessionBeads_StartsIndependentWaveInParallelBeforeDependentWav
 	}
 	done := make(chan int, 1)
 	go func() {
-		done <- reconcileSessionBeads(
-			context.Background(), sessions, desired, configuredSessionNames(cfg, "", store),
-			cfg, sp, store, nil, nil, nil, newDrainTracker(), map[string]int{"db": 1, "cache": 1, "worker": 1}, false, nil, "",
-			nil, clk, rec, 5*time.Second, 0, ioDiscard{}, ioDiscard{},
-		)
+		done <- reconcileSessionBeads(reconcileSessionRequest{
+			inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: desired, configuredNames: configuredSessionNames(cfg, "", store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{"db": 1, "cache": 1, "worker": 1}, storeQueryPartial: false, workSet: nil, cityName: ""},
+			services: reconcileSessionServices{cfg: cfg, sp: sp, store: store, dops: nil, dt: newDrainTracker(), it: nil, clk: clk, rec: rec},
+			output:   reconcileSessionOutput{startupTimeout: 5 * time.Second, driftDrainTimeout: 0, stdout: ioDiscard{}, stderr: ioDiscard{}},
+		})
 	}()
 
 	firstWave := sp.waitForStarts(t, 2)
@@ -739,20 +700,10 @@ func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testin
 		t.Fatalf("Create(session): %v", err)
 	}
 
-	woken := executePlannedStartsTest(
-		context.Background(),
-		[]startCandidate{{session: &session, tp: tp, order: 0}},
-		cfg,
-		map[string]TemplateParams{"mayor": tp},
-		sp,
-		store,
-		"",
-		clk,
-		events.Discard,
-		5*time.Second,
-		ioDiscard{},
-		ioDiscard{},
-	)
+	woken := executePlannedStartsTest(context.Background(), []startCandidate{{session: &session, tp: tp, order: 0}}, cfg, map[string]TemplateParams{"mayor": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: 5 * time.Second, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 	if woken != 1 {
 		t.Fatalf("woken = %d, want 1", woken)
 	}
@@ -1063,11 +1014,11 @@ func TestExecutePlannedStarts_RevalidatesDependenciesBetweenWaveBatches(t *testi
 	}
 
 	poolDesired := map[string]int{"app-1": 1, "app-2": 1, "app-3": 1, "app-4": 1}
-	woken := reconcileSessionBeads(
-		context.Background(), sessions, desired, configuredSessionNames(cfg, "", store),
-		cfg, sp, store, nil, nil, nil, newDrainTracker(), poolDesired, false, nil, "",
-		nil, clk, events.Discard, 5*time.Second, 0, ioDiscard{}, ioDiscard{},
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: sessions, desiredState: desired, configuredNames: configuredSessionNames(cfg, "", store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false, workSet: nil, cityName: ""},
+		services: reconcileSessionServices{cfg: cfg, sp: sp, store: store, dops: nil, dt: newDrainTracker(), it: nil, clk: clk, rec: events.Discard},
+		output:   reconcileSessionOutput{startupTimeout: 5 * time.Second, driftDrainTimeout: 0, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 
 	if woken != defaultMaxParallelStartsPerWave {
 		t.Fatalf("woken = %d, want %d", woken, defaultMaxParallelStartsPerWave)
@@ -1117,23 +1068,10 @@ func TestExecutePlannedStartsTraced_AsyncReturnsBeforeProviderStartCompletes(t *
 
 	done := make(chan int, 1)
 	go func() {
-		done <- executePlannedStartsTracedTest(
-			context.Background(),
-			[]startCandidate{{session: &session, tp: tp}},
-			cfg,
-			desired,
-			sp,
-			store,
-			"test-city",
-			"",
-			clk,
-			events.Discard,
-			time.Minute,
-			ioDiscard{},
-			ioDiscard{},
-			nil,
-			withAsyncStartExecution(),
-		)
+		done <- executePlannedStartsTracedTest(context.Background(), []startCandidate{{session: &session, tp: tp}}, cfg, desired, plannedStartExecution{
+			environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+			reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+		}, withAsyncStartExecution())
 	}()
 
 	select {
@@ -1207,23 +1145,10 @@ func TestExecutePlannedStartsTraced_AsyncLimitsEnqueuedStartsPerTick(t *testing.
 		candidates = append(candidates, startCandidate{session: &session, tp: tp})
 	}
 
-	woken := executePlannedStartsTracedTest(
-		context.Background(),
-		candidates,
-		cfg,
-		desired,
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-	)
+	woken := executePlannedStartsTracedTest(context.Background(), candidates, cfg, desired, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution())
 	if woken != defaultMaxParallelStartsPerWave {
 		t.Fatalf("woken = %d, want one bounded async batch of %d", woken, defaultMaxParallelStartsPerWave)
 	}
@@ -1269,45 +1194,17 @@ func TestExecutePlannedStartsTraced_AsyncLimiterSharedAcrossTicks(t *testing.T) 
 	first := makeCandidate("worker-1")
 	second := makeCandidate("worker-2")
 
-	if got := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{first},
-		cfg,
-		desired,
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartLimiter(limiter),
-	); got != 1 {
+	if got := executePlannedStartsTracedTest(context.Background(), []startCandidate{first}, cfg, desired, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartLimiter(limiter)); got != 1 {
 		t.Fatalf("first woken = %d, want 1", got)
 	}
 	sp.waitForStarts(t, 1)
-	if got := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{second},
-		cfg,
-		desired,
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartLimiter(limiter),
-	); got != 0 {
+	if got := executePlannedStartsTracedTest(context.Background(), []startCandidate{second}, cfg, desired, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartLimiter(limiter)); got != 0 {
 		t.Fatalf("second woken = %d, want 0 while shared limiter is full", got)
 	}
 	sp.ensureNoFurtherStart(t, 100*time.Millisecond)
@@ -1334,24 +1231,10 @@ func TestExecutePlannedStartsTraced_AsyncLimiterSharedAcrossTicks(t *testing.T) 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if got := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{second},
-		cfg,
-		desired,
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartLimiter(limiter),
-	); got != 1 {
+	if got := executePlannedStartsTracedTest(context.Background(), []startCandidate{second}, cfg, desired, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartLimiter(limiter)); got != 1 {
 		t.Fatalf("second woken after release = %d, want 1", got)
 	}
 	started := sp.waitForStarts(t, 1)
@@ -1388,24 +1271,10 @@ func TestExecutePlannedStartsTraced_AsyncLimiterDeferredStartDoesNotRunAfterCanc
 	limiter <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 
-	if got := executePlannedStartsTracedTest(
-		ctx,
-		[]startCandidate{{session: &session, tp: tp}},
-		cfg,
-		map[string]TemplateParams{"worker": tp},
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartLimiter(limiter),
-	); got != 0 {
+	if got := executePlannedStartsTracedTest(ctx, []startCandidate{{session: &session, tp: tp}}, cfg, map[string]TemplateParams{"worker": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartLimiter(limiter)); got != 0 {
 		t.Fatalf("woken = %d, want 0 while async limiter is full", got)
 	}
 	cancel()
@@ -1461,25 +1330,10 @@ func TestCityRuntimeShutdownWaitsForTrackedAsyncStartsBeforeStopSnapshot(t *test
 		return cr
 	}()
 	tp := TemplateParams{Command: "worker", SessionName: "worker", TemplateName: "worker"}
-	if got := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{{session: &session, tp: tp}},
-		cfg,
-		map[string]TemplateParams{"worker": tp},
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartLimiter(cr.ensureAsyncStartLimiter()),
-		withAsyncStartTracker(&cr.asyncStarts),
-	); got != 1 {
+	if got := executePlannedStartsTracedTest(context.Background(), []startCandidate{{session: &session, tp: tp}}, cfg, map[string]TemplateParams{"worker": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartLimiter(cr.ensureAsyncStartLimiter()), withAsyncStartTracker(&cr.asyncStarts)); got != 1 {
 		t.Fatalf("woken = %d, want 1", got)
 	}
 	sp.waitForStarts(t, 1)
@@ -1542,23 +1396,10 @@ func TestExecutePlannedStartsTraced_AsyncPrepareFailureClearsPreWakeLease(t *tes
 		TemplateName:     "worker",
 		ResolvedProvider: &config.ResolvedProvider{SessionIDFlag: "--session-id"},
 	}
-	if got := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{{session: &session, tp: tp}},
-		cfg,
-		map[string]TemplateParams{"worker": tp},
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-	); got != 0 {
+	if got := executePlannedStartsTracedTest(context.Background(), []startCandidate{{session: &session, tp: tp}}, cfg, map[string]TemplateParams{"worker": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution()); got != 0 {
 		t.Fatalf("woken = %d, want 0 when async preparation fails after preWake", got)
 	}
 	sp.ensureNoFurtherStart(t, 100*time.Millisecond)
@@ -1597,29 +1438,15 @@ func TestExecutePlannedStartsTraced_AsyncRequestsFollowUpAfterCommit(t *testing.
 	tp := TemplateParams{Command: "worker", SessionName: "worker", TemplateName: "worker"}
 	followUp := make(chan struct{}, 1)
 
-	woken := executePlannedStartsTracedTest(
-		context.Background(),
-		[]startCandidate{{session: &session, tp: tp}},
-		cfg,
-		map[string]TemplateParams{"worker": tp},
-		sp,
-		store,
-		"test-city",
-		"",
-		clk,
-		events.Discard,
-		time.Minute,
-		ioDiscard{},
-		ioDiscard{},
-		nil,
-		withAsyncStartExecution(),
-		withAsyncStartFollowUp(func() {
-			select {
-			case followUp <- struct{}{}:
-			default:
-			}
-		}),
-	)
+	woken := executePlannedStartsTracedTest(context.Background(), []startCandidate{{session: &session, tp: tp}}, cfg, map[string]TemplateParams{"worker": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: "test-city", cityPath: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: time.Minute, stdout: ioDiscard{}, stderr: ioDiscard{}, trace: nil},
+	}, withAsyncStartExecution(), withAsyncStartFollowUp(func() {
+		select {
+		case followUp <- struct{}{}:
+		default:
+		}
+	}))
 	if woken != 1 {
 		t.Fatalf("woken = %d, want 1", woken)
 	}
@@ -1794,30 +1621,11 @@ func TestReconcileSessionBeads_RollsBackPendingCreateWhenRuntimeTokenMismatches(
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
 	tp := TemplateParams{Command: "worker", SessionName: "worker", TemplateName: "worker"}
 
-	woken := reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{session},
-		map[string]TemplateParams{"worker": tp},
-		configuredSessionNames(cfg, "test-city", store),
-		cfg,
-		sp,
-		store,
-		nil,
-		nil,
-		nil,
-		newDrainTracker(),
-		map[string]int{"worker": 1},
-		false,
-		map[string]bool{"worker": true},
-		"test-city",
-		nil,
-		clk,
-		events.Discard,
-		time.Minute,
-		0,
-		ioDiscard{},
-		ioDiscard{},
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{session}, desiredState: map[string]TemplateParams{"worker": tp}, configuredNames: configuredSessionNames(cfg, "test-city", store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{"worker": 1}, storeQueryPartial: false, workSet: map[string]bool{"worker": true}, cityName: "test-city"},
+		services: reconcileSessionServices{cfg: cfg, sp: sp, store: store, dops: nil, dt: newDrainTracker(), it: nil, clk: clk, rec: events.Discard},
+		output:   reconcileSessionOutput{startupTimeout: time.Minute, driftDrainTimeout: 0, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 	if woken != 0 {
 		t.Fatalf("woken = %d, want 0", woken)
 	}
@@ -1903,30 +1711,11 @@ func TestReconcileSessionBeads_SkipsPendingCreateStartAlreadyInFlight(t *testing
 		SessionName:  "worker",
 		TemplateName: "worker",
 	}
-	woken := reconcileSessionBeads(
-		context.Background(),
-		[]beads.Bead{session},
-		map[string]TemplateParams{"worker": tp},
-		configuredSessionNames(cfg, "", store),
-		cfg,
-		sp,
-		store,
-		nil,
-		nil,
-		nil,
-		newDrainTracker(),
-		map[string]int{"worker": 1},
-		false,
-		map[string]bool{"worker": true},
-		"test-city",
-		nil,
-		clk,
-		events.Discard,
-		time.Minute,
-		0,
-		ioDiscard{},
-		ioDiscard{},
-	)
+	woken := reconcileSessionBeads(reconcileSessionRequest{
+		inputs:   reconcileSessionInputs{ctx: context.Background(), sessions: []beads.Bead{session}, desiredState: map[string]TemplateParams{"worker": tp}, configuredNames: configuredSessionNames(cfg, "", store), assignedWorkBeads: nil, readyWaitSet: nil, poolDesired: map[string]int{"worker": 1}, storeQueryPartial: false, workSet: map[string]bool{"worker": true}, cityName: "test-city"},
+		services: reconcileSessionServices{cfg: cfg, sp: sp, store: store, dops: nil, dt: newDrainTracker(), it: nil, clk: clk, rec: events.Discard},
+		output:   reconcileSessionOutput{startupTimeout: time.Minute, driftDrainTimeout: 0, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 	if woken != 0 {
 		t.Fatalf("woken = %d, want 0 while start is already in flight", woken)
 	}
@@ -2801,20 +2590,10 @@ func TestExecutePlannedStartsClearsLegacyDrainAckAfterProviderStartBeforeMetadat
 		t.Fatalf("SetMeta(GC_DRAIN): %v", err)
 	}
 
-	woken := executePlannedStartsTest(
-		context.Background(),
-		[]startCandidate{{session: &bead, tp: tp, order: 0}},
-		&config.City{Agents: []config.Agent{{Name: "helper"}}},
-		map[string]TemplateParams{"sky": tp},
-		sp,
-		store,
-		"",
-		clk,
-		events.Discard,
-		5*time.Second,
-		ioDiscard{},
-		ioDiscard{},
-	)
+	woken := executePlannedStartsTest(context.Background(), []startCandidate{{session: &bead, tp: tp, order: 0}}, &config.City{Agents: []config.Agent{{Name: "helper"}}}, map[string]TemplateParams{"sky": tp}, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: 5 * time.Second, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 	if woken != 0 {
 		t.Fatalf("woken = %d, want 0 after metadata batch retry", woken)
 	}
@@ -2986,10 +2765,10 @@ func TestExecutePlannedStarts_UsesLogicalTemplateForDependencyRechecks(t *testin
 		})
 	}
 
-	woken := executePlannedStartsTest(
-		context.Background(), candidates, cfg, desired, sp, store, "",
-		clk, events.Discard, 5*time.Second, ioDiscard{}, ioDiscard{},
-	)
+	woken := executePlannedStartsTest(context.Background(), candidates, cfg, desired, plannedStartExecution{
+		environment: plannedStartEnvironment{sp: sp, store: store, cityName: ""},
+		reporting:   plannedStartReporting{clk: clk, rec: events.Discard, startupTimeout: 5 * time.Second, stdout: ioDiscard{}, stderr: ioDiscard{}},
+	})
 
 	if woken != defaultMaxParallelStartsPerWave {
 		t.Fatalf("woken = %d, want %d", woken, defaultMaxParallelStartsPerWave)
