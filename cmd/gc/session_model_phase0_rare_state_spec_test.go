@@ -570,7 +570,8 @@ func TestPhase0ConfigDrift_AsleepNamedSessionRepairsInPlaceWithoutWaking(t *test
 	}
 }
 
-func TestPhase0CanonicalRepair_DuplicateOpenNamedBeadsRetiresLosersNonTerminally(t *testing.T) {
+func setupDuplicateNamedSessionBeads(t *testing.T) (*reconcilerTestEnv, beads.Bead, beads.Bead) {
+	t.Helper()
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
@@ -583,7 +584,6 @@ func TestPhase0CanonicalRepair_DuplicateOpenNamedBeadsRetiresLosersNonTerminally
 			Mode:     "always",
 		}},
 	}
-
 	sessionName := config.NamedSessionRuntimeName(env.cfg.Workspace.Name, env.cfg.Workspace, "worker")
 	env.desiredState[sessionName] = TemplateParams{
 		TemplateName:            "worker",
@@ -593,7 +593,6 @@ func TestPhase0CanonicalRepair_DuplicateOpenNamedBeadsRetiresLosersNonTerminally
 		ConfiguredNamedIdentity: "worker",
 		ConfiguredNamedMode:     "always",
 	}
-
 	older := env.createSessionBead("worker-older", "worker")
 	env.setSessionMetadata(&older, map[string]string{
 		namedSessionMetadataKey:      "true",
@@ -612,6 +611,11 @@ func TestPhase0CanonicalRepair_DuplicateOpenNamedBeadsRetiresLosersNonTerminally
 		"generation":                 "2",
 		"continuity_eligible":        "true",
 	})
+	return env, older, newer
+}
+
+func TestPhase0CanonicalRepair_DuplicateOpenNamedBeadsRetiresLosersNonTerminally(t *testing.T) {
+	env, older, newer := setupDuplicateNamedSessionBeads(t)
 	assignedOpen, err := env.store.Create(beads.Bead{
 		Title:    "open work owned by duplicate",
 		Type:     "task",

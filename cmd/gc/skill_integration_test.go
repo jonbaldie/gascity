@@ -184,32 +184,31 @@ func TestEffectiveSkillsForAgentFourBranches(t *testing.T) {
 		}
 	})
 
-	// Agent-catalog load error surfaces on stderr — regression for
-	// Phase 3 pass-1 Claude finding #4. Use a directory with
-	// no-read permissions so os.ReadDir fails with an error that
-	// is NOT ErrNotExist (which readSkillDir handles specially).
-	t.Run("agent catalog load error logs to stderr", func(t *testing.T) {
-		t.Parallel()
-		unreadable := filepath.Join(tmp, "unreadable-skills")
-		if err := os.Mkdir(unreadable, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		// Restore perms at cleanup so t.TempDir can remove the tree.
-		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+}
 
-		// Running as root would bypass the permissions check. Skip if
-		// the unreadable dir is actually readable (e.g., in CI root).
-		if _, err := os.ReadDir(unreadable); err == nil {
-			t.Skip("environment ignores chmod 000 (likely running as root)")
-		}
-
-		a := &config.Agent{Name: "mayor", Provider: "claude", SkillsDir: unreadable}
-		var buf strings.Builder
-		_ = effectiveSkillsForAgent(&shared, a, "", nil, &buf)
-		if !strings.Contains(buf.String(), "LoadAgentCatalog") {
-			t.Errorf("expected stderr to mention LoadAgentCatalog, got %q", buf.String())
-		}
-	})
+func TestEffectiveSkillsForAgentLogsCatalogLoadError(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	sharedSkill := filepath.Join(tmp, "shared", "plan")
+	mustCreateSkill(t, sharedSkill)
+	shared := materialize.CityCatalog{
+		Entries:    []materialize.SkillEntry{{Name: "plan", Source: sharedSkill, Origin: "city"}},
+		OwnedRoots: []string{filepath.Dir(sharedSkill)},
+	}
+	unreadable := filepath.Join(tmp, "unreadable-skills")
+	if err := os.Mkdir(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+	if _, err := os.ReadDir(unreadable); err == nil {
+		t.Skip("environment ignores chmod 000 (likely running as root)")
+	}
+	a := &config.Agent{Name: "mayor", Provider: "claude", SkillsDir: unreadable}
+	var buf strings.Builder
+	_ = effectiveSkillsForAgent(&shared, a, "", nil, &buf)
+	if !strings.Contains(buf.String(), "LoadAgentCatalog") {
+		t.Errorf("expected stderr to mention LoadAgentCatalog, got %q", buf.String())
+	}
 }
 
 func TestSharedSkillCatalogForAgentDoesNotFallBackWhenRigCatalogFails(t *testing.T) {

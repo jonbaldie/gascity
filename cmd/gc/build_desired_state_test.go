@@ -2689,20 +2689,18 @@ func TestSelectOrCreatePoolSessionBead_SkipsAsleepButReusesActive(t *testing.T) 
 // Pool-instance agents with a stamped pool_slot must resolve to the
 // instance identity; named beads must resolve to the named identity;
 // everything else falls back to the base qualified name.
-func TestCanonicalSessionIdentity(t *testing.T) {
-	poolAgent := &config.Agent{
+func canonicalSessionIdentityFixtures() (poolAgent, singleton *config.Agent, stampedPoolBead, unstampedCreatingBead, namedBead beads.Bead) {
+	poolAgent = &config.Agent{
 		Name:              "dog",
 		Dir:               "gascity",
 		MinActiveSessions: intPtr(0),
-		// MaxActiveSessions nil = unlimited, which makes SupportsInstanceExpansion true.
 	}
-	singleton := &config.Agent{
+	singleton = &config.Agent{
 		Name:              "refinery",
 		Dir:               "gascity",
 		MaxActiveSessions: intPtr(1),
 	}
-
-	stampedPoolBead := beads.Bead{
+	stampedPoolBead = beads.Bead{
 		Metadata: map[string]string{
 			"template":     "gascity/dog",
 			"agent_name":   "gascity/dog",
@@ -2712,7 +2710,7 @@ func TestCanonicalSessionIdentity(t *testing.T) {
 			"state":        "active",
 		},
 	}
-	unstampedCreatingBead := beads.Bead{
+	unstampedCreatingBead = beads.Bead{
 		Metadata: map[string]string{
 			"template":     "gascity/dog",
 			"agent_name":   "gascity/dog",
@@ -2721,7 +2719,7 @@ func TestCanonicalSessionIdentity(t *testing.T) {
 			"state":        "creating",
 		},
 	}
-	namedBead := beads.Bead{
+	namedBead = beads.Bead{
 		Metadata: map[string]string{
 			"template":                   "gascity/dog",
 			"agent_name":                 "gascity/dog",
@@ -2730,6 +2728,11 @@ func TestCanonicalSessionIdentity(t *testing.T) {
 			namedSessionIdentityMetadata: "gascity/opus",
 		},
 	}
+	return poolAgent, singleton, stampedPoolBead, unstampedCreatingBead, namedBead
+}
+
+func TestCanonicalSessionIdentity(t *testing.T) {
+	poolAgent, singleton, stampedPoolBead, unstampedCreatingBead, namedBead := canonicalSessionIdentityFixtures()
 
 	t.Run("pool-instance agent with stamped slot returns instance identity", func(t *testing.T) {
 		agent, qn := canonicalSessionIdentity(poolAgent, stampedPoolBead)

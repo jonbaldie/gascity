@@ -34,15 +34,17 @@ func TestApplyRetriesBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyRetries failed: %v", err)
 	}
+	assertApplyRetriesBasicResult(t, got)
+}
+
+func assertApplyRetriesBasicResult(t *testing.T, got []*Step) {
+	t.Helper()
 	if len(got) != 3 {
 		t.Fatalf("len(got) = %d, want 3 (control + spec + attempt)", len(got))
 	}
-
 	control := got[0]
 	spec := got[1]
 	attempt := got[2]
-
-	// Control bead identity and metadata.
 	if control.ID != "review" {
 		t.Fatalf("control.ID = %q, want review", control.ID)
 	}
@@ -58,25 +60,18 @@ func TestApplyRetriesBasic(t *testing.T) {
 	if control.Metadata["gc.control_epoch"] != "1" {
 		t.Fatalf("control gc.control_epoch = %q, want 1", control.Metadata["gc.control_epoch"])
 	}
-
-	// Control preserves scope metadata (scope_ref, on_fail).
 	if control.Metadata["gc.scope_ref"] != "body" {
 		t.Fatalf("control gc.scope_ref = %q, want body", control.Metadata["gc.scope_ref"])
 	}
 	if control.Metadata["gc.on_fail"] != "abort_scope" {
 		t.Fatalf("control gc.on_fail = %q, want abort_scope", control.Metadata["gc.on_fail"])
 	}
-
-	// Control blocks on the attempt (not an eval bead).
 	if len(control.Needs) != 2 || control.Needs[0] != "setup" || control.Needs[1] != "review.attempt.1" {
 		t.Fatalf("control.Needs = %v, want [setup review.attempt.1]", control.Needs)
 	}
-
-	// Control has no assignee (it's a control node, not work).
 	if control.Assignee != "" {
 		t.Fatalf("control.Assignee = %q, want empty", control.Assignee)
 	}
-
 	if control.Metadata["gc.source_step_spec"] != "" {
 		t.Fatalf("control gc.source_step_spec = %q, want empty", control.Metadata["gc.source_step_spec"])
 	}
@@ -85,31 +80,22 @@ func TestApplyRetriesBasic(t *testing.T) {
 			t.Fatalf("frozen step retry spec = %+v, want max_attempts=3", frozen.Retry)
 		}
 	})
-
-	// Attempt bead identity and metadata.
 	if attempt.ID != "review.attempt.1" {
 		t.Fatalf("attempt.ID = %q, want review.attempt.1", attempt.ID)
 	}
 	if attempt.Metadata["gc.attempt"] != "1" {
 		t.Fatalf("attempt gc.attempt = %q, want 1", attempt.Metadata["gc.attempt"])
 	}
-	// Attempt keeps original step's custom metadata.
 	if attempt.Metadata["custom"] != "value" {
 		t.Fatalf("attempt custom metadata = %q, want value", attempt.Metadata["custom"])
 	}
-	// Attempt strips scope metadata (scope_ref, scope_role, on_fail).
 	if attempt.Metadata["gc.scope_ref"] != "" || attempt.Metadata["gc.scope_role"] != "" || attempt.Metadata["gc.on_fail"] != "" {
 		t.Fatalf("attempt scope metadata leaked: scope_ref=%q scope_role=%q on_fail=%q",
 			attempt.Metadata["gc.scope_ref"], attempt.Metadata["gc.scope_role"], attempt.Metadata["gc.on_fail"])
 	}
-	// Attempt has no retry config (not "retry-run" kind).
 	if attempt.Metadata["gc.kind"] == "retry-run" {
 		t.Fatal("attempt should not have gc.kind=retry-run (v1 pattern)")
 	}
-	// Attempt must NOT set gc.step_ref at compile time — molecule.Instantiate
-	// fills it from step.ID which includes the formula prefix. Setting it here
-	// produces short refs (e.g., "review.attempt.1" instead of "mol.review.attempt.1")
-	// that break logical grouping in the presentation layer.
 	if attempt.Metadata["gc.step_ref"] != "" {
 		t.Fatalf("attempt gc.step_ref = %q, want empty (molecule.Instantiate fills it)",
 			attempt.Metadata["gc.step_ref"])

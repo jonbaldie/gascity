@@ -42,14 +42,8 @@ const (
 	fakeInteractionSignalBound     = 2 * time.Second
 )
 
-func runFakeStartup(t *testing.T, profile ProfileID, outcome string, delay time.Duration) fakeStartupRun {
+func writeFakeStartupConfig(t *testing.T, profile ProfileID, outcome string, delay time.Duration, statePath, eventPath, startFile, configPath string) {
 	t.Helper()
-
-	dir := t.TempDir()
-	statePath := filepath.Join(dir, "state.txt")
-	eventPath := filepath.Join(dir, "events.jsonl")
-	startFile := filepath.Join(dir, "start.txt")
-	configPath := filepath.Join(dir, "config.json")
 	cfg := workerfake.HelperConfig{
 		Profile: &workerfake.Profile{
 			Name:     string(profile),
@@ -82,7 +76,6 @@ func runFakeStartup(t *testing.T, profile ProfileID, outcome string, delay time.
 			StartFile: startFile,
 		},
 	}
-
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal fake config: %v", err)
@@ -90,6 +83,17 @@ func runFakeStartup(t *testing.T, profile ProfileID, outcome string, delay time.
 	if err := os.WriteFile(configPath, data, 0o644); err != nil {
 		t.Fatalf("write fake config: %v", err)
 	}
+}
+
+func runFakeStartup(t *testing.T, profile ProfileID, outcome string, delay time.Duration) fakeStartupRun {
+	t.Helper()
+
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.txt")
+	eventPath := filepath.Join(dir, "events.jsonl")
+	startFile := filepath.Join(dir, "start.txt")
+	configPath := filepath.Join(dir, "config.json")
+	writeFakeStartupConfig(t, profile, outcome, delay, statePath, eventPath, startFile, configPath)
 
 	cmd := exec.CommandContext(context.Background(), fakeWorkerBinary(t))
 	cmd.Env = append(os.Environ(),

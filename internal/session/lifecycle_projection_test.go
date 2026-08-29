@@ -304,10 +304,14 @@ func TestProjectLifecycleConflictIsBlockerOverlay(t *testing.T) {
 	}
 }
 
-func TestProjectLifecycleRuntimeLivenessProjection(t *testing.T) {
-	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
-
-	tests := []struct {
+func lifecycleRuntimeLivenessCases(now time.Time) []struct {
+	name                string
+	input               LifecycleInput
+	wantRuntime         RuntimeProjection
+	wantReconciledState State
+	wantReset           bool
+} {
+	return []struct {
 		name                string
 		input               LifecycleInput
 		wantRuntime         RuntimeProjection
@@ -397,8 +401,11 @@ func TestProjectLifecycleRuntimeLivenessProjection(t *testing.T) {
 			wantReconciledState: StateCreating,
 		},
 	}
+}
 
-	for _, tt := range tests {
+func TestProjectLifecycleRuntimeLivenessProjection(t *testing.T) {
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	for _, tt := range lifecycleRuntimeLivenessCases(now) {
 		t.Run(tt.name, func(t *testing.T) {
 			view := ProjectLifecycle(tt.input)
 			if view.RuntimeProjection != tt.wantRuntime {

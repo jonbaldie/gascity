@@ -267,28 +267,15 @@ prompt_template = "prompts/polecat.template.md"
 	}
 }
 
-func TestDoPrimeWithHook_StartupPromptDeliveryEnvControlsPromptSuppression(t *testing.T) {
-	cityDir := t.TempDir()
-	promptDir := filepath.Join(cityDir, "prompts")
-	if err := os.MkdirAll(promptDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(promptDir): %v", err)
-	}
-	const promptContent = "launch-only startup prompt\n"
-	if err := os.WriteFile(filepath.Join(promptDir, "worker.md"), []byte(promptContent), 0o644); err != nil {
-		t.Fatalf("WriteFile(prompt): %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`
-[workspace]
-name = "gastown"
-
-[[agent]]
-name = "worker"
-prompt_template = "prompts/worker.md"
-`), 0o644); err != nil {
-		t.Fatalf("WriteFile(city.toml): %v", err)
-	}
-
-	for _, tc := range []struct {
+func primeStartupPromptDeliveryCases() []struct {
+	name             string
+	delivered        string
+	managedHook      string
+	envHookSource    string
+	envHookEvent     string
+	wantPromptInHook bool
+} {
+	return []struct {
 		name             string
 		delivered        string
 		managedHook      string
@@ -342,7 +329,31 @@ prompt_template = "prompts/worker.md"
 			wantPromptInHook: false,
 		},
 		{name: "unset source not delivered", wantPromptInHook: true},
-	} {
+	}
+}
+
+func TestDoPrimeWithHook_StartupPromptDeliveryEnvControlsPromptSuppression(t *testing.T) {
+	cityDir := t.TempDir()
+	promptDir := filepath.Join(cityDir, "prompts")
+	if err := os.MkdirAll(promptDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(promptDir): %v", err)
+	}
+	const promptContent = "launch-only startup prompt\n"
+	if err := os.WriteFile(filepath.Join(promptDir, "worker.md"), []byte(promptContent), 0o644); err != nil {
+		t.Fatalf("WriteFile(prompt): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`
+[workspace]
+name = "gastown"
+
+[[agent]]
+name = "worker"
+prompt_template = "prompts/worker.md"
+`), 0o644); err != nil {
+		t.Fatalf("WriteFile(city.toml): %v", err)
+	}
+
+	for _, tc := range primeStartupPromptDeliveryCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			withPrimeHookStdin(t, nil)
 			t.Setenv("GC_CITY", cityDir)

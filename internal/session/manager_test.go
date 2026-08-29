@@ -1397,8 +1397,12 @@ func TestCreateWithSessionID(t *testing.T) {
 	}
 }
 
-func TestBuildResumeCommand(t *testing.T) {
-	tests := []struct {
+func buildResumeCommandCases() []struct {
+	name string
+	info Info
+	want string
+} {
+	return []struct {
 		name string
 		info Info
 		want string
@@ -1489,7 +1493,10 @@ func TestBuildResumeCommand(t *testing.T) {
 			want: "claude --dangerously-skip-permissions",
 		},
 	}
-	for _, tt := range tests {
+}
+
+func TestBuildResumeCommand(t *testing.T) {
+	for _, tt := range buildResumeCommandCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			got := BuildResumeCommand(tt.info)
 			if got != tt.want {

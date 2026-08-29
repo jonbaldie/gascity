@@ -9,36 +9,23 @@ import (
 	"testing"
 )
 
-func TestWorktreeCommands(t *testing.T) {
-	cityPath := t.TempDir()
-	cityPath, _ = filepath.EvalSymlinks(cityPath)
-	// Set up city
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	targetRigPath := t.TempDir()
-	targetRigPath, _ = filepath.EvalSymlinks(targetRigPath)
-
-	// git init the target rig
+func initGitRigForWorktreeTest(t *testing.T, targetRigPath string) {
+	t.Helper()
 	cmd := exec.Command("git", "init")
 	cmd.Dir = targetRigPath
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-
 	cmd = exec.Command("git", "config", "user.name", "Test User")
 	cmd.Dir = targetRigPath
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-
 	cmd = exec.Command("git", "config", "user.email", "test@example.com")
 	cmd.Dir = targetRigPath
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := os.WriteFile(filepath.Join(targetRigPath, "test.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +39,18 @@ func TestWorktreeCommands(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWorktreeCommands(t *testing.T) {
+	cityPath := t.TempDir()
+	cityPath, _ = filepath.EvalSymlinks(cityPath)
+	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	targetRigPath := t.TempDir()
+	targetRigPath, _ = filepath.EvalSymlinks(targetRigPath)
+	initGitRigForWorktreeTest(t, targetRigPath)
 
 	cityToml := `[workspace]
 name = "test-city"

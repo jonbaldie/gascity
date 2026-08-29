@@ -2075,6 +2075,11 @@ session_live = ["echo global"]
 			len(agents), len(namedSessions), len(providers), len(services), len(topoDirs), len(requires), len(globals))
 	}
 
+	mutateLoadedPackCache(agents, providers, services, globals)
+	assertDetachedPackCache(t, fsys.OSFS{}, topoPath, packDir, cityRoot, cache)
+}
+
+func mutateLoadedPackCache(agents []Agent, providers map[string]ProviderSpec, services []Service, globals []ResolvedPackGlobal) {
 	agents[0].Env["AGENT"] = "mutated"
 	agents[0].PreStart[0] = "mutated"
 	*agents[0].ReadyDelayMs = 99
@@ -2084,9 +2089,12 @@ session_live = ["echo global"]
 	providers["helper"].OptionDefaults["mode"] = "mutated"
 	services[0].Process.Command[0] = "mutated"
 	globals[0].SessionLive[0] = "mutated"
+}
 
+func assertDetachedPackCache(t *testing.T, fs fsys.FS, topoPath, packDir, cityRoot string, cache *packLoadCache) {
+	t.Helper()
 	agents2, namedSessions2, providers2, services2, topoDirs2, requires2, globals2, err := loadPackWithCache(
-		fsys.OSFS{}, topoPath, packDir, cityRoot, "", nil, cache)
+		fs, topoPath, packDir, cityRoot, "", nil, cache)
 	if err != nil {
 		t.Fatalf("loadPackWithCache second pass: %v", err)
 	}
@@ -2094,7 +2102,6 @@ session_live = ["echo global"]
 		t.Fatalf("unexpected second-pass shape: agents=%d namedSessions=%d providers=%d services=%d topoDirs=%d requires=%d globals=%d",
 			len(agents2), len(namedSessions2), len(providers2), len(services2), len(topoDirs2), len(requires2), len(globals2))
 	}
-
 	if got := agents2[0].Env["AGENT"]; got != "base" {
 		t.Errorf("cached agent env leaked mutation: got %q, want %q", got, "base")
 	}
