@@ -873,8 +873,8 @@ prompt_template = "agents/mayor/prompt.template.md"
 	}
 }
 
-func TestResolveTemplateIncludingPackDefaultsDoNotBleedAcrossNestedImportBoundaries(t *testing.T) {
-	cityPath := t.TempDir()
+func writeNestedImportFragmentFixtures(t *testing.T, cityPath string) {
+	t.Helper()
 	write := func(rel, data string) {
 		path := filepath.Join(cityPath, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -884,7 +884,6 @@ func TestResolveTemplateIncludingPackDefaultsDoNotBleedAcrossNestedImportBoundar
 			t.Fatalf("WriteFile(%s): %v", path, err)
 		}
 	}
-
 	write("city.toml", `
 [workspace]
 name = "test"
@@ -928,6 +927,11 @@ prompt_template = "agents/mayor/prompt.template.md"
 	write("packs/dep/agents/mayor/template-fragments/dep-footer.template.md", `{{ define "dep-footer" }}Dep Footer{{ end }}`)
 	write("packs/dep/agents/mayor/template-fragments/outer-footer.template.md", `{{ define "outer-footer" }}Outer Footer{{ end }}`)
 	write("packs/dep/agents/mayor/template-fragments/city-footer.template.md", `{{ define "city-footer" }}City Footer{{ end }}`)
+}
+
+func TestResolveTemplateIncludingPackDefaultsDoNotBleedAcrossNestedImportBoundaries(t *testing.T) {
+	cityPath := t.TempDir()
+	writeNestedImportFragmentFixtures(t, cityPath)
 
 	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
 	if err != nil {

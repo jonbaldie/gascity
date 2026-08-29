@@ -13,6 +13,118 @@ import (
 	"github.com/gastownhall/gascity/internal/session"
 )
 
+func assertWokenSessionMetadata(t *testing.T, updated beads.Bead, wantState, wantSleepReason string) {
+	t.Helper()
+	if got := updated.Metadata["state"]; got != wantState {
+		t.Fatalf("state = %q, want %q", got, wantState)
+	}
+	if got := updated.Metadata["sleep_reason"]; got != wantSleepReason {
+		t.Fatalf("sleep_reason = %q, want %q", got, wantSleepReason)
+	}
+	for _, key := range []string{"held_until", "quarantined_until", "wait_hold", "sleep_intent"} {
+		if got := updated.Metadata[key]; got != "" {
+			t.Fatalf("%s = %q, want empty", key, got)
+		}
+	}
+	if got := updated.Metadata["wake_attempts"]; got != "0" {
+		t.Fatalf("wake_attempts = %q, want 0", got)
+	}
+	if got := updated.Metadata["churn_count"]; got != "0" {
+		t.Fatalf("churn_count = %q, want 0", got)
+	}
+}
+
+func startFakeControllerSocket(t *testing.T, sockPath string, n int) (<-chan string, <-chan error) {
+	t.Helper()
+	lis, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("Listen(%q): %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+	commands := make(chan string, n)
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(commands)
+		for range n {
+			conn, err := lis.Accept()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			buf := make([]byte, 64)
+			nr, err := conn.Read(buf)
+			if err != nil {
+				_ = conn.Close()
+				errCh <- err
+				return
+			}
+			cmd := string(buf[:nr])
+			commands <- cmd
+			reply := "ok\n"
+			if cmd == "ping\n" {
+				reply = "123\n"
+			}
+			if _, err := conn.Write([]byte(reply)); err != nil {
+				_ = conn.Close()
+				errCh <- err
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return commands, errCh
+}
+
+func waitFakeControllerCommands(t *testing.T, commands <-chan string, errCh <-chan error, want []string) {
+	t.Helper()
+	got := make([]string, 0, len(want))
+	deadline := time.After(2 * time.Second)
+	for {
+		if len(got) >= len(want) {
+			break
+		}
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("controller socket: %v", err)
+			}
+		case cmd, ok := <-commands:
+			if !ok {
+				t.Fatalf("controller commands = %v, want %v", got, want)
+			}
+			got = append(got, cmd)
+		case <-deadline:
+			t.Fatalf("timed out waiting for controller commands, got %v", got)
+		}
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("controller command %d = %q, want %q", i, got[i], w)
+		}
+	}
+}
+
+func assertSessionAsleep(t *testing.T, cityDir, sessionID string) {
+	t.Helper()
+	freshStore, err := openCityStoreAt(cityDir)
+	if err != nil {
+		t.Fatalf("openCityStoreAt(%q): %v", cityDir, err)
+	}
+	updated, err := freshStore.Get(sessionID)
+	if err != nil {
+		t.Fatalf("store.Get(%s): %v", sessionID, err)
+	}
+	if got := updated.Metadata["state"]; got != "asleep" {
+		t.Fatalf("state = %q, want asleep", got)
+	}
+	if got := updated.Metadata["held_until"]; got != "" {
+		t.Fatalf("held_until = %q, want empty", got)
+	}
+	if got := updated.Metadata["sleep_reason"]; got != "" {
+		t.Fatalf("sleep_reason = %q, want empty", got)
+	}
+}
+
 func TestSessionWake_StateTransitionsAndMetadata(t *testing.T) {
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 
@@ -87,30 +199,7 @@ func TestSessionWake_StateTransitionsAndMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatalf("store.Get(%s): %v", b.ID, err)
 			}
-			if got := updated.Metadata["state"]; got != tt.wantState {
-				t.Fatalf("state = %q, want %q", got, tt.wantState)
-			}
-			if got := updated.Metadata["sleep_reason"]; got != tt.wantSleepReason {
-				t.Fatalf("sleep_reason = %q, want %q", got, tt.wantSleepReason)
-			}
-			if got := updated.Metadata["held_until"]; got != "" {
-				t.Fatalf("held_until = %q, want empty", got)
-			}
-			if got := updated.Metadata["quarantined_until"]; got != "" {
-				t.Fatalf("quarantined_until = %q, want empty", got)
-			}
-			if got := updated.Metadata["wait_hold"]; got != "" {
-				t.Fatalf("wait_hold = %q, want empty", got)
-			}
-			if got := updated.Metadata["sleep_intent"]; got != "" {
-				t.Fatalf("sleep_intent = %q, want empty", got)
-			}
-			if got := updated.Metadata["wake_attempts"]; got != "0" {
-				t.Fatalf("wake_attempts = %q, want 0", got)
-			}
-			if got := updated.Metadata["churn_count"]; got != "0" {
-				t.Fatalf("churn_count = %q, want 0", got)
-			}
+			assertWokenSessionMetadata(t, updated, tt.wantState, tt.wantSleepReason)
 		})
 	}
 }
@@ -139,93 +228,15 @@ func TestCmdSessionWake_ManagedBdPokesControllerAndMovesSuspendedToAsleep(t *tes
 	}
 
 	sockPath := filepath.Join(cityDir, ".gc", "controller.sock")
-	lis, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("Listen(%q): %v", sockPath, err)
-	}
-	defer lis.Close() //nolint:errcheck
-
-	commands := make(chan string, 2)
-	errCh := make(chan error, 1)
-	go func() {
-		defer close(commands)
-		for range 2 {
-			conn, err := lis.Accept()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			buf := make([]byte, 64)
-			n, err := conn.Read(buf)
-			if err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			cmd := string(buf[:n])
-			commands <- cmd
-			reply := "ok\n"
-			if cmd == "ping\n" {
-				reply = "123\n"
-			}
-			if _, err := conn.Write([]byte(reply)); err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			conn.Close() //nolint:errcheck
-		}
-	}()
+	commands, errCh := startFakeControllerSocket(t, sockPath, 2)
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdSessionWake([]string{sessionBead.ID}, &stdout, &stderr); code != 0 {
 		t.Fatalf("cmdSessionWake() = %d, want 0; stderr=%s", code, stderr.String())
 	}
 
-	gotCommands := make([]string, 0, 2)
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(gotCommands) >= 2 {
-			break
-		}
-		select {
-		case err := <-errCh:
-			if err != nil {
-				t.Fatalf("controller socket: %v", err)
-			}
-		case cmd, ok := <-commands:
-			if !ok {
-				t.Fatalf("controller commands = %v, want ping plus poke", gotCommands)
-			}
-			gotCommands = append(gotCommands, cmd)
-		case <-deadline:
-			t.Fatalf("timed out waiting for controller commands, got %v", gotCommands)
-		}
-	}
-	wantCommands := []string{"ping\n", "poke\n"}
-	for i, want := range wantCommands {
-		if gotCommands[i] != want {
-			t.Fatalf("controller command %d = %q, want %q", i, gotCommands[i], want)
-		}
-	}
-
-	freshStore, err := openCityStoreAt(cityDir)
-	if err != nil {
-		t.Fatalf("openCityStoreAt(%q): %v", cityDir, err)
-	}
-	updated, err := freshStore.Get(sessionBead.ID)
-	if err != nil {
-		t.Fatalf("store.Get(%s): %v", sessionBead.ID, err)
-	}
-	if got := updated.Metadata["state"]; got != "asleep" {
-		t.Fatalf("state = %q, want asleep", got)
-	}
-	if got := updated.Metadata["held_until"]; got != "" {
-		t.Fatalf("held_until = %q, want empty", got)
-	}
-	if got := updated.Metadata["sleep_reason"]; got != "" {
-		t.Fatalf("sleep_reason = %q, want empty", got)
-	}
+	waitFakeControllerCommands(t, commands, errCh, []string{"ping\n", "poke\n"})
+	assertSessionAsleep(t, cityDir, sessionBead.ID)
 }
 
 func TestCmdSessionWake_PokesManagedControllerAndMovesSuspendedToAsleep(t *testing.T) {
@@ -257,93 +268,15 @@ func TestCmdSessionWake_PokesManagedControllerAndMovesSuspendedToAsleep(t *testi
 	}
 
 	sockPath := filepath.Join(cityDir, ".gc", "controller.sock")
-	lis, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("Listen(%q): %v", sockPath, err)
-	}
-	defer lis.Close() //nolint:errcheck
-
-	commands := make(chan string, 2)
-	errCh := make(chan error, 1)
-	go func() {
-		defer close(commands)
-		for range 2 {
-			conn, err := lis.Accept()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			buf := make([]byte, 64)
-			n, err := conn.Read(buf)
-			if err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			cmd := string(buf[:n])
-			commands <- cmd
-			reply := "ok\n"
-			if cmd == "ping\n" {
-				reply = "123\n"
-			}
-			if _, err := conn.Write([]byte(reply)); err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			conn.Close() //nolint:errcheck
-		}
-	}()
+	commands, errCh := startFakeControllerSocket(t, sockPath, 2)
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdSessionWake([]string{"mayor"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("cmdSessionWake() = %d, want 0; stderr=%s", code, stderr.String())
 	}
 
-	gotCommands := make([]string, 0, 2)
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(gotCommands) >= 2 {
-			break
-		}
-		select {
-		case err := <-errCh:
-			if err != nil {
-				t.Fatalf("controller socket: %v", err)
-			}
-		case cmd, ok := <-commands:
-			if !ok {
-				t.Fatalf("controller commands = %v, want ping plus poke", gotCommands)
-			}
-			gotCommands = append(gotCommands, cmd)
-		case <-deadline:
-			t.Fatalf("timed out waiting for controller commands, got %v", gotCommands)
-		}
-	}
-	wantCommands := []string{"ping\n", "poke\n"}
-	for i, want := range wantCommands {
-		if gotCommands[i] != want {
-			t.Fatalf("controller command %d = %q, want %q", i, gotCommands[i], want)
-		}
-	}
-
-	freshStore, err := openCityStoreAt(cityDir)
-	if err != nil {
-		t.Fatalf("openCityStoreAt(%q): %v", cityDir, err)
-	}
-	updated, err := freshStore.Get(sessionID)
-	if err != nil {
-		t.Fatalf("store.Get(%s): %v", sessionID, err)
-	}
-	if got := updated.Metadata["state"]; got != "asleep" {
-		t.Fatalf("state = %q, want asleep", got)
-	}
-	if got := updated.Metadata["held_until"]; got != "" {
-		t.Fatalf("held_until = %q, want empty", got)
-	}
-	if got := updated.Metadata["sleep_reason"]; got != "" {
-		t.Fatalf("sleep_reason = %q, want empty", got)
-	}
+	waitFakeControllerCommands(t, commands, errCh, []string{"ping\n", "poke\n"})
+	assertSessionAsleep(t, cityDir, sessionID)
 }
 
 func TestCmdSessionWake_RejectsArchivedHistoricalSessionID(t *testing.T) {

@@ -17,45 +17,22 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
-func TestCmdStopWaitsForStandaloneControllerExit(t *testing.T) {
-	t.Setenv("GC_HOME", shortSocketTempDir(t, "gc-home-"))
-
-	dir := shortSocketTempDir(t, "gc-stop-")
-	for legacyLen := len(filepath.Join(dir, ".gc", "controller.sock")); legacyLen <= 120; legacyLen = len(filepath.Join(dir, ".gc", "controller.sock")) {
-		dir = filepath.Join(dir, "very-long-controller-path-segment")
+func startGatedStopController(t *testing.T, dir string, cfg *config.City, tomlPath string) (*gatedStopProvider, <-chan struct{}) {
+	t.Helper()
+	if tomlPath == "" {
+		tomlPath = filepath.Join(dir, "city.toml")
 	}
-	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := func() *config.City {
-		cfg := &config.City{}
-		cfg.Workspace = config.Workspace{Name: "test"}
-		cfg.Beads = config.BeadsConfig{Provider: "file"}
-		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "0s"}
-		return cfg
-	}()
 	data, err := cfg.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tomlPath := filepath.Join(dir, "city.toml")
 	if err := os.WriteFile(tomlPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := controllerSocketPath(dir); got == filepath.Join(dir, ".gc", "controller.sock") {
-		t.Fatalf("controllerSocketPath(%q) = legacy path %q, want short fallback", dir, got)
-	}
-	if got, want := controllerSocketPath(dir), controllerSocketPath(canonicalTestPath(dir)); got != want {
-		t.Fatalf("controllerSocketPath fallback mismatch across equivalent paths: %q vs %q", got, want)
-	}
-
 	sp := newGatedStopProvider()
 	buildFn := func(_ *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
 		return DesiredStateResult{State: map[string]TemplateParams{}}
 	}
-	const seededSession = "seeded-session"
-
 	var controllerStdout, controllerStderr bytes.Buffer
 	done := make(chan struct{})
 	go func() {
@@ -78,8 +55,38 @@ func TestCmdStopWaitsForStandaloneControllerExit(t *testing.T) {
 		case <-time.After(5 * time.Second):
 		}
 	})
-
 	waitForControllerAvailable(t, dir, 15*time.Second)
+	return sp, done
+}
+
+func TestCmdStopWaitsForStandaloneControllerExit(t *testing.T) {
+	t.Setenv("GC_HOME", shortSocketTempDir(t, "gc-home-"))
+
+	dir := shortSocketTempDir(t, "gc-stop-")
+	for legacyLen := len(filepath.Join(dir, ".gc", "controller.sock")); legacyLen <= 120; legacyLen = len(filepath.Join(dir, ".gc", "controller.sock")) {
+		dir = filepath.Join(dir, "very-long-controller-path-segment")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Beads = config.BeadsConfig{Provider: "file"}
+		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "0s"}
+		return cfg
+	}()
+	tomlPath := filepath.Join(dir, "city.toml")
+	if got := controllerSocketPath(dir); got == filepath.Join(dir, ".gc", "controller.sock") {
+		t.Fatalf("controllerSocketPath(%q) = legacy path %q, want short fallback", dir, got)
+	}
+	if got, want := controllerSocketPath(dir), controllerSocketPath(canonicalTestPath(dir)); got != want {
+		t.Fatalf("controllerSocketPath fallback mismatch across equivalent paths: %q vs %q", got, want)
+	}
+
+	sp, done := startGatedStopController(t, dir, cfg, tomlPath)
+	const seededSession = "seeded-session"
 	if err := sp.Start(context.Background(), seededSession, runtime.Config{}); err != nil {
 		t.Fatal(err)
 	}
@@ -270,43 +277,7 @@ func TestCmdStopMarginExhaustion(t *testing.T) {
 		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "1s"}
 		return cfg
 	}()
-	data, err := cfg.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "city.toml"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	sp := newGatedStopProvider()
-	buildFn := func(_ *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
-		return DesiredStateResult{State: map[string]TemplateParams{}}
-	}
-
-	var controllerStdout, controllerStderr bytes.Buffer
-	done := make(chan struct{})
-	go func() {
-		runController(controllerRunParams{
-			cityPath: dir, tomlPath: filepath.Join(dir, "city.toml"), cfg: cfg, configRev: "",
-			build:   controllerRunBuild{buildFn: buildFn, buildFnWithSessionBeads: nil},
-			runtime: controllerRunRuntime{sp: sp, dops: nil, poolSessions: nil, poolDeathHandlers: nil, watchTargets: nil, rec: events.Discard, eventProv: nil},
-			output:  controllerRunOutput{stdout: &controllerStdout, stderr: &controllerStderr},
-		})
-		close(done)
-	}()
-	t.Cleanup(func() {
-		running, _ := sp.ListRunning("")
-		for _, name := range running {
-			sp.release(name)
-		}
-		tryStopController(dir, &bytes.Buffer{})
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-		}
-	})
-
-	waitForControllerAvailable(t, dir, 15*time.Second)
+	sp, done := startGatedStopController(t, dir, cfg, "")
 
 	const sess = "margin-session"
 	if err := sp.Start(context.Background(), sess, runtime.Config{}); err != nil {

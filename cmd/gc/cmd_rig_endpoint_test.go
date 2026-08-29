@@ -1065,21 +1065,21 @@ func TestCanonicalValidationPasswordUsesCredentialsFileOverride(t *testing.T) {
 	}
 }
 
-func TestVerifyExternalDoltEndpointRejectsEmptyExternalDoltDatabase(t *testing.T) {
+func startScriptManagedExternalDolt(t *testing.T) (cityDir, port string) {
+	t.Helper()
 	skipSlowCmdGCTest(t, "requires a managed external dolt endpoint; run make test-cmd-gc-process for full coverage")
 	doltPath, err := exec.LookPath("dolt")
 	if err != nil {
 		t.Skip("dolt not installed")
 	}
 
-	cityDir := t.TempDir()
+	cityDir = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte("[workspace]\nname = \"demo\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := MaterializeBuiltinPacks(cityDir); err != nil {
 		t.Fatalf("MaterializeBuiltinPacks: %v", err)
 	}
@@ -1107,66 +1107,32 @@ func TestVerifyExternalDoltEndpointRejectsEmptyExternalDoltDatabase(t *testing.T
 		"GC_CITY_PATH="+cityDir,
 		"PATH="+strings.Join([]string{"/home/ubuntu/.local/bin", filepath.Dir(doltPath), os.Getenv("PATH")}, string(os.PathListSeparator)),
 	)
-
-	runScript := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command(script, args...)
-		cmd.Env = scriptEnv
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-	}
-
 	t.Cleanup(func() {
 		cmd := exec.Command(script, "stop")
 		cmd.Env = scriptEnv
 		_ = cmd.Run()
 	})
-
-	runScript("start")
+	cmd := exec.Command(script, "start")
+	cmd.Env = scriptEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("start: %v\n%s", err, out)
+	}
 	if _, err := os.Stat(poisonStateFile); !os.IsNotExist(err) {
 		t.Fatalf("start leaked ambient GC_* state to %q, stat err = %v", poisonStateFile, err)
 	}
 	if err := publishManagedDoltRuntimeState(cityDir); err != nil {
 		t.Fatalf("publishManagedDoltRuntimeState: %v", err)
 	}
-
-	port, err := readManagedRuntimePublishedPort(cityDir)
+	port, err = readManagedRuntimePublishedPort(cityDir)
 	if err != nil {
 		t.Fatalf("readManagedRuntimePublishedPort: %v", err)
 	}
-
-	db, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%s)/", port))
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `hq`"); err != nil {
-		t.Fatalf("create hq database: %v", err)
-	}
-	writeRigEndpointMetadata(t, cityDir, "hq")
-
-	state := contract.ConfigState{
-		IssuePrefix:    "gc",
-		EndpointOrigin: contract.EndpointOriginCityCanonical,
-		EndpointStatus: contract.EndpointStatusVerified,
-		DoltHost:       "127.0.0.1",
-		DoltPort:       port,
-		DoltUser:       "root",
-	}
-	err = verifyExternalDoltEndpoint(state, cityDir, cityDir)
-	if err == nil {
-		t.Fatal("verifyExternalDoltEndpoint() unexpectedly succeeded for empty Dolt database")
-	}
-	if !strings.Contains(err.Error(), "beads store not usable on external endpoint") {
-		t.Fatalf("verifyExternalDoltEndpoint() error = %v", err)
-	}
+	return cityDir, port
 }
 
-func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) {
+func startEnsureBeadsManagedExternalDolt(t *testing.T) (cityDir, port string) {
+	t.Helper()
 	skipSlowCmdGCTest(t, "requires a managed external dolt endpoint; run make test-cmd-gc-process for full coverage")
 	doltPath, err := exec.LookPath("dolt")
 	if err != nil {
@@ -1176,7 +1142,7 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
 	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
-	cityDir := t.TempDir()
+	cityDir = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1214,14 +1180,28 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 	if err := publishManagedDoltRuntimeState(cityDir); err != nil {
 		t.Fatalf("publishManagedDoltRuntimeState: %v", err)
 	}
-
-	port, err := readManagedRuntimePublishedPort(cityDir)
+	port, err = readManagedRuntimePublishedPort(cityDir)
 	if err != nil {
 		t.Fatalf("readManagedRuntimePublishedPort: %v", err)
 	}
+	return cityDir, port
+}
 
-	metadataPath := filepath.Join(cityDir, ".beads", "metadata.json")
-	data, err := os.ReadFile(metadataPath)
+func verifiedExternalDoltState(port string) contract.ConfigState {
+	return contract.ConfigState{
+		IssuePrefix:    "gc",
+		EndpointOrigin: contract.EndpointOriginCityCanonical,
+		EndpointStatus: contract.EndpointStatusVerified,
+		DoltHost:       "127.0.0.1",
+		DoltPort:       port,
+		DoltUser:       "root",
+	}
+}
+
+func readBeadsMetadataMap(t *testing.T, cityDir string) (string, map[string]any) {
+	t.Helper()
+	path := filepath.Join(cityDir, ".beads", "metadata.json")
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile(metadata.json): %v", err)
 	}
@@ -1229,6 +1209,48 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 	if err := json.Unmarshal(data, &meta); err != nil {
 		t.Fatalf("Unmarshal(metadata.json): %v", err)
 	}
+	return path, meta
+}
+
+func writeBeadsMetadataMap(t *testing.T, path string, meta map[string]any) {
+	t.Helper()
+	patched, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent(metadata.json): %v", err)
+	}
+	patched = append(patched, '\n')
+	if err := os.WriteFile(path, patched, 0o644); err != nil {
+		t.Fatalf("WriteFile(metadata.json): %v", err)
+	}
+}
+
+func TestVerifyExternalDoltEndpointRejectsEmptyExternalDoltDatabase(t *testing.T) {
+	cityDir, port := startScriptManagedExternalDolt(t)
+
+	db, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%s)/", port))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `hq`"); err != nil {
+		t.Fatalf("create hq database: %v", err)
+	}
+	writeRigEndpointMetadata(t, cityDir, "hq")
+
+	err = verifyExternalDoltEndpoint(verifiedExternalDoltState(port), cityDir, cityDir)
+	if err == nil {
+		t.Fatal("verifyExternalDoltEndpoint() unexpectedly succeeded for empty Dolt database")
+	}
+	if !strings.Contains(err.Error(), "beads store not usable on external endpoint") {
+		t.Fatalf("verifyExternalDoltEndpoint() error = %v", err)
+	}
+}
+
+func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) {
+	cityDir, port := startEnsureBeadsManagedExternalDolt(t)
+	metadataPath, meta := readBeadsMetadataMap(t, cityDir)
 	originalProjectID := strings.TrimSpace(fmt.Sprint(meta["project_id"]))
 	if originalProjectID == "" {
 		t.Fatal("metadata project_id not populated")
@@ -1244,24 +1266,9 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 		t.Fatalf("seed database _project_id: %v", err)
 	}
 	meta["project_id"] = "different-project-id"
-	patched, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		t.Fatalf("MarshalIndent(metadata.json): %v", err)
-	}
-	patched = append(patched, '\n')
-	if err := os.WriteFile(metadataPath, patched, 0o644); err != nil {
-		t.Fatalf("WriteFile(metadata.json): %v", err)
-	}
+	writeBeadsMetadataMap(t, metadataPath, meta)
 
-	state := contract.ConfigState{
-		IssuePrefix:    "gc",
-		EndpointOrigin: contract.EndpointOriginCityCanonical,
-		EndpointStatus: contract.EndpointStatusVerified,
-		DoltHost:       "127.0.0.1",
-		DoltPort:       port,
-		DoltUser:       "root",
-	}
-	err = verifyExternalDoltEndpoint(state, cityDir, cityDir)
+	err = verifyExternalDoltEndpoint(verifiedExternalDoltState(port), cityDir, cityDir)
 	if err == nil {
 		t.Fatal("verifyExternalDoltEndpoint() unexpectedly succeeded for project_id mismatch")
 	}
@@ -1271,77 +1278,10 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 }
 
 func TestVerifyExternalDoltEndpointRejectsMissingLocalProjectID(t *testing.T) {
-	skipSlowCmdGCTest(t, "requires a managed external dolt endpoint; run make test-cmd-gc-process for full coverage")
-	doltPath, err := exec.LookPath("dolt")
-	if err != nil {
-		t.Skip("dolt not installed")
-	}
-	oldResolve := resolveProviderLifecycleGCBinary.v
-	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
-
-	cityDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte("[workspace]\nname = \"demo\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := MaterializeBuiltinPacks(cityDir); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-
-	homeDir := filepath.Join(t.TempDir(), "home")
-	if err := os.MkdirAll(homeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gitConfig := filepath.Join(homeDir, ".gitconfig")
-	if err := os.WriteFile(gitConfig, []byte("[user]\n\tname = Test User\n\temail = test@example.com\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", homeDir)
-	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
-	t.Setenv("GC_CITY_PATH", cityDir)
-	t.Setenv("GC_BEADS", "bd")
-	t.Setenv("GC_DOLT", "")
-	t.Setenv("PATH", strings.Join([]string{"/home/ubuntu/.local/bin", filepath.Dir(doltPath), os.Getenv("PATH")}, string(os.PathListSeparator)))
-
-	if err := ensureBeadsProvider(cityDir); err != nil {
-		t.Fatalf("ensureBeadsProvider: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = shutdownBeadsProvider(cityDir)
-	})
-	if err := initAndHookDir(cityDir, cityDir, "gc"); err != nil {
-		t.Fatalf("initAndHookDir(city): %v", err)
-	}
-	if err := publishManagedDoltRuntimeState(cityDir); err != nil {
-		t.Fatalf("publishManagedDoltRuntimeState: %v", err)
-	}
-
-	port, err := readManagedRuntimePublishedPort(cityDir)
-	if err != nil {
-		t.Fatalf("readManagedRuntimePublishedPort: %v", err)
-	}
-
-	metadataPath := filepath.Join(cityDir, ".beads", "metadata.json")
-	data, err := os.ReadFile(metadataPath)
-	if err != nil {
-		t.Fatalf("ReadFile(metadata.json): %v", err)
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(data, &meta); err != nil {
-		t.Fatalf("Unmarshal(metadata.json): %v", err)
-	}
+	cityDir, port := startEnsureBeadsManagedExternalDolt(t)
+	metadataPath, meta := readBeadsMetadataMap(t, cityDir)
 	delete(meta, "project_id")
-	patched, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		t.Fatalf("MarshalIndent(metadata.json): %v", err)
-	}
-	patched = append(patched, '\n')
-	if err := os.WriteFile(metadataPath, patched, 0o644); err != nil {
-		t.Fatalf("WriteFile(metadata.json): %v", err)
-	}
+	writeBeadsMetadataMap(t, metadataPath, meta)
 
 	db, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%s)/hq", port))
 	if err != nil {
@@ -1354,15 +1294,7 @@ func TestVerifyExternalDoltEndpointRejectsMissingLocalProjectID(t *testing.T) {
 		t.Fatalf("seed database _project_id: %v", err)
 	}
 
-	state := contract.ConfigState{
-		IssuePrefix:    "gc",
-		EndpointOrigin: contract.EndpointOriginCityCanonical,
-		EndpointStatus: contract.EndpointStatusVerified,
-		DoltHost:       "127.0.0.1",
-		DoltPort:       port,
-		DoltUser:       "root",
-	}
-	err = verifyExternalDoltEndpoint(state, cityDir, cityDir)
+	err = verifyExternalDoltEndpoint(verifiedExternalDoltState(port), cityDir, cityDir)
 	if err == nil {
 		t.Fatal("verifyExternalDoltEndpoint() unexpectedly succeeded for missing local project_id")
 	}

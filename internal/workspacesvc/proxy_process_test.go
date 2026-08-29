@@ -94,6 +94,80 @@ func setHelperPassthrough(t *testing.T) {
 	t.Cleanup(func() { extraHelperEnv.set(prev) })
 }
 
+func newBridgeProxyRuntime(t *testing.T, command []string) *testRuntime {
+	t.Helper()
+	rt := &testRuntime{}
+	rt.cityPath = t.TempDir()
+	rt.cityName = "test-city"
+	rt.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "demo-app"}
+		cfg.Services = []config.Service{{
+			Name: "bridge",
+			Kind: "proxy_process",
+			Publication: config.ServicePublicationConfig{
+				Visibility: "public",
+			},
+			Process: config.ServiceProcessConfig{
+				Command:    command,
+				HealthPath: "/healthz",
+			},
+		}}
+		return cfg
+	}()
+	rt.pubCfg = supervisor.PublicationConfig{
+		Provider:         "hosted",
+		TenantSlug:       "acme",
+		PublicBaseDomain: "apps.example.com",
+	}
+	rt.sp = runtime.NewFake()
+	rt.store = beads.NewMemStore()
+	return rt
+}
+
+func helperBridgeCommand(t *testing.T) []string {
+	t.Helper()
+	t.Setenv("GC_SERVICE_HELPER", "1")
+	setHelperPassthrough(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+	return []string{exe, "-test.run=^TestProxyProcessHelper$", "--"}
+}
+
+func waitProxyBridgeEnv(t *testing.T, mgr *Manager) map[string]string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		req := httptest.NewRequest(http.MethodGet, "/svc/bridge/env", nil)
+		rec := httptest.NewRecorder()
+		if ok := mgr.ServeHTTP(rec, req); ok && rec.Code == http.StatusOK {
+			var env map[string]string
+			if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
+				t.Fatalf("decode env: %v", err)
+			}
+			return env
+		}
+		if time.Now().After(deadline) {
+			status, _ := mgr.Get("bridge")
+			t.Fatalf("timed out waiting for proxy process env endpoint: status=%+v", status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func bridgeProxySocketPath(t *testing.T, mgr *Manager) string {
+	t.Helper()
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	inst, ok := mgr.entries["bridge"].inst.(*proxyProcessInstance)
+	if !ok {
+		t.Fatal("bridge instance missing or wrong type")
+	}
+	return inst.socketPath
+}
+
 func TestManagerReloadProxyProcessStartsAndProxies(t *testing.T) {
 	t.Setenv("GC_SERVICE_HELPER", "1")
 	// The helper subprocess is the same test binary. proxy_process.go seeds
@@ -476,33 +550,7 @@ func TestProxyProcessTickRefreshesPublicationEnvFromAuthoritativeStore(t *testin
 
 func TestProxyProcessTickRetriesPublicationRefreshWithoutLosingCurrentURL(t *testing.T) {
 	requirePython3(t)
-	rt := &testRuntime{
-		cityPath: t.TempDir(),
-		cityName: "test-city",
-		cfg: func() *config.City {
-			cfg := &config.City{}
-			cfg.Workspace = config.Workspace{Name: "demo-app"}
-			cfg.Services = []config.Service{{
-				Name: "bridge",
-				Kind: "proxy_process",
-				Publication: config.ServicePublicationConfig{
-					Visibility: "public",
-				},
-				Process: config.ServiceProcessConfig{
-					Command:    []string{"python3", "-c", proxyProcessPythonHelper},
-					HealthPath: "/healthz",
-				},
-			}}
-			return cfg
-		}(),
-		pubCfg: supervisor.PublicationConfig{
-			Provider:         "hosted",
-			TenantSlug:       "acme",
-			PublicBaseDomain: "apps.example.com",
-		},
-		sp:    runtime.NewFake(),
-		store: beads.NewMemStore(),
-	}
+	rt := newBridgeProxyRuntime(t, []string{"python3", "-c", proxyProcessPythonHelper})
 	writePublicationStoreForTest(t, rt.cityPath, `[
   {
     "service_name": "bridge",
@@ -517,28 +565,7 @@ func TestProxyProcessTickRetriesPublicationRefreshWithoutLosingCurrentURL(t *tes
 	}
 	defer mgr.Close() //nolint:errcheck // best-effort cleanup
 
-	loadEnv := func() map[string]string {
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			req := httptest.NewRequest(http.MethodGet, "/svc/bridge/env", nil)
-			rec := httptest.NewRecorder()
-			if ok := mgr.ServeHTTP(rec, req); ok && rec.Code == http.StatusOK {
-				var env map[string]string
-				if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
-					t.Fatalf("decode env: %v", err)
-				}
-				return env
-			}
-			if time.Now().After(deadline) {
-				status, _ := mgr.Get("bridge")
-				logData, _ := os.ReadFile(filepath.Join(rt.cityPath, ".gc", "services", "bridge", "logs", "service.log"))
-				t.Fatalf("timed out waiting for proxy process env endpoint: status=%+v log=%q", status, string(logData))
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-
-	first := loadEnv()
+	first := waitProxyBridgeEnv(t, mgr)
 	failOnce := filepath.Join(rt.cityPath, ".gc", "services", "bridge", "fail-once")
 	t.Setenv("GC_SERVICE_FAIL_ONCE_FILE", failOnce)
 	if err := os.MkdirAll(filepath.Dir(failOnce), 0o750); err != nil {
@@ -568,7 +595,7 @@ func TestProxyProcessTickRetriesPublicationRefreshWithoutLosingCurrentURL(t *tes
 	}
 
 	mgr.Tick(context.Background(), time.Now().UTC())
-	second := loadEnv()
+	second := waitProxyBridgeEnv(t, mgr)
 	if second["GC_SERVICE_PUBLIC_URL"] == first["GC_SERVICE_PUBLIC_URL"] {
 		t.Fatalf("GC_SERVICE_PUBLIC_URL did not change after retry: %q", second["GC_SERVICE_PUBLIC_URL"])
 	}
@@ -639,44 +666,7 @@ func TestNewProxyProcessInstanceCleansUpSocketDirOnStartFailure(t *testing.T) {
 }
 
 func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
-	t.Setenv("GC_SERVICE_HELPER", "1")
-	// The helper subprocess is the same test binary. proxy_process.go seeds
-	// GC_CITY / GC_CITY_PATH / GC_CITY_RUNTIME_DIR into the child env; without
-	// a passthrough declaration the child's internal/testenv init() would
-	// strip them.
-	setHelperPassthrough(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("Executable: %v", err)
-	}
-
-	rt := &testRuntime{
-		cityPath: t.TempDir(),
-		cityName: "test-city",
-		cfg: func() *config.City {
-			cfg := &config.City{}
-			cfg.Workspace = config.Workspace{Name: "demo-app"}
-			cfg.Services = []config.Service{{
-				Name: "bridge",
-				Kind: "proxy_process",
-				Publication: config.ServicePublicationConfig{
-					Visibility: "public",
-				},
-				Process: config.ServiceProcessConfig{
-					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
-					HealthPath: "/healthz",
-				},
-			}}
-			return cfg
-		}(),
-		pubCfg: supervisor.PublicationConfig{
-			Provider:         "hosted",
-			TenantSlug:       "acme",
-			PublicBaseDomain: "apps.example.com",
-		},
-		sp:    runtime.NewFake(),
-		store: beads.NewMemStore(),
-	}
+	rt := newBridgeProxyRuntime(t, helperBridgeCommand(t))
 	writePublicationStoreForTest(t, rt.cityPath, `[
   {
     "service_name": "bridge",
@@ -691,38 +681,8 @@ func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
 	}
 	defer mgr.Close() //nolint:errcheck // best-effort cleanup
 
-	loadEnv := func() map[string]string {
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			req := httptest.NewRequest(http.MethodGet, "/svc/bridge/env", nil)
-			rec := httptest.NewRecorder()
-			if ok := mgr.ServeHTTP(rec, req); ok && rec.Code == http.StatusOK {
-				var env map[string]string
-				if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
-					t.Fatalf("decode env: %v", err)
-				}
-				return env
-			}
-			if time.Now().After(deadline) {
-				status, _ := mgr.Get("bridge")
-				t.Fatalf("timed out waiting for proxy process env endpoint: status=%+v", status)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	currentSocketPath := func() string {
-		t.Helper()
-		mgr.mu.RLock()
-		defer mgr.mu.RUnlock()
-		inst, ok := mgr.entries["bridge"].inst.(*proxyProcessInstance)
-		if !ok {
-			t.Fatal("bridge instance missing or wrong type")
-		}
-		return inst.socketPath
-	}
-
-	first := loadEnv()
-	firstSocket := currentSocketPath()
+	first := waitProxyBridgeEnv(t, mgr)
+	firstSocket := bridgeProxySocketPath(t, mgr)
 	if first["GC_SERVICE_PUBLIC_URL"] != "https://bridge--acme--deadbeef.apps.example.com" {
 		t.Fatalf("first public URL = %q, want authoritative route", first["GC_SERVICE_PUBLIC_URL"])
 	}
@@ -732,8 +692,8 @@ func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
 
 	mgr.Tick(context.Background(), time.Now().UTC())
 
-	second := loadEnv()
-	secondSocket := currentSocketPath()
+	second := waitProxyBridgeEnv(t, mgr)
+	secondSocket := bridgeProxySocketPath(t, mgr)
 	if second["GC_SERVICE_PUBLIC_URL"] != first["GC_SERVICE_PUBLIC_URL"] {
 		t.Fatalf("public URL = %q, want cached %q", second["GC_SERVICE_PUBLIC_URL"], first["GC_SERVICE_PUBLIC_URL"])
 	}
@@ -743,78 +703,15 @@ func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
 }
 
 func TestProxyProcessSwapAndCloseCleanUpSocketFiles(t *testing.T) {
-	t.Setenv("GC_SERVICE_HELPER", "1")
-	// The helper subprocess is the same test binary. proxy_process.go seeds
-	// GC_CITY / GC_CITY_PATH / GC_CITY_RUNTIME_DIR into the child env; without
-	// a passthrough declaration the child's internal/testenv init() would
-	// strip them.
-	setHelperPassthrough(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("Executable: %v", err)
-	}
-
-	rt := &testRuntime{
-		cityPath: t.TempDir(),
-		cityName: "test-city",
-		cfg: func() *config.City {
-			cfg := &config.City{}
-			cfg.Workspace = config.Workspace{Name: "demo-app"}
-			cfg.Services = []config.Service{{
-				Name: "bridge",
-				Kind: "proxy_process",
-				Publication: config.ServicePublicationConfig{
-					Visibility: "public",
-				},
-				Process: config.ServiceProcessConfig{
-					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
-					HealthPath: "/healthz",
-				},
-			}}
-			return cfg
-		}(),
-		pubCfg: supervisor.PublicationConfig{
-			Provider:         "hosted",
-			TenantSlug:       "acme",
-			PublicBaseDomain: "apps.example.com",
-		},
-		sp:    runtime.NewFake(),
-		store: beads.NewMemStore(),
-	}
+	rt := newBridgeProxyRuntime(t, helperBridgeCommand(t))
 
 	mgr := NewManager(rt)
 	if err := mgr.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
 
-	loadEnv := func() {
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			req := httptest.NewRequest(http.MethodGet, "/svc/bridge/env", nil)
-			rec := httptest.NewRecorder()
-			if ok := mgr.ServeHTTP(rec, req); ok && rec.Code == http.StatusOK {
-				return
-			}
-			if time.Now().After(deadline) {
-				status, _ := mgr.Get("bridge")
-				t.Fatalf("timed out waiting for proxy process env endpoint: status=%+v", status)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	currentSocketPath := func() string {
-		t.Helper()
-		mgr.mu.RLock()
-		defer mgr.mu.RUnlock()
-		inst, ok := mgr.entries["bridge"].inst.(*proxyProcessInstance)
-		if !ok {
-			t.Fatal("bridge instance missing or wrong type")
-		}
-		return inst.socketPath
-	}
-
-	loadEnv()
-	firstSocket := currentSocketPath()
+	_ = waitProxyBridgeEnv(t, mgr)
+	firstSocket := bridgeProxySocketPath(t, mgr)
 	if _, err := os.Stat(firstSocket); err != nil {
 		t.Fatalf("first socket missing: %v", err)
 	}
@@ -827,9 +724,9 @@ func TestProxyProcessSwapAndCloseCleanUpSocketFiles(t *testing.T) {
   }
 ]`)
 	mgr.Tick(context.Background(), time.Now().UTC())
-	loadEnv()
+	_ = waitProxyBridgeEnv(t, mgr)
 
-	secondSocket := currentSocketPath()
+	secondSocket := bridgeProxySocketPath(t, mgr)
 	if secondSocket == firstSocket {
 		t.Fatalf("socket path did not change across swap: %q", firstSocket)
 	}

@@ -9,12 +9,8 @@ import (
 	"github.com/gastownhall/gascity/internal/orders"
 )
 
-func TestPackV2ImportedFormulasAndOrdersVisibleToCityAndRig(t *testing.T) {
-	cityDir := t.TempDir()
-	rigDir := filepath.Join(cityDir, "frontend")
-	opsPackDir := filepath.Join(cityDir, "packs", "ops")
-	sidecarPackDir := filepath.Join(cityDir, "packs", "sidecar")
-
+func writePackV2ImportedFormulaOrderFixtures(t *testing.T, cityDir, rigDir, opsPackDir, sidecarPackDir string) {
+	t.Helper()
 	for _, dir := range []string{
 		rigDir,
 		filepath.Join(opsPackDir, "formulas"),
@@ -26,7 +22,6 @@ func TestPackV2ImportedFormulasAndOrdersVisibleToCityAndRig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-
 	writeFile(t, filepath.Join(cityDir, "pack.toml"), `
 [pack]
 name = "testcity"
@@ -74,6 +69,14 @@ formula = "rig-visible"
 gate = "manual"
 pool = "sidecar.watcher"
 `)
+}
+
+func TestPackV2ImportedFormulasAndOrdersVisibleToCityAndRig(t *testing.T) {
+	cityDir := t.TempDir()
+	rigDir := filepath.Join(cityDir, "frontend")
+	opsPackDir := filepath.Join(cityDir, "packs", "ops")
+	sidecarPackDir := filepath.Join(cityDir, "packs", "sidecar")
+	writePackV2ImportedFormulaOrderFixtures(t, cityDir, rigDir, opsPackDir, sidecarPackDir)
 
 	cfg, err := loadCityConfig(cityDir)
 	if err != nil {
