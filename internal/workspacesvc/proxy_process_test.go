@@ -84,14 +84,14 @@ func requirePython3(t *testing.T) {
 // flow through untouched without being listed here.
 const helperPassthroughForTests = "GC_CITY,GC_CITY_PATH,GC_CITY_RUNTIME_DIR"
 
-// setHelperPassthrough installs extraHelperEnv so proxy_process.start()
+// setHelperPassthrough installs extraHelperEnv.v so proxy_process.start()
 // appends the passthrough var to the helper subprocess env. Tests run
 // serially so the package-level var is safe to mutate.
 func setHelperPassthrough(t *testing.T) {
 	t.Helper()
-	prev := extraHelperEnv
-	extraHelperEnv = []string{"GC_TESTENV_PASSTHROUGH=" + helperPassthroughForTests}
-	t.Cleanup(func() { extraHelperEnv = prev })
+	prev := extraHelperEnv.v
+	extraHelperEnv.set([]string{"GC_TESTENV_PASSTHROUGH=" + helperPassthroughForTests})
+	t.Cleanup(func() { extraHelperEnv.set(prev) })
 }
 
 func TestManagerReloadProxyProcessStartsAndProxies(t *testing.T) {
@@ -109,16 +109,18 @@ func TestManagerReloadProxyProcessStartsAndProxies(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Process: config.ServiceProcessConfig{
 					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -208,9 +210,10 @@ func TestProxyProcessPublishesServiceEnv(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -220,8 +223,9 @@ func TestProxyProcessPublishesServiceEnv(t *testing.T) {
 					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -298,9 +302,10 @@ func TestProxyProcessReloadRefreshesPublicationEnv(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -310,8 +315,9 @@ func TestProxyProcessReloadRefreshesPublicationEnv(t *testing.T) {
 					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -383,9 +389,10 @@ func TestProxyProcessTickRefreshesPublicationEnvFromAuthoritativeStore(t *testin
 	rt := &testRuntime{
 		cityPath: cityPath,
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -395,8 +402,9 @@ func TestProxyProcessTickRefreshesPublicationEnvFromAuthoritativeStore(t *testin
 					Command:    []string{"python3", "-c", proxyProcessPythonHelper},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -471,9 +479,10 @@ func TestProxyProcessTickRetriesPublicationRefreshWithoutLosingCurrentURL(t *tes
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -483,8 +492,9 @@ func TestProxyProcessTickRetriesPublicationRefreshWithoutLosingCurrentURL(t *tes
 					Command:    []string{"python3", "-c", proxyProcessPythonHelper},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -643,9 +653,10 @@ func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -655,8 +666,9 @@ func TestProxyProcessTickUsesCachedPublicationRefsOnReadError(t *testing.T) {
 					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -745,9 +757,10 @@ func TestProxyProcessSwapAndCloseCleanUpSocketFiles(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "bridge",
 				Kind: "proxy_process",
 				Publication: config.ServicePublicationConfig{
@@ -757,8 +770,9 @@ func TestProxyProcessSwapAndCloseCleanUpSocketFiles(t *testing.T) {
 					Command:    []string{exe, "-test.run=^TestProxyProcessHelper$", "--"},
 					HealthPath: "/healthz",
 				},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",

@@ -20,13 +20,15 @@ func TestRunStage1SkillMaterializationCityScoped(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -62,20 +64,22 @@ func TestRunStage1CityScopedDirMatchingRigDoesNotGetRigSharedSkills(t *testing.T
 	rigSkills := filepath.Join(cityPath, "imports", "helper", "skills")
 	writeSkillSource(t, filepath.Join(rigSkills, "plan"))
 
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-		Rigs:    []config.Rig{{Name: "fe", Path: rigPath}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigPath}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{
 			"fe": {{
 				SourceDir:   rigSkills,
 				BindingName: "helper",
 				PackName:    "helper",
 			}},
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Dir: "fe", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -101,14 +105,16 @@ func TestRunStage1MaterializesIntoRigScope(t *testing.T) {
 	}
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Rigs:          []config.Rig{{Name: "fe", Path: rigPath}},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigPath}}
+		cfg.Agents = []config.Agent{
 			{Name: "polecat", Scope: "rig", Dir: "fe", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -150,13 +156,15 @@ func TestRunStage1SkipsIneligibleRuntimes(t *testing.T) {
 			t.Setenv("GC_HOME", t.TempDir())
 			writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-			cfg := &config.City{
-				PackSkillsDir: filepath.Join(cityPath, "skills"),
-				Session:       config.SessionConfig{Provider: c.citySession},
-				Agents: []config.Agent{
+			cfg := func() *config.City {
+				cfg := &config.City{}
+				cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+				cfg.Session = config.SessionConfig{Provider: c.citySession}
+				cfg.Agents = []config.Agent{
 					{Name: "x", Scope: "city", Provider: "claude", Session: c.agentSession},
-				},
-			}
+				}
+				return cfg
+			}()
 
 			var stderr bytes.Buffer
 			if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -178,13 +186,15 @@ func TestRunStage1SkipsUnsupportedProvider(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "copilot-agent", Scope: "city", Provider: "copilot"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -209,14 +219,16 @@ func TestRunStage1MixedProvidersCreateSiblingSinks(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
 			{Name: "deputy", Scope: "city", Provider: "codex"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -253,17 +265,19 @@ func TestRunStage1UsesCachedCatalogAfterSharedCatalogFailureAcrossRepeatedFailur
 		t.Skipf("symlink unavailable: %v", err)
 	}
 
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-		PackSkills: []config.DiscoveredSkillCatalog{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.PackSkills = []config.DiscoveredSkillCatalog{{
 			SourceDir:   importLink,
 			BindingName: "helper",
 			PackName:    "helper",
-		}},
-		Agents: []config.Agent{
+		}}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -345,13 +359,15 @@ func TestRunStage1IdempotentConverges(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	for i := 0; i < 3; i++ {
@@ -373,18 +389,20 @@ func TestRunStage1MaterializesImportedPackSkills(t *testing.T) {
 	helperDir := filepath.Join(cityPath, "imports", "helper")
 	writeSkillSource(t, filepath.Join(helperDir, "skills", "plan"))
 
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-		PackSkills: []config.DiscoveredSkillCatalog{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.PackSkills = []config.DiscoveredSkillCatalog{{
 			SourceDir:   filepath.Join(helperDir, "skills"),
 			PackDir:     helperDir,
 			PackName:    "helper",
 			BindingName: "helper",
-		}},
-		Agents: []config.Agent{
+		}}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -426,14 +444,16 @@ func TestRunStage1MaterializesAgentLocalWhenSharedCatalogFails(t *testing.T) {
 	agentSkills := filepath.Join(cityPath, "agents", "polecat", "skills")
 	writeSkillSource(t, filepath.Join(agentSkills, "local-only"))
 
-	cfg := &config.City{
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Rigs:          []config.Rig{{Name: "fe", Path: rigPath}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{"fe": {{SourceDir: badRigCatalog, BindingName: "ops"}}},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigPath}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{"fe": {{SourceDir: badRigCatalog, BindingName: "ops"}}}
+		cfg.Agents = []config.Agent{
 			{Name: "polecat", Scope: "rig", Dir: "fe", Provider: "claude", SkillsDir: agentSkills},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -455,13 +475,15 @@ func TestRunStage1SharedCatalogFailureKeepsLastGoodSharedSymlink(t *testing.T) {
 	skillsDir := filepath.Join(cityPath, "skills")
 	writeSkillSource(t, filepath.Join(skillsDir, "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: skillsDir,
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = skillsDir
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -505,13 +527,15 @@ func TestRunStage1SubprocessEligible(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "subprocess"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "subprocess"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -535,14 +559,16 @@ func TestRunStage1AgentLocalOnlyInItsOwnSink(t *testing.T) {
 	mayorSkills := filepath.Join(cityPath, "agents", "mayor", "skills")
 	writeSkillSource(t, filepath.Join(mayorSkills, "mayor-only"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude", SkillsDir: mayorSkills},
 			{Name: "deputy", Scope: "city", Provider: "codex"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -569,13 +595,15 @@ func TestRunStage1RenameSkillLifecycle(t *testing.T) {
 	t.Setenv("GC_HOME", t.TempDir())
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "old-name"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
@@ -614,13 +642,15 @@ func TestRunStage1CleansRemovedSkills(t *testing.T) {
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
 	writeSkillSource(t, filepath.Join(cityPath, "skills", "code-review"))
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Session:       config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Pass 1 — both skills materialized.
 	var stderr bytes.Buffer

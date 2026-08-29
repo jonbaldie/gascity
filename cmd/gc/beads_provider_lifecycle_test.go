@@ -142,9 +142,9 @@ func TestProviderLifecycleProcessEnvCanonicalizesSymlinkedCityPath(t *testing.T)
 func TestProviderLifecycleProcessEnvProjectsResolvedGCBin(t *testing.T) {
 	cityPath := t.TempDir()
 	t.Setenv("GC_BIN", "/tmp/wrong-gc")
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return "/opt/gc/bin/gc" }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return "/opt/gc/bin/gc" })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
 	envEntries := providerLifecycleProcessEnv(cityPath, "exec:"+gcBeadsBdScriptPath(cityPath))
 	env := map[string]string{}
@@ -5461,10 +5461,12 @@ dolt.port: 3307
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Dolt:      config.DoltConfig{Host: "compat-db.example.com", Port: 4406},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Dolt = config.DoltConfig{Host: "compat-db.example.com", Port: 4406}
+		return cfg
+	}()
 
 	err := validateCanonicalCompatDoltDrift(cityPath, cfg)
 	if err == nil || !strings.Contains(err.Error(), "canonical city endpoint") {
@@ -7869,10 +7871,12 @@ dolt.port: 3307
 	}
 
 	t.Setenv("GC_BEADS", "bd")
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Dolt:      config.DoltConfig{Host: "compat-db.example.com", Port: 4406},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Dolt = config.DoltConfig{Host: "compat-db.example.com", Port: 4406}
+		return cfg
+	}()
 	if err := startBeadsLifecycle(cityPath, "test-city", cfg, io.Discard); err == nil || !strings.Contains(err.Error(), "canonical city endpoint") {
 		t.Fatalf("startBeadsLifecycle() error = %v, want canonical city drift error", err)
 	}
@@ -8064,10 +8068,12 @@ func TestStartBeadsLifecycleRegistersDoltConfig(t *testing.T) {
 	t.Setenv("GC_DOLT_HOST", "")
 	_ = os.Unsetenv("GC_DOLT_HOST")
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Dolt:      config.DoltConfig{Host: "mini2.hippo-tilapia.ts.net", Port: 3307},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Dolt = config.DoltConfig{Host: "mini2.hippo-tilapia.ts.net", Port: 3307}
+		return cfg
+	}()
 	if err := startBeadsLifecycle(cityPath, "test-city", cfg, io.Discard); err != nil {
 		t.Fatalf("startBeadsLifecycle: %v", err)
 	}
@@ -8256,10 +8262,12 @@ func TestStartBeadsLifecycleSkipsProviderForExternalHost(t *testing.T) {
 	t.Setenv("BEADS_DOLT_SERVER_HOST", "operator-override.example.com")
 	t.Setenv("BEADS_DOLT_SERVER_PORT", "5511")
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Dolt:      config.DoltConfig{Host: "mini2.hippo-tilapia.ts.net", Port: 3307},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Dolt = config.DoltConfig{Host: "mini2.hippo-tilapia.ts.net", Port: 3307}
+		return cfg
+	}()
 	t.Cleanup(func() { cityDoltConfigs.Delete(cityPath) })
 
 	if err := startBeadsLifecycle(cityPath, "test-city", cfg, io.Discard); err != nil {

@@ -110,7 +110,12 @@ func TestServiceRuntimeBeadStoreUsesProviderAwareRigStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt := &serviceRuntime{cr: &CityRuntime{cityPath: cityDir, cfg: &config.City{Rigs: []config.Rig{{Name: "frontend", Path: "frontend"}}}}}
+	rt := &serviceRuntime{cr: func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = cityDir
+		cr.cfg = &config.City{Rigs: []config.Rig{{Name: "frontend", Path: "frontend"}}}
+		return cr
+	}()}
 	store := rt.BeadStore("frontend")
 	if store == nil {
 		t.Fatal("BeadStore(frontend) = nil")

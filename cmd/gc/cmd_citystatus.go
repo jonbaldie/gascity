@@ -65,8 +65,8 @@ type StatusSummaryJSON struct {
 }
 
 var (
-	observeSessionTargetForStatus = workerObserveSessionTargetWithConfig
-	openCityStoreAtForStatus      = openCityStoreAt
+	observeSessionTargetForStatus = newHook(workerObserveSessionTargetWithConfig)
+	openCityStoreAtForStatus      = newHook(openCityStoreAt)
 )
 
 var controllerStatusStandaloneFallbackTimeout = 250 * time.Millisecond
@@ -122,7 +122,7 @@ func observeSessionTargetWithWarning(
 	target string,
 	stderr io.Writer,
 ) worker.LiveObservation {
-	obs, err := observeSessionTargetForStatus(cityPath, store, sp, cfg, target)
+	obs, err := observeSessionTargetForStatus.v(cityPath, store, sp, cfg, target)
 	if err != nil && stderr != nil {
 		fmt.Fprintf(stderr, "%s: observing %q: %v\n", cmdName, target, err) //nolint:errcheck // best-effort stderr
 	}
@@ -234,17 +234,17 @@ func supervisorControllerStatus(cityPath string, registered bool) (ControllerJSO
 		return ControllerJSON{}, false, false
 	}
 	ctrl := ControllerJSON{Mode: "supervisor"}
-	pid := supervisorAliveHook()
+	pid := supervisorAliveHook.v()
 	if pid == 0 {
 		return ctrl, false, false
 	}
 	ctrl.PID = pid
-	if running, status, known := supervisorCityRunningHook(cityPath); known {
+	if running, status, known := supervisorCityRunningHook.v(cityPath); known {
 		ctrl.Running = running
 		ctrl.Status = status
 		return ctrl, true, true
 	}
-	if supervisorAliveHook() == 0 {
+	if supervisorAliveHook.v() == 0 {
 		return ctrl, true, false
 	}
 	ctrl.Status = "unknown"

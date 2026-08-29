@@ -29,11 +29,11 @@ const (
 
 var errProxyProcessExitedEarly = errors.New("process exited before listener became ready")
 
-// extraHelperEnv is an env-list builder that proxy_process tests can augment
+// extraHelperEnv.v is an env-list builder that proxy_process tests can augment
 // to inject additional KEY=VALUE entries into the helper subprocess
 // environment (e.g. GC_TESTENV_PASSTHROUGH for internal/testenv). Production
 // leaves it nil. Tests are serial so no locking is needed.
-var extraHelperEnv []string
+var extraHelperEnv = newHook[[]string](nil)
 
 type proxyProcessInstance struct {
 	rt           RuntimeContext
@@ -209,7 +209,7 @@ func (p *proxyProcessInstance) start(now time.Time) error {
 		"GC_SERVICE_VISIBILITY="+p.publication.Visibility,
 		"GC_PUBLISHED_SERVICES_DIR="+citylayout.PublishedServicesDir(p.rt.CityPath()),
 	)
-	cmd.Env = append(cmd.Env, extraHelperEnv...)
+	cmd.Env = append(cmd.Env, extraHelperEnv.v...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

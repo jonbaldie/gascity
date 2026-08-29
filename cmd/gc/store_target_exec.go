@@ -57,7 +57,7 @@ func gcExecStoreEnv(cityPath string, target execStoreTarget, provider string) ma
 	env["BEADS_DOLT_AUTO_START"] = ""
 	env["GC_BIN"] = ""
 	if execProviderUsesCanonicalBdScopeFiles(provider) {
-		if gcBin := resolveProviderLifecycleGCBinary(); gcBin != "" {
+		if gcBin := resolveProviderLifecycleGCBinary.v(); gcBin != "" {
 			env["GC_BIN"] = gcBin
 		}
 	}

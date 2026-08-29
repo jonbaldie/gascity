@@ -496,15 +496,17 @@ func TestMaterializedBuiltinPackOrdersScanWithoutWarnings(t *testing.T) {
 		t.Fatalf("MaterializeBuiltinPacks() error: %v", err)
 	}
 
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{
 				filepath.Join(dir, citylayout.SystemPacksRoot, "maintenance", "formulas"),
 				filepath.Join(dir, citylayout.SystemPacksRoot, "dolt", "formulas"),
 				filepath.Join(dir, citylayout.SystemPacksRoot, "gastown", "formulas"),
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	aa, err := scanAllOrders(dir, cfg, &stderr, "gc order list")

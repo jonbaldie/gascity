@@ -20,17 +20,19 @@ func TestResolvedSessionConfigForProviderBuildsNormalizedConfig(t *testing.T) {
 		Args:    []string{"--stdio"},
 	}}
 	resolved := &config.ResolvedProvider{
-		Name:                   "stub",
-		Command:                "/bin/echo",
-		ReadyPromptPrefix:      "stub-ready>",
-		ReadyDelayMs:           250,
-		ProcessNames:           []string{"echo"},
-		EmitsPermissionWarning: true,
-		Env:                    env,
-		ResumeFlag:             "--resume",
-		ResumeStyle:            "flag",
-		ResumeCommand:          "resume-cmd",
-		SessionIDFlag:          "--session-id",
+		Command:                   "/bin/echo",
+		ResumeFlag:                "--resume",
+		ResumeStyle:               "flag",
+		ResumeCommand:             "resume-cmd",
+		SessionIDFlag:             "--session-id",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "stub"},
+		ResolvedProviderState: config.ResolvedProviderState{
+			ReadyPromptPrefix:      "stub-ready>",
+			ReadyDelayMs:           250,
+			ProcessNames:           []string{"echo"},
+			EmitsPermissionWarning: true,
+			Env:                    env,
+		},
 	}
 
 	cfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{
@@ -98,8 +100,8 @@ func TestResolvedSessionConfigForProviderSkipsStoredMCPMetadataForTmuxTransport(
 			"agent_name":     "myrig/worker-adhoc-123",
 		},
 		Resolved: &config.ResolvedProvider{
-			Name:    "stub",
-			Command: "/bin/echo",
+			Command:                   "/bin/echo",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "stub"},
 		},
 		WorkDir: "/tmp/workdir",
 	})

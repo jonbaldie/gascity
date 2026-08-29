@@ -961,18 +961,20 @@ func TestResolveAttemptRouteBinding_NamedSessionTargetWithoutCanonicalBeadUsesSe
 func TestApplyAttemptControlStepRoute_ImplicitControlDispatcherUsesConcreteAssignee(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "maintainer-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Rigs: []config.Rig{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "maintainer-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Rigs = []config.Rig{{
 			Name: "gascity",
 			Path: t.TempDir(),
-		}},
-		Agents: []config.Agent{{
+		}}
+		cfg.Agents = []config.Agent{{
 			Name: "claude",
 			Dir:  "gascity",
-		}},
-	}
+		}}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	step := &formula.RecipeStep{

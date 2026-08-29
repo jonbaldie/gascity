@@ -31,10 +31,10 @@ const (
 )
 
 var (
-	controllerReloadAcceptTimeout = 5 * time.Second
-	sendReloadControlRequestHook  = sendReloadControlRequest
-	reloadUnavailableMessageHook  = reloadUnavailableMessage
-	supervisorAPIBaseURLHook      = supervisorAPIBaseURL
+	controllerReloadAcceptTimeout = newHook(5 * time.Second)
+	sendReloadControlRequestHook  = newHook(sendReloadControlRequest)
+	reloadUnavailableMessageHook  = newHook(reloadUnavailableMessage)
+	supervisorAPIBaseURLHook      = newHook(supervisorAPIBaseURL)
 )
 
 type reloadControlRequest struct {
@@ -109,7 +109,7 @@ func parseReloadControlRequest(async bool, timeoutValue string, timeoutChanged b
 
 func reportReloadRequestError(cityPath string, err error, stderr io.Writer) int {
 	if isControllerUnavailableError(err) {
-		if msg := reloadUnavailableMessageHook(cityPath); msg != "" {
+		if msg := reloadUnavailableMessageHook.v(cityPath); msg != "" {
 			fmt.Fprintf(stderr, "gc reload: %s: %v\n", msg, err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
@@ -181,7 +181,7 @@ func cmdReload(args []string, async bool, timeoutValue string, timeoutChanged bo
 		return 1
 	}
 
-	reply, err := sendReloadControlRequestHook(cityPath, req)
+	reply, err := sendReloadControlRequestHook.v(cityPath, req)
 	if err != nil {
 		return reportReloadRequestError(cityPath, err, stderr)
 	}
@@ -206,7 +206,7 @@ func sendReloadControlRequest(cityPath string, req reloadControlRequest) (reload
 		if err != nil {
 			return reloadControlReply{}, fmt.Errorf("parsing request timeout: %w", err)
 		}
-		readTimeout = controllerReloadAcceptTimeout + timeout + 10*time.Second
+		readTimeout = controllerReloadAcceptTimeout.v + timeout + 10*time.Second
 	}
 	resp, err := sendControllerCommandWithReadTimeout(cityPath, "reload:"+string(data), readTimeout)
 	if err != nil {
@@ -240,10 +240,10 @@ func reloadUnavailableMessage(cityPath string) string {
 
 func supervisorCityInfo(cityPath string) (api.CityInfo, bool) {
 	entry, registered, err := registeredCityEntry(cityPath)
-	if err != nil || !registered || supervisorAliveHook() == 0 {
+	if err != nil || !registered || supervisorAliveHook.v() == 0 {
 		return api.CityInfo{}, false
 	}
-	baseURL, err := supervisorAPIBaseURLHook()
+	baseURL, err := supervisorAPIBaseURLHook.v()
 	if err != nil {
 		return api.CityInfo{}, false
 	}

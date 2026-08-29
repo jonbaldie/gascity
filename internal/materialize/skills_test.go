@@ -15,7 +15,7 @@ import (
 
 func overrideBootstrapPacks(t *testing.T, names ...string) {
 	t.Helper()
-	prev := append([]bootstrap.Entry(nil), bootstrap.BootstrapPacks...)
+	prev := append([]bootstrap.Entry(nil), bootstrap.BootstrapPacks.Get()...)
 	entries := make([]bootstrap.Entry, 0, len(names))
 	for _, name := range names {
 		entries = append(entries, bootstrap.Entry{
@@ -23,8 +23,8 @@ func overrideBootstrapPacks(t *testing.T, names ...string) {
 			Source: "github.com/example/" + name,
 		})
 	}
-	bootstrap.BootstrapPacks = entries
-	t.Cleanup(func() { bootstrap.BootstrapPacks = prev })
+	bootstrap.BootstrapPacks.Set(entries)
+	t.Cleanup(func() { bootstrap.BootstrapPacks.Set(prev) })
 }
 
 func TestReadSkillDescription(t *testing.T) {

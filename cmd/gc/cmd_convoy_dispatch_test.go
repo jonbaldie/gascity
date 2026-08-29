@@ -114,14 +114,16 @@ func (s closeAllFailStore) CloseAll(ids []string, metadata map[string]string) (i
 
 func TestDecorateDynamicFragmentRecipeSupportsExplicitPerStepAgents(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
 			{Name: "reviewer", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	mayorSession := lookupSessionNameOrLegacy(store, cfg.Workspace.Name, "mayor", cfg.Workspace.SessionTemplate)
@@ -201,14 +203,16 @@ func TestDecorateDynamicFragmentRecipeSupportsExplicitPerStepAgents(t *testing.T
 }
 
 func TestWorkflowFormulaSearchPathsUsesRoutedRigLayers(t *testing.T) {
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/city/formulas"},
 			Rigs: map[string][]string{
 				"frontend": {"/city/formulas", "/rig/frontend/formulas"},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	paths := workflowFormulaSearchPaths(cfg, beads.Bead{
 		Metadata: map[string]string{"gc.routed_to": "frontend/reviewer"},
@@ -418,9 +422,9 @@ func TestCmdWorkflowDeleteSourceClosesMatchedRootsAndClearsWorkflowID(t *testing
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -506,9 +510,9 @@ func TestCmdWorkflowDeleteSourceClosesGraphV2OnlyRoot(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -596,9 +600,9 @@ func TestCmdWorkflowReopenSourceClearsRoutedToForResling(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -654,9 +658,9 @@ func TestCmdWorkflowReopenSourceConflictsWhenLiveRootExists(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -695,9 +699,9 @@ func TestCmdWorkflowDeleteSourcePreviewDoesNotClearStaleMetadata(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -791,9 +795,9 @@ func TestRunWorkflowReopenSourceConflictPropagatesExitCode(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	store, err := openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
@@ -823,13 +827,15 @@ func TestRunWorkflowReopenSourceConflictPropagatesExitCode(t *testing.T) {
 
 func TestDecorateDynamicFragmentRecipePreservesPoolFallbackAndScopeMetadata(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "reviewer", Dir: "frontend", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(3)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	source := beads.Bead{
@@ -913,14 +919,16 @@ func TestDecorateDynamicFragmentRecipePreservesPoolFallbackAndScopeMetadata(t *t
 
 func TestDecorateDynamicFragmentRecipeUsesSourceRouteRigContextForBareTargets(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "reviewer", Dir: "frontend", MaxActiveSessions: intPtr(1)},
 			{Name: "reviewer", Dir: "backend", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	source := beads.Bead{
@@ -959,13 +967,15 @@ func TestDecorateDynamicFragmentRecipeUsesSourceRouteRigContextForBareTargets(t 
 
 func TestDecorateDynamicFragmentRecipeMarksRetryEvalAsScopedControl(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "reviewer", Dir: "frontend", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	source := beads.Bead{
@@ -1026,20 +1036,20 @@ func TestRunWorkflowServeProcessesReadyControlBeadsThenExits(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	cdAgent := config.Agent{Name: config.ControlDispatcherAgentName}
@@ -1053,7 +1063,7 @@ func TestRunWorkflowServeProcessesReadyControlBeadsThenExits(t *testing.T) {
 		{{ID: "gc-ctrl-2", Metadata: map[string]string{"gc.kind": "workflow-finalize"}}},
 	}
 
-	workflowServeList = func(workQuery, dir string, env map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(workQuery, dir string, env map[string]string) ([]hookBead, error) {
 		gotQueries = append(gotQueries, workQuery)
 		gotDirs = append(gotDirs, dir)
 		gotEnv = append(gotEnv, maps.Clone(env))
@@ -1063,11 +1073,11 @@ func TestRunWorkflowServeProcessesReadyControlBeadsThenExits(t *testing.T) {
 		next := sequence[0]
 		sequence = sequence[1:]
 		return next, nil
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		controlled = append(controlled, beadID)
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
@@ -1077,24 +1087,24 @@ func TestRunWorkflowServeProcessesReadyControlBeadsThenExits(t *testing.T) {
 		t.Fatalf("controlled beads = %#v, want two ready control beads in order", controlled)
 	}
 	if len(gotQueries) != 3 {
-		t.Fatalf("workflowServeList calls = %d, want 3", len(gotQueries))
+		t.Fatalf("workflowServeList.v calls = %d, want 3", len(gotQueries))
 	}
 	for i, got := range gotQueries {
 		if got != wantQuery {
-			t.Fatalf("workflowServeList query[%d] = %q, want %q", i, got, wantQuery)
+			t.Fatalf("workflowServeList.v query[%d] = %q, want %q", i, got, wantQuery)
 		}
 	}
 	for i, got := range gotDirs {
 		if canonicalTestPath(got) != canonicalTestPath(cityDir) {
-			t.Fatalf("workflowServeList dir[%d] = %q, want %q", i, got, cityDir)
+			t.Fatalf("workflowServeList.v dir[%d] = %q, want %q", i, got, cityDir)
 		}
 	}
 	for i, env := range gotEnv {
 		if env["GC_STORE_ROOT"] != cityDir {
-			t.Fatalf("workflowServeList env[%d] GC_STORE_ROOT = %q, want %q", i, env["GC_STORE_ROOT"], cityDir)
+			t.Fatalf("workflowServeList.v env[%d] GC_STORE_ROOT = %q, want %q", i, env["GC_STORE_ROOT"], cityDir)
 		}
 		if env["GC_STORE_SCOPE"] != "city" {
-			t.Fatalf("workflowServeList env[%d] GC_STORE_SCOPE = %q, want city", i, env["GC_STORE_SCOPE"])
+			t.Fatalf("workflowServeList.v env[%d] GC_STORE_SCOPE = %q, want city", i, env["GC_STORE_SCOPE"])
 		}
 	}
 }
@@ -1235,37 +1245,37 @@ func TestRunWorkflowServeOverridesInheritedCityBeadsDir(t *testing.T) {
 	cityBeads := filepath.Join(cityDir, ".beads")
 	t.Setenv("BEADS_DIR", cityBeads)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	var capturedEnv map[string]string
-	workflowServeList = func(_, _ string, env map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, env map[string]string) ([]hookBead, error) {
 		capturedEnv = maps.Clone(env)
 		return nil, nil // no work: exits immediately
-	}
-	controlDispatcherServe = func(_, _, _ string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _, _ string, _ io.Writer, _ io.Writer) error {
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("worker", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
 	}
 
 	if capturedEnv == nil {
-		t.Fatal("workflowServeList received nil env, want rig-scoped env")
+		t.Fatal("workflowServeList.v received nil env, want rig-scoped env")
 	}
 	wantBeads := filepath.Join(rigDir, ".beads")
 	if got := capturedEnv["BEADS_DIR"]; got != wantBeads {
@@ -1307,40 +1317,40 @@ path = %q
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	calls := 0
 	var queryDir string
-	workflowServeList = func(_, dir string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, dir string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		queryDir = dir
 		if calls == 1 {
 			return []hookBead{{ID: "gc-rig-control", Metadata: map[string]string{"gc.kind": "scope-check"}}}, nil
 		}
 		return nil, nil
-	}
+	})
 
 	var gotCityPath, gotStorePath, gotBeadID string
-	controlDispatcherServe = func(cityPath, storePath, beadID string, _ io.Writer, _ io.Writer) error {
+	controlDispatcherServe.set(func(cityPath, storePath, beadID string, _ io.Writer, _ io.Writer) error {
 		gotCityPath = cityPath
 		gotStorePath = storePath
 		gotBeadID = beadID
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("myrig/control-dispatcher", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
@@ -1395,42 +1405,42 @@ max = 5
 	t.Setenv("GC_TEMPLATE", "rigrepo/polecat")
 	t.Setenv("GC_SESSION_NAME", "rigrepo--furiosa")
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	var gotQuery string
 	var gotDir string
-	workflowServeList = func(workQuery, dir string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(workQuery, dir string, _ map[string]string) ([]hookBead, error) {
 		gotQuery = workQuery
 		gotDir = dir
 		return nil, nil
-	}
-	controlDispatcherServe = func(_, _, _ string, _ io.Writer, _ io.Writer) error {
-		t.Fatal("controlDispatcherServe should not run when no control work is returned")
+	})
+	controlDispatcherServe.set(func(_, _, _ string, _ io.Writer, _ io.Writer) error {
+		t.Fatal("controlDispatcherServe.v should not run when no control work is returned")
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
 	}
 	if gotQuery == "" {
-		t.Fatal("workflowServeList query was empty, want polecat work query")
+		t.Fatal("workflowServeList.v query was empty, want polecat work query")
 	}
 	if canonicalTestPath(gotDir) != canonicalTestPath(rigDir) {
-		t.Fatalf("workflowServeList dir = %q, want rig root %q", gotDir, rigDir)
+		t.Fatalf("workflowServeList.v dir = %q, want rig root %q", gotDir, rigDir)
 	}
 }
 
@@ -1441,25 +1451,25 @@ func TestRunWorkflowServeRetriesBrieflyAfterProcessingBeforeIdleExit(t *testing.
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 2
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(2)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	var controlled []string
 	calls := 0
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -1471,11 +1481,11 @@ func TestRunWorkflowServeRetriesBrieflyAfterProcessingBeforeIdleExit(t *testing.
 		default:
 			return nil, nil
 		}
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		controlled = append(controlled, beadID)
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
@@ -1493,26 +1503,26 @@ func TestRunWorkflowServeSkipsPendingControlBeadAndProcessesLaterReady(t *testin
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	var attempted []string
 	var processed []string
 	calls := 0
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -1523,15 +1533,15 @@ func TestRunWorkflowServeSkipsPendingControlBeadAndProcessesLaterReady(t *testin
 		default:
 			return nil, nil
 		}
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		attempted = append(attempted, beadID)
 		if beadID == "gc-pending" {
 			return dispatch.ErrControlPending
 		}
 		processed = append(processed, beadID)
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
@@ -1552,26 +1562,26 @@ func TestRunWorkflowServeSkipsLegacyOversizedControlAndProcessesLaterReady(t *te
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
-	cityFlag = ""
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
+	_ = cityFlag.Set("")
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
 	var attempted []string
 	var processed []string
 	calls := 0
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -1582,15 +1592,15 @@ func TestRunWorkflowServeSkipsLegacyOversizedControlAndProcessesLaterReady(t *te
 		default:
 			return nil, nil
 		}
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		attempted = append(attempted, beadID)
 		if beadID == "gc-legacy" {
 			return fmt.Errorf("gc-legacy: recording attempt log: setting metadata on %q: failed to record event: old_value is too large", beadID)
 		}
 		processed = append(processed, beadID)
 		return nil
-	}
+	})
 
 	if err := runWorkflowServe("", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("runWorkflowServe: %v", err)
@@ -1611,23 +1621,23 @@ func TestRunWorkflowServeReturnsQueryError(t *testing.T) {
 	}
 	t.Setenv("GC_CITY", cityDir)
 
-	prevCityFlag := cityFlag
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	cityFlag = ""
+	prevCityFlag := cityFlag.String()
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	_ = cityFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
+		_ = cityFlag.Set(prevCityFlag)
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
 	})
 
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		return nil, os.ErrDeadlineExceeded
-	}
-	controlDispatcherServe = func(_, _, _ string, _ io.Writer, _ io.Writer) error {
-		t.Fatal("controlDispatcherServe should not be called on query failure")
+	})
+	controlDispatcherServe.set(func(_, _, _ string, _ io.Writer, _ io.Writer) error {
+		t.Fatal("controlDispatcherServe.v should not be called on query failure")
 		return nil
-	}
+	})
 
 	err := runWorkflowServe("", false, io.Discard, io.Discard)
 	if err == nil {
@@ -1657,14 +1667,14 @@ work_query = "bd {{.CityName}} {{.Rig}} {{.AgentBase}}"
 		t.Fatal(err)
 	}
 
-	prevList := workflowServeList
-	t.Cleanup(func() { workflowServeList = prevList })
+	prevList := workflowServeList.v
+	t.Cleanup(func() { workflowServeList.set(prevList) })
 
 	var gotQuery string
-	workflowServeList = func(workQuery, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(workQuery, _ string, _ map[string]string) ([]hookBead, error) {
 		gotQuery = workQuery
 		return nil, os.ErrDeadlineExceeded
-	}
+	})
 
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_DIR", rigDir)
@@ -1682,25 +1692,25 @@ func TestRunWorkflowServeFollowUsesSweepFallback(t *testing.T) {
 	eventsDir := t.TempDir()
 	ep := newTestProvider(t, eventsDir)
 
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevProvider := workflowServeOpenEventsProvider
-	prevSweep := workflowServeWakeSweepInterval
-	workflowServeWakeSweepInterval = time.Millisecond
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevProvider := workflowServeOpenEventsProvider.v
+	prevSweep := workflowServeWakeSweepInterval.v
+	workflowServeWakeSweepInterval.set(time.Millisecond)
 	t.Cleanup(func() {
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeOpenEventsProvider = prevProvider
-		workflowServeWakeSweepInterval = prevSweep
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeOpenEventsProvider.set(prevProvider)
+		workflowServeWakeSweepInterval.set(prevSweep)
 	})
 
-	workflowServeOpenEventsProvider = func(io.Writer) (events.Provider, error) {
+	workflowServeOpenEventsProvider.set(func(io.Writer) (events.Provider, error) {
 		return ep, nil
-	}
+	})
 
 	var processed []string
 	calls := 0
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -1710,11 +1720,11 @@ func TestRunWorkflowServeFollowUsesSweepFallback(t *testing.T) {
 		default:
 			return nil, nil
 		}
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		processed = append(processed, beadID)
 		return os.ErrDeadlineExceeded
-	}
+	})
 
 	wfcAgent := config.Agent{Name: "control-dispatcher", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(1)}
 	err := runWorkflowServeFollow(
@@ -1737,26 +1747,26 @@ func TestRunWorkflowServeFollowResetsBackoffForProcessedEventAndPending(t *testi
 	eventsDir := t.TempDir()
 	ep := newTestProvider(t, eventsDir)
 
-	prevList := workflowServeList
-	prevControl := controlDispatcherServe
-	prevProvider := workflowServeOpenEventsProvider
-	prevWait := workflowServeWaitForWake
-	prevInterval := workflowServeIdlePollInterval
-	prevAttempts := workflowServeIdlePollAttempts
+	prevList := workflowServeList.v
+	prevControl := controlDispatcherServe.v
+	prevProvider := workflowServeOpenEventsProvider.v
+	prevWait := workflowServeWaitForWake.v
+	prevInterval := workflowServeIdlePollInterval.v
+	prevAttempts := workflowServeIdlePollAttempts.v
 	t.Cleanup(func() {
-		workflowServeList = prevList
-		controlDispatcherServe = prevControl
-		workflowServeOpenEventsProvider = prevProvider
-		workflowServeWaitForWake = prevWait
-		workflowServeIdlePollInterval = prevInterval
-		workflowServeIdlePollAttempts = prevAttempts
+		workflowServeList.set(prevList)
+		controlDispatcherServe.set(prevControl)
+		workflowServeOpenEventsProvider.set(prevProvider)
+		workflowServeWaitForWake.set(prevWait)
+		workflowServeIdlePollInterval.set(prevInterval)
+		workflowServeIdlePollAttempts.set(prevAttempts)
 	})
 
-	workflowServeOpenEventsProvider = func(io.Writer) (events.Provider, error) {
+	workflowServeOpenEventsProvider.set(func(io.Writer) (events.Provider, error) {
 		return ep, nil
-	}
-	workflowServeIdlePollInterval = 0
-	workflowServeIdlePollAttempts = 0
+	})
+	workflowServeIdlePollInterval.set(0)
+	workflowServeIdlePollAttempts.set(0)
 
 	type waitCall struct {
 		idleSweeps int
@@ -1764,7 +1774,7 @@ func TestRunWorkflowServeFollowResetsBackoffForProcessedEventAndPending(t *testi
 	}
 	var waitCalls []waitCall
 	stopErr := fmt.Errorf("stop after sequence")
-	workflowServeWaitForWake = func(_ <-chan workflowWatchResult, sleepDur time.Duration, idleSweeps int) (bool, error) {
+	workflowServeWaitForWake.set(func(_ <-chan workflowWatchResult, sleepDur time.Duration, idleSweeps int) (bool, error) {
 		waitCalls = append(waitCalls, waitCall{idleSweeps: idleSweeps, sleepDur: sleepDur})
 		switch len(waitCalls) {
 		case 1, 2, 3, 5:
@@ -1777,10 +1787,10 @@ func TestRunWorkflowServeFollowResetsBackoffForProcessedEventAndPending(t *testi
 			t.Fatalf("unexpected wait call %d", len(waitCalls))
 			return false, stopErr
 		}
-	}
+	})
 
 	calls := 0
-	workflowServeList = func(_, _ string, _ map[string]string) ([]hookBead, error) {
+	workflowServeList.set(func(_, _ string, _ map[string]string) ([]hookBead, error) {
 		calls++
 		switch calls {
 		case 1, 2, 4, 5, 7:
@@ -1793,13 +1803,13 @@ func TestRunWorkflowServeFollowResetsBackoffForProcessedEventAndPending(t *testi
 			t.Fatalf("unexpected drain cycle %d", calls)
 			return nil, nil
 		}
-	}
-	controlDispatcherServe = func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
+	})
+	controlDispatcherServe.set(func(_, _ string, beadID string, _ io.Writer, _ io.Writer) error {
 		if beadID == "gc-pending" {
 			return dispatch.ErrControlPending
 		}
 		return nil
-	}
+	})
 
 	agent := config.Agent{Name: "control-dispatcher"}
 	err := runWorkflowServeFollow(agent, t.TempDir(), t.TempDir(), agent.EffectiveWorkQuery(), nil, io.Discard)
@@ -1846,13 +1856,15 @@ func TestWorkflowEventRelevantRejectsNonBeadEvents(t *testing.T) {
 
 func TestDecorateDynamicFragmentRecipeSynthesizesInheritedScopeChecks(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "reviewer", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	source := beads.Bead{
@@ -1927,14 +1939,16 @@ func TestDecorateDynamicFragmentRecipeSynthesizesInheritedScopeChecks(t *testing
 
 func TestResolveGraphStepBindingWorkflowFinalizeUsesFallback(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
 			{Name: "reviewer", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	stepByID := map[string]*formula.RecipeStep{
@@ -1969,7 +1983,7 @@ func TestResolveGraphStepBindingWorkflowFinalizeUsesFallback(t *testing.T) {
 		SessionName:   lookupSessionNameOrLegacy(store, cfg.Workspace.Name, "mayor", cfg.Workspace.SessionTemplate),
 	}
 
-	binding, err := resolveGraphStepBinding("demo.workflow-finalize", stepByID, nil, depsByStep, map[string]graphRouteBinding{}, map[string]bool{}, fallback, "", store, cfg.Workspace.Name, "", cfg)
+	binding, err := resolveGraphStepBinding(graphBindingRequest{stepID: "demo.workflow-finalize", stepByID: stepByID, depsByStep: depsByStep, cache: map[string]graphRouteBinding{}, resolving: map[string]bool{}, fallback: fallback, store: store, cityName: cfg.Workspace.Name, cfg: cfg})
 	if err != nil {
 		t.Fatalf("resolveGraphStepBinding(workflow-finalize): %v", err)
 	}
@@ -2019,21 +2033,23 @@ func TestResolveGraphStepBindingCheckRejectsInconsistentDeps(t *testing.T) {
 		SessionName:   lookupSessionNameOrLegacy(store, cfg.Workspace.Name, "reviewer-a", cfg.Workspace.SessionTemplate),
 	}
 
-	if _, err := resolveGraphStepBinding("demo.check", stepByID, nil, depsByStep, map[string]graphRouteBinding{}, map[string]bool{}, fallback, "", store, cfg.Workspace.Name, "", cfg); err == nil || !strings.Contains(err.Error(), "inconsistent control routing") {
+	if _, err := resolveGraphStepBinding(graphBindingRequest{stepID: "demo.check", stepByID: stepByID, depsByStep: depsByStep, cache: map[string]graphRouteBinding{}, resolving: map[string]bool{}, fallback: fallback, store: store, cityName: cfg.Workspace.Name, cfg: cfg}); err == nil || !strings.Contains(err.Error(), "inconsistent control routing") {
 		t.Fatalf("resolveGraphStepBinding(check) error = %v, want inconsistent control routing", err)
 	}
 }
 
 func TestResolveGraphStepBindingRetryEvalUsesDependencyRoute(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "reviewer", MaxActiveSessions: intPtr(1)},
 			{Name: "control-dispatcher"},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	stepByID := map[string]*formula.RecipeStep{
@@ -2068,7 +2084,7 @@ func TestResolveGraphStepBindingRetryEvalUsesDependencyRoute(t *testing.T) {
 		SessionName:   lookupSessionNameOrLegacy(store, cfg.Workspace.Name, "control-dispatcher", cfg.Workspace.SessionTemplate),
 	}
 
-	binding, err := resolveGraphStepBinding("demo.review.eval.1", stepByID, nil, depsByStep, map[string]graphRouteBinding{}, map[string]bool{}, fallback, "", store, cfg.Workspace.Name, "", cfg)
+	binding, err := resolveGraphStepBinding(graphBindingRequest{stepID: "demo.review.eval.1", stepByID: stepByID, depsByStep: depsByStep, cache: map[string]graphRouteBinding{}, resolving: map[string]bool{}, fallback: fallback, store: store, cityName: cfg.Workspace.Name, cfg: cfg})
 	if err != nil {
 		t.Fatalf("resolveGraphStepBinding(retry-eval): %v", err)
 	}
@@ -2171,9 +2187,9 @@ start_command = "echo hello"
 	}
 
 	fakeProvider := runtime.NewFake()
-	oldProvider := dispatchControlSessionProvider
-	dispatchControlSessionProvider = func() runtime.Provider { return fakeProvider }
-	t.Cleanup(func() { dispatchControlSessionProvider = oldProvider })
+	oldProvider := dispatchControlSessionProvider.v
+	dispatchControlSessionProvider.set(func() runtime.Provider { return fakeProvider })
+	t.Cleanup(func() { dispatchControlSessionProvider.set(oldProvider) })
 
 	var stdout bytes.Buffer
 	if err := runControlDispatcher(eval1.ID, &stdout, io.Discard); err != nil {
@@ -2242,9 +2258,9 @@ prefix = "BL"
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 	if _, err := openStoreAtForCity(cityDir, cityDir); err != nil {
 		t.Fatalf("openStoreAtForCity(city init): %v", err)
 	}
@@ -2360,9 +2376,9 @@ prefix = "BL"
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	if err := ensureScopedFileStoreLayout(cityDir); err != nil {
 		t.Fatalf("ensureScopedFileStoreLayout: %v", err)
@@ -2481,9 +2497,9 @@ prefix = "BL"
 	}
 	t.Setenv("GC_CITY", cityDir)
 	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag
-	cityFlag = ""
-	t.Cleanup(func() { cityFlag = prevCityFlag })
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
 
 	if err := ensureScopedFileStoreLayout(cityDir); err != nil {
 		t.Fatalf("ensureScopedFileStoreLayout: %v", err)
@@ -2735,13 +2751,13 @@ func TestDeleteWorkflowBeadsReportsRollbackFailure(t *testing.T) {
 }
 
 func TestFollowSleepDurationBacksOffThenCaps(t *testing.T) {
-	prevSweep := workflowServeWakeSweepInterval
-	prevMax := workflowServeMaxIdleSleep
-	workflowServeWakeSweepInterval = 1 * time.Second
-	workflowServeMaxIdleSleep = 30 * time.Second
+	prevSweep := workflowServeWakeSweepInterval.v
+	prevMax := workflowServeMaxIdleSleep.v
+	workflowServeWakeSweepInterval.set(1 * time.Second)
+	workflowServeMaxIdleSleep.set(30 * time.Second)
 	t.Cleanup(func() {
-		workflowServeWakeSweepInterval = prevSweep
-		workflowServeMaxIdleSleep = prevMax
+		workflowServeWakeSweepInterval.set(prevSweep)
+		workflowServeMaxIdleSleep.set(prevMax)
 	})
 
 	cases := []struct {
@@ -2846,13 +2862,13 @@ func TestWaitForRelevantWorkflowWakeTraceIncludesBackoffState(t *testing.T) {
 }
 
 func TestFollowSleepDurationHandlesPathologicalInputs(t *testing.T) {
-	prevSweep := workflowServeWakeSweepInterval
-	prevMax := workflowServeMaxIdleSleep
-	workflowServeWakeSweepInterval = 1 * time.Second
-	workflowServeMaxIdleSleep = 30 * time.Second
+	prevSweep := workflowServeWakeSweepInterval.v
+	prevMax := workflowServeMaxIdleSleep.v
+	workflowServeWakeSweepInterval.set(1 * time.Second)
+	workflowServeMaxIdleSleep.set(30 * time.Second)
 	t.Cleanup(func() {
-		workflowServeWakeSweepInterval = prevSweep
-		workflowServeMaxIdleSleep = prevMax
+		workflowServeWakeSweepInterval.set(prevSweep)
+		workflowServeMaxIdleSleep.set(prevMax)
 	})
 
 	if got := followSleepDuration(1000); got != 30*time.Second {

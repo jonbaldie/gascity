@@ -19,11 +19,11 @@ func TestCityStatusNamedSessionsUseProvidedStore(t *testing.T) {
 	dops := newFakeDrainOps()
 	store := beads.NewMemStore()
 
-	oldOpen := openCityStoreAtForStatus
-	openCityStoreAtForStatus = func(string) (beads.Store, error) {
+	oldOpen := openCityStoreAtForStatus.v
+	openCityStoreAtForStatus.set(func(string) (beads.Store, error) {
 		return store, nil
-	}
-	t.Cleanup(func() { openCityStoreAtForStatus = oldOpen })
+	})
+	t.Cleanup(func() { openCityStoreAtForStatus.set(oldOpen) })
 
 	if _, err := store.Create(beads.Bead{
 		Type:   session.BeadType,
@@ -113,11 +113,11 @@ func TestCityStatusNamedSessionLookupErrorsAreSurfaced(t *testing.T) {
 		err:      errors.New("store offline"),
 	}
 
-	oldOpen := openCityStoreAtForStatus
-	openCityStoreAtForStatus = func(string) (beads.Store, error) {
+	oldOpen := openCityStoreAtForStatus.v
+	openCityStoreAtForStatus.set(func(string) (beads.Store, error) {
 		return store, nil
-	}
-	t.Cleanup(func() { openCityStoreAtForStatus = oldOpen })
+	})
+	t.Cleanup(func() { openCityStoreAtForStatus.set(oldOpen) })
 
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "city"},

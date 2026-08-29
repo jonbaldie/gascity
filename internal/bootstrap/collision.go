@@ -41,11 +41,11 @@ func CollidesWithBootstrapPack(userImports map[string]config.Import, bootstrapNa
 }
 
 // PackNames returns the current list of bootstrap pack names
-// (from BootstrapPacks). Exposed for callers that need the bootstrap
+// (from BootstrapPacks.v). Exposed for callers that need the bootstrap
 // name set for a collision check without depending on the Entry layout.
 func PackNames() []string {
-	names := make([]string, 0, len(BootstrapPacks))
-	for _, entry := range BootstrapPacks {
+	names := make([]string, 0, len(BootstrapPacks.v))
+	for _, entry := range BootstrapPacks.v {
 		names = append(names, entry.Name)
 	}
 	return names

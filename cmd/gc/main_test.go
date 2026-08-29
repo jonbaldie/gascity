@@ -61,20 +61,20 @@ func configureIsolatedRuntimeEnv(t *testing.T) {
 }
 
 func TestRunDoesNotLeakPersistentCityOrRigFlags(t *testing.T) {
-	prevCityFlag, prevRigFlag := cityFlag, rigFlag
+	prevCityFlag, prevRigFlag := cityFlag.String(), rigFlag.String()
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		rigFlag = prevRigFlag
+		_ = cityFlag.Set(prevCityFlag)
+		_ = rigFlag.Set(prevRigFlag)
 	})
-	cityFlag = "previous-city"
-	rigFlag = "previous-rig"
+	_ = cityFlag.Set("previous-city")
+	_ = rigFlag.Set("previous-rig")
 
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--city", "/tmp/leaked-city", "--rig", "leaked-rig", "version"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("run(version) = %d; stderr: %s", code, stderr.String())
 	}
-	if cityFlag != "previous-city" || rigFlag != "previous-rig" {
-		t.Fatalf("persistent flags leaked after run: city=%q rig=%q", cityFlag, rigFlag)
+	if cityFlag.String() != "previous-city" || rigFlag.String() != "previous-rig" {
+		t.Fatalf("persistent flags leaked after run: city=%q rig=%q", cityFlag.String(), rigFlag.String())
 	}
 }
 
@@ -88,12 +88,12 @@ func mustLoadTestSiteBinding(t *testing.T, fs fsys.FS, cityPath string) *config.
 }
 
 func configureSupervisorHooksForTests() {
-	ensureSupervisorRunningHook = func(_, _ io.Writer) int { return 0 }
-	reloadSupervisorHook = func(_, _ io.Writer) int { return 0 }
-	supervisorAliveHook = func() int { return 0 }
-	startNudgePoller = func(string, string, string) error { return nil }
-	initLookPath = func(file string) (string, error) { return file, nil }
-	initProbeProvidersReadiness = func(_ context.Context, providers []string, _ bool) (map[string]api.ReadinessItem, error) {
+	ensureSupervisorRunningHook.set(func(_, _ io.Writer) int { return 0 })
+	reloadSupervisorHook.set(func(_, _ io.Writer) int { return 0 })
+	supervisorAliveHook.set(func() int { return 0 })
+	startNudgePoller.set(func(string, string, string) error { return nil })
+	initLookPath.set(func(file string) (string, error) { return file, nil })
+	initProbeProvidersReadiness.set(func(_ context.Context, providers []string, _ bool) (map[string]api.ReadinessItem, error) {
 		out := make(map[string]api.ReadinessItem, len(providers))
 		for _, provider := range providers {
 			displayName := provider
@@ -108,8 +108,8 @@ func configureSupervisorHooksForTests() {
 			}
 		}
 		return out, nil
-	}
-	registerCityWithSupervisorTestHook = func(cityPath, commandName string, stdout, stderr io.Writer) (bool, int) {
+	})
+	registerCityWithSupervisorTestHook.set(func(cityPath, commandName string, stdout, stderr io.Writer) (bool, int) {
 		switch commandName {
 		case "gc start":
 			return true, doStartStandalone([]string{cityPath}, false, stdout, stderr)
@@ -118,7 +118,7 @@ func configureSupervisorHooksForTests() {
 		default:
 			return false, 0
 		}
-	}
+	})
 }
 
 func markFakeCityScaffold(f *fsys.Fake, cityPath string) {
@@ -474,9 +474,9 @@ func TestResolveCityFlag(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		old := cityFlag
-		cityFlag = dir
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set(dir)
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 
 		got, err := resolveCity()
 		if err != nil {
@@ -489,9 +489,9 @@ func TestResolveCityFlag(t *testing.T) {
 
 	t.Run("flag_no_gc_dir", func(t *testing.T) {
 		dir := t.TempDir() // no .gc/ inside
-		old := cityFlag
-		cityFlag = dir
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set(dir)
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 
 		_, err := resolveCity()
 		if err == nil {
@@ -510,9 +510,9 @@ func TestResolveCityFlag(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 
 		orig, _ := os.Getwd()
 		t.Cleanup(func() { _ = os.Chdir(orig) })
@@ -546,9 +546,9 @@ func TestResolveCityFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 		t.Setenv("GC_CITY", cityDir)
 
 		orig, _ := os.Getwd()
@@ -572,9 +572,9 @@ func TestResolveCityFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 		t.Setenv("GC_CITY", "")
 		t.Setenv("GC_CITY_PATH", cityDir)
 
@@ -597,9 +597,9 @@ func TestResolveCityFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 		t.Setenv("GC_CITY", "")
 		t.Setenv("GC_CITY_PATH", "")
 		t.Setenv("GC_CITY_ROOT", "")
@@ -620,9 +620,9 @@ func TestResolveCityFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 		t.Setenv("GC_CITY", "")
 		t.Setenv("GC_CITY_PATH", cityDir)
 
@@ -645,9 +645,9 @@ func TestResolveCityFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		old := cityFlag
-		cityFlag = ""
-		t.Cleanup(func() { cityFlag = old })
+		old := cityFlag.String()
+		_ = cityFlag.Set("")
+		t.Cleanup(func() { _ = cityFlag.Set(old) })
 		t.Setenv("GC_CITY", "")
 		t.Setenv("GC_CITY_PATH", "")
 		t.Setenv("GC_CITY_ROOT", "")
@@ -4969,10 +4969,10 @@ prompt_template = "prompts/mayor.md"
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldPrimeStdin := primeStdin
-	primeStdin = func() *os.File { return reader }
+	oldPrimeStdin := primeStdin.v
+	primeStdin.set(func() *os.File { return reader })
 	t.Cleanup(func() {
-		primeStdin = oldPrimeStdin
+		primeStdin.set(oldPrimeStdin)
 		_ = reader.Close()
 	})
 	if err := json.NewEncoder(writer).Encode(map[string]string{

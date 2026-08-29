@@ -18,9 +18,11 @@ func (p *createTransportCapableProvider) SupportsTransport(transport string) boo
 
 func TestProviderSessionTransportUsesExplicitACPConfigOnCustomProvider(t *testing.T) {
 	transport, err := providerSessionTransport(&config.ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
-		ACPCommand:  "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+			ACPCommand:  "/bin/echo",
+		},
 	}, &createTransportCapableProvider{Fake: runtime.NewFake()})
 	if err != nil {
 		t.Fatalf("providerSessionTransport: %v", err)
@@ -32,8 +34,10 @@ func TestProviderSessionTransportUsesExplicitACPConfigOnCustomProvider(t *testin
 
 func TestProviderSessionTransportSupportsACPAloneStaysDefault(t *testing.T) {
 	transport, err := providerSessionTransport(&config.ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+		},
 	}, &createTransportCapableProvider{Fake: runtime.NewFake()})
 	if err != nil {
 		t.Fatalf("providerSessionTransport: %v", err)
@@ -171,16 +175,22 @@ func TestResolvedSessionRuntimeCommandReplaysTemplateOverrides(t *testing.T) {
 	fs := newSessionFakeState(t)
 	srv := New(fs)
 	resolved := &config.ResolvedProvider{
-		Name:    "custom",
-		Command: "/bin/echo",
-		OptionsSchema: []config.ProviderOption{{
-			Key:  "effort",
-			Type: "select",
-			Choices: []config.OptionChoice{{
-				Value:    "high",
-				FlagArgs: []string{"--effort", "high"},
-			}},
-		}},
+		Command:                   "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "custom"},
+		ResolvedProviderOptions: config.ResolvedProviderOptions{
+			OptionsSchema: []config.ProviderOption{
+				{
+					Key:  "effort",
+					Type: "select",
+					Choices: []config.OptionChoice{
+						{
+							Value:    "high",
+							FlagArgs: []string{"--effort", "high"},
+						},
+					},
+				},
+			},
+		},
 	}
 
 	command, err := srv.resolvedSessionRuntimeCommand(

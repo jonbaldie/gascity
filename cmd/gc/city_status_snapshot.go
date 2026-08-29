@@ -47,7 +47,7 @@ func openCityStatusStore(cityPath string, stderr io.Writer) (beads.Store, int) {
 	if cityPath == "" {
 		return nil, 0
 	}
-	opened, err := openCityStoreAtForStatus(cityPath)
+	opened, err := openCityStoreAtForStatus.v(cityPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc status: opening bead store: %v\n", err) //nolint:errcheck // best-effort stderr
 		return nil, 1

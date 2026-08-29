@@ -315,8 +315,8 @@ acp_args = ["acp"]
 
 func TestResolvedWorkerRuntimeTransportUsesResumeMetadataForLegacyACPWithSameCommand(t *testing.T) {
 	resolved := &config.ResolvedProvider{
-		Command:    "/bin/echo",
-		ACPCommand: "/bin/echo",
+		Command:                   "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{ACPCommand: "/bin/echo"},
 	}
 
 	got := resolvedWorkerRuntimeTransport(session.Info{
@@ -638,16 +638,18 @@ func TestResolvedWorkerRuntimeWithConfigReplaysTemplateOverridesOnResume(t *test
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"custom": {
-				Command:   "/bin/echo",
-				PathCheck: "true",
-				OptionsSchema: []config.ProviderOption{{
-					Key:  "effort",
-					Type: "select",
-					Choices: []config.OptionChoice{{
-						Value:    "high",
-						FlagArgs: []string{"--effort", "high"},
+				Command: "/bin/echo",
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck: "true",
+					OptionsSchema: []config.ProviderOption{{
+						Key:  "effort",
+						Type: "select",
+						Choices: []config.OptionChoice{{
+							Value:    "high",
+							FlagArgs: []string{"--effort", "high"},
+						}},
 					}},
-				}},
+				},
 			},
 		},
 	}
@@ -681,8 +683,10 @@ func TestResolvedWorkerRuntimeWithConfigFallsBackToStoredCommandWhenTemplateOver
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"custom": {
-				Command:   "/bin/echo",
-				PathCheck: "true",
+				Command: "/bin/echo",
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck: "true",
+				},
 			},
 		},
 	}
@@ -972,21 +976,16 @@ func TestWorkerNudgeDeliveryForMode(t *testing.T) {
 }
 
 func TestResolvedWorkerSessionConfigWithConfigFallsBackToResolvedProviderNameForCommand(t *testing.T) {
-	cfg, err := resolvedWorkerSessionConfigWithConfig(
-		"",
-		"",
-		"/tmp/work",
-		"worker",
-		"",
-		"worker",
-		"Worker",
-		"",
-		&config.ResolvedProvider{
-			Name: "custom-provider",
+	cfg, err := resolvedWorkerSessionConfigWithConfig(resolvedWorkerSessionConfigRequest{
+		WorkDir:  "/tmp/work",
+		Alias:    "worker",
+		Template: "worker",
+		Title:    "Worker",
+		Resolved: &config.ResolvedProvider{
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "custom-provider"},
 		},
-		map[string]string{"session_origin": "test"},
-		nil,
-	)
+		Metadata: map[string]string{"session_origin": "test"},
+	})
 	if err != nil {
 		t.Fatalf("resolvedWorkerSessionConfigWithConfig: %v", err)
 	}
@@ -999,19 +998,14 @@ func TestResolvedWorkerSessionConfigWithConfigFallsBackToResolvedProviderNameFor
 }
 
 func TestResolvedWorkerSessionConfigWithConfigFallsBackToProviderArgForCommand(t *testing.T) {
-	cfg, err := resolvedWorkerSessionConfigWithConfig(
-		"",
-		"legacy-provider",
-		"/tmp/work",
-		"worker",
-		"",
-		"worker",
-		"Worker",
-		"",
-		&config.ResolvedProvider{},
-		nil,
-		nil,
-	)
+	cfg, err := resolvedWorkerSessionConfigWithConfig(resolvedWorkerSessionConfigRequest{
+		ProviderName: "legacy-provider",
+		WorkDir:      "/tmp/work",
+		Alias:        "worker",
+		Template:     "worker",
+		Title:        "Worker",
+		Resolved:     &config.ResolvedProvider{},
+	})
 	if err != nil {
 		t.Fatalf("resolvedWorkerSessionConfigWithConfig: %v", err)
 	}
@@ -1024,29 +1018,27 @@ func TestResolvedWorkerSessionConfigWithConfigFallsBackToProviderArgForCommand(t
 }
 
 func TestResolvedWorkerSessionConfigWithConfigPersistsStoredMCPMetadata(t *testing.T) {
-	cfg, err := resolvedWorkerSessionConfigWithConfig(
-		"",
-		"legacy-provider",
-		"/tmp/work",
-		"worker",
-		"",
-		"worker",
-		"Worker",
-		"acp",
-		&config.ResolvedProvider{
-			Name: "custom-provider",
+	cfg, err := resolvedWorkerSessionConfigWithConfig(resolvedWorkerSessionConfigRequest{
+		ProviderName: "legacy-provider",
+		WorkDir:      "/tmp/work",
+		Alias:        "worker",
+		Template:     "worker",
+		Title:        "Worker",
+		Transport:    "acp",
+		Resolved: &config.ResolvedProvider{
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "custom-provider"},
 		},
-		map[string]string{
+		Metadata: map[string]string{
 			"session_origin": "test",
 			"agent_name":     "myrig/worker-adhoc-123",
 		},
-		[]runtime.MCPServerConfig{{
+		MCPServers: []runtime.MCPServerConfig{{
 			Name:      "filesystem",
 			Transport: runtime.MCPTransportStdio,
 			Command:   "/bin/mcp",
 			Args:      []string{"--stdio"},
 		}},
-	)
+	})
 	if err != nil {
 		t.Fatalf("resolvedWorkerSessionConfigWithConfig: %v", err)
 	}
@@ -1059,24 +1051,20 @@ func TestResolvedWorkerSessionConfigWithConfigPersistsStoredMCPMetadata(t *testi
 }
 
 func TestResolvedWorkerSessionConfigWithConfigSkipsStoredMCPMetadataForTmuxTransport(t *testing.T) {
-	cfg, err := resolvedWorkerSessionConfigWithConfig(
-		"",
-		"legacy-provider",
-		"/tmp/work",
-		"worker",
-		"",
-		"worker",
-		"Worker",
-		"",
-		&config.ResolvedProvider{
-			Name: "custom-provider",
+	cfg, err := resolvedWorkerSessionConfigWithConfig(resolvedWorkerSessionConfigRequest{
+		ProviderName: "legacy-provider",
+		WorkDir:      "/tmp/work",
+		Alias:        "worker",
+		Template:     "worker",
+		Title:        "Worker",
+		Resolved: &config.ResolvedProvider{
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "custom-provider"},
 		},
-		map[string]string{
+		Metadata: map[string]string{
 			"session_origin": "test",
 			"agent_name":     "myrig/worker-adhoc-123",
 		},
-		nil,
-	)
+	})
 	if err != nil {
 		t.Fatalf("resolvedWorkerSessionConfigWithConfig: %v", err)
 	}
@@ -1261,11 +1249,11 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 
 	workDir := filepath.Join(cityDir, ".gc", "worktrees", "myrig", "ants", "ant")
 	resolved, err := resolvedWorkerRuntimeWithConfig(cityDir, cfg, session.Info{
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}, "")
 	if err != nil {
 		t.Fatalf("resolvedWorkerRuntimeWithConfig: %v", err)
@@ -1332,11 +1320,11 @@ command = [broken
 	}
 
 	resolved, err := resolvedWorkerRuntimeWithConfigAndMetadata(cityDir, cfg, session.Info{
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}, "", metadata)
 	if err != nil {
 		t.Fatalf("resolvedWorkerRuntimeWithConfigAndMetadata: %v", err)
@@ -1414,12 +1402,12 @@ command = [broken
 	}
 
 	resolved, err := resolvedWorkerRuntimeWithConfigAndMetadata(cityDir, cfg, session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}, "", metadata)
 	if err != nil {
 		t.Fatalf("resolvedWorkerRuntimeWithConfigAndMetadata: %v", err)
@@ -1493,12 +1481,12 @@ command = [broken
 	}
 
 	resolved, err := resolvedWorkerRuntimeWithConfigAndMetadata(cityDir, cfg, session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}, "", metadata)
 	if err != nil {
 		t.Fatalf("resolvedWorkerRuntimeWithConfigAndMetadata: %v", err)
@@ -1564,8 +1552,10 @@ func TestWorkerSessionRuntimeResolverWithConfigFallsBackToPersistedRuntimeOnInco
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"stub": {
-				ReadyPromptPrefix: "resolved-ready>",
-				ReadyDelayMs:      321,
+				ReadyDelayMs: 321,
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					ReadyPromptPrefix: "resolved-ready>",
+				},
 			},
 		},
 	}
@@ -1576,13 +1566,13 @@ func TestWorkerSessionRuntimeResolverWithConfigFallsBackToPersistedRuntimeOnInco
 	}
 
 	info := session.Info{
-		Template:      "worker",
-		Command:       "persisted-worker --dangerously-skip-permissions",
-		Provider:      "persisted-provider",
-		WorkDir:       "/tmp/persisted-workdir",
-		ResumeFlag:    "--resume-persisted",
-		ResumeStyle:   "subcommand",
-		ResumeCommand: "persisted resume {{.SessionKey}}",
+		Template:    "worker",
+		Command:     "persisted-worker --dangerously-skip-permissions",
+		Provider:    "persisted-provider",
+		WorkDir:     "/tmp/persisted-workdir",
+		ResumeFlag:  "--resume-persisted",
+		ResumeStyle: "subcommand",
+		InfoRuntime: session.InfoRuntime{ResumeCommand: "persisted resume {{.SessionKey}}"},
 	}
 
 	runtimeCfg, err := resolver(info, "", nil)
@@ -1630,7 +1620,9 @@ func TestWorkerSessionRuntimeResolverWithConfigFallsBackToPersistedProviderWhenC
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"resolved-provider": {
-				ReadyPromptPrefix: "resolved-ready>",
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					ReadyPromptPrefix: "resolved-ready>",
+				},
 			},
 		},
 	}

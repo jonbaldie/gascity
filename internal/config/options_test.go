@@ -613,8 +613,10 @@ func TestResolveDefaultArgs_ClaudeSchema(t *testing.T) {
 	claude := builtins["claude"]
 
 	rp := &ResolvedProvider{
-		OptionsSchema:     claude.OptionsSchema,
-		EffectiveDefaults: ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		ResolvedProviderOptions: ResolvedProviderOptions{
+			OptionsSchema:     claude.OptionsSchema,
+			EffectiveDefaults: ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		},
 	}
 
 	args := rp.ResolveDefaultArgs()
@@ -634,13 +636,15 @@ func TestResolveDefaultArgs_ClaudeSchema(t *testing.T) {
 
 func TestResolveDefaultArgs_EmptyDefaults(t *testing.T) {
 	rp := &ResolvedProvider{
-		OptionsSchema: []ProviderOption{
-			{Key: "model", Default: "", Choices: []OptionChoice{
-				{Value: "", FlagArgs: nil},
-				{Value: "opus", FlagArgs: []string{"--model", "opus"}},
-			}},
+		ResolvedProviderOptions: ResolvedProviderOptions{
+			OptionsSchema: []ProviderOption{
+				{Key: "model", Default: "", Choices: []OptionChoice{
+					{Value: "", FlagArgs: nil},
+					{Value: "opus", FlagArgs: []string{"--model", "opus"}},
+				}},
+			},
+			EffectiveDefaults: map[string]string{},
 		},
-		EffectiveDefaults: map[string]string{},
 	}
 
 	args := rp.ResolveDefaultArgs()

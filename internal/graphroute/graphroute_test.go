@@ -100,7 +100,7 @@ func TestApplyGraphRouting_LegacyStampsRoutedTo(t *testing.T) {
 		},
 	}
 	a := config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}
-	err := ApplyGraphRouting(r, &a, "worker", nil, "", "", "", "", nil, "city", &config.City{}, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, Agent: &a, RoutedTo: "worker", CityName: "city", Config: &config.City{}})
 	if err != nil {
 		t.Fatalf("unexpected error for legacy recipe: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestApplyGraphRouting_LegacyNilAgent(t *testing.T) {
 			{ID: "mol-legacy.step1", Metadata: map[string]string{}},
 		},
 	}
-	err := ApplyGraphRouting(r, nil, "worker", nil, "", "", "", "", nil, "city", &config.City{}, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, RoutedTo: "worker", CityName: "city", Config: &config.City{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestApplyGraphRouting_LegacyAttachmentKeepsRoutingOnSourceBeadOnly(t *testi
 		},
 	}
 	a := config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}
-	err := ApplyGraphRouting(r, &a, "worker", nil, "source-1", "", "", "", nil, "city", &config.City{}, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, Agent: &a, RoutedTo: "worker", SourceBeadID: "source-1", CityName: "city", Config: &config.City{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestApplyGraphRouting_LegacyNilCfg(t *testing.T) {
 			{ID: "step1", Metadata: map[string]string{}},
 		},
 	}
-	err := ApplyGraphRouting(r, nil, "worker", nil, "", "", "", "", nil, "city", nil, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, RoutedTo: "worker", CityName: "city"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestApplyGraphRouting_LegacyOverwritesExistingRouting(t *testing.T) {
 		},
 	}
 	a := config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}
-	err := ApplyGraphRouting(r, &a, "worker", nil, "", "", "", "", nil, "city", &config.City{}, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, Agent: &a, RoutedTo: "worker", CityName: "city", Config: &config.City{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestApplyGraphRouting_LegacySkipsWorkflowKinds(t *testing.T) {
 		},
 	}
 	a := config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}
-	err := ApplyGraphRouting(r, &a, "worker", nil, "", "", "", "", nil, "city", &config.City{}, Deps{})
+	err := ApplyGraphRouting(GraphRoutingOptions{Recipe: r, Agent: &a, RoutedTo: "worker", CityName: "city", Config: &config.City{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -240,7 +240,18 @@ func TestDecorateGraphWorkflowRecipe_SetsRootMetadata(t *testing.T) {
 		},
 	}
 	deps := Deps{Resolver: testAgentResolver{}}
-	err := DecorateGraphWorkflowRecipe(r, nil, "src-1", "city", "test-city", "city:test", "mayor", "test--mayor", nil, "test-city", cfg, deps)
+	err := DecorateGraphWorkflowRecipe(GraphWorkflowRouteOptions{
+		Recipe:       r,
+		SourceBeadID: "src-1",
+		ScopeKind:    "city",
+		ScopeRef:     "test-city",
+		RootStoreRef: "city:test",
+		RoutedTo:     "mayor",
+		SessionName:  "test--mayor",
+		CityName:     "test-city",
+		Config:       cfg,
+		Deps:         deps,
+	})
 	if err != nil {
 		t.Fatalf("DecorateGraphWorkflowRecipe: %v", err)
 	}
@@ -262,7 +273,7 @@ func TestDecorateGraphWorkflowRecipe_SetsRootMetadata(t *testing.T) {
 }
 
 func TestDecorateGraphWorkflowRecipe_NilRecipe(t *testing.T) {
-	err := DecorateGraphWorkflowRecipe(nil, nil, "", "", "", "", "", "", nil, "", nil, Deps{})
+	err := DecorateGraphWorkflowRecipe(GraphWorkflowRouteOptions{})
 	if err == nil {
 		t.Error("expected error for nil recipe")
 	}
@@ -279,7 +290,7 @@ func TestResolveGraphStepBinding_CycleDetection(t *testing.T) {
 	resolving := make(map[string]bool)
 	fallback := GraphRouteBinding{QualifiedName: "default"}
 
-	_, err := ResolveGraphStepBinding("A", stepByID, nil, depsByStep, cache, resolving, fallback, "", nil, "", nil, Deps{})
+	_, err := ResolveGraphStepBinding("A", stepByID, nil, depsByStep, cache, resolving, GraphStepBindingOptions{Fallback: fallback})
 	if err == nil {
 		t.Error("expected cycle detection error")
 	}
@@ -305,7 +316,13 @@ func TestResolveGraphStepBinding_AssigneeTemplateTargetRejected(t *testing.T) {
 	cache := make(map[string]GraphRouteBinding)
 	resolving := make(map[string]bool)
 
-	_, err := ResolveGraphStepBinding("demo.work", stepByID, nil, nil, cache, resolving, GraphRouteBinding{}, "frontend", beads.NewMemStore(), cfg.Workspace.Name, cfg, Deps{Resolver: testAgentResolver{}})
+	_, err := ResolveGraphStepBinding("demo.work", stepByID, nil, nil, cache, resolving, GraphStepBindingOptions{
+		RigContext: "frontend",
+		Store:      beads.NewMemStore(),
+		CityName:   cfg.Workspace.Name,
+		Config:     cfg,
+		Deps:       Deps{Resolver: testAgentResolver{}},
+	})
 	if err == nil {
 		t.Fatal("ResolveGraphStepBinding unexpectedly succeeded for template assignee")
 	}
@@ -343,7 +360,13 @@ func TestResolveGraphStepBinding_AssigneeConcreteSessionBeatsTemplateCollision(t
 	cache := make(map[string]GraphRouteBinding)
 	resolving := make(map[string]bool)
 
-	binding, err := ResolveGraphStepBinding("demo.work", stepByID, nil, nil, cache, resolving, GraphRouteBinding{}, "frontend", store, cfg.Workspace.Name, cfg, Deps{Resolver: testAgentResolver{}})
+	binding, err := ResolveGraphStepBinding("demo.work", stepByID, nil, nil, cache, resolving, GraphStepBindingOptions{
+		RigContext: "frontend",
+		Store:      store,
+		CityName:   cfg.Workspace.Name,
+		Config:     cfg,
+		Deps:       Deps{Resolver: testAgentResolver{}},
+	})
 	if err != nil {
 		t.Fatalf("ResolveGraphStepBinding: %v", err)
 	}

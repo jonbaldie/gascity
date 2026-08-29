@@ -145,7 +145,7 @@ func restartManagedDoltForRecovery(cityPath, host, port, user, logLevel string, 
 	// Match shell recover semantics: stop is best-effort before restart.
 	_ = stopErr
 
-	if err := managedDoltPreflightCleanupFn(cityPath); err != nil {
+	if err := managedDoltPreflightCleanupFn.v(cityPath); err != nil {
 		return cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, err)
 	}
 	time.Sleep(time.Second)

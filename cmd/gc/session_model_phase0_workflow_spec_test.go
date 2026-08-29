@@ -86,20 +86,22 @@ func TestPhase0WorkflowRouting_DirectNamedSessionAssigneeMaterializesToConcreteB
 
 	cityPath := t.TempDir()
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Session:   config.SessionConfig{Provider: "fake"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Session = config.SessionConfig{Provider: "fake"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"test-agent": {Command: "true"},
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "worker", Dir: "frontend", Provider: "test-agent", MaxActiveSessions: intPtr(1)},
 			{Name: "control-dispatcher", Dir: "frontend", Provider: "test-agent", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(1)},
-		},
-		NamedSessions: []config.NamedSession{
+		}
+		cfg.NamedSessions = []config.NamedSession{
 			{Name: "reviewer", Template: "worker", Dir: "frontend"},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	recipe := &formula.Recipe{

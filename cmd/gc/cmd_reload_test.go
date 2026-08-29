@@ -27,14 +27,14 @@ func TestCmdReloadApplied(t *testing.T) {
 	dir := shortSocketTempDir(t, "gc-reload-cli-")
 	writeCityTOML(t, dir, "test", "mayor")
 
-	oldSend := sendReloadControlRequestHook
-	oldUnavailable := reloadUnavailableMessageHook
+	oldSend := sendReloadControlRequestHook.v
+	oldUnavailable := reloadUnavailableMessageHook.v
 	t.Cleanup(func() {
-		sendReloadControlRequestHook = oldSend
-		reloadUnavailableMessageHook = oldUnavailable
+		sendReloadControlRequestHook.set(oldSend)
+		reloadUnavailableMessageHook.set(oldUnavailable)
 	})
 
-	sendReloadControlRequestHook = func(cityPath string, req reloadControlRequest) (reloadControlReply, error) {
+	sendReloadControlRequestHook.set(func(cityPath string, req reloadControlRequest) (reloadControlReply, error) {
 		if !samePath(cityPath, dir) {
 			t.Fatalf("cityPath = %q, want %q", cityPath, canonicalTestPath(dir))
 		}
@@ -47,8 +47,8 @@ func TestCmdReloadApplied(t *testing.T) {
 			Revision: "abc123def4567890",
 			Warnings: []string{"service reload: boom"},
 		}, nil
-	}
-	reloadUnavailableMessageHook = func(string) string { return "" }
+	})
+	reloadUnavailableMessageHook.set(func(string) string { return "" })
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdReload([]string{dir}, false, "30s", true, &stdout, &stderr); code != 0 {
@@ -79,24 +79,24 @@ func TestCmdReloadControllerUnavailableUsesRicherMessage(t *testing.T) {
 	dir := shortSocketTempDir(t, "gc-reload-unavail-")
 	writeCityTOML(t, dir, "test", "mayor")
 
-	oldSend := sendReloadControlRequestHook
-	oldUnavailable := reloadUnavailableMessageHook
+	oldSend := sendReloadControlRequestHook.v
+	oldUnavailable := reloadUnavailableMessageHook.v
 	t.Cleanup(func() {
-		sendReloadControlRequestHook = oldSend
-		reloadUnavailableMessageHook = oldUnavailable
+		sendReloadControlRequestHook.set(oldSend)
+		reloadUnavailableMessageHook.set(oldUnavailable)
 	})
 
-	sendReloadControlRequestHook = func(string, reloadControlRequest) (reloadControlReply, error) {
+	sendReloadControlRequestHook.set(func(string, reloadControlRequest) (reloadControlReply, error) {
 		return reloadControlReply{}, controllerCommandError{
 			op:           "connecting to controller",
 			err:          errors.New("dial failed"),
 			unavailable:  true,
 			unresponsive: false,
 		}
-	}
-	reloadUnavailableMessageHook = func(string) string {
+	})
+	reloadUnavailableMessageHook.set(func(string) string {
 		return "city failed to start under supervisor: fetching packs: auth denied"
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdReload([]string{dir}, false, "5s", true, &stdout, &stderr); code != 1 {
@@ -111,23 +111,23 @@ func TestCmdReloadControllerUnresponsiveUsesRicherMessage(t *testing.T) {
 	dir := shortSocketTempDir(t, "gc-reload-unresponsive-")
 	writeCityTOML(t, dir, "test", "mayor")
 
-	oldSend := sendReloadControlRequestHook
-	oldUnavailable := reloadUnavailableMessageHook
+	oldSend := sendReloadControlRequestHook.v
+	oldUnavailable := reloadUnavailableMessageHook.v
 	t.Cleanup(func() {
-		sendReloadControlRequestHook = oldSend
-		reloadUnavailableMessageHook = oldUnavailable
+		sendReloadControlRequestHook.set(oldSend)
+		reloadUnavailableMessageHook.set(oldUnavailable)
 	})
 
-	sendReloadControlRequestHook = func(string, reloadControlRequest) (reloadControlReply, error) {
+	sendReloadControlRequestHook.set(func(string, reloadControlRequest) (reloadControlReply, error) {
 		return reloadControlReply{}, controllerCommandError{
 			op:           "reading response",
 			err:          errors.New("i/o timeout"),
 			unresponsive: true,
 		}
-	}
-	reloadUnavailableMessageHook = func(string) string {
+	})
+	reloadUnavailableMessageHook.set(func(string) string {
 		return "controller is running but not responding"
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdReload([]string{dir}, false, "5s", true, &stdout, &stderr); code != 1 {
@@ -142,19 +142,19 @@ func TestCmdReloadPreservesProtocolErrors(t *testing.T) {
 	dir := shortSocketTempDir(t, "gc-reload-protocol-")
 	writeCityTOML(t, dir, "test", "mayor")
 
-	oldSend := sendReloadControlRequestHook
-	oldUnavailable := reloadUnavailableMessageHook
+	oldSend := sendReloadControlRequestHook.v
+	oldUnavailable := reloadUnavailableMessageHook.v
 	t.Cleanup(func() {
-		sendReloadControlRequestHook = oldSend
-		reloadUnavailableMessageHook = oldUnavailable
+		sendReloadControlRequestHook.set(oldSend)
+		reloadUnavailableMessageHook.set(oldUnavailable)
 	})
 
-	sendReloadControlRequestHook = func(string, reloadControlRequest) (reloadControlReply, error) {
+	sendReloadControlRequestHook.set(func(string, reloadControlRequest) (reloadControlReply, error) {
 		return reloadControlReply{}, errors.New("parsing response: invalid character 'o' in literal null")
-	}
-	reloadUnavailableMessageHook = func(string) string {
+	})
+	reloadUnavailableMessageHook.set(func(string) string {
 		return "city is still starting under supervisor"
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdReload([]string{dir}, false, "5s", true, &stdout, &stderr); code != 1 {
@@ -169,14 +169,14 @@ func TestCmdReloadFailedReplyPrintsWarnings(t *testing.T) {
 	dir := shortSocketTempDir(t, "gc-reload-failed-warnings-")
 	writeCityTOML(t, dir, "test", "mayor")
 
-	oldSend := sendReloadControlRequestHook
-	oldUnavailable := reloadUnavailableMessageHook
+	oldSend := sendReloadControlRequestHook.v
+	oldUnavailable := reloadUnavailableMessageHook.v
 	t.Cleanup(func() {
-		sendReloadControlRequestHook = oldSend
-		reloadUnavailableMessageHook = oldUnavailable
+		sendReloadControlRequestHook.set(oldSend)
+		reloadUnavailableMessageHook.set(oldUnavailable)
 	})
 
-	sendReloadControlRequestHook = func(string, reloadControlRequest) (reloadControlReply, error) {
+	sendReloadControlRequestHook.set(func(string, reloadControlRequest) (reloadControlReply, error) {
 		return reloadControlReply{
 			Outcome: reloadOutcomeFailed,
 			Warnings: []string{
@@ -184,8 +184,8 @@ func TestCmdReloadFailedReplyPrintsWarnings(t *testing.T) {
 			},
 			Error: "strict mode: 1 collision warning(s)",
 		}, nil
-	}
-	reloadUnavailableMessageHook = func(string) string { return "" }
+	})
+	reloadUnavailableMessageHook.set(func(string) string { return "" })
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdReload([]string{dir}, false, "5s", true, &stdout, &stderr); code != 1 {
@@ -306,9 +306,9 @@ func TestHandleReloadSocketCmdSyncTimeout(t *testing.T) {
 }
 
 func TestHandleReloadSocketCmdBusyOnAcceptTimeout(t *testing.T) {
-	oldAccept := controllerReloadAcceptTimeout
-	controllerReloadAcceptTimeout = 20 * time.Millisecond
-	t.Cleanup(func() { controllerReloadAcceptTimeout = oldAccept })
+	oldAccept := controllerReloadAcceptTimeout.v
+	controllerReloadAcceptTimeout.set(20 * time.Millisecond)
+	t.Cleanup(func() { controllerReloadAcceptTimeout.set(oldAccept) })
 
 	server, client := net.Pipe()
 	defer client.Close() //nolint:errcheck
@@ -340,9 +340,9 @@ func TestHandleReloadSocketCmdBusyOnAcceptTimeout(t *testing.T) {
 }
 
 func TestHandleReloadSocketCmdWaitsForAcceptedAfterHandoff(t *testing.T) {
-	oldAccept := controllerReloadAcceptTimeout
-	controllerReloadAcceptTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { controllerReloadAcceptTimeout = oldAccept })
+	oldAccept := controllerReloadAcceptTimeout.v
+	controllerReloadAcceptTimeout.set(200 * time.Millisecond)
+	t.Cleanup(func() { controllerReloadAcceptTimeout.set(oldAccept) })
 
 	server, client := net.Pipe()
 	defer client.Close() //nolint:errcheck
@@ -566,14 +566,14 @@ func TestSupervisorCityInfoMatchesNormalizedPath(t *testing.T) {
 	}))
 	defer server.Close()
 
-	oldAlive := supervisorAliveHook
-	oldBaseURL := supervisorAPIBaseURLHook
+	oldAlive := supervisorAliveHook.v
+	oldBaseURL := supervisorAPIBaseURLHook.v
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorAPIBaseURLHook = oldBaseURL
+		supervisorAliveHook.set(oldAlive)
+		supervisorAPIBaseURLHook.set(oldBaseURL)
 	})
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorAPIBaseURLHook = func() (string, error) { return server.URL, nil }
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorAPIBaseURLHook.set(func() (string, error) { return server.URL, nil })
 
 	info, ok := supervisorCityInfo(realDir)
 	if !ok {

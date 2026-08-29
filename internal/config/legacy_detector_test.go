@@ -42,7 +42,7 @@ func TestDetectLegacyProviderInheritance_ExplicitBaseSilences(t *testing.T) {
 	base := "builtin:codex"
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
-			"codex": {Base: &base, Command: "aimux"},
+			"codex": {Command: "aimux", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base}},
 		},
 	}
 	warnings := DetectLegacyProviderInheritance(cfg, "test.toml")
@@ -55,7 +55,7 @@ func TestDetectLegacyProviderInheritance_ExplicitEmptySilences(t *testing.T) {
 	empty := ""
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
-			"codex": {Base: &empty, Command: "aimux"},
+			"codex": {Command: "aimux", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &empty}},
 		},
 	}
 	warnings := DetectLegacyProviderInheritance(cfg, "test.toml")

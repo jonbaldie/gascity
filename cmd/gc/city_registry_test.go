@@ -30,8 +30,12 @@ func TestCityRegistryAddRemove(t *testing.T) {
 	reg := newCityRegistry()
 
 	mc := &managedCity{
-		name:   "city-a",
-		cr:     &CityRuntime{cityName: "city-a"},
+		name: "city-a",
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-a"
+			return cr
+		}(),
 		status: "starting",
 	}
 	reg.Add("/path/a", mc)
@@ -66,7 +70,11 @@ func TestCityRegistryUpdateCallback(t *testing.T) {
 	reg := newCityRegistry()
 	mc := &managedCity{
 		name: "city-b",
-		cr:   &CityRuntime{cityName: "city-b"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-b"
+			return cr
+		}(),
 	}
 	reg.Add("/path/b", mc)
 
@@ -105,11 +113,19 @@ func TestCityRegistryBatchUpdate(t *testing.T) {
 	reg := newCityRegistry()
 	reg.Add("/path/c", &managedCity{
 		name: "city-c",
-		cr:   &CityRuntime{cityName: "city-c"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-c"
+			return cr
+		}(),
 	})
 	reg.Add("/path/d", &managedCity{
 		name: "city-d",
-		cr:   &CityRuntime{cityName: "city-d"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-d"
+			return cr
+		}(),
 	})
 
 	genBefore := reg.Snapshot().gen
@@ -152,7 +168,12 @@ func TestCityRegistryCityState(t *testing.T) {
 	cs := &controllerState{}
 	mc := &managedCity{
 		name: "city-f",
-		cr:   &CityRuntime{cityName: "city-f", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-f"
+			cr.cs = cs
+			return cr
+		}(),
 	}
 	reg.Add("/path/f", mc)
 
@@ -183,7 +204,12 @@ func TestCityRegistryTombstoned(t *testing.T) {
 	mc := &managedCity{
 		name:    "city-g",
 		started: true,
-		cr:      &CityRuntime{cityName: "city-g", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-g"
+			cr.cs = cs
+			return cr
+		}(),
 	}
 	reg.Add("/path/g", mc)
 
@@ -208,7 +234,12 @@ func TestCityRegistryTombstonedBeforeRemove(t *testing.T) {
 	mc := &managedCity{
 		name:    "city-h",
 		started: true,
-		cr:      &CityRuntime{cityName: "city-h", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-h"
+			cr.cs = cs
+			return cr
+		}(),
 	}
 	reg.Add("/path/h", mc)
 
@@ -248,12 +279,20 @@ func TestCityRegistryTransientCityEventProvidersIncludesRegisteredAndPendingCiti
 	reg.Add(pendingPath, &managedCity{
 		name:   "pending-city",
 		status: "loading_config",
-		cr:     &CityRuntime{cityName: "pending-city"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "pending-city"
+			return cr
+		}(),
 	})
 	reg.Add(runningPath, &managedCity{
 		name:    "running-city",
 		started: true,
-		cr:      &CityRuntime{cityName: "running-city"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "running-city"
+			return cr
+		}(),
 	})
 
 	providers := reg.TransientCityEventProviders()
@@ -332,7 +371,12 @@ func TestCityRegistrySnapshotImmutability(t *testing.T) {
 	reg.Add("/path/i", &managedCity{
 		name:    "city-i",
 		started: true,
-		cr:      &CityRuntime{cityName: "city-i", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-i"
+			cr.cs = cs
+			return cr
+		}(),
 	})
 
 	snap1 := reg.Snapshot()
@@ -340,7 +384,11 @@ func TestCityRegistrySnapshotImmutability(t *testing.T) {
 	// Add another city.
 	reg.Add("/path/j", &managedCity{
 		name: "city-j",
-		cr:   &CityRuntime{cityName: "city-j"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-j"
+			return cr
+		}(),
 	})
 
 	snap2 := reg.Snapshot()
@@ -364,7 +412,12 @@ func TestCityRegistryConcurrentReadWrite(_ *testing.T) {
 		reg.Add("/path/"+name, &managedCity{
 			name:    name,
 			started: true,
-			cr:      &CityRuntime{cityName: name, cs: &controllerState{}},
+			cr: func() *CityRuntime {
+				cr := &CityRuntime{}
+				cr.cityName = name
+				cr.cs = &controllerState{}
+				return cr
+			}(),
 		})
 	}
 
@@ -405,7 +458,11 @@ func TestCityRegistryConcurrentReadWrite(_ *testing.T) {
 				default:
 					reg.Add(path, &managedCity{
 						name: name,
-						cr:   &CityRuntime{cityName: name},
+						cr: func() *CityRuntime {
+							cr := &CityRuntime{}
+							cr.cityName = name
+							return cr
+						}(),
 					})
 					reg.UpdateCallback(path, func(m *managedCity) {
 						m.started = true
@@ -425,7 +482,11 @@ func TestCityRegistryConcurrentReadWrite(_ *testing.T) {
 
 func TestCityRegistryGetHas(t *testing.T) {
 	reg := newCityRegistry()
-	mc := &managedCity{name: "city-k", cr: &CityRuntime{cityName: "city-k"}}
+	mc := &managedCity{name: "city-k", cr: func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "city-k"
+		return cr
+	}()}
 	reg.Add("/path/k", mc)
 
 	if !reg.Has("/path/k") {
@@ -449,7 +510,11 @@ func TestCityRegistryRemovePurgesBackoffState(t *testing.T) {
 	reg := newCityRegistry()
 	reg.Add("/path/l", &managedCity{
 		name: "city-l",
-		cr:   &CityRuntime{cityName: "city-l"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "city-l"
+			return cr
+		}(),
 	})
 
 	// Add backoff state.

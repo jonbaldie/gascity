@@ -470,12 +470,20 @@ func TestProcessAlive_EmptyNamesReturnsTrue(t *testing.T) {
 	}
 }
 
+func newTestSessionConn(outputBufMax int, done chan struct{}) *sessionConn {
+	if done == nil {
+		done = make(chan struct{})
+	}
+	return &sessionConn{
+		connectionState: connectionState{done: done},
+		outputState:     outputState{outputBufMax: outputBufMax},
+		promptState:     promptState{pending: make(map[int64]chan JSONRPCMessage)},
+	}
+}
+
 func TestBusyState_SetAndCleared(t *testing.T) {
 	// Test the sessionConn busy tracking directly.
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 
 	if sc.isBusy() {
 		t.Error("should not be busy initially")
@@ -495,10 +503,7 @@ func TestBusyState_SetAndCleared(t *testing.T) {
 }
 
 func TestWaitIdleUnblocksPromptlyWhenBusyStateClears(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 	sc.setActivePrompt(42)
 
 	done := make(chan bool, 1)
@@ -520,10 +525,7 @@ func TestWaitIdleUnblocksPromptlyWhenBusyStateClears(t *testing.T) {
 }
 
 func TestOutputBuffer_CircularEviction(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 5,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(5, nil)
 
 	// Add 8 lines — should keep only the last 5.
 	sc.mu.Lock()
@@ -546,10 +548,7 @@ func TestOutputBuffer_CircularEviction(t *testing.T) {
 }
 
 func TestOutputBuffer_PeekNLines(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 
 	sc.mu.Lock()
 	for i := 0; i < 10; i++ {
@@ -568,10 +567,7 @@ func TestOutputBuffer_PeekNLines(t *testing.T) {
 }
 
 func TestDispatch_RoutesUpdateNotification(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 
 	params, _ := json.Marshal(SessionUpdateParams{
 		SessionID: "s1",
@@ -594,10 +590,7 @@ func TestDispatch_RoutesUpdateNotification(t *testing.T) {
 }
 
 func TestDispatch_RoutesResponseToWaiter(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 
 	ch := make(chan JSONRPCMessage, 1)
 	id := int64(7)
@@ -623,10 +616,7 @@ func TestDispatch_RoutesResponseToWaiter(t *testing.T) {
 }
 
 func TestDispatch_ClearsActivePromptOnResponse(t *testing.T) {
-	sc := &sessionConn{
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, nil)
 
 	ch := make(chan JSONRPCMessage, 1)
 	id := int64(42)
@@ -916,11 +906,7 @@ func TestHandshakeTimeout_RespectsConfig(t *testing.T) {
 }
 
 func TestReadLoopDeath_ClearsBusyState(t *testing.T) {
-	sc := &sessionConn{
-		done:         make(chan struct{}),
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, make(chan struct{}))
 
 	// Set up busy state with a pending response.
 	ch := make(chan JSONRPCMessage, 1)
@@ -948,11 +934,7 @@ func TestReadLoopDeath_ClearsBusyState(t *testing.T) {
 }
 
 func TestDrainPending_Idempotent(t *testing.T) {
-	sc := &sessionConn{
-		done:         make(chan struct{}),
-		outputBufMax: 100,
-		pending:      make(map[int64]chan JSONRPCMessage),
-	}
+	sc := newTestSessionConn(100, make(chan struct{}))
 
 	ch := make(chan JSONRPCMessage, 1)
 	sc.mu.Lock()

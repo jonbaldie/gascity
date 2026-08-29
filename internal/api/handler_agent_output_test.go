@@ -347,17 +347,14 @@ func TestResolveAgentTranscriptUsesBeadSessionIDWhenRuntimeMetaMissing(t *testin
 	sessionName := agentSessionName(state.CityName(), "myrig/worker", state.cfg.Workspace.SessionTemplate)
 	info, err := mgr.CreateAliasedNamedWithTransport(
 		context.Background(),
-		"",
-		sessionName,
-		"myrig/worker",
-		"Chat",
-		"claude",
-		workDir,
-		"claude/tmux-cli",
-		"",
-		nil,
-		session.ProviderResume{},
-		runtime.Config{},
+		session.CreateRequest{
+			ExplicitName: sessionName,
+			Template:     "myrig/worker",
+			Title:        "Chat",
+			Command:      "claude",
+			WorkDir:      workDir,
+			Provider:     "claude/tmux-cli",
+		},
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -711,17 +708,14 @@ func TestAgentOutputStreamWorkerOperationSessionIDWakesPeekFallback(t *testing.T
 	sessionName := agentSessionName(state.CityName(), "myrig/worker", state.cfg.Workspace.SessionTemplate)
 	info, err := mgr.CreateAliasedNamedWithTransport(
 		context.Background(),
-		"",
-		sessionName,
-		"myrig/worker",
-		"Chat",
-		"claude",
-		t.TempDir(),
-		"claude",
-		"",
-		nil,
-		session.ProviderResume{},
-		runtime.Config{},
+		session.CreateRequest{
+			ExplicitName: sessionName,
+			Template:     "myrig/worker",
+			Title:        "Chat",
+			Command:      "claude",
+			WorkDir:      t.TempDir(),
+			Provider:     "claude",
+		},
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)

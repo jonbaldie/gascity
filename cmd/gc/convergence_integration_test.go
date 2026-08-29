@@ -31,21 +31,23 @@ func setupConvergenceRuntime(t *testing.T) (*CityRuntime, *beads.MemStore) {
 	sp := runtime.NewFake()
 	convergenceReqCh := make(chan convergenceRequest, 16)
 
-	cr := &CityRuntime{
-		cityPath: t.TempDir(),
-		cityName: "test",
-		cfg:      cfg,
-		sp:       sp,
-		buildFn: func(_ *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "test"
+		cr.cfg = cfg
+		cr.sp = sp
+		cr.buildFn = func(_ *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
 			return DesiredStateResult{}
-		},
-		rec:                 events.Discard,
-		convergenceReqCh:    convergenceReqCh,
-		standaloneCityStore: store,
-		logPrefix:           "gc test",
-		stdout:              &bytes.Buffer{},
-		stderr:              &bytes.Buffer{},
-	}
+		}
+		cr.rec = events.Discard
+		cr.convergenceReqCh = convergenceReqCh
+		cr.standaloneCityStore = store
+		cr.logPrefix = "gc test"
+		cr.stdout = &bytes.Buffer{}
+		cr.stderr = &bytes.Buffer{}
+		return cr
+	}()
 
 	// Initialize convergence handler (mimics initConvergenceHandler).
 	adapter := newConvergenceStoreAdapter(store, []string{sharedTestFormulaDir})

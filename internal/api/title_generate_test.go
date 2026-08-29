@@ -161,13 +161,15 @@ func TestMaybeGenerateTitleAsync_MockProvider(t *testing.T) {
 
 func TestTitleModelFlagArgs(t *testing.T) {
 	rp := &config.ResolvedProvider{
-		TitleModel: "haiku",
-		OptionsSchema: []config.ProviderOption{
-			{
-				Key: "model",
-				Choices: []config.OptionChoice{
-					{Value: "opus", FlagArgs: []string{"--model", "claude-opus-4-6"}},
-					{Value: "haiku", FlagArgs: []string{"--model", "claude-haiku-4-5-20251001"}},
+		ResolvedProviderOptions: config.ResolvedProviderOptions{
+			TitleModel: "haiku",
+			OptionsSchema: []config.ProviderOption{
+				{
+					Key: "model",
+					Choices: []config.OptionChoice{
+						{Value: "opus", FlagArgs: []string{"--model", "claude-opus-4-6"}},
+						{Value: "haiku", FlagArgs: []string{"--model", "claude-haiku-4-5-20251001"}},
+					},
 				},
 			},
 		},
@@ -181,11 +183,13 @@ func TestTitleModelFlagArgs(t *testing.T) {
 
 func TestTitleModelFlagArgs_NoMatch(t *testing.T) {
 	rp := &config.ResolvedProvider{
-		TitleModel: "nonexistent",
-		OptionsSchema: []config.ProviderOption{
-			{
-				Key:     "model",
-				Choices: []config.OptionChoice{{Value: "haiku", FlagArgs: []string{"--model", "haiku"}}},
+		ResolvedProviderOptions: config.ResolvedProviderOptions{
+			TitleModel: "nonexistent",
+			OptionsSchema: []config.ProviderOption{
+				{
+					Key:     "model",
+					Choices: []config.OptionChoice{{Value: "haiku", FlagArgs: []string{"--model", "haiku"}}},
+				},
 			},
 		},
 	}

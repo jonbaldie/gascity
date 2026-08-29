@@ -12,28 +12,28 @@ func TestRunDashboardServeAllowsNoCityWithSupervisor(t *testing.T) {
 	configureIsolatedRuntimeEnv(t)
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldServe := dashboardServeHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldServe := dashboardServeHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		dashboardServeHook = oldServe
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		dashboardServeHook.set(oldServe)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 4242 }
-	cityFlag = ""
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 4242 })
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
 
 	var gotPort int
 	var gotURL string
-	dashboardServeHook = func(port int, apiURL string) error {
+	dashboardServeHook.set(func(port int, apiURL string) error {
 		gotPort = port
 		gotURL = apiURL
 		return nil
-	}
+	})
 
 	if err := runDashboardServe("gc dashboard", 9090, "", io.Discard); err != nil {
 		t.Fatalf("runDashboardServe() error: %v", err)
@@ -55,26 +55,26 @@ func TestRunDashboardServeAllowsNoCityWithAPIOverride(t *testing.T) {
 	configureIsolatedRuntimeEnv(t)
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldServe := dashboardServeHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldServe := dashboardServeHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		dashboardServeHook = oldServe
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		dashboardServeHook.set(oldServe)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 0 }
-	cityFlag = ""
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 0 })
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
 
 	var gotURL string
-	dashboardServeHook = func(_ int, apiURL string) error {
+	dashboardServeHook.set(func(_ int, apiURL string) error {
 		gotURL = apiURL
 		return nil
-	}
+	})
 
 	if err := runDashboardServe("gc dashboard", 9090, "http://127.0.0.1:9999/", io.Discard); err != nil {
 		t.Fatalf("runDashboardServe() error: %v", err)
@@ -110,35 +110,35 @@ port = 9123
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldServe := dashboardServeHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldServe := dashboardServeHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		dashboardServeHook = oldServe
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		dashboardServeHook.set(oldServe)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 0 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 0 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	calledServe := false
 	var gotAPIURL string
-	dashboardServeHook = func(_ int, apiURL string) error {
+	dashboardServeHook.set(func(_ int, apiURL string) error {
 		calledServe = true
 		gotAPIURL = apiURL
 		return nil
-	}
+	})
 
 	err := runDashboardServe("gc dashboard", 9090, "", io.Discard)
 	if err != nil {
 		t.Fatalf("runDashboardServe() error = %v, want nil (standalone-controller API is supported)", err)
 	}
 	if !calledServe {
-		t.Fatal("dashboardServeHook was not called; expected it to target the standalone controller API")
+		t.Fatal("dashboardServeHook.v was not called; expected it to target the standalone controller API")
 	}
 	// Standalone controller URL should match the city.toml api.port + a
 	// loopback host derived from cfg.API.BindOrDefault().

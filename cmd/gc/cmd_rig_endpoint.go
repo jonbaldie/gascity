@@ -46,7 +46,7 @@ type rigEndpointEdit struct {
 	currentState contract.ConfigState
 }
 
-var verifyRigExternalEndpoint = verifyExternalDoltEndpoint
+var verifyRigExternalEndpoint = newHook(verifyExternalDoltEndpoint)
 
 func newRigSetEndpointCmd(stdout, stderr io.Writer) *cobra.Command {
 	var opts rigEndpointOptions
@@ -181,7 +181,7 @@ func validateRigEndpointWrite(edit rigEndpointEdit, targetState contract.ConfigS
 		}
 	}
 	if edit.opts.External && !edit.opts.AdoptUnverified {
-		if err := verifyRigExternalEndpoint(targetState, edit.rig.Path, edit.rig.Path); err != nil {
+		if err := verifyRigExternalEndpoint.v(targetState, edit.rig.Path, edit.rig.Path); err != nil {
 			fmt.Fprintf(edit.stderr, "gc rig set-endpoint: validate external endpoint: %v\n", err)                                      //nolint:errcheck // best-effort stderr
 			fmt.Fprintf(edit.stderr, "gc rig set-endpoint: rerun with --adopt-unverified to record this endpoint without validation\n") //nolint:errcheck // best-effort stderr
 			return false

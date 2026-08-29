@@ -27,20 +27,20 @@ import (
 )
 
 var (
-	ensureSupervisorRunningHook = ensureSupervisorRunning
-	reloadSupervisorHook        = reloadSupervisor
-	supervisorAliveHook         = supervisorAlive
-	supervisorReadyTimeout      = 15 * time.Second
-	supervisorReadyPollInterval = 100 * time.Millisecond
-	supervisorLaunchctlRun      = func(args ...string) error {
+	ensureSupervisorRunningHook = newHook(ensureSupervisorRunning)
+	reloadSupervisorHook        = newHook(reloadSupervisor)
+	supervisorAliveHook         = newHook(supervisorAlive)
+	supervisorReadyTimeout      = newHook(15 * time.Second)
+	supervisorReadyPollInterval = newHook(100 * time.Millisecond)
+	supervisorLaunchctlRun      = newHook(func(args ...string) error {
 		return exec.Command("launchctl", args...).Run()
-	}
-	supervisorSystemctlRun = func(args ...string) error {
+	})
+	supervisorSystemctlRun = newHook(func(args ...string) error {
 		return exec.Command("systemctl", args...).Run()
-	}
-	supervisorSystemctlActive = func(service string) bool {
+	})
+	supervisorSystemctlActive = newHook(func(service string) bool {
 		return exec.Command("systemctl", "--user", "is-active", "--quiet", service).Run() == nil
-	}
+	})
 )
 
 const supervisorServiceFileMode os.FileMode = 0o600
@@ -119,13 +119,13 @@ func startSupervisorProcess(stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	deadline := time.Now().Add(supervisorReadyTimeout)
+	deadline := time.Now().Add(supervisorReadyTimeout.v)
 	for time.Now().Before(deadline) {
-		if pid := supervisorAliveHook(); pid != 0 {
+		if pid := supervisorAliveHook.v(); pid != 0 {
 			fmt.Fprintf(stdout, "Supervisor started (PID %d)\n", pid) //nolint:errcheck // best-effort stdout
 			return 0
 		}
-		time.Sleep(supervisorReadyPollInterval)
+		time.Sleep(supervisorReadyPollInterval.v)
 	}
 
 	fmt.Fprintf(stderr, "gc supervisor start: supervisor did not become ready; see %s\n", logPath) //nolint:errcheck // best-effort stderr
@@ -146,7 +146,7 @@ func ensureSupervisorRunning(stdout, stderr io.Writer) int {
 		// Fall back to bare start if install fails (e.g., unsupported OS).
 		return doSupervisorStart(stdout, stderr)
 	}
-	if supervisorAliveHook() != 0 {
+	if supervisorAliveHook.v() != 0 {
 		return 0
 	}
 	return waitForSupervisorReady(stderr)
@@ -173,15 +173,15 @@ func platformSupervisorHomeOverrideError() (string, bool) {
 }
 
 func waitForSupervisorPID() int {
-	deadline := time.Now().Add(supervisorReadyTimeout)
+	deadline := time.Now().Add(supervisorReadyTimeout.v)
 	for {
-		if pid := supervisorAliveHook(); pid != 0 {
+		if pid := supervisorAliveHook.v(); pid != 0 {
 			return pid
 		}
 		if !time.Now().Before(deadline) {
 			return 0
 		}
-		time.Sleep(supervisorReadyPollInterval)
+		time.Sleep(supervisorReadyPollInterval.v)
 	}
 }
 
@@ -204,13 +204,13 @@ func unloadSupervisorService() {
 	case "darwin":
 		path := supervisorLaunchdPlistPath()
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			_ = supervisorLaunchctlRun("unload", path)
+			_ = supervisorLaunchctlRun.v("unload", path)
 		}
 		_ = unloadLegacySupervisorLaunchd(false)
 	case "linux":
 		service := supervisorSystemdServiceName()
 		if _, err := os.Stat(supervisorSystemdServicePath()); !errors.Is(err, os.ErrNotExist) {
-			_ = supervisorSystemctlRun("--user", "stop", service)
+			_ = supervisorSystemctlRun.v("--user", "stop", service)
 		}
 		_ = unloadLegacySupervisorSystemd(false)
 	}
@@ -625,28 +625,28 @@ func supervisorLaunchdServiceTarget(label string) string {
 }
 
 func loadAndStartSupervisorLaunchd(path, label string) error {
-	if err := supervisorLaunchctlRun("load", path); err != nil {
+	if err := supervisorLaunchctlRun.v("load", path); err != nil {
 		return fmt.Errorf("load %s: %w", path, err)
 	}
 	target := supervisorLaunchdServiceTarget(label)
-	if err := supervisorLaunchctlRun("enable", target); err != nil {
+	if err := supervisorLaunchctlRun.v("enable", target); err != nil {
 		return fmt.Errorf("enable %s: %w", target, err)
 	}
-	if err := supervisorLaunchctlRun("kickstart", "-p", target); err != nil {
+	if err := supervisorLaunchctlRun.v("kickstart", "-p", target); err != nil {
 		return fmt.Errorf("kickstart -p %s: %w", target, err)
 	}
 	return nil
 }
 
 func loadAndStartSupervisorLaunchdForRollback(path, label string, stderr io.Writer) error {
-	if err := supervisorLaunchctlRun("load", path); err != nil {
+	if err := supervisorLaunchctlRun.v("load", path); err != nil {
 		return fmt.Errorf("load %s: %w", path, err)
 	}
 	target := supervisorLaunchdServiceTarget(label)
-	if err := supervisorLaunchctlRun("enable", target); err != nil {
+	if err := supervisorLaunchctlRun.v("enable", target); err != nil {
 		warnSupervisorLaunchdRollback(stderr, "enable %s: %v", target, err)
 	}
-	if err := supervisorLaunchctlRun("kickstart", "-p", target); err != nil {
+	if err := supervisorLaunchctlRun.v("kickstart", "-p", target); err != nil {
 		warnSupervisorLaunchdRollback(stderr, "kickstart -p %s: %v", target, err)
 	}
 	return nil
@@ -858,9 +858,9 @@ func unloadLegacySupervisorLaunchd(remove bool) error {
 	if samePath(path, supervisorLaunchdPlistPath()) || !legacySupervisorTargetsCurrentHome(path) {
 		return nil
 	}
-	_ = supervisorLaunchctlRun("unload", path)
+	_ = supervisorLaunchctlRun.v("unload", path)
 	if remove {
-		_ = supervisorLaunchctlRun("disable", supervisorLaunchdServiceTarget(defaultSupervisorLaunchdLabel))
+		_ = supervisorLaunchctlRun.v("disable", supervisorLaunchdServiceTarget(defaultSupervisorLaunchdLabel))
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing legacy plist %s: %w", path, err)
 		}
@@ -873,9 +873,9 @@ func unloadLegacySupervisorSystemd(remove bool) error {
 	if samePath(path, supervisorSystemdServicePath()) || !legacySupervisorTargetsCurrentHome(path) {
 		return nil
 	}
-	_ = supervisorSystemctlRun("--user", "stop", defaultSupervisorSystemdUnit)
+	_ = supervisorSystemctlRun.v("--user", "stop", defaultSupervisorSystemdUnit)
 	if remove {
-		_ = supervisorSystemctlRun("--user", "disable", defaultSupervisorSystemdUnit)
+		_ = supervisorSystemctlRun.v("--user", "disable", defaultSupervisorSystemdUnit)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing legacy unit %s: %w", path, err)
 		}
@@ -885,7 +885,7 @@ func unloadLegacySupervisorSystemd(remove bool) error {
 
 func rollbackNewSupervisorLaunchdInstall(path string, restoreLegacy bool, stderr io.Writer) error {
 	var errs []error
-	_ = supervisorLaunchctlRun("unload", path)
+	_ = supervisorLaunchctlRun.v("unload", path)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		errs = append(errs, fmt.Errorf("removing failed plist %s during rollback: %w", path, err))
 	}
@@ -899,7 +899,7 @@ func rollbackNewSupervisorLaunchdInstall(path string, restoreLegacy bool, stderr
 
 func restorePreviousSupervisorLaunchdInstall(path string, previousContent []byte, stderr io.Writer) error {
 	var errs []error
-	_ = supervisorLaunchctlRun("unload", path)
+	_ = supervisorLaunchctlRun.v("unload", path)
 	if err := writeSupervisorServiceFile(path, previousContent); err != nil {
 		errs = append(errs, fmt.Errorf("restoring previous plist %s: %w", path, err))
 	} else if err := loadAndStartSupervisorLaunchdForRollback(path, supervisorLaunchdLabel(), stderr); err != nil {
@@ -910,16 +910,16 @@ func restorePreviousSupervisorLaunchdInstall(path string, previousContent []byte
 
 func rollbackNewSupervisorSystemdInstall(path, service string, restoreLegacy bool) error {
 	var errs []error
-	_ = supervisorSystemctlRun("--user", "stop", service)
-	_ = supervisorSystemctlRun("--user", "disable", service)
+	_ = supervisorSystemctlRun.v("--user", "stop", service)
+	_ = supervisorSystemctlRun.v("--user", "disable", service)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		errs = append(errs, fmt.Errorf("removing failed unit %s during rollback: %w", path, err))
 	}
-	if err := supervisorSystemctlRun("--user", "daemon-reload"); err != nil {
+	if err := supervisorSystemctlRun.v("--user", "daemon-reload"); err != nil {
 		errs = append(errs, fmt.Errorf("systemctl --user daemon-reload during rollback: %w", err))
 	}
 	if restoreLegacy {
-		if err := supervisorSystemctlRun("--user", "start", defaultSupervisorSystemdUnit); err != nil {
+		if err := supervisorSystemctlRun.v("--user", "start", defaultSupervisorSystemdUnit); err != nil {
 			errs = append(errs, fmt.Errorf("restoring legacy unit %s: %w", defaultSupervisorSystemdUnit, err))
 		}
 	}
@@ -929,20 +929,20 @@ func rollbackNewSupervisorSystemdInstall(path, service string, restoreLegacy boo
 func restorePreviousSupervisorSystemdInstall(path, service string, previousContent []byte, restart bool) error {
 	var errs []error
 	if restart {
-		_ = supervisorSystemctlRun("--user", "stop", service)
+		_ = supervisorSystemctlRun.v("--user", "stop", service)
 	}
 	if err := writeSupervisorServiceFile(path, previousContent); err != nil {
 		errs = append(errs, fmt.Errorf("restoring previous unit %s: %w", path, err))
 		return errors.Join(errs...)
 	}
-	if err := supervisorSystemctlRun("--user", "daemon-reload"); err != nil {
+	if err := supervisorSystemctlRun.v("--user", "daemon-reload"); err != nil {
 		errs = append(errs, fmt.Errorf("systemctl --user daemon-reload during rollback: %w", err))
 	}
 	if restart {
-		if err := supervisorSystemctlRun("--user", "enable", service); err != nil {
+		if err := supervisorSystemctlRun.v("--user", "enable", service); err != nil {
 			errs = append(errs, fmt.Errorf("restoring previous unit enable %s: %w", service, err))
 		}
-		if err := supervisorSystemctlRun("--user", "start", service); err != nil {
+		if err := supervisorSystemctlRun.v("--user", "start", service); err != nil {
 			errs = append(errs, fmt.Errorf("restoring previous unit start %s: %w", service, err))
 		}
 	}
@@ -968,7 +968,7 @@ func installSupervisorLaunchd(data *supervisorServiceData, stdout, stderr io.Wri
 		return 1
 	}
 
-	_ = supervisorLaunchctlRun("unload", path)
+	_ = supervisorLaunchctlRun.v("unload", path)
 	if err := loadAndStartSupervisorLaunchd(path, data.LaunchdLabel); err != nil {
 		var rollbackErr error
 		if hadCurrent {
@@ -1007,8 +1007,8 @@ func prepareSupervisorLaunchdFile(path, content string) ([]byte, bool, error) {
 
 func uninstallSupervisorLaunchd(_ *supervisorServiceData, stdout, stderr io.Writer) int {
 	path := supervisorLaunchdPlistPath()
-	_ = supervisorLaunchctlRun("unload", path)
-	_ = supervisorLaunchctlRun("disable", supervisorLaunchdServiceTarget(supervisorLaunchdLabel()))
+	_ = supervisorLaunchctlRun.v("unload", path)
+	_ = supervisorLaunchctlRun.v("disable", supervisorLaunchdServiceTarget(supervisorLaunchdLabel()))
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(stderr, "gc supervisor uninstall: removing plist: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
@@ -1053,7 +1053,7 @@ func installSupervisorSystemd(data *supervisorServiceData, stdout, stderr io.Wri
 	if err := unloadLegacySupervisorSystemd(true); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor install: warning: %v\n", err) //nolint:errcheck // best-effort stderr
 	} else {
-		_ = supervisorSystemctlRun("--user", "daemon-reload")
+		_ = supervisorSystemctlRun.v("--user", "daemon-reload")
 	}
 
 	fmt.Fprintf(stdout, "Installed systemd service: %s\n", path) //nolint:errcheck // best-effort stdout
@@ -1081,7 +1081,7 @@ func runSupervisorSystemdInstallSteps(path, service string, existing []byte, had
 		{"--user", "daemon-reload"},
 		{"--user", "enable", service},
 	} {
-		if err := supervisorSystemctlRun(args...); err != nil {
+		if err := supervisorSystemctlRun.v(args...); err != nil {
 			var rollbackErr error
 			if hadCurrent {
 				rollbackErr = restorePreviousSupervisorSystemdInstall(path, service, existing, false)
@@ -1098,7 +1098,7 @@ func runSupervisorSystemdInstallSteps(path, service string, existing []byte, had
 }
 
 func activateSupervisorSystemd(path, service string, contentChanged bool, existing []byte, hadCurrent, legacyPresent bool) error {
-	active := supervisorSystemctlActive(service)
+	active := supervisorSystemctlActive.v(service)
 	if contentChanged && active {
 		return runSupervisorSystemdActivation(path, service, "restart", existing, hadCurrent, legacyPresent)
 	}
@@ -1110,7 +1110,7 @@ func activateSupervisorSystemd(path, service string, contentChanged bool, existi
 
 func runSupervisorSystemdActivation(path, service, verb string, existing []byte, hadCurrent, legacyPresent bool) error {
 	args := []string{"--user", verb, service}
-	if err := supervisorSystemctlRun(args...); err != nil {
+	if err := supervisorSystemctlRun.v(args...); err != nil {
 		var rollbackErr error
 		if hadCurrent {
 			rollbackErr = restorePreviousSupervisorSystemdInstall(path, service, existing, true)
@@ -1128,8 +1128,8 @@ func runSupervisorSystemdActivation(path, service, verb string, existing []byte,
 func uninstallSupervisorSystemd(_ *supervisorServiceData, stdout, stderr io.Writer) int {
 	path := supervisorSystemdServicePath()
 	service := supervisorSystemdServiceName()
-	_ = supervisorSystemctlRun("--user", "stop", service)
-	_ = supervisorSystemctlRun("--user", "disable", service)
+	_ = supervisorSystemctlRun.v("--user", "stop", service)
+	_ = supervisorSystemctlRun.v("--user", "disable", service)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(stderr, "gc supervisor uninstall: removing unit: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
@@ -1138,7 +1138,7 @@ func uninstallSupervisorSystemd(_ *supervisorServiceData, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "gc supervisor uninstall: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	_ = supervisorSystemctlRun("--user", "daemon-reload")
+	_ = supervisorSystemctlRun.v("--user", "daemon-reload")
 	fmt.Fprintf(stdout, "Uninstalled systemd service: %s\n", path) //nolint:errcheck // best-effort stdout
 	return 0
 }

@@ -111,12 +111,12 @@ func TestOrderTrackingUpdatedAtLogsLookupFailure(t *testing.T) {
 	}
 
 	var logs strings.Builder
-	origLogf := orderFeedLogf
-	orderFeedLogf = func(format string, args ...any) {
+	origLogf := orderFeedLogf.v
+	orderFeedLogf.set(func(format string, args ...any) {
 		logs.WriteString(strings.TrimSpace(fmt.Sprintf(format, args...)))
 		logs.WriteByte('\n')
-	}
-	defer func() { orderFeedLogf = origLogf }()
+	})
+	defer func() { orderFeedLogf.set(origLogf) }()
 
 	got := orderTrackingUpdatedAt(store, tracking, "digest")
 	if !got.Equal(tracking.CreatedAt) {

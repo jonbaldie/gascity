@@ -13,11 +13,13 @@ func TestRenderProviderExplainText_ShowsChainAndProvenance(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]config.ProviderSpec{
 		"codex-max": {
-			Base:          &b,
-			Command:       "aimux",
-			Args:          []string{"run", "codex"},
-			ReadyDelayMs:  5000,
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command:      "aimux",
+			Args:         []string{"run", "codex"},
+			ReadyDelayMs: 5000,
+			ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+				Base:          &b,
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 	}
 	resolved, err := config.ResolveProviderChain("codex-max", city["codex-max"], city)
@@ -47,13 +49,15 @@ func TestRenderProviderExplainJSON_PayloadShape(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]config.ProviderSpec{
 		"codex-max": {
-			Base:         &b,
 			Command:      "aimux",
 			ReadyDelayMs: 5000,
-			OptionDefaults: map[string]string{
-				"effort": "xhigh",
+			ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+				Base: &b,
+				OptionDefaults: map[string]string{
+					"effort": "xhigh",
+				},
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
 			},
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
 		},
 	}
 	resolved, err := config.ResolveProviderChain("codex-max", city["codex-max"], city)

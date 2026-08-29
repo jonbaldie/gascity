@@ -1396,7 +1396,11 @@ func TestRefreshDesiredStateWithSessionBeadsIncludesManualCreatedDuringBuild(t *
 		}},
 	}
 
-	result := buildDesiredStateWithSessionBeads("test-city", cityPath, time.Now().UTC(), cfg, runtime.NewFake(), store, nil, staleSnapshot, nil, io.Discard)
+	result := buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+		cityName: "test-city", cityPath: cityPath, beaconTime: time.Now().UTC(),
+		cfg: cfg, sp: runtime.NewFake(), store: store, sessionBeads: staleSnapshot,
+		stderr: io.Discard,
+	})
 	if _, ok := result.State["s-gc-late"]; ok {
 		t.Fatalf("stale session snapshot unexpectedly included late manual session")
 	}

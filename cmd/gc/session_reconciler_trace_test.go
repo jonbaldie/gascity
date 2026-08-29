@@ -96,16 +96,20 @@ func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
 	}
 
 	decision := SessionReconcilerTraceRecord{
-		TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-		TraceID:            "cycle-a",
-		TickID:             "trace-1",
-		RecordType:         TraceRecordDecision,
-		Template:           "repo/polecat",
-		SessionName:        "polecat-1",
-		SiteCode:           TraceSiteReconcilerWakeDecision,
-		TraceMode:          TraceModeDetail,
-		TraceSource:        TraceSourceManual,
-		Ts:                 time.Now().UTC(),
+		traceRecordIdentity: traceRecordIdentity{
+			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
+			TraceID:            "cycle-a",
+			TickID:             "trace-1",
+			RecordType:         TraceRecordDecision,
+			SiteCode:           TraceSiteReconcilerWakeDecision,
+			TraceMode:          TraceModeDetail,
+			TraceSource:        TraceSourceManual,
+			Ts:                 time.Now().UTC(),
+		},
+		traceRecordSessionContext: traceRecordSessionContext{
+			Template:    "repo/polecat",
+			SessionName: "polecat-1",
+		},
 	}
 	op := decision
 	op.RecordType = TraceRecordOperation
@@ -134,16 +138,20 @@ func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
 		t.Fatalf("segments = %d, want 1", len(segments))
 	}
 	tail := SessionReconcilerTraceRecord{
-		TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-		TraceID:            "cycle-b",
-		TickID:             "trace-2",
-		RecordType:         TraceRecordDecision,
-		Template:           "repo/polecat",
-		SessionName:        "polecat-2",
-		SiteCode:           TraceSiteReconcilerWakeDecision,
-		TraceMode:          TraceModeDetail,
-		TraceSource:        TraceSourceManual,
-		Ts:                 time.Now().UTC().Add(time.Second),
+		traceRecordIdentity: traceRecordIdentity{
+			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
+			TraceID:            "cycle-b",
+			TickID:             "trace-2",
+			RecordType:         TraceRecordDecision,
+			SiteCode:           TraceSiteReconcilerWakeDecision,
+			TraceMode:          TraceModeDetail,
+			TraceSource:        TraceSourceManual,
+			Ts:                 time.Now().UTC().Add(time.Second),
+		},
+		traceRecordSessionContext: traceRecordSessionContext{
+			Template:    "repo/polecat",
+			SessionName: "polecat-2",
+		},
 	}
 	tailData, err := json.Marshal(tail)
 	if err != nil {
@@ -295,16 +303,20 @@ func TestTraceRecoveryQuarantinesInteriorCorruption(t *testing.T) {
 		t.Fatalf("new store: %v", err)
 	}
 	base := SessionReconcilerTraceRecord{
-		TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-		TraceID:            "cycle-a",
-		TickID:             "trace-1",
-		RecordType:         TraceRecordDecision,
-		Template:           "repo/polecat",
-		SessionName:        "polecat-1",
-		SiteCode:           TraceSiteReconcilerWakeDecision,
-		TraceMode:          TraceModeDetail,
-		TraceSource:        TraceSourceManual,
-		Ts:                 time.Now().UTC(),
+		traceRecordIdentity: traceRecordIdentity{
+			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
+			TraceID:            "cycle-a",
+			TickID:             "trace-1",
+			RecordType:         TraceRecordDecision,
+			SiteCode:           TraceSiteReconcilerWakeDecision,
+			TraceMode:          TraceModeDetail,
+			TraceSource:        TraceSourceManual,
+			Ts:                 time.Now().UTC(),
+		},
+		traceRecordSessionContext: traceRecordSessionContext{
+			Template:    "repo/polecat",
+			SessionName: "polecat-1",
+		},
 	}
 	if err := store.AppendBatch([]SessionReconcilerTraceRecord{base}, TraceDurabilityDurable); err != nil {
 		t.Fatalf("append batch 1: %v", err)

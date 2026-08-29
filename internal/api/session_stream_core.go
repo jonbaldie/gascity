@@ -117,7 +117,7 @@ func (stream *sessionHistoryStream) emitActivity(emitted, markProgress bool) boo
 }
 
 func (stream *sessionHistoryStream) emitPending() bool {
-	if time.Since(stream.lastProgress) < sessionStreamPendingStallTimeout {
+	if time.Since(stream.lastProgress) < sessionStreamPendingStallTimeout.v {
 		return false
 	}
 	if stream.interaction == nil {
@@ -171,7 +171,7 @@ func (stream *sessionHistoryStream) watcherOptions(wake <-chan struct{}) RunOpts
 	opts := RunOpts{Wake: wake}
 	if stream.raw {
 		opts.OnStall = stream.emitStall
-		opts.StallTimeout = sessionStreamPendingStallTimeout
+		opts.StallTimeout = sessionStreamPendingStallTimeout.v
 	}
 	return opts
 }

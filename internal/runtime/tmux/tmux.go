@@ -2730,20 +2730,20 @@ func (t *Tmux) getKeyBinding(table, key string) string {
 // entry rather than injecting it into a grep -Eq / tmux if-shell fragment.
 var safePrefixRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,19}$`)
 
-// PrefixResolver is a function that returns all registered session prefixes.
+// PrefixResolver.v is a function that returns all registered session prefixes.
 // In gastown this was config.AllRigPrefixes(townRoot). Callers inject their
 // own resolver to avoid coupling tmux to the config package.
-var PrefixResolver func() []string
+var PrefixResolver = newHook[func() []string](nil)
 
 // sessionPrefixPattern returns a grep -Eq pattern that matches any registered
-// session name. The pattern is built dynamically from PrefixResolver (if set)
+// session name. The pattern is built dynamically from PrefixResolver.v (if set)
 // so that rigs beyond the defaults are recognized.
 //
 // Example output: "^(bd|db|fa|gl|gt|hq|la|lc)-"
 func sessionPrefixPattern() string {
 	seen := map[string]bool{"hq": true, "gc": true} // always include defaults
-	if PrefixResolver != nil {
-		for _, p := range PrefixResolver() {
+	if PrefixResolver.v != nil {
+		for _, p := range PrefixResolver.v() {
 			if safePrefixRe.MatchString(p) {
 				seen[p] = true
 			}

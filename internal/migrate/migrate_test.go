@@ -681,8 +681,8 @@ func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
 
 	cfgFields := make(map[string]bool)
 	cfgType := reflect.TypeOf(agentFile{})
-	for i := 0; i < cfgType.NumField(); i++ {
-		cfgFields[cfgType.Field(i).Name] = true
+	for _, fieldName := range agentFileFieldNames(cfgType) {
+		cfgFields[fieldName] = true
 	}
 
 	sv := reflect.ValueOf(src)
@@ -702,12 +702,24 @@ func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
 
 	cfg := agentConfigFromAgent(src)
 	cv := reflect.ValueOf(cfg)
-	for i := 0; i < cfgType.NumField(); i++ {
-		fname := cfgType.Field(i).Name
-		if cv.Field(i).IsZero() {
+	for _, fname := range agentFileFieldNames(cfgType) {
+		if cv.FieldByName(fname).IsZero() {
 			t.Fatalf("agentConfigFromAgent did not populate field %q", fname)
 		}
 	}
+}
+
+func agentFileFieldNames(typ reflect.Type) []string {
+	var names []string
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		if field.Anonymous && field.Type.Kind() == reflect.Struct {
+			names = append(names, agentFileFieldNames(field.Type)...)
+			continue
+		}
+		names = append(names, field.Name)
+	}
+	return names
 }
 
 func intPtr(v int) *int {

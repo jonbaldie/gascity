@@ -93,38 +93,38 @@ func applyGraphRouting(request graphRoutingRequest) error {
 }
 
 var (
-	workflowServeList               = nextWorkflowServeBeads
-	controlDispatcherServe          = runControlDispatcherInStore
-	workflowServeOpenEventsProvider = func(stderr io.Writer) (events.Provider, error) {
+	workflowServeList               = newHook(nextWorkflowServeBeads)
+	controlDispatcherServe          = newHook(runControlDispatcherInStore)
+	workflowServeOpenEventsProvider = newHook(func(stderr io.Writer) (events.Provider, error) {
 		ep, code := openCityEventsProvider(stderr, "gc convoy control --serve")
 		if ep == nil {
 			return nil, fmt.Errorf("opening events provider (exit %d)", code)
 		}
 		return ep, nil
-	}
-	workflowServeIdlePollInterval  = 100 * time.Millisecond
-	workflowServeIdlePollAttempts  = 3
-	workflowServeWakeSweepInterval = 1 * time.Second
-	workflowServeMaxIdleSleep      = 30 * time.Second
-	workflowServeWaitForWake       = waitForRelevantWorkflowWakeWithTrace
+	})
+	workflowServeIdlePollInterval  = newHook(100 * time.Millisecond)
+	workflowServeIdlePollAttempts  = newHook(3)
+	workflowServeWakeSweepInterval = newHook(1 * time.Second)
+	workflowServeMaxIdleSleep      = newHook(30 * time.Second)
+	workflowServeWaitForWake       = newHook(waitForRelevantWorkflowWakeWithTrace)
 )
 
 // followSleepDuration returns the sleep interval the --follow loop should use
 // before its next drain, given how many consecutive idle sweeps have passed.
 // The idle sweep count doubles the base interval on each step, capped at
-// workflowServeMaxIdleSleep. Fixes gastownhall/gascity#1028.
+// workflowServeMaxIdleSleep.v. Fixes gastownhall/gascity#1028.
 func followSleepDuration(idleSweeps int) time.Duration {
 	if idleSweeps <= 0 {
-		return workflowServeWakeSweepInterval
+		return workflowServeWakeSweepInterval.v
 	}
 	const maxShift = 30
 	shift := idleSweeps
 	if shift > maxShift {
 		shift = maxShift
 	}
-	d := workflowServeWakeSweepInterval << uint(shift)
-	if d <= 0 || d > workflowServeMaxIdleSleep {
-		return workflowServeMaxIdleSleep
+	d := workflowServeWakeSweepInterval.v << uint(shift)
+	if d <= 0 || d > workflowServeMaxIdleSleep.v {
+		return workflowServeMaxIdleSleep.v
 	}
 	return d
 }
@@ -260,7 +260,7 @@ func drainWorkflowServeWork(agentCfg config.Agent, cityPath, storePath, workQuer
 	result := workflowServeDrainResult{}
 	idlePolls := 0
 	for {
-		queue, err := workflowServeList(workflowServeWorkQuery(agentCfg, workQuery), storePath, workEnv)
+		queue, err := workflowServeList.v(workflowServeWorkQuery(agentCfg, workQuery), storePath, workEnv)
 		if err != nil {
 			workflowTracef("serve query-error agent=%s err=%v", agentCfg.QualifiedName(), err)
 			return result, fmt.Errorf("querying control work for %s: %w", agentCfg.QualifiedName(), err)
@@ -308,10 +308,10 @@ func finishWorkflowServeCycle(agentCfg config.Agent, cycle workflowServeCycleRes
 }
 
 func workflowServeIdlePoll(agentCfg config.Agent, result workflowServeDrainResult, idlePolls int) (int, bool) {
-	if result.processedAny && idlePolls < workflowServeIdlePollAttempts {
+	if result.processedAny && idlePolls < workflowServeIdlePollAttempts.v {
 		idlePolls++
 		workflowTracef("serve idle-retry agent=%s attempt=%d", agentCfg.QualifiedName(), idlePolls)
-		time.Sleep(workflowServeIdlePollInterval)
+		time.Sleep(workflowServeIdlePollInterval.v)
 		return idlePolls, false
 	}
 	workflowTracef("serve idle-exit agent=%s", agentCfg.QualifiedName())
@@ -334,9 +334,9 @@ func processWorkflowServeQueue(cityPath, storePath string, stderr io.Writer, que
 			return result, fmt.Errorf("bead %s has unexpected non-control kind %q", beadID, kind)
 		}
 		workflowTracef("serve process bead=%s kind=%s store=%s", beadID, kind, storePath)
-		// controlDispatcherServe returns nil for both an advanced bead and a
+		// controlDispatcherServe.v returns nil for both an advanced bead and a
 		// deliberate no-op. ProcessControl emits the no-op trace itself.
-		if err := controlDispatcherServe(cityPath, storePath, beadID, io.Discard, stderr); err != nil {
+		if err := controlDispatcherServe.v(cityPath, storePath, beadID, io.Discard, stderr); err != nil {
 			if errors.Is(err, dispatch.ErrControlPending) {
 				result.pendingCount++
 				workflowTracef("serve pending bead=%s kind=%s", beadID, kind)
@@ -367,7 +367,7 @@ func isLegacyOversizedControlEventError(err error) bool {
 }
 
 func runWorkflowServeFollow(agentCfg config.Agent, cityPath, storePath, workQuery string, workEnv map[string]string, stderr io.Writer) error {
-	ep, err := workflowServeOpenEventsProvider(stderr)
+	ep, err := workflowServeOpenEventsProvider.v(stderr)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func runWorkflowServeFollow(agentCfg config.Agent, cityPath, storePath, workQuer
 			drainResult.processedAny,
 			drainResult.pendingAny,
 		)
-		eventWake, err := workflowServeWaitForWake(eventCh, sleepDur, idleSweeps)
+		eventWake, err := workflowServeWaitForWake.v(eventCh, sleepDur, idleSweeps)
 		if err != nil {
 			return err
 		}

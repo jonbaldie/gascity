@@ -33,13 +33,15 @@ command = "uvx"
 args = ["notes-mcp"]
 `)
 
-	cfg := &config.City{
-		PackMCPDir: filepath.Join(cityPath, "mcp"),
-		Session:    config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackMCPDir = filepath.Join(cityPath, "mcp")
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "gemini"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1MCPProjection(cityPath, cfg, stubLookPath, &stderr); err != nil {
@@ -82,12 +84,14 @@ func TestRunStage1MCPProjectionRemovesStaleManagedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	if err := runStage1MCPProjection(cityPath, cfg, stubLookPath, &bytes.Buffer{}); err != nil {
 		t.Fatalf("runStage1MCPProjection: %v", err)
@@ -105,13 +109,15 @@ name = "notes"
 command = "uvx"
 `)
 
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "claude", MCPDir: filepath.Dir(agentLocal)},
 			{Name: "deputy", Scope: "city", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	_, err := buildStage1MCPTargets(cityPath, cfg, stubLookPath)
 	if err == nil {
@@ -143,7 +149,11 @@ func TestRunStage1MCPProjectionPropagatesManagedDirReadErrors(t *testing.T) {
 		_ = os.Chmod(markersDir, 0o755)
 	})
 
-	cfg := &config.City{Session: config.SessionConfig{Provider: "tmux"}}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		return cfg
+	}()
 	err := runStage1MCPProjection(cityPath, cfg, stubLookPath, &bytes.Buffer{})
 	if err == nil {
 		t.Fatal("expected EACCES propagation, got nil")
@@ -173,9 +183,11 @@ func TestRunStage1MCPProjectionCleansOrphanedManagedMarkers(t *testing.T) {
 	}
 
 	// Config has no agents — any managed marker under this root is orphaned.
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "tmux"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	if err := runStage1MCPProjection(cityPath, cfg, stubLookPath, &stderr); err != nil {
@@ -212,17 +224,19 @@ command = "uvx"
 args = ["beta-notes"]
 `)
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Provider: "gemini"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "gemini"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"gemini": {Command: "echo", PromptMode: "none"},
-		},
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+		}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "alpha", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(alphaMCP)},
 			{Name: "beta", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(betaMCP)},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Simulate alpha invoking stage-2 pre-start: resolve alpha's workdir
 	// and projection, then validate against other claimants.
@@ -259,18 +273,20 @@ args = ["deputy-notes"]
 `)
 
 	shared := ".gc/worktrees/shared"
-	cfg := &config.City{
-		Workspace: config.Workspace{Provider: "gemini"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "gemini"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"gemini": {Command: "echo", PromptMode: "none"},
 			"claude": {Command: "echo", PromptMode: "none"},
-		},
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+		}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(geminiMCP)},
 			{Name: "deputy", Scope: "city", Provider: "claude", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(claudeMCP)},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	sharedWorkdir := filepath.Join(cityPath, shared)
 	_, mayorProj, err := resolveAgentMCPProjection(cityPath, cfg, &cfg.Agents[0], "mayor", sharedWorkdir, "gemini")
@@ -303,17 +319,19 @@ args = ["beta-notes"]
 	// Both agents point at the same shared workdir template, so their
 	// projections resolve to the same provider-native target.
 	shared := ".gc/worktrees/shared"
-	cfg := &config.City{
-		Workspace: config.Workspace{Provider: "gemini"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "gemini"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"gemini": {Command: "echo", PromptMode: "none"},
-		},
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+		}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "alpha", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(alphaMCP)},
 			{Name: "beta", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(betaMCP)},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	alphaWorkdir := filepath.Join(cityPath, shared)
 	_, alphaProj, err := resolveAgentMCPProjection(cityPath, cfg, &cfg.Agents[0], "alpha", alphaWorkdir, "gemini")
@@ -342,17 +360,19 @@ name = "notes"
 url = "https://example.com/deputy"
 `)
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Provider: "gemini"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "gemini"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"gemini": {Command: "echo", PromptMode: "none"},
-		},
-		Session: config.SessionConfig{Provider: "tmux"},
-		Agents: []config.Agent{
+		}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(mayorMCP)},
 			{Name: "deputy", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(deputyMCP)},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	targets, err := buildStage1MCPTargets(cityPath, cfg, stubLookPath)
 	if err != nil {

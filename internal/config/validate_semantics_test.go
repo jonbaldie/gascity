@@ -178,7 +178,12 @@ func TestValidateAgentsScopeValidValues(t *testing.T) {
 
 func TestValidateAgentsPromptModeBadEnum(t *testing.T) {
 	agents := []Agent{
-		{Name: "bad", PromptMode: "pipe"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "bad"
+			agent.PromptMode = "pipe"
+			return agent
+		}(),
 	}
 	err := ValidateAgents(agents)
 	if err == nil {
@@ -192,7 +197,13 @@ func TestValidateAgentsPromptModeBadEnum(t *testing.T) {
 func TestValidateAgentsPromptModeValidValues(t *testing.T) {
 	for _, mode := range []string{"", "arg", "flag", "none"} {
 		agents := []Agent{
-			{Name: "ok", PromptMode: mode, PromptFlag: "--p"},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "ok"
+				agent.PromptMode = mode
+				agent.PromptFlag = "--p"
+				return agent
+			}(),
 		}
 		if err := ValidateAgents(agents); err != nil {
 			t.Errorf("prompt_mode %q should be valid, got: %v", mode, err)
@@ -202,7 +213,12 @@ func TestValidateAgentsPromptModeValidValues(t *testing.T) {
 
 func TestValidateAgentsPromptFlagRequiredForFlagMode(t *testing.T) {
 	agents := []Agent{
-		{Name: "bad", PromptMode: "flag"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "bad"
+			agent.PromptMode = "flag"
+			return agent
+		}(),
 	}
 	err := ValidateAgents(agents)
 	if err == nil {
@@ -215,7 +231,13 @@ func TestValidateAgentsPromptFlagRequiredForFlagMode(t *testing.T) {
 
 func TestValidateAgentsPromptFlagWithFlagModeOK(t *testing.T) {
 	agents := []Agent{
-		{Name: "ok", PromptMode: "flag", PromptFlag: "--prompt"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "ok"
+			agent.PromptMode = "flag"
+			agent.PromptFlag = "--prompt"
+			return agent
+		}(),
 	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("should be valid: %v", err)

@@ -25,14 +25,14 @@ source = "https://example.com/tools.git"
 version = "^1.0"
 `)
 
-	prevCheck := checkInstalledImports
-	t.Cleanup(func() { checkInstalledImports = prevCheck })
-	checkInstalledImports = func(_ string, imports map[string]config.Import) (*packman.CheckReport, error) {
+	prevCheck := checkInstalledImports.v
+	t.Cleanup(func() { checkInstalledImports.set(prevCheck) })
+	checkInstalledImports.set(func(_ string, imports map[string]config.Import) (*packman.CheckReport, error) {
 		if _, ok := imports["pack:tools"]; !ok {
 			t.Fatalf("imports = %#v, want pack:tools", imports)
 		}
 		return &packman.CheckReport{CheckedSources: 1}, nil
-	}
+	})
 
 	result := newImportStateDoctorCheck(cityDir).Run(&doctor.CheckContext{CityPath: cityDir})
 	if result.Status != doctor.StatusOK {
@@ -56,9 +56,9 @@ source = "https://example.com/tools.git"
 version = "^1.0"
 `)
 
-	prevCheck := checkInstalledImports
-	t.Cleanup(func() { checkInstalledImports = prevCheck })
-	checkInstalledImports = func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
+	prevCheck := checkInstalledImports.v
+	t.Cleanup(func() { checkInstalledImports.set(prevCheck) })
+	checkInstalledImports.set(func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
 		return &packman.CheckReport{
 			CheckedSources: 1,
 			Issues: []packman.CheckIssue{{
@@ -72,7 +72,7 @@ version = "^1.0"
 				RepairHint: `run "gc import install"`,
 			}},
 		}, nil
-	}
+	})
 
 	check := newImportStateDoctorCheck(cityDir)
 	result := check.Run(&doctor.CheckContext{CityPath: cityDir, Verbose: true})
@@ -103,18 +103,18 @@ source = "https://example.com/tools.git"
 version = "^1.0"
 `)
 
-	prevCityFlag := cityFlag
-	prevCheck := checkInstalledImports
-	prevCityDoltCheck := newDoctorDoltServerCheck
-	prevRigDoltCheck := newDoctorRigDoltServerCheck
+	prevCityFlag := cityFlag.String()
+	prevCheck := checkInstalledImports.v
+	prevCityDoltCheck := newDoctorDoltServerCheck.v
+	prevRigDoltCheck := newDoctorRigDoltServerCheck.v
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		checkInstalledImports = prevCheck
-		newDoctorDoltServerCheck = prevCityDoltCheck
-		newDoctorRigDoltServerCheck = prevRigDoltCheck
+		_ = cityFlag.Set(prevCityFlag)
+		checkInstalledImports.set(prevCheck)
+		newDoctorDoltServerCheck.set(prevCityDoltCheck)
+		newDoctorRigDoltServerCheck.set(prevRigDoltCheck)
 	})
-	cityFlag = cityDir
-	checkInstalledImports = func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
+	_ = cityFlag.Set(cityDir)
+	checkInstalledImports.set(func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
 		return &packman.CheckReport{
 			Issues: []packman.CheckIssue{{
 				Severity:   packman.CheckSeverityError,
@@ -122,13 +122,13 @@ version = "^1.0"
 				RepairHint: `run "gc import install"`,
 			}},
 		}, nil
-	}
-	newDoctorDoltServerCheck = func(cityPath string, _ bool) *doctor.DoltServerCheck {
+	})
+	newDoctorDoltServerCheck.set(func(cityPath string, _ bool) *doctor.DoltServerCheck {
 		return doctor.NewDoltServerCheck(cityPath, true)
-	}
-	newDoctorRigDoltServerCheck = func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
+	})
+	newDoctorRigDoltServerCheck.set(func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
 		return doctor.NewRigDoltServerCheck(cityPath, rig, true)
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	_ = doDoctor(false, true, &stdout, &stderr)
@@ -154,21 +154,21 @@ source = "https://example.com/tools.git"
 version = "^1.0"
 `)
 
-	prevCityFlag := cityFlag
-	prevCityDoltCheck := newDoctorDoltServerCheck
-	prevRigDoltCheck := newDoctorRigDoltServerCheck
+	prevCityFlag := cityFlag.String()
+	prevCityDoltCheck := newDoctorDoltServerCheck.v
+	prevRigDoltCheck := newDoctorRigDoltServerCheck.v
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		newDoctorDoltServerCheck = prevCityDoltCheck
-		newDoctorRigDoltServerCheck = prevRigDoltCheck
+		_ = cityFlag.Set(prevCityFlag)
+		newDoctorDoltServerCheck.set(prevCityDoltCheck)
+		newDoctorRigDoltServerCheck.set(prevRigDoltCheck)
 	})
-	cityFlag = cityDir
-	newDoctorDoltServerCheck = func(cityPath string, _ bool) *doctor.DoltServerCheck {
+	_ = cityFlag.Set(cityDir)
+	newDoctorDoltServerCheck.set(func(cityPath string, _ bool) *doctor.DoltServerCheck {
 		return doctor.NewDoltServerCheck(cityPath, true)
-	}
-	newDoctorRigDoltServerCheck = func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
+	})
+	newDoctorRigDoltServerCheck.set(func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
 		return doctor.NewRigDoltServerCheck(cityPath, rig, true)
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	_ = doDoctor(false, true, &stdout, &stderr)
@@ -191,17 +191,17 @@ func TestDoDoctorSkipsImportStateCheckWhenCityConfigInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prevCityFlag := cityFlag
-	prevCheck := checkInstalledImports
+	prevCityFlag := cityFlag.String()
+	prevCheck := checkInstalledImports.v
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		checkInstalledImports = prevCheck
+		_ = cityFlag.Set(prevCityFlag)
+		checkInstalledImports.set(prevCheck)
 	})
-	cityFlag = cityDir
-	checkInstalledImports = func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
+	_ = cityFlag.Set(cityDir)
+	checkInstalledImports.set(func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
 		t.Fatal("import state check should not run when city.toml cannot load")
 		return nil, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	_ = doDoctor(false, true, &stdout, &stderr)

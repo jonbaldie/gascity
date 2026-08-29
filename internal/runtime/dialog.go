@@ -9,23 +9,23 @@ import (
 )
 
 var (
-	dialogPollInterval       = 500 * time.Millisecond
-	dialogPollTimeout        = 8 * time.Second
-	startupDialogAcceptDelay = 500 * time.Millisecond
-	bypassDialogConfirmDelay = 200 * time.Millisecond
+	dialogPollInterval       = newHook(500 * time.Millisecond)
+	dialogPollTimeout        = newHook(8 * time.Second)
+	startupDialogAcceptDelay = newHook(500 * time.Millisecond)
+	bypassDialogConfirmDelay = newHook(200 * time.Millisecond)
 	startupDialogPeekLines   = 120
 	// When a startup stream emits only irrelevant snapshots and then goes quiet,
 	// fall back instead of waiting the full dialog timeout.
 	startupDialogStreamIdleGrace = 100 * time.Millisecond
 	// Give streamed startup snapshots a short chance to surface a follow-on
 	// dialog after an initial shell prompt appears.
-	startupDialogStreamReadyGrace = 100 * time.Millisecond
+	startupDialogStreamReadyGrace = newHook(100 * time.Millisecond)
 )
 
 // StartupDialogTimeout returns the current timeout budget used by the shared
 // startup dialog helpers. Tests override the backing variable directly.
 func StartupDialogTimeout() time.Duration {
-	return dialogPollTimeout
+	return dialogPollTimeout.v
 }
 
 // AcceptStartupDialogs dismisses startup dialogs that can block automated
@@ -44,7 +44,7 @@ func AcceptStartupDialogs(
 	peek func(lines int) (string, error),
 	sendKeys func(keys ...string) error,
 ) error {
-	return AcceptStartupDialogsWithTimeout(ctx, dialogPollTimeout, peek, sendKeys)
+	return AcceptStartupDialogsWithTimeout(ctx, dialogPollTimeout.v, peek, sendKeys)
 }
 
 // AcceptStartupDialogsFromStream dismisses known startup dialogs using an
@@ -79,7 +79,7 @@ func AcceptStartupDialogsFromStreamWithStatus(
 		return observed, err
 	}
 	if handledDialog {
-		promptObserved, err := acceptDialogFromStream(ctx, startupDialogStreamReadyGrace, stream, nil, streamDialogSpec{
+		promptObserved, err := acceptDialogFromStream(ctx, startupDialogStreamReadyGrace.v, stream, nil, streamDialogSpec{
 			ready: containsPromptIndicator,
 		})
 		if err != nil {
@@ -191,7 +191,7 @@ func acceptCodexUpdateDialog(
 			if err := sendKeys("Down"); err != nil {
 				return err
 			}
-			sleep(ctx, bypassDialogConfirmDelay)
+			sleep(ctx, bypassDialogConfirmDelay.v)
 			return sendKeys("Enter")
 		}
 
@@ -199,7 +199,7 @@ func acceptCodexUpdateDialog(
 			return nil
 		}
 
-		sleep(ctx, dialogPollInterval)
+		sleep(ctx, dialogPollInterval.v)
 	}
 	return nil
 }
@@ -219,7 +219,7 @@ func acceptCodexUpdateDialogFromStream(
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
 		match:       containsCodexUpdateDialog,
 		matchKeys:   []string{"Down", "Enter"},
-		matchDelay:  bypassDialogConfirmDelay,
+		matchDelay:  bypassDialogConfirmDelay.v,
 		ready:       containsPromptIndicator,
 		readyOrNext: containsPostUpdateStartupDialog,
 	})
@@ -261,7 +261,7 @@ func acceptWorkspaceTrustDialog(
 			if err := sendKeys("Enter"); err != nil {
 				return err
 			}
-			sleep(ctx, startupDialogAcceptDelay)
+			sleep(ctx, startupDialogAcceptDelay.v)
 			return nil
 		}
 
@@ -274,7 +274,7 @@ func acceptWorkspaceTrustDialog(
 			return nil
 		}
 
-		sleep(ctx, dialogPollInterval)
+		sleep(ctx, dialogPollInterval.v)
 	}
 	return nil
 }
@@ -288,7 +288,7 @@ func acceptWorkspaceTrustDialogFromStream(
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
 		match:       containsWorkspaceTrustDialog,
 		matchKeys:   []string{"Enter"},
-		matchDelay:  startupDialogAcceptDelay,
+		matchDelay:  startupDialogAcceptDelay.v,
 		ready:       containsPromptIndicator,
 		readyOrNext: containsPostTrustStartupDialog,
 	})
@@ -331,7 +331,7 @@ func acceptBypassPermissionsWarning(
 			if err := sendKeys("Down"); err != nil {
 				return err
 			}
-			sleep(ctx, bypassDialogConfirmDelay)
+			sleep(ctx, bypassDialogConfirmDelay.v)
 			return sendKeys("Enter")
 		}
 
@@ -339,7 +339,7 @@ func acceptBypassPermissionsWarning(
 			return nil
 		}
 
-		sleep(ctx, dialogPollInterval)
+		sleep(ctx, dialogPollInterval.v)
 	}
 	return nil
 }
@@ -353,7 +353,7 @@ func acceptBypassPermissionsWarningFromStream(
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
 		match:       func(content string) bool { return strings.Contains(content, "Bypass Permissions mode") },
 		matchKeys:   []string{"Down", "Enter"},
-		matchDelay:  bypassDialogConfirmDelay,
+		matchDelay:  bypassDialogConfirmDelay.v,
 		ready:       containsPromptIndicator,
 		readyOrNext: containsPostBypassStartupDialog,
 	})
@@ -388,7 +388,7 @@ func acceptCustomAPIKeyDialog(
 			if err := sendKeys("Up"); err != nil {
 				return err
 			}
-			sleep(ctx, bypassDialogConfirmDelay)
+			sleep(ctx, bypassDialogConfirmDelay.v)
 			return sendKeys("Enter")
 		}
 
@@ -396,7 +396,7 @@ func acceptCustomAPIKeyDialog(
 			return nil
 		}
 
-		sleep(ctx, dialogPollInterval)
+		sleep(ctx, dialogPollInterval.v)
 	}
 	return nil
 }
@@ -410,7 +410,7 @@ func acceptCustomAPIKeyDialogFromStream(
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
 		match:       containsCustomAPIKeyDialog,
 		matchKeys:   []string{"Up", "Enter"},
-		matchDelay:  bypassDialogConfirmDelay,
+		matchDelay:  bypassDialogConfirmDelay.v,
 		ready:       containsPromptIndicator,
 		readyOrNext: containsRateLimitDialog,
 	})
@@ -448,7 +448,7 @@ func dismissRateLimitDialog(
 			if err := sendKeys("Down"); err != nil {
 				return err
 			}
-			sleep(ctx, bypassDialogConfirmDelay)
+			sleep(ctx, bypassDialogConfirmDelay.v)
 			return sendKeys("Enter")
 		}
 
@@ -456,7 +456,7 @@ func dismissRateLimitDialog(
 			return nil
 		}
 
-		sleep(ctx, dialogPollInterval)
+		sleep(ctx, dialogPollInterval.v)
 	}
 	return nil
 }
@@ -470,7 +470,7 @@ func dismissRateLimitDialogFromStream(
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
 		match:      containsRateLimitDialog,
 		matchKeys:  []string{"Down", "Enter"},
-		matchDelay: bypassDialogConfirmDelay,
+		matchDelay: bypassDialogConfirmDelay.v,
 		ready:      containsPromptIndicator,
 	})
 }
@@ -649,11 +649,11 @@ func (s *streamDialogState) observeReadySnapshot(snapshots *replayableSnapshotCu
 	s.readySeen = true
 	stopStreamDialogTimer(s.idleTimer)
 	s.idleDeadline = nil
-	if startupDialogStreamReadyGrace <= 0 {
+	if startupDialogStreamReadyGrace.v <= 0 {
 		snapshots.replay([]string{s.latestReady})
 		return true
 	}
-	s.readyTimer = time.NewTimer(startupDialogStreamReadyGrace)
+	s.readyTimer = time.NewTimer(startupDialogStreamReadyGrace.v)
 	s.readyDeadline = s.readyTimer.C
 	return false
 }

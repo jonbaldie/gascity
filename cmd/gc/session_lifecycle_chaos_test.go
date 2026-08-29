@@ -867,9 +867,9 @@ func (h *sessionChaosHarness) templateParams() TemplateParams {
 		TemplateName: h.template,
 		InstanceName: h.template,
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "fake",
-			Command:    h.command,
-			PromptMode: "none",
+			Command:                   h.command,
+			PromptMode:                "none",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "fake"},
 		},
 	}
 }

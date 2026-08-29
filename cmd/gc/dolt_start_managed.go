@@ -102,7 +102,7 @@ func startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel str
 }
 
 func launchManagedDoltProcess(options managedDoltStartOptions, currentPort int) (managedDoltProcess, error) {
-	if err := managedDoltPreflightCleanupFn(options.cityPath); err != nil {
+	if err := managedDoltPreflightCleanupFn.v(options.cityPath); err != nil {
 		return managedDoltProcess{}, err
 	}
 	if err := writeManagedDoltConfigFile(options.layout.ConfigFile, options.host, strconv.Itoa(currentPort), options.layout.DataDir, options.logLevel); err != nil {

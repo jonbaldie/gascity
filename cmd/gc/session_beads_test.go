@@ -146,10 +146,10 @@ func TestSyncSessionBeads_ExistingDesiredUsesSnapshotStateWithoutWorkerLookup(t 
 	sp := runtime.NewFake()
 
 	var stderr bytes.Buffer
-	syncSessionBeadsWithSnapshot(
-		"", store, ds, sp, allConfiguredDS(ds), nil, clk, &stderr, false,
-		newSessionBeadSnapshot([]beads.Bead{sessionBead}),
-	)
+	syncSessionBeadsWithSnapshot(sessionBeadSyncRequest{
+		store: store, desiredState: ds, sp: sp, configuredNames: allConfiguredDS(ds),
+		clk: clk, stderr: &stderr, sessionBeads: newSessionBeadSnapshot([]beads.Bead{sessionBead}),
+	})
 	if stderr.Len() > 0 {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
@@ -265,9 +265,11 @@ func TestSyncSessionBeads_StampsProviderFamilyMetadata(t *testing.T) {
 			TemplateName: "mayor",
 			Command:      "claude",
 			ResolvedProvider: &config.ResolvedProvider{
-				Name:            "claude-max",
-				Kind:            "claude",
-				BuiltinAncestor: "claude",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{
+					Name:            "claude-max",
+					Kind:            "claude",
+					BuiltinAncestor: "claude",
+				},
 			},
 		},
 	}
@@ -317,9 +319,11 @@ func TestSyncSessionBeads_BackfillsProviderFamilyMetadata(t *testing.T) {
 			TemplateName: "mayor",
 			Command:      "claude",
 			ResolvedProvider: &config.ResolvedProvider{
-				Name:            "claude-max",
-				Kind:            "claude",
-				BuiltinAncestor: "claude",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{
+					Name:            "claude-max",
+					Kind:            "claude",
+					BuiltinAncestor: "claude",
+				},
 			},
 		},
 	}
@@ -1226,7 +1230,11 @@ func TestRetireDuplicateConfiguredNamedSessionBeads_DoesNotStopWinnerSharingSess
 	indexBySessionName := map[string]int{sessionName: 1}
 
 	retired := retireDuplicateConfiguredNamedSessionBeads(
-		store, nil, sp, cfg, "test-city", openBeads, bySessionName, indexBySessionName, time.Now().UTC(), io.Discard,
+		duplicateSessionRepair{
+			store: store, sp: sp, cfg: cfg, cityName: "test-city",
+			bySessionName: bySessionName, indexBySessionName: indexBySessionName,
+			now: time.Now().UTC(), stderr: io.Discard,
+		}, openBeads,
 	)
 
 	if !sp.IsRunning(sessionName) {
@@ -3567,19 +3575,10 @@ func TestSyncSessionBeadsWithSnapshotAndRigStoresLeavesOrphanedSessionBeadOpenWh
 	}
 
 	var stderr bytes.Buffer
-	syncSessionBeadsWithSnapshotAndRigStores(
-		"",
-		store,
-		map[string]beads.Store{"frontend": rigStore},
-		nil,
-		sp,
-		map[string]bool{},
-		nil,
-		clk,
-		&stderr,
-		false,
-		nil,
-	)
+	syncSessionBeadsWithSnapshotAndRigStores(sessionBeadSyncRequest{
+		store: store, rigStores: map[string]beads.Store{"frontend": rigStore},
+		sp: sp, configuredNames: map[string]bool{}, clk: clk, stderr: &stderr,
+	})
 
 	got, err := store.Get(sessionBead.ID)
 	if err != nil {

@@ -1999,10 +1999,10 @@ func testNow() time.Time {
 
 func freezeTestClock(t *testing.T) {
 	t.Helper()
-	prev := timeNow
-	timeNow = testNow
+	prev := timeNow.v
+	timeNow.set(testNow)
 	t.Cleanup(func() {
-		timeNow = prev
+		timeNow.set(prev)
 	})
 }
 

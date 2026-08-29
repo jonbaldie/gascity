@@ -20,10 +20,12 @@ func TestBuildResolvedProviderCache_BasicChain(t *testing.T) {
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
 			"codex-max": {
-				Base:          &base,
-				Command:       "aimux",
-				Args:          []string{"run", "codex"},
-				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+				Command: "aimux",
+				Args:    []string{"run", "codex"},
+				ProviderSpecAdvanced: ProviderSpecAdvanced{
+					Base:          &base,
+					ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+				},
 			},
 		},
 	}
@@ -47,14 +49,19 @@ func TestBuildResolvedProviderCache_CycleLeavesOldCache(t *testing.T) {
 	base2 := "provider:a"
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
-			"a": {Base: &base, Command: "a"},
-			"b": {Base: &base2, Command: "b"},
+			"a": {Command: "a", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base}},
+			"b": {Command: "b", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base2}},
 		},
 	}
 	// Pre-populate with a known-good cache entry.
 	priorBase := "builtin:codex"
 	cfg.ResolvedProviders = map[string]ResolvedProvider{
-		"sentinel": {Name: "sentinel", BuiltinAncestor: "codex"},
+		"sentinel": {
+			ResolvedProviderTransport: ResolvedProviderTransport{
+				Name:            "sentinel",
+				BuiltinAncestor: "codex",
+			},
+		},
 	}
 	prior := cfg.ResolvedProviders
 	_ = priorBase
@@ -78,9 +85,9 @@ func TestBuildResolvedProviderCache_ReportsAllChainErrors(t *testing.T) {
 	missingBase := "provider:missing"
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
-			"a":       {Base: &aBase, Command: "a"},
-			"b":       {Base: &bBase, Command: "b"},
-			"missing": {Base: &missingBase, Command: "missing"},
+			"a":       {Command: "a", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &aBase}},
+			"b":       {Command: "b", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &bBase}},
+			"missing": {Command: "missing", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &missingBase}},
 		},
 	}
 	err := BuildResolvedProviderCache(cfg)
@@ -100,8 +107,10 @@ func TestBuildResolvedProviderCache_RejectsInvalidLegacyBuiltinOptionDefaults(t 
 		Providers: map[string]ProviderSpec{
 			"codex-fast": {
 				Command: "codex",
-				OptionDefaults: map[string]string{
-					"permission_mode": "typo",
+				ProviderSpecAdvanced: ProviderSpecAdvanced{
+					OptionDefaults: map[string]string{
+						"permission_mode": "typo",
+					},
 				},
 			},
 		},
@@ -125,8 +134,10 @@ func TestBuildResolvedProviderCache_AllowsValidLegacyBuiltinOptionDefaults(t *te
 		Providers: map[string]ProviderSpec{
 			"codex-fast": {
 				Command: "codex",
-				OptionDefaults: map[string]string{
-					"permission_mode": "unrestricted",
+				ProviderSpecAdvanced: ProviderSpecAdvanced{
+					OptionDefaults: map[string]string{
+						"permission_mode": "unrestricted",
+					},
 				},
 			},
 		},
@@ -142,10 +153,12 @@ func TestResolvedProviderCached_DeepCopyIsolatesMutations(t *testing.T) {
 	cfg := &City{
 		Providers: map[string]ProviderSpec{
 			"codex-max": {
-				Base:          &base,
-				Command:       "aimux",
-				Args:          []string{"run", "codex"},
-				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+				Command: "aimux",
+				Args:    []string{"run", "codex"},
+				ProviderSpecAdvanced: ProviderSpecAdvanced{
+					Base:          &base,
+					ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+				},
 			},
 		},
 	}

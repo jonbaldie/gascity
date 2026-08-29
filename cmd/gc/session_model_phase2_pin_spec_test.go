@@ -364,21 +364,23 @@ func TestPhase2ComputeAwakeSet_PinRespectsHardBlockers(t *testing.T) {
 
 func TestPhase2ReconcileSessionBeads_PinWakesThroughSessionSleepSuppression(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Agents = []config.Agent{{
 			Name:              "worker",
 			StartCommand:      "true",
 			MaxActiveSessions: intPtr(2),
-		}},
-		NamedSessions: []config.NamedSession{{
+		}}
+		cfg.NamedSessions = []config.NamedSession{{
 			Template: "worker",
 			Mode:     "on_demand",
-		}},
-	}
+		}}
+		return cfg
+	}()
 	sessionName := config.NamedSessionRuntimeName(env.cfg.Workspace.Name, env.cfg.Workspace, "worker")
 	session := env.createSessionBead(sessionName, "worker")
 	env.setSessionMetadata(&session, map[string]string{

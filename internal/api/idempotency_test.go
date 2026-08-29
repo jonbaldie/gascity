@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,40 @@ func TestIdempotency_ConcurrentSameKey(t *testing.T) {
 
 	if got := reserved.Load(); got != 1 {
 		t.Errorf("exactly 1 goroutine should reserve the key, got %d", got)
+	}
+}
+
+func TestIdempotency_EnforceCapPreservesPendingAndEvictsSoonest(t *testing.T) {
+	c := newIdempotencyCache(time.Hour)
+	now := time.Now()
+	for i := 0; i < idempotencyCacheMaxEntries+1; i++ {
+		c.entries[fmt.Sprintf("completed-%04d", i)] = cachedEntry{
+			expiresAt: now.Add(time.Duration(i+1) * time.Minute),
+		}
+	}
+	c.entries["pending"] = cachedEntry{
+		pending:   true,
+		expiresAt: now.Add(time.Minute),
+	}
+	c.entries["expired"] = cachedEntry{expiresAt: now.Add(-time.Second)}
+
+	c.mu.Lock()
+	c.enforceCapLocked()
+	c.mu.Unlock()
+
+	if len(c.entries) != idempotencyCacheMaxEntries {
+		t.Fatalf("entry count = %d, want %d", len(c.entries), idempotencyCacheMaxEntries)
+	}
+	if _, ok := c.entries["pending"]; !ok {
+		t.Fatal("pending reservation was evicted")
+	}
+	if _, ok := c.entries["expired"]; ok {
+		t.Fatal("expired entry was not evicted")
+	}
+	for _, key := range []string{"completed-0000", "completed-0001"} {
+		if _, ok := c.entries[key]; ok {
+			t.Fatalf("soonest-expiring entry %q was not evicted", key)
+		}
 	}
 }
 

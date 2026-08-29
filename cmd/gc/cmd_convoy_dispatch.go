@@ -20,7 +20,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var dispatchControlSessionProvider = newSessionProvider
+var dispatchControlSessionProvider = newHook(newSessionProvider)
 
 func sourceWorkflowCommandContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -199,7 +199,7 @@ func configureControlDispatchOptions(opts *dispatch.ProcessOptions, bead beads.B
 		if bead.Metadata["gc.kind"] != "retry-eval" {
 			opts.FormulaSearchPaths = workflowFormulaSearchPaths(cfg, bead)
 		}
-		sp := dispatchControlSessionProvider()
+		sp := dispatchControlSessionProvider.v()
 		opts.RecycleSession = func(subject beads.Bead) error {
 			if strings.TrimSpace(subject.Assignee) == "" {
 				return fmt.Errorf("subject %s missing assignee for pooled retry recycle", subject.ID)

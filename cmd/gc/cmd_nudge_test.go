@@ -13,6 +13,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/nudgequeue"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 )
@@ -66,7 +67,9 @@ func TestMarkQueuedNudgeTerminalFallsBackWhenStoredBeadIDEmpty(t *testing.T) {
 		SessionID: "mc-ayq6xi",
 		Source:    "session",
 		Message:   "follow up",
-		CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		ItemSchedule: nudgequeue.ItemSchedule{
+			CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		},
 	}
 	createdID, created, err := ensureQueuedNudgeBead(store, item)
 	if err != nil {
@@ -103,7 +106,9 @@ func TestMarkQueuedNudgeTerminalFallsBackFromMissingStoredBeadID(t *testing.T) {
 		Source:    "session",
 		Message:   "follow up",
 		BeadID:    "gc-458",
-		CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		ItemSchedule: nudgequeue.ItemSchedule{
+			CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		},
 	}
 	createdID, created, err := ensureQueuedNudgeBead(store, item)
 	if err != nil {
@@ -142,7 +147,9 @@ func TestMarkQueuedNudgeTerminalReturnsUnrelatedNotFoundErrors(t *testing.T) {
 		SessionID: "mc-ayq6xi",
 		Source:    "session",
 		Message:   "follow up",
-		CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		ItemSchedule: nudgequeue.ItemSchedule{
+			CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		},
 	}
 	createdID, _, err := ensureQueuedNudgeBead(store, item)
 	if err != nil {
@@ -166,15 +173,17 @@ func TestPruneExpiredQueuedNudgesIgnoresMissingTerminalBead(t *testing.T) {
 	state := &nudgeQueueState{
 		Pending: []queuedNudge{
 			{
-				ID:           "nudge-stale",
-				BeadID:       "gc-458",
-				Agent:        "wendy.wendy",
-				SessionID:    "mc-ayq6xi",
-				Source:       "session",
-				Message:      "follow up",
-				CreatedAt:    now.Add(-2 * time.Hour),
-				DeliverAfter: now.Add(-2 * time.Hour),
-				ExpiresAt:    now.Add(-time.Hour),
+				ID:        "nudge-stale",
+				BeadID:    "gc-458",
+				Agent:     "wendy.wendy",
+				SessionID: "mc-ayq6xi",
+				Source:    "session",
+				Message:   "follow up",
+				ItemSchedule: nudgequeue.ItemSchedule{
+					CreatedAt:    now.Add(-2 * time.Hour),
+					DeliverAfter: now.Add(-2 * time.Hour),
+					ExpiresAt:    now.Add(-time.Hour),
+				},
 			},
 		},
 	}
@@ -204,7 +213,7 @@ func TestDeliverSessionNudgeWithProviderWaitIdleQueuesForCodex(t *testing.T) {
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-worker",
 	}
 
@@ -370,15 +379,15 @@ func TestDeliverSessionNudgeWithWorkerWaitIdleQueuesUnsupportedProviderAfterResu
 		sessionName: info.SessionName,
 	}
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != info.ID || sessionName != info.SessionName {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	var stdout, stderr bytes.Buffer
 	code := deliverSessionNudgeWithWorker(target, store, fake, "check deploy status", nudgeDeliveryWaitIdle, &stdout, &stderr)
@@ -389,7 +398,7 @@ func TestDeliverSessionNudgeWithWorkerWaitIdleQueuesUnsupportedProviderAfterResu
 		t.Fatalf("stdout = %q, want queued confirmation", stdout.String())
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 
 	got, err := mgr.Get(info.ID)
@@ -420,20 +429,20 @@ func TestDeliverSessionNudgeWithProviderWaitIdleStartsCodexPollerWhenQueued(t *t
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-worker",
 	}
 
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != "worker" || sessionName != "sess-worker" {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	var stdout, stderr bytes.Buffer
 	code := deliverSessionNudgeWithProvider(target, fake, nudgeDeliveryWaitIdle, &stdout, &stderr)
@@ -441,7 +450,7 @@ func TestDeliverSessionNudgeWithProviderWaitIdleStartsCodexPollerWhenQueued(t *t
 		t.Fatalf("deliverSessionNudgeWithProvider = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 }
 
@@ -457,20 +466,20 @@ func TestDeliverSessionNudgeWithProviderWaitIdleStartsClaudePollerWhenQueued(t *
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: "sess-worker",
 	}
 
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != "worker" || sessionName != "sess-worker" {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	var stdout, stderr bytes.Buffer
 	code := deliverSessionNudgeWithProvider(target, fake, nudgeDeliveryWaitIdle, &stdout, &stderr)
@@ -478,7 +487,7 @@ func TestDeliverSessionNudgeWithProviderWaitIdleStartsClaudePollerWhenQueued(t *
 		t.Fatalf("deliverSessionNudgeWithProvider = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 	if !strings.Contains(stdout.String(), "Queued nudge for worker") {
 		t.Fatalf("stdout = %q, want queued confirmation", stdout.String())
@@ -567,7 +576,7 @@ func TestDeliverSessionNudgeWithProviderImmediateUsesImmediateNudge(t *testing.T
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-worker",
 	}
 
@@ -606,7 +615,7 @@ func TestDeliverSessionNudgeWithProviderWaitIdleWrapsDirectDeliveryInSystemRemin
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: "sess-worker",
 	}
 
@@ -690,7 +699,7 @@ func TestSendMailNotifyWithProviderQueuesWhenSessionSleeping(t *testing.T) {
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor", MaxActiveSessions: intPtrNudge(1)},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-mayor",
 	}
 
@@ -729,26 +738,26 @@ func TestSendMailNotifyWithProviderStartsCodexPollerWhenQueueingRunningSession(t
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor", MaxActiveSessions: intPtrNudge(1)},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-mayor",
 	}
 
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != "mayor" || sessionName != "sess-mayor" {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	if err := sendMailNotifyWithProvider(target, fake); err != nil {
 		t.Fatalf("sendMailNotifyWithProvider: %v", err)
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 }
 
@@ -763,26 +772,26 @@ func TestSendMailNotifyWithProviderStartsClaudePollerWhenQueueingRunningSession(
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor", MaxActiveSessions: intPtrNudge(1)},
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: "sess-mayor",
 	}
 
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != "mayor" || sessionName != "sess-mayor" {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	if err := sendMailNotifyWithProvider(target, fake); err != nil {
 		t.Fatalf("sendMailNotifyWithProvider: %v", err)
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 }
 
@@ -807,26 +816,26 @@ func TestSendMailNotifyWithWorkerStartsPollerBySessionIDForAliasedTarget(t *test
 		alias:       "mayor",
 		agent:       config.Agent{Name: "mayor", MaxActiveSessions: intPtrNudge(1)},
 		sessionID:   info.ID,
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: info.SessionName,
 	}
 
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != info.ID || sessionName != info.SessionName {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	if err := sendMailNotifyWithWorker(target, store, fake, "human"); err != nil {
 		t.Fatalf("sendMailNotifyWithWorker: %v", err)
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 
 	pending, inFlight, dead, err := listQueuedNudgesForTarget(dir, target, time.Now())
@@ -853,7 +862,7 @@ func TestSendMailNotifyWithProviderWaitIdleWrapsDirectDeliveryInSystemReminder(t
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor", MaxActiveSessions: intPtrNudge(1)},
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: "sess-mayor",
 	}
 
@@ -914,7 +923,7 @@ func TestSendMailNotifyWithWorkerWaitIdlePreservesMailSource(t *testing.T) {
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor"},
 		sessionID:   info.ID,
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: info.SessionName,
 	}
 
@@ -958,7 +967,7 @@ func TestSendMailNotifyWithWorkerQueuesWhenRuntimeIsGone(t *testing.T) {
 		cityPath:    dir,
 		agent:       config.Agent{Name: "mayor"},
 		sessionID:   info.ID,
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: info.SessionName,
 	}
 
@@ -1071,7 +1080,7 @@ func TestTryDeliverQueuedNudgesByPollerDeliversAndAcks(t *testing.T) {
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
 		sessionID:   info.ID,
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: info.SessionName,
 	}
 
@@ -1132,7 +1141,7 @@ func TestTryDeliverQueuedNudgesByPollerLeavesACPDeliveryUnwrapped(t *testing.T) 
 		cityPath:    dir,
 		transport:   "acp",
 		agent:       config.Agent{Name: "worker", Session: "acp"},
-		resolved:    &config.ResolvedProvider{Name: "codex"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-worker",
 	}
 
@@ -1173,7 +1182,7 @@ func TestDeliverSlingNudgeWaitIdleWrapsInSystemReminder(t *testing.T) {
 	target := nudgeTarget{
 		cityPath:    dir,
 		agent:       config.Agent{Name: "worker"},
-		resolved:    &config.ResolvedProvider{Name: "claude"},
+		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}},
 		sessionName: "sess-worker",
 	}
 

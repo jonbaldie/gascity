@@ -163,7 +163,7 @@ func TestValidate_InvalidPriority(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", Priority: &p},
+			{ID: "step1", Title: "Step 1", stepAdvanced: stepAdvanced{Priority: &p}},
 		},
 	}
 
@@ -204,11 +204,10 @@ func TestValidate_GraphOnCompleteWorkflowRequiresContract(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach: "output.items",
 					Bond:    "mol-item",
-				},
+				}},
 			},
 		},
 	}
@@ -229,9 +228,8 @@ func TestValidate_Version1DetachedGraphMetadataRequiresContract(t *testing.T) {
 		Type:    TypeWorkflow,
 		Steps: []*Step{
 			{
-				ID:       "work",
-				Title:    "Do the work",
-				Metadata: map[string]string{"gc.kind": "retry"},
+				ID:    "work",
+				Title: "Do the work", stepAdvanced: stepAdvanced{Metadata: map[string]string{"gc.kind": "retry"}},
 			},
 		},
 	}
@@ -251,9 +249,9 @@ func TestValidate_ValidTimeout(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "build", Title: "Build", Timeout: "5m", Ralph: validTestRalphSpec()},
-			{ID: "test", Title: "Test", Timeout: "10m30s", Ralph: validTestRalphSpec()},
-			{ID: "lint", Title: "Lint", Timeout: "300s", Ralph: validTestRalphSpec()},
+			{ID: "build", Title: "Build", Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: "5m"}},
+			{ID: "test", Title: "Test", Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: "10m30s"}},
+			{ID: "lint", Title: "Lint", Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: "300s"}},
 		},
 	}
 
@@ -270,7 +268,7 @@ func TestValidate_AllowsUnresolvedTimeoutPlaceholders(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", Timeout: "{step_timeout}", Ralph: check},
+			{ID: "step1", Title: "Step 1", Ralph: check, stepAdvanced: stepAdvanced{Timeout: "{step_timeout}"}},
 		},
 	}
 
@@ -295,7 +293,7 @@ func TestValidate_TimeoutRequiresRalph(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", Timeout: "5m"},
+			{ID: "step1", Title: "Step 1", stepAdvanced: stepAdvanced{Timeout: "5m"}},
 		},
 	}
 
@@ -325,7 +323,7 @@ func TestValidate_InvalidTimeout(t *testing.T) {
 				Version: 1,
 				Type:    TypeWorkflow,
 				Steps: []*Step{
-					{ID: "step1", Title: "Step 1", Timeout: tt.timeout, Ralph: validTestRalphSpec()},
+					{ID: "step1", Title: "Step 1", Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: tt.timeout}},
 				},
 			}
 
@@ -392,7 +390,7 @@ func TestValidate_InvalidTimeoutInChild(t *testing.T) {
 						ID:    "epic",
 						Title: "Epic",
 						Children: []*Step{
-							{ID: "child1", Title: "Child 1", Timeout: tt.timeout},
+							{ID: "child1", Title: "Child 1", stepAdvanced: stepAdvanced{Timeout: tt.timeout}},
 						},
 					},
 				},
@@ -414,18 +412,17 @@ func TestValidate_InvalidTimeoutInLoopBody(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "loop",
-				Title: "Loop",
-				Loop: &LoopSpec{
+				Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 					Count: 1,
 					Body: []*Step{
 						{
-							ID:      "check",
-							Title:   "Check",
-							Timeout: "bogus",
-							Ralph:   validTestRalphSpec(),
+							ID:    "check",
+							Title: "Check",
+
+							Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: "bogus"},
 						},
 					},
-				},
+				}},
 			},
 		},
 	}
@@ -447,19 +444,18 @@ func TestValidate_LoopBodyTimeoutAllowsLoopVariable(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "loop",
-				Title: "Loop",
-				Loop: &LoopSpec{
+				Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 					Range: "1..2",
 					Var:   "seconds",
 					Body: []*Step{
 						{
-							ID:      "check",
-							Title:   "Check",
-							Timeout: "{seconds}s",
-							Ralph:   validTestRalphSpec(),
+							ID:    "check",
+							Title: "Check",
+
+							Ralph: validTestRalphSpec(), stepAdvanced: stepAdvanced{Timeout: "{seconds}s"},
 						},
 					},
-				},
+				}},
 			},
 		},
 	}
@@ -525,7 +521,7 @@ func TestValidate_ChildStepsInvalidPriority(t *testing.T) {
 				ID:    "epic1",
 				Title: "Epic 1",
 				Children: []*Step{
-					{ID: "child1", Title: "Child 1", Priority: &p},
+					{ID: "child1", Title: "Child 1", stepAdvanced: stepAdvanced{Priority: &p}},
 				},
 			},
 		},
@@ -1177,7 +1173,7 @@ func TestValidate_WaitsForField(t *testing.T) {
 		Type:    TypeWorkflow,
 		Steps: []*Step{
 			{ID: "fanout", Title: "Fanout"},
-			{ID: "aggregate", Title: "Aggregate", Needs: []string{"fanout"}, WaitsFor: "all-children"},
+			{ID: "aggregate", Title: "Aggregate", Needs: []string{"fanout"}, stepAdvanced: stepAdvanced{WaitsFor: "all-children"}},
 		},
 	}
 
@@ -1191,7 +1187,7 @@ func TestValidate_WaitsForField(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", WaitsFor: "invalid-gate"},
+			{ID: "step1", Title: "Step 1", stepAdvanced: stepAdvanced{WaitsFor: "invalid-gate"}},
 		},
 	}
 
@@ -1210,7 +1206,7 @@ func TestValidate_WaitsForChildrenOf(t *testing.T) {
 		Type:    TypeWorkflow,
 		Steps: []*Step{
 			{ID: "survey-workers", Title: "Survey Workers"},
-			{ID: "aggregate", Title: "Aggregate", Needs: []string{"survey-workers"}, WaitsFor: "children-of(survey-workers)"},
+			{ID: "aggregate", Title: "Aggregate", Needs: []string{"survey-workers"}, stepAdvanced: stepAdvanced{WaitsFor: "children-of(survey-workers)"}},
 		},
 	}
 
@@ -1224,7 +1220,7 @@ func TestValidate_WaitsForChildrenOf(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", WaitsFor: "children-of(unknown-step)"},
+			{ID: "step1", Title: "Step 1", stepAdvanced: stepAdvanced{WaitsFor: "children-of(unknown-step)"}},
 		},
 	}
 
@@ -1238,7 +1234,7 @@ func TestValidate_WaitsForChildrenOf(t *testing.T) {
 		Version: 1,
 		Type:    TypeWorkflow,
 		Steps: []*Step{
-			{ID: "step1", Title: "Step 1", WaitsFor: "children-of()"},
+			{ID: "step1", Title: "Step 1", stepAdvanced: stepAdvanced{WaitsFor: "children-of()"}},
 		},
 	}
 
@@ -1297,7 +1293,7 @@ func TestValidate_ChildNeedsAndWaitsFor(t *testing.T) {
 				Title: "Epic 1",
 				Children: []*Step{
 					{ID: "child1", Title: "Child 1"},
-					{ID: "child2", Title: "Child 2", Needs: []string{"child1"}, WaitsFor: "any-children"},
+					{ID: "child2", Title: "Child 2", Needs: []string{"child1"}, stepAdvanced: stepAdvanced{WaitsFor: "any-children"}},
 				},
 			},
 		},
@@ -1337,7 +1333,7 @@ func TestValidate_ChildNeedsAndWaitsFor(t *testing.T) {
 				ID:    "epic1",
 				Title: "Epic 1",
 				Children: []*Step{
-					{ID: "child1", Title: "Child 1", WaitsFor: "bad-value"},
+					{ID: "child1", Title: "Child 1", stepAdvanced: stepAdvanced{WaitsFor: "bad-value"}},
 				},
 			},
 		},
@@ -1452,11 +1448,10 @@ func TestValidate_OnComplete_Valid(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach: "output.items",
 					Bond:    "mol-item",
-				},
+				}},
 			},
 		},
 	}
@@ -1474,11 +1469,10 @@ func TestValidate_OnComplete_MissingBond(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach: "output.items",
 					// Bond is missing
-				},
+				}},
 			},
 		},
 	}
@@ -1500,11 +1494,10 @@ func TestValidate_OnComplete_MissingForEach(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					Bond: "mol-item",
 					// ForEach is missing
-				},
+				}},
 			},
 		},
 	}
@@ -1526,11 +1519,10 @@ func TestValidate_OnComplete_InvalidForEachPath(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach: "items", // Should start with "output."
 					Bond:    "mol-item",
-				},
+				}},
 			},
 		},
 	}
@@ -1552,13 +1544,12 @@ func TestValidate_OnComplete_ParallelAndSequential(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "survey",
-				Title: "Survey",
-				OnComplete: &OnCompleteSpec{
+				Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach:    "output.items",
 					Bond:       "mol-item",
 					Parallel:   true,
 					Sequential: true, // Can't have both
-				},
+				}},
 			},
 		},
 	}
@@ -1580,12 +1571,11 @@ func TestValidate_OnComplete_Sequential(t *testing.T) {
 		Steps: []*Step{
 			{
 				ID:    "process-queue",
-				Title: "Process queue",
-				OnComplete: &OnCompleteSpec{
+				Title: "Process queue", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 					ForEach:    "output.branches",
 					Bond:       "mol-merge",
 					Sequential: true,
-				},
+				}},
 			},
 		},
 	}
@@ -1607,11 +1597,10 @@ func TestValidate_OnComplete_InChildren(t *testing.T) {
 				Children: []*Step{
 					{
 						ID:    "child",
-						Title: "Child",
-						OnComplete: &OnCompleteSpec{
+						Title: "Child", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 							ForEach: "output.items",
 							Bond:    "mol-item",
-						},
+						}},
 					},
 				},
 			},

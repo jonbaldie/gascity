@@ -472,10 +472,10 @@ func withPrimeHookStdin(t *testing.T, payload map[string]string) {
 		t.Fatal(err)
 	}
 
-	oldPrimeStdin := primeStdin
-	primeStdin = func() *os.File { return reader }
+	oldPrimeStdin := primeStdin.v
+	primeStdin.set(func() *os.File { return reader })
 	t.Cleanup(func() {
-		primeStdin = oldPrimeStdin
+		primeStdin.set(oldPrimeStdin)
 		_ = reader.Close()
 	})
 }

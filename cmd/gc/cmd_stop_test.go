@@ -28,11 +28,13 @@ func TestCmdStopWaitsForStandaloneControllerExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Beads:     config.BeadsConfig{Provider: "file"},
-		Daemon:    config.DaemonConfig{ShutdownTimeout: "0s"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Beads = config.BeadsConfig{Provider: "file"}
+		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "0s"}
+		return cfg
+	}()
 	data, err := cfg.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -185,14 +187,16 @@ func TestCmdStopUsesTargetCitySessionProviderOutsideCityDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "bright-lights"},
-		Beads:     config.BeadsConfig{Provider: "file"},
-		Session:   config.SessionConfig{Provider: "subprocess"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "bright-lights"}
+		cfg.Beads = config.BeadsConfig{Provider: "file"}
+		cfg.Session = config.SessionConfig{Provider: "subprocess"}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", StartCommand: "sleep 1"},
-		},
-	}
+		}
+		return cfg
+	}()
 	data, err := cfg.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -213,18 +217,18 @@ func TestCmdStopUsesTargetCitySessionProviderOutsideCityDir(t *testing.T) {
 		_ = os.Chdir(cwd)
 	})
 
-	oldFactory := sessionProviderForStopCity
-	t.Cleanup(func() { sessionProviderForStopCity = oldFactory })
+	oldFactory := sessionProviderForStopCity.v
+	t.Cleanup(func() { sessionProviderForStopCity.set(oldFactory) })
 
 	var gotPath, gotName, gotProvider string
-	sessionProviderForStopCity = func(cfg *config.City, cityPath string) runtime.Provider {
+	sessionProviderForStopCity.set(func(cfg *config.City, cityPath string) runtime.Provider {
 		gotPath = cityPath
 		if cfg != nil {
 			gotName = cfg.Workspace.Name
 			gotProvider = cfg.Session.Provider
 		}
 		return runtime.NewFake()
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := cmdStop([]string{cityDir}, &stdout, &stderr)
@@ -254,11 +258,13 @@ func TestCmdStopMarginExhaustion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-margin"},
-		Beads:     config.BeadsConfig{Provider: "file"},
-		Daemon:    config.DaemonConfig{ShutdownTimeout: "1s"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-margin"}
+		cfg.Beads = config.BeadsConfig{Provider: "file"}
+		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "1s"}
+		return cfg
+	}()
 	data, err := cfg.Marshal()
 	if err != nil {
 		t.Fatal(err)

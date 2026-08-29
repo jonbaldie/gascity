@@ -976,9 +976,11 @@ func TestCheckStability_SubprocessProviderSkipsCrashCounting(t *testing.T) {
 	clk := &clock.Fake{Time: now}
 	store := newTestStore()
 	dt := newDrainTracker()
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "subprocess"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "subprocess"}
+		return cfg
+	}()
 
 	session := makeBead("b1", map[string]string{
 		"last_woke_at":  now.Add(-10 * time.Second).Format(time.RFC3339),
@@ -1997,9 +1999,11 @@ func TestCheckChurn_SubprocessProviderSkipped(t *testing.T) {
 	clk := &clock.Fake{Time: now}
 	store := newTestStore()
 	dt := newDrainTracker()
-	cfg := &config.City{
-		Session: config.SessionConfig{Provider: "subprocess"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{Provider: "subprocess"}
+		return cfg
+	}()
 
 	session := makeBead("b1", map[string]string{
 		"last_woke_at": now.Add(-90 * time.Second).Format(time.RFC3339),

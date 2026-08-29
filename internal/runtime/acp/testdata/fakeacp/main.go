@@ -16,16 +16,16 @@ import (
 )
 
 type message struct {
-	JSONRPC string           `json:"jsonrpc"`
-	ID      *int64           `json:"id,omitempty"`
-	Method  string           `json:"method,omitempty"`
-	Params  json.RawMessage  `json:"params,omitempty"`
-	Result  json.RawMessage  `json:"result,omitempty"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      *int64          `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
 }
 
 type promptParams struct {
-	SessionID string           `json:"sessionId"`
-	Messages  []promptMessage  `json:"messages"`
+	SessionID string          `json:"sessionId"`
+	Messages  []promptMessage `json:"messages"`
 }
 
 type promptMessage struct {
@@ -64,49 +64,70 @@ func main() {
 	// Exit on SIGTERM.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		os.Exit(0)
-	}()
+	defer signal.Stop(sigCh)
 
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	done := make(chan struct{})
+	go func() {
+		runFakeACP(scanner, sessionID)
+		close(done)
+	}()
+	select {
+	case <-sigCh:
+	case <-done:
+	}
+}
 
+func runFakeACP(scanner *bufio.Scanner, sessionID string) {
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
+		handleFakeACPLine(scanner.Text(), sessionID)
+	}
+}
 
-		var msg message
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			continue
-		}
+func handleFakeACPLine(line, sessionID string) {
+	if line == "" {
+		return
+	}
+	var msg message
+	if err := json.Unmarshal([]byte(line), &msg); err != nil {
+		return
+	}
+	handleFakeACPMessage(msg, sessionID)
+}
 
-		switch msg.Method {
-		case "initialize":
-			respond(msg.ID, map[string]any{
-				"serverInfo": map[string]string{"name": "fakeacp", "version": "1.0"},
-			})
-		case "initialized":
-			// Notification — no response.
-		case "session/new":
-			respond(msg.ID, map[string]string{"sessionId": sessionID})
-		case "session/prompt":
-			var params promptParams
-			if err := json.Unmarshal(msg.Params, &params); err == nil {
-				var text string
-				for _, m := range params.Messages {
-					for _, c := range m.Content {
-						text += c.Text
-					}
-				}
-				notify("session/update", map[string]any{
-					"sessionId": sessionID,
-					"content":   []contentBlock{{Type: "text", Text: "echo: " + text}},
-				})
-			}
-			respond(msg.ID, map[string]any{})
+func handleFakeACPMessage(msg message, sessionID string) {
+	switch msg.Method {
+	case "initialize":
+		respond(msg.ID, map[string]any{
+			"serverInfo": map[string]string{"name": "fakeacp", "version": "1.0"},
+		})
+	case "initialized":
+		// Notification — no response.
+	case "session/new":
+		respond(msg.ID, map[string]string{"sessionId": sessionID})
+	case "session/prompt":
+		handleFakeACPPrompt(msg, sessionID)
+	}
+}
+
+func handleFakeACPPrompt(msg message, sessionID string) {
+	var params promptParams
+	if err := json.Unmarshal(msg.Params, &params); err == nil {
+		notify("session/update", map[string]any{
+			"sessionId": sessionID,
+			"content":   []contentBlock{{Type: "text", Text: "echo: " + fakeACPPromptText(params)}},
+		})
+	}
+	respond(msg.ID, map[string]any{})
+}
+
+func fakeACPPromptText(params promptParams) string {
+	var text string
+	for _, m := range params.Messages {
+		for _, c := range m.Content {
+			text += c.Text
 		}
 	}
+	return text
 }

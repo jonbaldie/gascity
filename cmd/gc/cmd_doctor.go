@@ -17,8 +17,8 @@ import (
 )
 
 var (
-	newDoctorDoltServerCheck    = doctor.NewDoltServerCheck
-	newDoctorRigDoltServerCheck = doctor.NewRigDoltServerCheck
+	newDoctorDoltServerCheck    = newHook(doctor.NewDoltServerCheck)
+	newDoctorRigDoltServerCheck = newHook(doctor.NewRigDoltServerCheck)
 )
 
 func newDoctorCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -226,7 +226,7 @@ func registerDoctorDataChecks(d *doctor.Doctor, cityPath string, cfg *config.Cit
 
 func registerDoctorDoltChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error) {
 	skipCityDoltCheck := os.Getenv("GC_DOLT") == "skip" || (!scopeUsesManagedBdStoreContract(cityPath, cityPath) && !workspaceNeedsCityDoltCheck(cityPath, cfg))
-	d.Register(newDoctorDoltServerCheck(cityPath, skipCityDoltCheck))
+	d.Register(newDoctorDoltServerCheck.v(cityPath, skipCityDoltCheck))
 	skipManagedDoltCheck := managedDoltOpsCheckSkip(cityPath, cfg, cfgErr)
 	d.Register(doctor.NewDoltNomsSizeCheckForConfig(cityPath, skipManagedDoltCheck, cfg, cfgErr))
 	d.Register(doctor.NewDoltConfigCheckForConfig(cityPath, skipManagedDoltCheck, cfg, cfgErr))
@@ -249,7 +249,7 @@ func registerDoctorRigChecks(d *doctor.Doctor, cityPath string, cfg *config.City
 		d.Register(doctor.NewRigGitCheck(rig))
 		d.Register(doctor.NewRigBDSplitStoreCheck(cityPath, rig))
 		d.Register(doctor.NewRigBeadsCheck(cityPath, rig, storeFactory))
-		d.Register(newDoctorRigDoltServerCheck(cityPath, rig, !rigUsesManagedBdStoreContract(cityPath, rig) || os.Getenv("GC_DOLT") == "skip"))
+		d.Register(newDoctorRigDoltServerCheck.v(cityPath, rig, !rigUsesManagedBdStoreContract(cityPath, rig) || os.Getenv("GC_DOLT") == "skip"))
 		d.Register(doctor.NewCustomTypesCheck(rig.Path, rig.Name))
 		d.Register(doctor.NewIssuePrefixCheck(rig.Path, rig.Name))
 	}

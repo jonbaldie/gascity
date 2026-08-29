@@ -1251,8 +1251,18 @@ func TestAdjustAgentPaths_SourceDirSet(t *testing.T) {
 
 func TestAdjustAgentPaths_SessionSetupScriptPreserved(t *testing.T) {
 	agents := []Agent{
-		{Name: "worker", SessionSetupScript: "scripts/setup.sh"},
-		{Name: "boss", SessionSetupScript: "//scripts/global.sh"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.SessionSetupScript = "scripts/setup.sh"
+			return agent
+		}(),
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "boss"
+			agent.SessionSetupScript = "//scripts/global.sh"
+			return agent
+		}(),
 		{Name: "plain"},
 	}
 	adjustAgentPaths(agents, "/city/fragments", "/city")
@@ -1467,8 +1477,18 @@ scope = "rig"
 
 func TestAdjustAgentPaths_OverlayDirAdjusted(t *testing.T) {
 	agents := []Agent{
-		{Name: "worker", OverlayDir: "overlays/worker"},
-		{Name: "boss", OverlayDir: "//overlays/global"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.OverlayDir = "overlays/worker"
+			return agent
+		}(),
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "boss"
+			agent.OverlayDir = "//overlays/global"
+			return agent
+		}(),
 		{Name: "plain"},
 	}
 	adjustAgentPaths(agents, "/city/fragments", "/city")
@@ -2175,7 +2195,13 @@ name = "mayor"
 func TestPopulateAgentLocalAssetDirsPreservesExisting(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "mayor", SkillsDir: "/already/set/skills", MCPDir: "/already/set/mcp"},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "mayor"
+				agent.SkillsDir = "/already/set/skills"
+				agent.MCPDir = "/already/set/mcp"
+				return agent
+			}(),
 		},
 	}
 	populateAgentLocalAssetDirs(fsys.OSFS{}, cfg, "/nonexistent-city-root")

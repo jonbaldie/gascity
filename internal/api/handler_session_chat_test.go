@@ -436,8 +436,8 @@ func TestBuildSessionResumeDoesNotInferConfiguredACPTransportForTemplateSessionW
 
 func TestResolvedSessionTransportUsesResumeMetadataForLegacyACPWithSameCommand(t *testing.T) {
 	resolved := &config.ResolvedProvider{
-		Command:    "/bin/echo",
-		ACPCommand: "/bin/echo",
+		Command:                   "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{ACPCommand: "/bin/echo"},
 	}
 
 	got := resolvedSessionTransport(session.Info{
@@ -452,8 +452,8 @@ func TestResolvedSessionTransportUsesResumeMetadataForLegacyACPWithSameCommand(t
 
 func TestLegacyACPTransportAmbiguousWithSameCommand(t *testing.T) {
 	resolved := &config.ResolvedProvider{
-		Command:    "/bin/echo",
-		ACPCommand: "/bin/echo",
+		Command:                   "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{ACPCommand: "/bin/echo"},
 	}
 
 	if !legacyACPTransportAmbiguous(resolved, "acp", "/bin/echo", nil) {
@@ -737,13 +737,13 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 	workDir := filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant")
 	srv := New(fs)
 	info := session.Info{
-		ID:        "gc-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Provider:  "opencode",
-		Transport: "acp",
-		WorkDir:   workDir,
+		ID:          "gc-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Provider:    "opencode",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}
 
 	cmd, hints, err := srv.buildSessionResume(info)

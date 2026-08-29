@@ -501,14 +501,14 @@ func TestCmdSessionNew_CustomACPProviderDefaultsAgentSessionToACP(t *testing.T) 
 	t.Setenv("GC_BEADS", "file")
 	t.Setenv("GC_SESSION", "fake")
 
-	oldBuild := buildSessionProviderByName
-	t.Cleanup(func() { buildSessionProviderByName = oldBuild })
-	buildSessionProviderByName = func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	oldBuild := buildSessionProviderByName.v
+	t.Cleanup(func() { buildSessionProviderByName.set(oldBuild) })
+	buildSessionProviderByName.set(func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		if name == "acp" {
 			return &transportCapableSessionProvider{Fake: runtime.NewFake()}, nil
 		}
 		return oldBuild(name, sc, cityName, cityPath)
-	}
+	})
 
 	cityDir := t.TempDir()
 	t.Setenv("GC_CITY", cityDir)
@@ -597,11 +597,11 @@ func TestShouldAttachNewSession(t *testing.T) {
 
 func TestBuildAttachmentCache_CachesWorkerObservedAttachmentState(t *testing.T) {
 	cache := buildAttachmentCache([]session.Info{
-		{SessionName: "active-attached", State: session.StateActive, Attached: true},
-		{SessionName: "active-detached", State: session.StateActive, Attached: false},
-		{SessionName: "sleeping", State: session.StateAsleep, Attached: false},
-		{SessionName: "suspended", State: session.StateSuspended, Attached: false},
-		{State: session.StateActive, Attached: true},
+		{SessionName: "active-attached", State: session.StateActive, InfoRuntime: session.InfoRuntime{Attached: true}},
+		{SessionName: "active-detached", State: session.StateActive, InfoRuntime: session.InfoRuntime{Attached: false}},
+		{SessionName: "sleeping", State: session.StateAsleep, InfoRuntime: session.InfoRuntime{Attached: false}},
+		{SessionName: "suspended", State: session.StateSuspended, InfoRuntime: session.InfoRuntime{Attached: false}},
+		{State: session.StateActive, InfoRuntime: session.InfoRuntime{Attached: true}},
 	}, func(info session.Info) (bool, error) {
 		if info.SessionName == "sleeping" {
 			return true, nil
@@ -635,8 +635,8 @@ func TestBuildAttachmentCache_UsesSessionInfoForActiveSessions(t *testing.T) {
 	sp.SetAttached("sleeping", true)
 
 	cache := buildAttachmentCache([]session.Info{
-		{SessionName: "active", State: session.StateActive, Attached: true},
-		{SessionName: "sleeping", State: session.StateAsleep, Attached: false},
+		{SessionName: "active", State: session.StateActive, InfoRuntime: session.InfoRuntime{Attached: true}},
+		{SessionName: "sleeping", State: session.StateAsleep, InfoRuntime: session.InfoRuntime{Attached: false}},
 	}, func(info session.Info) (bool, error) {
 		if info.State == session.StateActive || sp == nil {
 			return info.Attached, nil
@@ -732,11 +732,12 @@ func TestBuildResumeCommandUsesResolvedProviderCommand(t *testing.T) {
 		},
 		Providers: map[string]config.ProviderSpec{
 			"wrapped": {
-				DisplayName:       "Wrapped Gemini",
-				Command:           "aimux",
-				Args:              []string{"run", "gemini", "--", "--approval-mode", "yolo"},
-				PathCheck:         "true", // use /usr/bin/true so LookPath succeeds in CI
-				ReadyPromptPrefix: "> ",
+				DisplayName:          "Wrapped Gemini",
+				Command:              "aimux",
+				Args:                 []string{"run", "gemini", "--", "--approval-mode", "yolo"},
+				PathCheck:            "true", // use /usr/bin/true so LookPath succeeds in CI
+				ReadyPromptPrefix:    "> ",
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{},
 				Env: map[string]string{
 					"GC_HOME": "/tmp/gc-accept-home",
 				},
@@ -823,7 +824,7 @@ func TestBuildResumeCommandUsesBuiltinAncestorForClaudeSettings(t *testing.T) {
 			{Name: "mayor", Provider: "claude-max"},
 		},
 		Providers: map[string]config.ProviderSpec{
-			"claude-max": {Base: &base},
+			"claude-max": {ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &base}},
 		},
 	}
 	info := session.Info{
@@ -862,7 +863,7 @@ func TestSessionReason_FallsThroughToProviderForSleepingAttachment(t *testing.T)
 		Template:    "worker",
 		State:       session.StateAsleep,
 		SessionName: "sleeping-worker",
-		Attached:    false,
+		InfoRuntime: session.InfoRuntime{Attached: false},
 	}
 	wrapped := &attachmentCachingProvider{
 		Provider: provider,
@@ -1531,10 +1532,12 @@ func TestResolvedSessionCommandIncludesDefaultsAndSettings(t *testing.T) {
 
 	claude := config.BuiltinProviders()["claude"]
 	resolved := &config.ResolvedProvider{
-		Name:              "claude",
-		Command:           claude.Command,
-		OptionsSchema:     claude.OptionsSchema,
-		EffectiveDefaults: config.ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		Command:                   claude.Command,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
+		ResolvedProviderOptions: config.ResolvedProviderOptions{
+			OptionsSchema:     claude.OptionsSchema,
+			EffectiveDefaults: config.ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		},
 	}
 
 	got, err := resolvedSessionCommand(cityPath, resolved, nil, "")
@@ -1557,10 +1560,12 @@ func TestResolvedSessionCommandAppliesOverridesOverDefaults(t *testing.T) {
 	cityPath := t.TempDir()
 	claude := config.BuiltinProviders()["claude"]
 	resolved := &config.ResolvedProvider{
-		Name:              "claude",
-		Command:           claude.Command,
-		OptionsSchema:     claude.OptionsSchema,
-		EffectiveDefaults: config.ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		Command:                   claude.Command,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
+		ResolvedProviderOptions: config.ResolvedProviderOptions{
+			OptionsSchema:     claude.OptionsSchema,
+			EffectiveDefaults: config.ComputeEffectiveDefaults(claude.OptionsSchema, claude.OptionDefaults, nil),
+		},
 	}
 
 	got, err := resolvedSessionCommand(cityPath, resolved, map[string]string{
@@ -1583,10 +1588,12 @@ func TestResolvedSessionCommandAppliesOverridesOverDefaults(t *testing.T) {
 
 func TestResolvedSessionCommandUsesACPTransportCommand(t *testing.T) {
 	resolved := &config.ResolvedProvider{
-		Name:       "opencode",
-		Command:    "/bin/echo",
-		ACPCommand: "/bin/echo",
-		ACPArgs:    []string{"acp"},
+		Command: "/bin/echo",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{
+			Name:       "opencode",
+			ACPCommand: "/bin/echo",
+			ACPArgs:    []string{"acp"},
+		},
 	}
 
 	got, err := resolvedSessionCommand("", resolved, nil, "acp")
@@ -1600,7 +1607,7 @@ func TestResolvedSessionCommandUsesACPTransportCommand(t *testing.T) {
 
 func TestValidateResolvedSessionTransportRejectsUnsupportedACPProvider(t *testing.T) {
 	err := validateResolvedSessionTransport(&config.ResolvedProvider{
-		Name: "opencode",
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
 	}, "acp", &transportCapableSessionProvider{Fake: runtime.NewFake()})
 	if err == nil || !strings.Contains(err.Error(), "does not support ACP transport") {
 		t.Fatalf("validateResolvedSessionTransport() error = %v, want provider ACP support error", err)
@@ -1609,8 +1616,7 @@ func TestValidateResolvedSessionTransportRejectsUnsupportedACPProvider(t *testin
 
 func TestValidateResolvedSessionTransportRejectsUnroutableACPProvider(t *testing.T) {
 	err := validateResolvedSessionTransport(&config.ResolvedProvider{
-		Name:        "opencode",
-		SupportsACP: true,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode", SupportsACP: true},
 	}, "acp", runtime.NewFake())
 	if err == nil || !strings.Contains(err.Error(), "requires ACP transport") {
 		t.Fatalf("validateResolvedSessionTransport() error = %v, want ACP routing error", err)
@@ -1619,8 +1625,7 @@ func TestValidateResolvedSessionTransportRejectsUnroutableACPProvider(t *testing
 
 func TestValidateResolvedSessionTransportAcceptsRoutedACPProvider(t *testing.T) {
 	if err := validateResolvedSessionTransport(&config.ResolvedProvider{
-		Name:        "opencode",
-		SupportsACP: true,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode", SupportsACP: true},
 	}, "acp", &transportCapableSessionProvider{Fake: runtime.NewFake()}); err != nil {
 		t.Fatalf("validateResolvedSessionTransport() = %v, want nil", err)
 	}
@@ -1628,8 +1633,7 @@ func TestValidateResolvedSessionTransportAcceptsRoutedACPProvider(t *testing.T) 
 
 func TestValidateResolvedSessionTransportRejectsRoutedProviderWhenTransportCapabilityDisablesACP(t *testing.T) {
 	err := validateResolvedSessionTransport(&config.ResolvedProvider{
-		Name:        "opencode",
-		SupportsACP: true,
+		ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode", SupportsACP: true},
 	}, "acp", &routedRejectingSessionProvider{Fake: runtime.NewFake()})
 	if err == nil || !strings.Contains(err.Error(), "requires ACP transport") {
 		t.Fatalf("validateResolvedSessionTransport() error = %v, want ACP routing error", err)

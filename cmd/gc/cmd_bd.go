@@ -40,14 +40,14 @@ All arguments after "gc bd" are forwarded to bd unchanged.`,
 	return cmd
 }
 
-var bdBeadExists = func(cityPath string, target execStoreTarget, beadID string) bool {
+var bdBeadExists = newHook(func(cityPath string, target execStoreTarget, beadID string) bool {
 	store, err := openStoreAtForCity(target.ScopeRoot, cityPath)
 	if err != nil {
 		return false
 	}
 	bead, err := store.Get(beadID)
 	return err == nil && strings.TrimSpace(bead.ID) != ""
-}
+})
 
 func bdCommandEnv(cityPath string, cfg *config.City, target execStoreTarget) []string {
 	var overrides map[string]string
@@ -248,7 +248,7 @@ func bdScopeTargetForArgs(cfg *config.City, cityPath string, args []string) (exe
 			continue
 		}
 		target := bdRigScopeTarget(cityPath, rig)
-		if bdBeadExists(cityPath, target, arg) {
+		if bdBeadExists.v(cityPath, target, arg) {
 			return target, true
 		}
 	}

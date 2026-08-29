@@ -351,8 +351,8 @@ func TestSubmitFollowUpQueuesDeferredMessageAndStartsCodexPoller(t *testing.T) {
 	}
 
 	var pollerCalls int
-	origPoller := startSessionSubmitPoller
-	startSessionSubmitPoller = func(city, agent, sessionName string) error {
+	origPoller := startSessionSubmitPoller.v
+	startSessionSubmitPoller.set(func(city, agent, sessionName string) error {
 		pollerCalls++
 		if city != cityPath {
 			t.Fatalf("poller cityPath = %q, want %q", city, cityPath)
@@ -364,8 +364,8 @@ func TestSubmitFollowUpQueuesDeferredMessageAndStartsCodexPoller(t *testing.T) {
 			t.Fatalf("poller sessionName = %q, want %q", sessionName, info.SessionName)
 		}
 		return nil
-	}
-	defer func() { startSessionSubmitPoller = origPoller }()
+	})
+	defer func() { startSessionSubmitPoller.set(origPoller) }()
 
 	outcome, err := mgr.Submit(context.Background(), info.ID, "follow up later", BuildResumeCommand(info), runtime.Config{WorkDir: info.WorkDir}, SubmitIntentFollowUp)
 	if err != nil {

@@ -33,8 +33,8 @@ type runtimeDemandSnapshot struct {
 }
 
 var (
-	cityRuntimeStartBeadsLifecycle       = startBeadsLifecycle
-	cityRuntimeReloadLifecycleRetryDelay = time.Second
+	cityRuntimeStartBeadsLifecycle       = newHook(startBeadsLifecycle)
+	cityRuntimeReloadLifecycleRetryDelay = newHook(time.Second)
 )
 
 const cityRuntimeReloadLifecycleRetryLimit = 2
@@ -997,13 +997,13 @@ func (cr *CityRuntime) prepareReloadConfig(cityRoot string, nextCfg *config.City
 func (cr *CityRuntime) retryReloadLifecycle(cityRoot string, nextCfg *config.City, warnings *[]string) error {
 	var lifecycleErr error
 	for attempt := 1; attempt <= cityRuntimeReloadLifecycleRetryLimit; attempt++ {
-		lifecycleErr = cityRuntimeStartBeadsLifecycle(cityRoot, cr.cityName, nextCfg, cr.stderr)
+		lifecycleErr = cityRuntimeStartBeadsLifecycle.v(cityRoot, cr.cityName, nextCfg, cr.stderr)
 		if lifecycleErr == nil || attempt == cityRuntimeReloadLifecycleRetryLimit || !isRetryableManagedDoltLifecycleError(lifecycleErr) {
 			break
 		}
 		cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: transient bead lifecycle failure: %v; retrying", lifecycleErr))
-		if cityRuntimeReloadLifecycleRetryDelay > 0 {
-			time.Sleep(cityRuntimeReloadLifecycleRetryDelay)
+		if cityRuntimeReloadLifecycleRetryDelay.v > 0 {
+			time.Sleep(cityRuntimeReloadLifecycleRetryDelay.v)
 		}
 	}
 	return lifecycleErr

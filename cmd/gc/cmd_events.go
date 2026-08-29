@@ -70,7 +70,7 @@ func (e *eventsAPITransportError) Unwrap() error {
 	return e.err
 }
 
-var eventsControllerAliveHook = controllerAlive
+var eventsControllerAliveHook = newHook(controllerAlive)
 
 func isSupervisorEventsScope(s eventsAPIScope) bool { return s.cityName == "" }
 
@@ -267,7 +267,7 @@ func resolveEventsScope(apiURLOverride string) (eventsAPIScope, error) {
 		}, nil
 	}
 
-	if supervisorAliveHook() != 0 {
+	if supervisorAliveHook.v() != 0 {
 		cityName = resolvedManagedEventsCityName(cityPath, cityName)
 		baseURL, err := supervisorAPIBaseURL()
 		if err != nil {
@@ -291,7 +291,7 @@ func resolveEventsScope(apiURLOverride string) (eventsAPIScope, error) {
 	// can target it directly. Fall through to auto-discovery instead
 	// of rejecting.
 	if hasStandaloneDashboardAPI(cfg) {
-		if eventsControllerAliveHook(cityPath) == 0 {
+		if eventsControllerAliveHook.v(cityPath) == 0 {
 			return eventsAPIScope{
 				cityName:  cityName,
 				cityPath:  cityPath,

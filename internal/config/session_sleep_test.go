@@ -44,21 +44,27 @@ func TestParseSleepAfterIdle(t *testing.T) {
 }
 
 func TestNormalizeSessionSleepFieldsSetsAgentSource(t *testing.T) {
-	cfg := &City{
-		SessionSleep: SessionSleepConfig{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.SessionSleep = SessionSleepConfig{
 			InteractiveResume: " OFF ",
-		},
-		Rigs: []Rig{{
+		}
+		cfg.Rigs = []Rig{{
 			Name: "rig-a",
 			SessionSleep: SessionSleepConfig{
 				NonInteractive: " 30s ",
 			},
-		}},
-		Agents: []Agent{{
-			Name:           "worker",
-			SleepAfterIdle: " OFF ",
-		}},
-	}
+		}}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.SleepAfterIdle = " OFF "
+				return agent
+			}(),
+		}
+		return cfg
+	}()
 
 	NormalizeSessionSleepFields(cfg)
 
@@ -79,7 +85,11 @@ func TestNormalizeSessionSleepFieldsSetsAgentSource(t *testing.T) {
 func TestApplyAgentPatchFieldsSleepAfterIdleSetsSource(t *testing.T) {
 	raw := "45s"
 	agent := &Agent{Name: "worker"}
-	patch := &AgentPatch{SleepAfterIdle: &raw}
+	patch := func() *AgentPatch {
+		v := &AgentPatch{}
+		v.SleepAfterIdle = &raw
+		return v
+	}()
 
 	applyAgentPatchFields(agent, patch)
 
@@ -94,7 +104,11 @@ func TestApplyAgentPatchFieldsSleepAfterIdleSetsSource(t *testing.T) {
 func TestApplyAgentOverrideSleepAfterIdleSetsSource(t *testing.T) {
 	raw := "0s"
 	agent := &Agent{Name: "worker"}
-	override := &AgentOverride{SleepAfterIdle: &raw}
+	override := func() *AgentOverride {
+		v := &AgentOverride{}
+		v.SleepAfterIdle = &raw
+		return v
+	}()
 
 	applyAgentOverride(agent, override)
 
@@ -107,22 +121,34 @@ func TestApplyAgentOverrideSleepAfterIdleSetsSource(t *testing.T) {
 }
 
 func TestValidateDurationsSleepAfterIdle(t *testing.T) {
-	cfg := &City{
-		SessionSleep: SessionSleepConfig{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.SessionSleep = SessionSleepConfig{
 			InteractiveResume: SessionSleepOff,
 			InteractiveFresh:  "bad1",
-		},
-		Rigs: []Rig{{
+		}
+		cfg.Rigs = []Rig{{
 			Name: "rig-a",
 			SessionSleep: SessionSleepConfig{
 				NonInteractive: "bad2",
 			},
-		}},
-		Agents: []Agent{
-			{Name: "worker", SleepAfterIdle: SessionSleepOff},
-			{Name: "helper", SleepAfterIdle: "bad3"},
-		},
-	}
+		}}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.SleepAfterIdle = SessionSleepOff
+				return agent
+			}(),
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "helper"
+				agent.SleepAfterIdle = "bad3"
+				return agent
+			}(),
+		}
+		return cfg
+	}()
 
 	warnings := ValidateDurations(cfg, "city.toml")
 	if len(warnings) != 3 {
@@ -137,11 +163,15 @@ func TestValidateDurationsSleepAfterIdle(t *testing.T) {
 
 func TestValidateSemanticsWarnsWhenIdleTimeoutAndSleepAfterIdleSet(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:           "worker",
-			IdleTimeout:    "5m",
-			SleepAfterIdle: "30s",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.IdleTimeout = "5m"
+				agent.SleepAfterIdle = "30s"
+				return agent
+			}(),
+		},
 	}
 
 	warnings := ValidateSemantics(cfg, "city.toml")
@@ -157,22 +187,30 @@ func TestResolveSessionSleepPolicy(t *testing.T) {
 	trueVal := true
 	falseVal := false
 
-	cfg := &City{
-		SessionSleep: SessionSleepConfig{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.SessionSleep = SessionSleepConfig{
 			InteractiveResume: "60s",
 			InteractiveFresh:  SessionSleepOff,
 			NonInteractive:    "30s",
-		},
-		Rigs: []Rig{{
+		}
+		cfg.Rigs = []Rig{{
 			Name: "payments",
 			SessionSleep: SessionSleepConfig{
 				InteractiveResume: "5m",
 			},
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	t.Run("agent explicit wins", func(t *testing.T) {
-		agent := &Agent{Name: "mayor", SleepAfterIdle: "10s", SleepAfterIdleSource: SessionSleepSourceAgentPatch}
+		agent := func() *Agent {
+			agent := &Agent{}
+			agent.Name = "mayor"
+			agent.SleepAfterIdle = "10s"
+			agent.SleepAfterIdleSource = SessionSleepSourceAgentPatch
+			return agent
+		}()
 		got := ResolveSessionSleepPolicy(cfg, agent)
 		if got.Class != SessionSleepInteractiveResume || got.Value != "10s" || got.Source != SessionSleepSourceAgentPatch {
 			t.Fatalf("ResolveSessionSleepPolicy() = %+v", got)
@@ -188,7 +226,12 @@ func TestResolveSessionSleepPolicy(t *testing.T) {
 	})
 
 	t.Run("workspace default applies to noninteractive", func(t *testing.T) {
-		agent := &Agent{Name: "worker", Attach: &falseVal}
+		agent := func() *Agent {
+			agent := &Agent{}
+			agent.Name = "worker"
+			agent.Attach = &falseVal
+			return agent
+		}()
 		got := ResolveSessionSleepPolicy(cfg, agent)
 		if got.Class != SessionSleepNonInteractive || got.Value != "30s" || got.Source != SessionSleepSourceWorkspaceDefault {
 			t.Fatalf("ResolveSessionSleepPolicy() = %+v", got)
@@ -196,7 +239,13 @@ func TestResolveSessionSleepPolicy(t *testing.T) {
 	})
 
 	t.Run("fresh class inherits workspace fresh", func(t *testing.T) {
-		agent := &Agent{Name: "polecat", WakeMode: "fresh", Attach: &trueVal}
+		agent := func() *Agent {
+			agent := &Agent{}
+			agent.Name = "polecat"
+			agent.WakeMode = "fresh"
+			agent.Attach = &trueVal
+			return agent
+		}()
 		got := ResolveSessionSleepPolicy(cfg, agent)
 		if got.Class != SessionSleepInteractiveFresh || got.Value != SessionSleepOff || got.Source != SessionSleepSourceWorkspaceDefault {
 			t.Fatalf("ResolveSessionSleepPolicy() = %+v", got)
@@ -214,10 +263,14 @@ func TestResolveSessionSleepPolicy(t *testing.T) {
 func TestValidateNamedSessions_RejectsAlwaysWithSleepAfterIdle(t *testing.T) {
 	cfg := &City{
 		Workspace: Workspace{Name: "test-city"},
-		Agents: []Agent{{
-			Name:           "deacon",
-			SleepAfterIdle: "30s",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "deacon"
+				agent.SleepAfterIdle = "30s"
+				return agent
+			}(),
+		},
 		NamedSessions: []NamedSession{{
 			Template: "deacon",
 			Mode:     "always",
@@ -274,20 +327,22 @@ func TestValidateNamedSessions_RejectsQualifiedAliasName(t *testing.T) {
 }
 
 func TestValidateNamedSessions_UsesResolvedWorkspaceName(t *testing.T) {
-	cfg := &City{
-		ResolvedWorkspaceName: "test-city",
-		Workspace: Workspace{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.ResolvedWorkspaceName = "test-city"
+		cfg.Workspace = Workspace{
 			SessionTemplate: "{{.City}}--{{.Name}}",
-		},
-		Agents: []Agent{
+		}
+		cfg.Agents = []Agent{
 			{Name: "mayor"},
 			{Name: "test-city--mayor"},
-		},
-		NamedSessions: []NamedSession{
+		}
+		cfg.NamedSessions = []NamedSession{
 			{Template: "mayor"},
 			{Template: "test-city--mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	if err := ValidateNamedSessions(cfg); err == nil {
 		t.Fatal("ValidateNamedSessions() = nil, want collision error")

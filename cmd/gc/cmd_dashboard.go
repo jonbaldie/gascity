@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var dashboardServeHook = dashboard.Serve
+var dashboardServeHook = newHook(dashboard.Serve)
 
 // newDashboardCmd creates the "gc dashboard" command group.
 func newDashboardCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -81,7 +81,7 @@ func runDashboardServe(commandName string, port int, apiURLOverride string, stde
 		return err
 	}
 
-	if err := dashboardServeHook(port, apiURL); err != nil {
+	if err := dashboardServeHook.v(port, apiURL); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
 		return err
 	}
@@ -108,7 +108,7 @@ func resolveDashboardAPI(cityPath string, cfg *config.City, apiURLOverride strin
 		return strings.TrimRight(override, "/"), nil
 	}
 
-	if supervisorAliveHook() != 0 {
+	if supervisorAliveHook.v() != 0 {
 		baseURL, err := supervisorAPIBaseURL()
 		if err != nil {
 			return "", err

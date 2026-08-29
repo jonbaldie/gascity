@@ -28,7 +28,7 @@ func (c *importStateDoctorCheck) Run(_ *doctor.CheckContext) *doctor.CheckResult
 		r.Message = fmt.Sprintf("reading declared imports: %v", err)
 		return r
 	}
-	report, err := checkInstalledImports(c.cityPath, imports)
+	report, err := checkInstalledImports.v(c.cityPath, imports)
 	if err != nil {
 		r.Status = doctor.StatusError
 		r.Message = fmt.Sprintf("checking import state: %v", err)

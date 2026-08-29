@@ -35,8 +35,8 @@ func writeTestFile(t *testing.T, dir, name, content string) {
 
 func stubCleanRepoCacheGit(t *testing.T, commit string) {
 	t.Helper()
-	prev := runRepoCacheGit
-	runRepoCacheGit = func(dir string, args ...string) (string, error) {
+	prev := runRepoCacheGit.v
+	runRepoCacheGit.set(func(dir string, args ...string) (string, error) {
 		if len(args) >= 2 && args[0] == "rev-parse" && args[1] == "HEAD" {
 			return commit, nil
 		}
@@ -44,8 +44,8 @@ func stubCleanRepoCacheGit(t *testing.T, commit string) {
 			return "", nil
 		}
 		return prev(dir, args...)
-	}
-	t.Cleanup(func() { runRepoCacheGit = prev })
+	})
+	t.Cleanup(func() { runRepoCacheGit.set(prev) })
 }
 
 //nolint:unparam // test helper keeps the permission explicit at each call site.
@@ -720,16 +720,16 @@ schema = 1
 name = "polecat"
 scope = "city"
 `)
-	if _, err := runRepoCacheGit(seedDir, "init"); err != nil {
+	if _, err := runRepoCacheGit.v(seedDir, "init"); err != nil {
 		t.Fatalf("git init: %v", err)
 	}
-	if _, err := runRepoCacheGit(seedDir, "add", "pack.toml"); err != nil {
+	if _, err := runRepoCacheGit.v(seedDir, "add", "pack.toml"); err != nil {
 		t.Fatalf("git add: %v", err)
 	}
-	if _, err := runRepoCacheGit(seedDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "seed"); err != nil {
+	if _, err := runRepoCacheGit.v(seedDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "seed"); err != nil {
 		t.Fatalf("git commit: %v", err)
 	}
-	commit, err := runRepoCacheGit(seedDir, "rev-parse", "HEAD")
+	commit, err := runRepoCacheGit.v(seedDir, "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatalf("git rev-parse: %v", err)
 	}
@@ -871,11 +871,11 @@ func TestValidateLockedRemoteCacheRequiresGit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev := runRepoCacheGit
-	runRepoCacheGit = func(_ string, _ ...string) (string, error) {
+	prev := runRepoCacheGit.v
+	runRepoCacheGit.set(func(_ string, _ ...string) (string, error) {
 		return "", exec.ErrNotFound
-	}
-	t.Cleanup(func() { runRepoCacheGit = prev })
+	})
+	t.Cleanup(func() { runRepoCacheGit.set(prev) })
 
 	err := validateLockedRemoteCache("https://example.com/tools.git", cacheDir, "abc123")
 	if err == nil {

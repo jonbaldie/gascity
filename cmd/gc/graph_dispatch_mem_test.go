@@ -28,21 +28,20 @@ func builtinFormulaDir(t *testing.T) string {
 
 func buildMemGraphWorkflowConfig(t *testing.T) *config.City {
 	t.Helper()
-	cfg := &config.City{
-		Daemon: config.DaemonConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{
 			FormulaV2: true,
-		},
-		Workspace: config.Workspace{Name: "test-city"},
-		FormulaLayers: config.FormulaLayers{
+		}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{builtinFormulaDir(t)},
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "worker", MaxActiveSessions: intPtr(1)},
-		},
-	}
-	applyFeatureFlags(cfg)
-	t.Cleanup(func() { applyFeatureFlags(&config.City{}) })
-	config.InjectImplicitAgents(cfg)
+		}
+		return cfg
+	}()
 	return cfg
 }
 
@@ -225,9 +224,9 @@ func startMemScopedWorkflow(t *testing.T) (*beads.MemStore, string, string) {
 		t.Fatal("resolveAgentIdentity(worker) failed")
 	}
 
-	oldPoke := slingPokeController
-	slingPokeController = func(string) error { return nil }
-	t.Cleanup(func() { slingPokeController = oldPoke })
+	oldPoke := slingPokeController.v
+	slingPokeController.set(func(string) error { return nil })
+	t.Cleanup(func() { slingPokeController.set(oldPoke) })
 
 	opts := testOpts(worker, issue.ID)
 	opts.OnFormula = "mol-scoped-work"
@@ -490,7 +489,16 @@ func TestGraphWorkflowRoutingLeavesSpecBeadsUnrouted(t *testing.T) {
 		},
 	}
 
-	if err := applyGraphRouting(recipe, &worker, worker.QualifiedName(), nil, "", "", "", "city:test-city", store, cfg.Workspace.Name, cityPath, cfg); err != nil {
+	if err := applyGraphRouting(graphRoutingRequest{
+		recipe:   recipe,
+		agent:    &worker,
+		routedTo: worker.QualifiedName(),
+		storeRef: "city:test-city",
+		store:    store,
+		cityName: cfg.Workspace.Name,
+		cityPath: cityPath,
+		cfg:      cfg,
+	}); err != nil {
 		t.Fatalf("applyGraphRouting: %v", err)
 	}
 

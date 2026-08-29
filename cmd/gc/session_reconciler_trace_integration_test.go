@@ -18,10 +18,11 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 	cityDir := t.TempDir()
 	writeCityTOML(t, cityDir, "trace-town", "mayor")
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "trace-town"},
-		Session:   config.SessionConfig{Provider: "fake"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "trace-town"}
+		cfg.Session = config.SessionConfig{Provider: "fake"}
+		cfg.Agents = []config.Agent{
 			{
 				Name:              "polecat",
 				Dir:               "repo",
@@ -31,8 +32,9 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 				WorkQuery:         "",
 				SlingQuery:        "",
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	store := beads.NewMemStore()
 	bead, err := store.Create(beads.Bead{
@@ -73,18 +75,20 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 		t.Fatalf("upsert arm: %v", err)
 	}
 
-	cr := &CityRuntime{
-		cityPath:            cityDir,
-		cityName:            "trace-town",
-		cfg:                 cfg,
-		sp:                  sp,
-		trace:               tracer,
-		standaloneCityStore: store,
-		sessionDrains:       newDrainTracker(),
-		rec:                 events.NewFake(),
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = cityDir
+		cr.cityName = "trace-town"
+		cr.cfg = cfg
+		cr.sp = sp
+		cr.trace = tracer
+		cr.standaloneCityStore = store
+		cr.sessionDrains = newDrainTracker()
+		cr.rec = events.NewFake()
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	sessionBeads := newSessionBeadSnapshot([]beads.Bead{bead})
 	cycle := tracer.BeginCycle(TraceTickTriggerPatrol, "controller_tick", armNow, cfg)
@@ -247,14 +251,16 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 	cityDir := t.TempDir()
 	writeCityTOML(t, cityDir, "trace-town", "mayor")
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "trace-town"},
-		Session:   config.SessionConfig{Provider: "fake"},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "trace-town"}
+		cfg.Session = config.SessionConfig{Provider: "fake"}
+		cfg.Agents = []config.Agent{
 			{Name: "worker", Dir: "repo", MaxActiveSessions: intPtr(1)},
 			{Name: "db", Dir: "repo", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	store := beads.NewMemStore()
 	startBead, err := store.Create(beads.Bead{
@@ -335,7 +341,7 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 			Command:      "trace-worker --resume",
 		},
 	}
-	wakeCount := executePlannedStartsTraced(
+	wakeCount := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{startCand},
 		cfg,
@@ -381,17 +387,17 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 	}
 	advanceSessionDrainsWithSessionsTraced(
 		drainTracker,
-		sp,
-		store,
-		drainLookup,
-		[]beads.Bead{drainBead},
-		wakeEvals,
-		cfg,
-		map[string]int{},
-		nil,
-		nil,
-		clock.Real{},
-		cycle,
+		sessionDrainAdvanceRequest{
+			sp:            sp,
+			store:         store,
+			sessionLookup: drainLookup,
+			sessions:      []beads.Bead{drainBead},
+			wakeEvals:     wakeEvals,
+			cfg:           cfg,
+			poolDesired:   map[string]int{},
+			clk:           clock.Real{},
+			trace:         cycle,
+		},
 	)
 
 	if err := cycle.End(TraceCompletionCompleted, traceRecordPayload{"phase": "start-drain"}); err != nil {

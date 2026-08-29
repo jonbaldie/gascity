@@ -474,15 +474,17 @@ func TestEnsureAliasAvailableWithConfigForOwner_AllowsConfiguredAliasAgainstOrdi
 
 func TestEnsureSessionNameAvailableWithConfig_UsesResolvedWorkspaceName(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "test-city",
-		Workspace: config.Workspace{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "test-city"
+		cfg.Workspace = config.Workspace{
 			SessionTemplate: "{{.City}}--{{.Name}}",
-		},
-		NamedSessions: []config.NamedSession{
+		}
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	if err := EnsureSessionNameAvailableWithConfig(store, cfg, "test-city--mayor", ""); !errors.Is(err, ErrSessionNameExists) {
 		t.Fatalf("EnsureSessionNameAvailableWithConfig(resolved workspace name) error = %v, want %v", err, ErrSessionNameExists)
@@ -583,12 +585,14 @@ func TestEnsureSessionNameAvailable_RejectsClosedExplicitName(t *testing.T) {
 
 func TestEnsureSessionNameAvailableWithConfigForOwner_AllowsClosedSelfReopen(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "test-city",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "test-city"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 	bead, err := store.Create(beads.Bead{
 		Type:   BeadType,
 		Labels: []string{LabelSession},
@@ -622,12 +626,14 @@ func TestEnsureSessionNameAvailableWithConfigForOwner_AllowsClosedSelfReopen(t *
 // named session.
 func TestEnsureConfiguredSessionNameAvailable_AllowsClosedLegacyBeadForOwner(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Create a legacy bead: closed/orphaned, holds session_name "mayor",
 	// but does NOT have configured_named_session=true (predates the flag).
@@ -664,12 +670,14 @@ func TestEnsureConfiguredSessionNameAvailable_AllowsClosedLegacyBeadForOwner(t *
 // named session to steal a name held by a closed legacy bead.
 func TestEnsureConfiguredSessionNameAvailable_RejectsClosedLegacyBeadWrongOwner(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "foreman"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	b, err := store.Create(beads.Bead{
 		Type:   BeadType,
@@ -699,12 +707,14 @@ func TestEnsureConfiguredSessionNameAvailable_RejectsClosedLegacyBeadWrongOwner(
 // blocks name reuse.
 func TestEnsureConfiguredSessionNameAvailable_RejectsLiveLegacyBead(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Create a live bead (not closed) that holds the name.
 	_, err := store.Create(beads.Bead{
@@ -757,12 +767,14 @@ func TestEnsureConfiguredSessionNameAvailable_RejectsWithoutConfig(t *testing.T)
 // (e.g., "gc-management--mayor") which is the standard production format.
 func TestEnsureConfiguredSessionNameAvailable_AllowsClosedLegacyWithWorkspacePrefix(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "test-city",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "test-city"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	runtimeName := config.NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, "mayor")
 
@@ -792,12 +804,14 @@ func TestEnsureConfiguredSessionNameAvailable_AllowsClosedLegacyWithWorkspacePre
 // must still block, even when a closed legacy bead holds the session_name.
 func TestEnsureConfiguredSessionNameAvailable_RejectsLiveAliasCollisionDespiteLegacyBypass(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Closed legacy bead holding the session_name (no configured_named_session flag).
 	b, err := store.Create(beads.Bead{
@@ -838,12 +852,14 @@ func TestEnsureConfiguredSessionNameAvailable_RejectsLiveAliasCollisionDespiteLe
 // named session creation.
 func TestEnsureConfiguredSessionNameAvailable_AllowsLiveAliasHistoryReuseDespiteLegacyBypass(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Closed legacy bead.
 	b, err := store.Create(beads.Bead{
@@ -883,12 +899,14 @@ func TestEnsureConfiguredSessionNameAvailable_AllowsLiveAliasHistoryReuseDespite
 // verifies that a live bead's identifier (template/common_name) blocks the legacy bypass.
 func TestEnsureConfiguredSessionNameAvailable_RejectsLiveIdentifierCollisionDespiteLegacyBypass(t *testing.T) {
 	store := beads.NewMemStore()
-	cfg := &config.City{
-		ResolvedWorkspaceName: "gc-management",
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedWorkspaceName = "gc-management"
+		cfg.NamedSessions = []config.NamedSession{
 			{Template: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	// Closed legacy bead.
 	b, err := store.Create(beads.Bead{

@@ -7,10 +7,7 @@ import (
 )
 
 func resetSkillCatalogCache() {
-	skillCatalogCache.Lock()
-	defer skillCatalogCache.Unlock()
-	skillCatalogCache.city = map[string]cachedSkillCatalog{}
-	skillCatalogCache.rig = map[string]cachedSkillCatalog{}
+	skillCatalogCache.Reset()
 }
 
 func TestShouldReuseCachedCatalogOnLoadErrorWithUnknownBootstrapState(t *testing.T) {

@@ -12,11 +12,13 @@ func TestImplicitRigPoolAgentsResolveDistinctWorkDirs(t *testing.T) {
 	// two pool instance identities must not share the rig root.
 	cityPath := t.TempDir()
 	rigRoot := filepath.Join(cityPath, "repos", "demo")
-	cfg := &config.City{
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Providers: map[string]config.ProviderSpec{"claude": {}},
-		Rigs:      []config.Rig{{Name: "demo", Path: rigRoot}},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]config.ProviderSpec{"claude": {}}
+		cfg.Rigs = []config.Rig{{Name: "demo", Path: rigRoot}}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	var agent config.Agent

@@ -353,7 +353,7 @@ func (localInitializer) Scaffold(_ context.Context, req cityinit.InitRequest) (*
 		return nil, err
 	}
 	recordCityEvent(req.Dir, events.CityCreated, cityName, api.CityCreatedPayload{Name: cityName, Path: req.Dir})
-	reloadSupervisorNoWaitHook()
+	reloadSupervisorNoWaitHook.v()
 
 	return &cityinit.InitResult{
 		CityName:     cityName,
@@ -527,7 +527,7 @@ func (localInitializer) Unregister(_ context.Context, req cityinit.UnregisterReq
 		return nil, fmt.Errorf("%w: city_name is required", cityinit.ErrNotRegistered)
 	}
 
-	reg := newSupervisorRegistry()
+	reg := newSupervisorRegistry.v()
 	entries, err := reg.List()
 	if err != nil {
 		return nil, fmt.Errorf("reading supervisor registry: %w", err)

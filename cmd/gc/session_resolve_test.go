@@ -742,21 +742,19 @@ func TestResolveSessionIDMaterializingNamed_RecreatesClosedConfiguredNamedSessio
 	mgr := session.NewManager(store, runtime.NewFake())
 	info, err := mgr.CreateAliasedNamedWithTransportAndMetadata(
 		context.Background(),
-		"mayor",
-		config.NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, "mayor"),
-		"mayor",
-		"Mayor",
-		"true",
-		t.TempDir(),
-		"shell",
-		"",
-		nil,
-		session.ProviderResume{},
-		runtime.Config{},
-		map[string]string{
-			namedSessionMetadataKey:      "true",
-			namedSessionIdentityMetadata: "mayor",
-			namedSessionModeMetadata:     "on_demand",
+		session.CreateRequest{
+			Alias:        "mayor",
+			ExplicitName: config.NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, "mayor"),
+			Template:     "mayor",
+			Title:        "Mayor",
+			Command:      "true",
+			WorkDir:      t.TempDir(),
+			Provider:     "shell",
+			ExtraMeta: map[string]string{
+				namedSessionMetadataKey:      "true",
+				namedSessionIdentityMetadata: "mayor",
+				namedSessionModeMetadata:     "on_demand",
+			},
 		},
 	)
 	if err != nil {

@@ -10,14 +10,13 @@ func TestApplyLoops_FixedCount(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "process",
-			Title: "Process items",
-			Loop: &LoopSpec{
+			Title: "Process items", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 3,
 				Body: []*Step{
 					{ID: "fetch", Title: "Fetch item"},
 					{ID: "transform", Title: "Transform item", Needs: []string{"fetch"}},
 				},
-			},
+			}},
 		},
 	}
 
@@ -68,24 +67,23 @@ func TestApplyLoopsPreservesRalphTimeout(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "loop",
-			Title: "Loop",
-			Loop: &LoopSpec{
+			Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 1,
 				Body: []*Step{
 					{
-						ID:      "check",
-						Title:   "Check",
-						Timeout: "10m",
+						ID:    "check",
+						Title: "Check",
+
 						Ralph: &RalphSpec{
 							MaxAttempts: 2,
 							Check: &RalphCheckSpec{
 								Mode: "exec",
 								Path: "checks/pass.sh",
 							},
-						},
+						}, stepAdvanced: stepAdvanced{Timeout: "10m"},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -111,22 +109,20 @@ func TestApplyLoopsPreservesBodyStepFields(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "loop",
-			Title: "Loop",
-			Loop: &LoopSpec{
+			Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 1,
 				Body: []*Step{
 					{
-						ID:              "check",
-						Title:           "Check",
-						DescriptionFile: "docs/check.md",
-						Notes:           "operator note",
-						Metadata: map[string]string{
-							"gc.step_timeout": "10m",
-							"custom":          "value",
-						},
+						ID:    "check",
+						Title: "Check", stepAdvanced: stepAdvanced{DescriptionFile: "docs/check.md",
+							Notes: "operator note",
+							Metadata: map[string]string{
+								"gc.step_timeout": "10m",
+								"custom":          "value",
+							}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -155,25 +151,24 @@ func TestApplyControlFlowRejectsInvalidMaterializedLoopTimeout(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "loop",
-			Title: "Loop",
-			Loop: &LoopSpec{
+			Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "1..1",
 				Var:   "seconds",
 				Body: []*Step{
 					{
-						ID:      "check",
-						Title:   "Check",
-						Timeout: "{seconds}",
+						ID:    "check",
+						Title: "Check",
+
 						Ralph: &RalphSpec{
 							MaxAttempts: 1,
 							Check: &RalphCheckSpec{
 								Mode: "exec",
 								Path: "checks/pass.sh",
 							},
-						},
+						}, stepAdvanced: stepAdvanced{Timeout: "{seconds}"},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -190,8 +185,7 @@ func TestApplyControlFlowSubstitutesLoopVarInChildTimeout(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "loop",
-			Title: "Loop",
-			Loop: &LoopSpec{
+			Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "2..2",
 				Var:   "seconds",
 				Body: []*Step{
@@ -200,21 +194,21 @@ func TestApplyControlFlowSubstitutesLoopVarInChildTimeout(t *testing.T) {
 						Title: "Parent",
 						Children: []*Step{
 							{
-								ID:      "check",
-								Title:   "Check",
-								Timeout: "{seconds}s",
+								ID:    "check",
+								Title: "Check",
+
 								Ralph: &RalphSpec{
 									MaxAttempts: 1,
 									Check: &RalphCheckSpec{
 										Mode: "exec",
 										Path: "checks/pass.sh",
 									},
-								},
+								}, stepAdvanced: stepAdvanced{Timeout: "{seconds}s"},
 							},
 						},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -234,8 +228,7 @@ func TestApplyControlFlowSubstitutesChildRalphTimeoutPerIteration(t *testing.T) 
 	steps := []*Step{
 		{
 			ID:    "loop",
-			Title: "Loop",
-			Loop: &LoopSpec{
+			Title: "Loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "2..3",
 				Var:   "seconds",
 				Body: []*Step{
@@ -258,7 +251,7 @@ func TestApplyControlFlowSubstitutesChildRalphTimeoutPerIteration(t *testing.T) 
 						},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -283,34 +276,32 @@ func TestApplyControlFlowSubstitutesOuterLoopVarInNestedLoopBodyTimeout(t *testi
 	steps := []*Step{
 		{
 			ID:    "outer",
-			Title: "Outer",
-			Loop: &LoopSpec{
+			Title: "Outer", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "2..2",
 				Var:   "seconds",
 				Body: []*Step{
 					{
 						ID:    "inner",
-						Title: "Inner",
-						Loop: &LoopSpec{
+						Title: "Inner", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Count: 1,
 							Body: []*Step{
 								{
-									ID:      "check",
-									Title:   "Check",
-									Timeout: "{seconds}s",
+									ID:    "check",
+									Title: "Check",
+
 									Ralph: &RalphSpec{
 										MaxAttempts: 1,
 										Check: &RalphCheckSpec{
 											Mode: "exec",
 											Path: "checks/pass.sh",
 										},
-									},
+									}, stepAdvanced: stepAdvanced{Timeout: "{seconds}s"},
 								},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -330,35 +321,33 @@ func TestApplyControlFlowNestedLoopVarShadowsOuterTimeout(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "outer",
-			Title: "Outer",
-			Loop: &LoopSpec{
+			Title: "Outer", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "1..1",
 				Var:   "seconds",
 				Body: []*Step{
 					{
 						ID:    "inner",
-						Title: "Inner",
-						Loop: &LoopSpec{
+						Title: "Inner", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Range: "5..5",
 							Var:   "seconds",
 							Body: []*Step{
 								{
-									ID:      "check",
-									Title:   "Check",
-									Timeout: "{seconds}s",
+									ID:    "check",
+									Title: "Check",
+
 									Ralph: &RalphSpec{
 										MaxAttempts: 1,
 										Check: &RalphCheckSpec{
 											Mode: "exec",
 											Path: "checks/pass.sh",
 										},
-									},
+									}, stepAdvanced: stepAdvanced{Timeout: "{seconds}s"},
 								},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -378,14 +367,13 @@ func TestApplyLoops_Conditional(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "retry",
-			Title: "Retry operation",
-			Loop: &LoopSpec{
+			Title: "Retry operation", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Until: "step.status == 'complete'",
 				Max:   5,
 				Body: []*Step{
 					{ID: "attempt", Title: "Attempt operation"},
 				},
-			},
+			}},
 		},
 	}
 
@@ -448,7 +436,7 @@ func TestApplyLoops_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			steps := []*Step{{ID: "test", Title: "Test", Loop: tt.loop}}
+			steps := []*Step{{ID: "test", Title: "Test", stepAdvanced: stepAdvanced{Loop: tt.loop}}}
 			_, err := ApplyLoops(steps)
 			if err == nil {
 				t.Error("Expected error, got nil")
@@ -641,13 +629,12 @@ func TestApplyControlFlow_Integration(t *testing.T) {
 		{ID: "setup", Title: "Setup"},
 		{
 			ID:    "process",
-			Title: "Process items",
-			Loop: &LoopSpec{
+			Title: "Process items", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{ID: "item", Title: "Process item"},
 				},
-			},
+			}},
 		},
 		{ID: "cleanup", Title: "Cleanup"},
 	}
@@ -733,14 +720,13 @@ func TestApplyLoops_ExternalDependencies(t *testing.T) {
 		{ID: "setup", Title: "Setup"},
 		{
 			ID:    "process",
-			Title: "Process items",
-			Loop: &LoopSpec{
+			Title: "Process items", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{ID: "work", Title: "Do work", Needs: []string{"setup"}}, // External dep
 					{ID: "save", Title: "Save", Needs: []string{"work"}},     // Internal dep
 				},
-			},
+			}},
 		},
 	}
 
@@ -824,22 +810,20 @@ func TestApplyLoops_NestedLoops(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "outer",
-			Title: "Outer loop",
-			Loop: &LoopSpec{
+			Title: "Outer loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{
 						ID:    "inner",
-						Title: "Inner loop",
-						Loop: &LoopSpec{
+						Title: "Inner loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Count: 2,
 							Body: []*Step{
 								{ID: "work", Title: "Do work"},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -880,23 +864,21 @@ func TestApplyLoops_NestedLoopsWithDependencies(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "outer",
-			Title: "Outer loop",
-			Loop: &LoopSpec{
+			Title: "Outer loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{
 						ID:    "inner",
-						Title: "Inner loop",
-						Loop: &LoopSpec{
+						Title: "Inner loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Count: 2,
 							Body: []*Step{
 								{ID: "fetch", Title: "Fetch data"},
 								{ID: "process", Title: "Process data", Needs: []string{"fetch"}},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -933,29 +915,26 @@ func TestApplyLoops_ThreeLevelNesting(t *testing.T) {
 	// Three levels of nesting
 	steps := []*Step{
 		{
-			ID: "l1",
-			Loop: &LoopSpec{
+			ID: "l1", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{
-						ID: "l2",
-						Loop: &LoopSpec{
+						ID: "l2", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Count: 2,
 							Body: []*Step{
 								{
-									ID: "l3",
-									Loop: &LoopSpec{
+									ID: "l3", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 										Count: 2,
 										Body: []*Step{
 											{ID: "leaf", Title: "Leaf step"},
 										},
-									},
+									}},
 								},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -984,22 +963,20 @@ func TestApplyLoops_NestedLoopsOuterChaining(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "outer",
-			Title: "Outer loop",
-			Loop: &LoopSpec{
+			Title: "Outer loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Count: 2,
 				Body: []*Step{
 					{
 						ID:    "inner",
-						Title: "Inner loop",
-						Loop: &LoopSpec{
+						Title: "Inner loop", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 							Count: 2,
 							Body: []*Step{
 								{ID: "work", Title: "Do work"},
 							},
-						},
+						}},
 					},
 				},
-			},
+			}},
 		},
 	}
 
@@ -1138,14 +1115,13 @@ func TestApplyLoops_Range(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "moves",
-			Title: "Tower moves",
-			Loop: &LoopSpec{
+			Title: "Tower moves", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "1..3",
 				Var:   "move_num",
 				Body: []*Step{
 					{ID: "move", Title: "Move {move_num}"},
 				},
-			},
+			}},
 		},
 	}
 
@@ -1191,14 +1167,13 @@ func TestApplyLoops_RangeComputed(t *testing.T) {
 	steps := []*Step{
 		{
 			ID:    "hanoi",
-			Title: "Hanoi moves",
-			Loop: &LoopSpec{
+			Title: "Hanoi moves", stepAdvanced: stepAdvanced{Loop: &LoopSpec{
 				Range: "1..2^3-1", // 1..7 (2^3-1 moves for 3 disks)
 				Var:   "step_num",
 				Body: []*Step{
 					{ID: "step", Title: "Step {step_num}"},
 				},
-			},
+			}},
 		},
 	}
 

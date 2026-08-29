@@ -329,10 +329,10 @@ esac
 `)
 	p := NewProvider(script)
 
-	oldTimeout := startupWatchFirstEventTimeout
-	startupWatchFirstEventTimeout = func() time.Duration { return 50 * time.Millisecond }
+	oldTimeout := startupWatchFirstEventTimeout.v
+	startupWatchFirstEventTimeout.set(func() time.Duration { return 50 * time.Millisecond })
 	t.Cleanup(func() {
-		startupWatchFirstEventTimeout = oldTimeout
+		startupWatchFirstEventTimeout.set(oldTimeout)
 	})
 
 	err := p.Start(context.Background(), "test-sess", runtime.Config{
@@ -380,10 +380,10 @@ esac
 `)
 	p := NewProvider(script)
 
-	oldTimeout := startupWatchFirstEventTimeout
-	startupWatchFirstEventTimeout = func() time.Duration { return 50 * time.Millisecond }
+	oldTimeout := startupWatchFirstEventTimeout.v
+	startupWatchFirstEventTimeout.set(func() time.Duration { return 50 * time.Millisecond })
 	t.Cleanup(func() {
-		startupWatchFirstEventTimeout = oldTimeout
+		startupWatchFirstEventTimeout.set(oldTimeout)
 	})
 
 	done := make(chan error, 1)

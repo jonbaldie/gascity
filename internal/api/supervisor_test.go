@@ -102,10 +102,10 @@ func TestSupervisorProviderReadinessRoute(t *testing.T) {
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	sm := newTestSupervisorMux(t, map[string]*fakeState{})
@@ -146,10 +146,10 @@ func TestSupervisorReadinessRoute(t *testing.T) {
 
 	unsetGitHubCLITokenEnv(t)
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	sm := newTestSupervisorMux(t, map[string]*fakeState{})

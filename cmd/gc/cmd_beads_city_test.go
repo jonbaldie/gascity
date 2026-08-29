@@ -115,18 +115,18 @@ func TestDoBeadsCityUseExternalWritesVerifiedCityAndInheritedRigs(t *testing.T) 
 		}
 	}
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
 	type verifyCall struct {
 		state             contract.ConfigState
 		databaseScopeRoot string
 		authScopeRoot     string
 	}
 	var calls []verifyCall
-	verifyCityExternalEndpoint = func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
+	verifyCityExternalEndpoint.set(func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
 		calls = append(calls, verifyCall{state: state, databaseScopeRoot: databaseScopeRoot, authScopeRoot: authScopeRoot})
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doBeadsCityEndpoint(fsys.OSFS{}, cityDir, cityEndpointOptions{External: true, Host: "db.example.com", Port: "4406", User: "city-user"}, &stdout, &stderr)
@@ -134,7 +134,7 @@ func TestDoBeadsCityUseExternalWritesVerifiedCityAndInheritedRigs(t *testing.T) 
 		t.Fatalf("doBeadsCityEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if len(calls) != 2 {
-		t.Fatalf("verifyCityExternalEndpoint calls = %d, want 2", len(calls))
+		t.Fatalf("verifyCityExternalEndpoint.v calls = %d, want 2", len(calls))
 	}
 	if calls[0].databaseScopeRoot != cityDir || calls[0].authScopeRoot != cityDir {
 		t.Fatalf("city verify roots = (%q, %q), want (%q, %q)", calls[0].databaseScopeRoot, calls[0].authScopeRoot, cityDir, cityDir)
@@ -227,13 +227,13 @@ prefix = "fe"
 		}
 	}
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
 	var roots []string
-	verifyCityExternalEndpoint = func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
+	verifyCityExternalEndpoint.set(func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
 		roots = append(roots, databaseScopeRoot+"|"+authScopeRoot+"|"+state.DoltHost+"|"+state.DoltPort)
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doBeadsCityEndpoint(fsys.OSFS{}, cityDir, cityEndpointOptions{External: true, Host: "db.example.com", Port: "4406", User: "city-user"}, &stdout, &stderr)
@@ -241,7 +241,7 @@ prefix = "fe"
 		t.Fatalf("doBeadsCityEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if len(roots) != 2 {
-		t.Fatalf("verifyCityExternalEndpoint calls = %d, want 2 (%v)", len(roots), roots)
+		t.Fatalf("verifyCityExternalEndpoint.v calls = %d, want 2 (%v)", len(roots), roots)
 	}
 
 	cityState := readRigEndpointConfigState(t, cityDir)
@@ -281,9 +281,9 @@ func TestDoBeadsCityUseExternalStopsManagedLocalProvider(t *testing.T) {
 		EndpointStatus: contract.EndpointStatusVerified,
 	})
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	t.Setenv("GC_BEADS", "exec:"+script)
 	var stdout, stderr bytes.Buffer
@@ -326,9 +326,9 @@ func TestDoBeadsCityUseExternalValidationFailureDoesNotStopManagedLocalProvider(
 		EndpointStatus: contract.EndpointStatusVerified,
 	})
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error { return fmt.Errorf("nope") }
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error { return fmt.Errorf("nope") })
 
 	t.Setenv("GC_BEADS", "exec:"+script)
 	var stdout, stderr bytes.Buffer
@@ -382,9 +382,9 @@ func TestDoBeadsCityUseExternalStopFailureKeepsExternalConfig(t *testing.T) {
 		}
 	}
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	t.Setenv("GC_BEADS", "exec:"+script)
 	var stdout, stderr bytes.Buffer
@@ -431,11 +431,11 @@ func TestDoBeadsCityUseExternalRewritesCompatRigWithRelativePath(t *testing.T) {
 	writeRigEndpointCanonicalConfig(t, cityDir, contract.ConfigState{IssuePrefix: "gc", EndpointOrigin: contract.EndpointOriginManagedCity, EndpointStatus: contract.EndpointStatusVerified})
 	writeRigEndpointCanonicalConfig(t, inheritDir, contract.ConfigState{IssuePrefix: "fe", EndpointOrigin: contract.EndpointOriginInheritedCity, EndpointStatus: contract.EndpointStatusVerified})
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error {
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error {
 		return nil
-	}
+	})
 
 	origWD, err := os.Getwd()
 	if err != nil {
@@ -489,9 +489,9 @@ func TestDoBeadsCityUseExternalPreservesCompatOnlyExplicitRigs(t *testing.T) {
 	writeRigEndpointMetadata(t, cityDir, "hq")
 	writeRigEndpointMetadata(t, explicitDir, "ops")
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	var stdout, stderr bytes.Buffer
 	code := doBeadsCityEndpoint(fsys.OSFS{}, cityDir, cityEndpointOptions{External: true, Host: "db.example.com", Port: "4406", AdoptUnverified: true}, &stdout, &stderr)
@@ -526,13 +526,13 @@ func TestDoBeadsCityUseExternalAdoptUnverifiedSkipsValidation(t *testing.T) {
 	writeRigEndpointCanonicalConfig(t, cityDir, contract.ConfigState{IssuePrefix: "gc", EndpointOrigin: contract.EndpointOriginManagedCity, EndpointStatus: contract.EndpointStatusVerified})
 	writeRigEndpointCanonicalConfig(t, inheritDir, contract.ConfigState{IssuePrefix: "fe", EndpointOrigin: contract.EndpointOriginInheritedCity, EndpointStatus: contract.EndpointStatusVerified})
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
 	called := false
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error {
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error {
 		called = true
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doBeadsCityEndpoint(fsys.OSFS{}, cityDir, cityEndpointOptions{External: true, Host: "db.example.com", Port: "4406", AdoptUnverified: true}, &stdout, &stderr)
@@ -540,7 +540,7 @@ func TestDoBeadsCityUseExternalAdoptUnverifiedSkipsValidation(t *testing.T) {
 		t.Fatalf("doBeadsCityEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if called {
-		t.Fatal("verifyCityExternalEndpoint should not run for --adopt-unverified")
+		t.Fatal("verifyCityExternalEndpoint.v should not run for --adopt-unverified")
 	}
 	if state := readRigEndpointConfigState(t, cityDir); state.EndpointStatus != contract.EndpointStatusUnverified {
 		t.Fatalf("city state = %+v", state)
@@ -713,13 +713,13 @@ func TestDoBeadsCityUseExternalDryRunDoesNotWriteFilesOrValidate(t *testing.T) {
 	beforeMeta := mustReadFile(t, filepath.Join(cityDir, ".beads", "metadata.json"))
 	beforeRigMeta := mustReadFile(t, filepath.Join(inheritDir, ".beads", "metadata.json"))
 
-	origVerify := verifyCityExternalEndpoint
-	defer func() { verifyCityExternalEndpoint = origVerify }()
+	origVerify := verifyCityExternalEndpoint.v
+	defer func() { verifyCityExternalEndpoint.set(origVerify) }()
 	called := false
-	verifyCityExternalEndpoint = func(contract.ConfigState, string, string) error {
+	verifyCityExternalEndpoint.set(func(contract.ConfigState, string, string) error {
 		called = true
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doBeadsCityEndpoint(fsys.OSFS{}, cityDir, cityEndpointOptions{External: true, Host: "db.example.com", Port: "4406", DryRun: true}, &stdout, &stderr)
@@ -727,7 +727,7 @@ func TestDoBeadsCityUseExternalDryRunDoesNotWriteFilesOrValidate(t *testing.T) {
 		t.Fatalf("doBeadsCityEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if called {
-		t.Fatal("verifyCityExternalEndpoint should not run for dry-run")
+		t.Fatal("verifyCityExternalEndpoint.v should not run for dry-run")
 	}
 	if got := mustReadFile(t, filepath.Join(cityDir, ".beads", "config.yaml")); string(got) != string(beforeCity) {
 		t.Fatalf("city config changed during dry-run:\n%s", got)

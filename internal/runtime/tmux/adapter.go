@@ -201,7 +201,7 @@ func (t *Tmux) sendHiddenAttachedText(target, text string) (bool, error) {
 	return true, nil
 }
 
-var instanceTokenReader = rand.Reader
+var instanceTokenReader = newHook(rand.Reader)
 
 // Compile-time check.
 var (
@@ -341,7 +341,7 @@ func injectSessionRuntimeHintsEnv(env map[string]string, cfg runtime.Config) map
 
 func newInstanceToken() (string, error) {
 	b := make([]byte, 16)
-	if _, err := io.ReadFull(instanceTokenReader, b); err != nil {
+	if _, err := io.ReadFull(instanceTokenReader.v, b); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil

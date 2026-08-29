@@ -13,8 +13,8 @@ func TestDoBeadsHealth_FileProvider(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cityFlag = dir
-	defer func() { cityFlag = "" }()
+	_ = cityFlag.Set(dir)
+	defer func() { _ = cityFlag.Set("") }()
 	t.Setenv("GC_BEADS", "file")
 
 	var stdout, stderr bytes.Buffer
@@ -32,8 +32,8 @@ func TestDoBeadsHealth_FileProviderQuiet(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cityFlag = dir
-	defer func() { cityFlag = "" }()
+	_ = cityFlag.Set(dir)
+	defer func() { _ = cityFlag.Set("") }()
 	t.Setenv("GC_BEADS", "file")
 
 	var stdout, stderr bytes.Buffer
@@ -52,8 +52,8 @@ func TestDoBeadsHealth_ExecProviderHealthy(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := writeTestScript(t, "", 0, "")
-	cityFlag = dir
-	defer func() { cityFlag = "" }()
+	_ = cityFlag.Set(dir)
+	defer func() { _ = cityFlag.Set("") }()
 	t.Setenv("GC_BEADS", "exec:"+script)
 
 	var stdout, stderr bytes.Buffer
@@ -73,8 +73,8 @@ func TestDoBeadsHealth_ExecProviderUnhealthy(t *testing.T) {
 	}
 	// Script always fails → health and recover both fail.
 	script := writeTestScript(t, "", 1, "server down")
-	cityFlag = dir
-	defer func() { cityFlag = "" }()
+	_ = cityFlag.Set(dir)
+	defer func() { _ = cityFlag.Set("") }()
 	t.Setenv("GC_BEADS", "exec:"+script)
 
 	var stdout, stderr bytes.Buffer
@@ -93,8 +93,8 @@ func TestDoBeadsHealth_BdSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 	MaterializeBuiltinPacks(dir) //nolint:errcheck
-	cityFlag = dir
-	defer func() { cityFlag = "" }()
+	_ = cityFlag.Set(dir)
+	defer func() { _ = cityFlag.Set("") }()
 	t.Setenv("GC_BEADS", "bd")
 	t.Setenv("GC_DOLT", "skip")
 

@@ -148,11 +148,11 @@ func TestNamespaceSourceSpecStepPreservesNestedRef(t *testing.T) {
 		ID:    "inner.iteration.1.work.spec",
 		Title: "Step spec for work",
 		Type:  "spec",
-		Metadata: map[string]string{
+		stepAdvanced: stepAdvanced{Metadata: map[string]string{
 			"gc.kind":         "spec",
 			"gc.spec_for":     "work",
 			"gc.spec_for_ref": "inner.iteration.1.work",
-		},
+		}},
 	}
 
 	namespaced := namespaceSourceSpecStep(step, "outer.iteration.1")

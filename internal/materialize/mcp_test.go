@@ -264,19 +264,21 @@ func TestMCPTemplateDataPreservesBranchAlias(t *testing.T) {
 func TestMCPPackSourcesForAgentOrdersAndDedupes(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.City{
-		BootstrapImportPackDirs: []string{"/packs/bootstrap", "/packs/shared"},
-		ImplicitImportPackDirs:  []string{"/packs/implicit"},
-		ExplicitImportPackDirs:  []string{"/packs/shared", "/packs/import"},
-		PackGraphOnlyDirs:       []string{"/packs/city"},
-		PackMCPDir:              "/packs/city/mcp",
-		RigImportPackDirs: map[string][]string{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.BootstrapImportPackDirs = []string{"/packs/bootstrap", "/packs/shared"}
+		cfg.ImplicitImportPackDirs = []string{"/packs/implicit"}
+		cfg.ExplicitImportPackDirs = []string{"/packs/shared", "/packs/import"}
+		cfg.PackGraphOnlyDirs = []string{"/packs/city"}
+		cfg.PackMCPDir = "/packs/city/mcp"
+		cfg.RigImportPackDirs = map[string][]string{
 			"rig": {"/packs/shared", "/packs/rig-import"},
-		},
-		RigPackGraphOnlyDirs: map[string][]string{
+		}
+		cfg.RigPackGraphOnlyDirs = map[string][]string{
 			"rig": {"/packs/rig"},
-		},
-	}
+		}
+		return cfg
+	}()
 	agent := &config.Agent{
 		Dir:    "rig",
 		MCPDir: "/packs/agent/mcp",
@@ -397,16 +399,18 @@ name = "bootstrap"
 command = "uvx"
 `)
 
-	cfg := &config.City{
-		BootstrapImportPackDirs: []string{coreCacheDir},
-		BootstrapImportMCPBindings: map[string]string{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.BootstrapImportPackDirs = []string{coreCacheDir}
+		cfg.BootstrapImportMCPBindings = map[string]string{
 			coreCacheDir: "core",
-		},
-		Agents: []config.Agent{{
+		}
+		cfg.Agents = []config.Agent{{
 			Name:  "mayor",
 			Scope: "city",
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	mayor := mustFindAgent(t, cfg, "mayor")
 	catalog, err := EffectiveMCPForAgent(cfg, mayor, nil)

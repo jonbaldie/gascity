@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,6 +25,66 @@ import (
 	sessionpkg "github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/shellquote"
 )
+
+func executePlannedStartsTest(
+	ctx context.Context,
+	candidates []startCandidate,
+	cfg *config.City,
+	desiredState map[string]TemplateParams,
+	sp runtime.Provider,
+	store beads.Store,
+	cityName string,
+	clk clock.Clock,
+	rec events.Recorder,
+	startupTimeout time.Duration,
+	stdout, stderr io.Writer,
+) int {
+	return executePlannedStarts(
+		ctx,
+		candidates,
+		cfg,
+		desiredState,
+		plannedStartExecution{
+			environment: plannedStartEnvironment{sp: sp, store: store, cityName: cityName},
+			reporting: plannedStartReporting{
+				clk: clk, rec: rec, startupTimeout: startupTimeout,
+				stdout: stdout, stderr: stderr,
+			},
+		},
+	)
+}
+
+func executePlannedStartsTracedTest(
+	ctx context.Context,
+	candidates []startCandidate,
+	cfg *config.City,
+	desiredState map[string]TemplateParams,
+	sp runtime.Provider,
+	store beads.Store,
+	cityName string,
+	cityPath string,
+	clk clock.Clock,
+	rec events.Recorder,
+	startupTimeout time.Duration,
+	stdout, stderr io.Writer,
+	trace *sessionReconcilerTraceCycle,
+	options ...startExecutionOption,
+) int {
+	return executePlannedStartsTraced(
+		ctx,
+		candidates,
+		cfg,
+		desiredState,
+		plannedStartExecution{
+			environment: plannedStartEnvironment{sp: sp, store: store, cityName: cityName, cityPath: cityPath},
+			reporting: plannedStartReporting{
+				clk: clk, rec: rec, startupTimeout: startupTimeout,
+				stdout: stdout, stderr: stderr, trace: trace,
+			},
+		},
+		options...,
+	)
+}
 
 type failingMetadataBatchStore struct {
 	*beads.MemStore
@@ -634,12 +695,12 @@ func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testin
 			Nudge: "Check mail and hook status, then act accordingly.",
 		},
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:          "claude",
-			Command:       "claude",
-			PromptMode:    "arg",
-			ResumeFlag:    "--resume",
-			ResumeStyle:   "flag",
-			SessionIDFlag: "--session-id",
+			Command:                   "claude",
+			PromptMode:                "arg",
+			ResumeFlag:                "--resume",
+			ResumeStyle:               "flag",
+			SessionIDFlag:             "--session-id",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
 		},
 	}
 	overrides, err := json.Marshal(map[string]string{
@@ -669,7 +730,7 @@ func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testin
 		t.Fatalf("Create(session): %v", err)
 	}
 
-	woken := executePlannedStarts(
+	woken := executePlannedStartsTest(
 		context.Background(),
 		[]startCandidate{{session: &session, tp: tp, order: 0}},
 		cfg,
@@ -756,10 +817,10 @@ func TestPrepareStartCandidate_GeneratesMissingSessionKeyBeforeWake(t *testing.T
 			SessionName:  "wendy",
 			Command:      "aimux run claude --",
 			ResolvedProvider: &config.ResolvedProvider{
-				Name:          "claude",
-				ResumeFlag:    "--resume",
-				ResumeStyle:   "flag",
-				SessionIDFlag: "--session-id",
+				ResumeFlag:                "--resume",
+				ResumeStyle:               "flag",
+				SessionIDFlag:             "--session-id",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
 			},
 		},
 		order: 0,
@@ -855,9 +916,10 @@ func TestReconcileSessionBeads_BlockedCandidatesDoNotConsumeWakeBudget(t *testin
 func TestReconcileSessionBeads_DaemonMaxWakesPerTickOverride(t *testing.T) {
 	env := newReconcilerTestEnv()
 	override := 8
-	env.cfg = &config.City{
-		Daemon: config.DaemonConfig{MaxWakesPerTick: &override},
-		Agents: []config.Agent{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{MaxWakesPerTick: &override}
+		cfg.Agents = []config.Agent{
 			{Name: "ready-1"},
 			{Name: "ready-2"},
 			{Name: "ready-3"},
@@ -867,8 +929,9 @@ func TestReconcileSessionBeads_DaemonMaxWakesPerTickOverride(t *testing.T) {
 			{Name: "ready-7"},
 			{Name: "ready-8"},
 			{Name: "ready-9"},
-		},
-	}
+		}
+		return cfg
+	}()
 	names := []string{"ready-1", "ready-2", "ready-3", "ready-4", "ready-5", "ready-6", "ready-7", "ready-8", "ready-9"}
 	for _, name := range names {
 		env.addDesired(name, name, false)
@@ -924,8 +987,8 @@ func TestPrepareStartCandidate_NoneModeInitialMessageStaysInNudge(t *testing.T) 
 			SessionName:  "mayor",
 			Prompt:       "startup prompt",
 			ResolvedProvider: &config.ResolvedProvider{
-				Name:       "gemini",
-				PromptMode: "none",
+				PromptMode:                "none",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "gemini"},
 			},
 		},
 		order: 0,
@@ -1045,7 +1108,7 @@ func TestExecutePlannedStartsTraced_AsyncReturnsBeforeProviderStartCompletes(t *
 
 	done := make(chan int, 1)
 	go func() {
-		done <- executePlannedStartsTraced(
+		done <- executePlannedStartsTracedTest(
 			context.Background(),
 			[]startCandidate{{session: &session, tp: tp}},
 			cfg,
@@ -1135,7 +1198,7 @@ func TestExecutePlannedStartsTraced_AsyncLimitsEnqueuedStartsPerTick(t *testing.
 		candidates = append(candidates, startCandidate{session: &session, tp: tp})
 	}
 
-	woken := executePlannedStartsTraced(
+	woken := executePlannedStartsTracedTest(
 		context.Background(),
 		candidates,
 		cfg,
@@ -1197,7 +1260,7 @@ func TestExecutePlannedStartsTraced_AsyncLimiterSharedAcrossTicks(t *testing.T) 
 	first := makeCandidate("worker-1")
 	second := makeCandidate("worker-2")
 
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{first},
 		cfg,
@@ -1218,7 +1281,7 @@ func TestExecutePlannedStartsTraced_AsyncLimiterSharedAcrossTicks(t *testing.T) 
 		t.Fatalf("first woken = %d, want 1", got)
 	}
 	sp.waitForStarts(t, 1)
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{second},
 		cfg,
@@ -1262,7 +1325,7 @@ func TestExecutePlannedStartsTraced_AsyncLimiterSharedAcrossTicks(t *testing.T) 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{second},
 		cfg,
@@ -1316,7 +1379,7 @@ func TestExecutePlannedStartsTraced_AsyncLimiterDeferredStartDoesNotRunAfterCanc
 	limiter <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		ctx,
 		[]startCandidate{{session: &session, tp: tp}},
 		cfg,
@@ -1370,22 +1433,26 @@ func TestCityRuntimeShutdownWaitsForTrackedAsyncStartsBeforeStopSnapshot(t *test
 	}
 	sp := newShutdownWaitProvider()
 	t.Cleanup(func() { sp.release("worker") })
-	cfg := &config.City{
-		Daemon: config.DaemonConfig{ShutdownTimeout: "500ms"},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
-	cr := &CityRuntime{
-		cfg:                 cfg,
-		sp:                  sp,
-		rec:                 events.Discard,
-		standaloneCityStore: store,
-		asyncStartLimiter:   make(chan struct{}, defaultMaxParallelStartsPerWave),
-		logPrefix:           "gc test",
-		stdout:              ioDiscard{},
-		stderr:              ioDiscard{},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "500ms"}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cfg = cfg
+		cr.sp = sp
+		cr.rec = events.Discard
+		cr.standaloneCityStore = store
+		cr.asyncStartLimiter = make(chan struct{}, defaultMaxParallelStartsPerWave)
+		cr.logPrefix = "gc test"
+		cr.stdout = ioDiscard{}
+		cr.stderr = ioDiscard{}
+		return cr
+	}()
 	tp := TemplateParams{Command: "worker", SessionName: "worker", TemplateName: "worker"}
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{{session: &session, tp: tp}},
 		cfg,
@@ -1466,7 +1533,7 @@ func TestExecutePlannedStartsTraced_AsyncPrepareFailureClearsPreWakeLease(t *tes
 		TemplateName:     "worker",
 		ResolvedProvider: &config.ResolvedProvider{SessionIDFlag: "--session-id"},
 	}
-	if got := executePlannedStartsTraced(
+	if got := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{{session: &session, tp: tp}},
 		cfg,
@@ -1521,7 +1588,7 @@ func TestExecutePlannedStartsTraced_AsyncRequestsFollowUpAfterCommit(t *testing.
 	tp := TemplateParams{Command: "worker", SessionName: "worker", TemplateName: "worker"}
 	followUp := make(chan struct{}, 1)
 
-	woken := executePlannedStartsTraced(
+	woken := executePlannedStartsTracedTest(
 		context.Background(),
 		[]startCandidate{{session: &session, tp: tp}},
 		cfg,
@@ -1672,11 +1739,11 @@ func TestAsyncStartTrackerWaitZeroDoesNotBlock(t *testing.T) {
 	if !ok {
 		t.Fatal("tracker should accept work before shutdown")
 	}
-	if tracker.wait(0) {
+	if tracker.Wait(0) {
 		t.Fatal("zero-timeout wait should not report completion while async work is still running")
 	}
 	done()
-	if !tracker.wait(time.Second) {
+	if !tracker.Wait(time.Second) {
 		t.Fatal("tracker should report completion after async work finishes")
 	}
 }
@@ -1899,7 +1966,9 @@ func TestCommitAsyncStartResult_IgnoresStaleSessionSnapshot(t *testing.T) {
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, nil, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("stale async start result should not commit")
 	}
 	updated, err := store.Get(session.ID)
@@ -1957,7 +2026,9 @@ func TestCommitAsyncStartResult_IgnoresClosedSessionSnapshot(t *testing.T) {
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, nil, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("closed async start result should not commit")
 	}
 	updated, err := store.Get(session.ID)
@@ -2030,7 +2101,9 @@ func TestCommitAsyncStartResult_StopsMatchingRuntimeForStaleSnapshot(t *testing.
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, sp, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		sp: sp, store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("stale async start result should not commit")
 	}
 	if sp.IsRunning("worker") {
@@ -2094,7 +2167,9 @@ func TestCommitAsyncStartResult_IgnoresCommandChangedDuringStartup(t *testing.T)
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, sp, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		sp: sp, store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("async start with stale command should not commit")
 	}
 	updated, err := store.Get(session.ID)
@@ -2165,7 +2240,9 @@ func TestCommitAsyncStartResult_PreservesRuntimeWhenRefreshFails(t *testing.T) {
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, sp, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		sp: sp, store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("async result should not commit when refresh fails")
 	}
 	if !sp.IsRunning("worker") {
@@ -2216,7 +2293,9 @@ func TestCommitAsyncStartResult_RecoversCommitPanic(t *testing.T) {
 		finished: clk.Now(),
 	}
 
-	if commitAsyncStartResultWithContext(context.Background(), result, nil, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(context.Background(), result, asyncStartCommitContext{
+		store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("async commit with panic should report not committed")
 	}
 	updated, err := store.Get(session.ID)
@@ -2266,7 +2345,9 @@ func TestCommitAsyncStartResultWithContext_SkipsCanceledCommit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if commitAsyncStartResultWithContext(ctx, result, nil, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(ctx, result, asyncStartCommitContext{
+		store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("canceled async commit should report not committed")
 	}
 	updated, err := store.Get(session.ID)
@@ -2333,7 +2414,9 @@ func TestCommitAsyncStartResultWithContext_StopsCanceledSuccessfulPendingCreateR
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if commitAsyncStartResultWithContext(ctx, result, sp, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(ctx, result, asyncStartCommitContext{
+		sp: sp, store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("canceled async success should report not committed")
 	}
 	if sp.IsRunning("worker") {
@@ -2391,7 +2474,9 @@ func TestCommitAsyncStartResultWithContext_RollsBackCanceledPendingCreateError(t
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if commitAsyncStartResultWithContext(ctx, result, nil, store, clk, events.Discard, 0, ioDiscard{}, ioDiscard{}, nil) {
+	if commitAsyncStartResultWithContext(ctx, result, asyncStartCommitContext{
+		store: store, clk: clk, rec: events.Discard, stdout: ioDiscard{}, stderr: ioDiscard{},
+	}) {
 		t.Fatal("canceled async error commit should report not committed")
 	}
 	updated, err := store.Get(session.ID)
@@ -2599,23 +2684,25 @@ func TestRefreshConfiguredNamedStartCandidateAddsCurrentSkillFingerprint(t *test
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace:     config.Workspace{Name: "test-city", Provider: "claude"},
-		Session:       config.SessionConfig{Provider: "tmux"},
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city", Provider: "claude"}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Providers = map[string]config.ProviderSpec{
 			"claude": {Command: "true", PromptMode: "none", SupportsACP: boolPtr(true)},
-		},
-		Agents: []config.Agent{{
+		}
+		cfg.Agents = []config.Agent{{
 			Name:     "mayor",
 			Scope:    "city",
 			Provider: "claude",
-		}},
-		NamedSessions: []config.NamedSession{{
+		}}
+		cfg.NamedSessions = []config.NamedSession{{
 			Template: "mayor",
 			Mode:     "always",
-		}},
-	}
+		}}
+		return cfg
+	}()
 	store := beads.NewMemStore()
 	bead, err := store.Create(beads.Bead{
 		Title:  "mayor",
@@ -2705,7 +2792,7 @@ func TestExecutePlannedStartsClearsLegacyDrainAckAfterProviderStartBeforeMetadat
 		t.Fatalf("SetMeta(GC_DRAIN): %v", err)
 	}
 
-	woken := executePlannedStarts(
+	woken := executePlannedStartsTest(
 		context.Background(),
 		[]startCandidate{{session: &bead, tp: tp, order: 0}},
 		&config.City{Agents: []config.Agent{{Name: "helper"}}},
@@ -2890,7 +2977,7 @@ func TestExecutePlannedStarts_UsesLogicalTemplateForDependencyRechecks(t *testin
 		})
 	}
 
-	woken := executePlannedStarts(
+	woken := executePlannedStartsTest(
 		context.Background(), candidates, cfg, desired, sp, store, "",
 		clk, events.Discard, 5*time.Second, ioDiscard{}, ioDiscard{},
 	)
@@ -3997,7 +4084,7 @@ func TestPrepareStartCandidate_PreservesRuntimeConfigAndProviderEnv(t *testing.T
 		SessionName:      "s-gc-test",
 		Alias:            "mayor",
 		FPExtra:          map[string]string{"pool": "1"},
-		ResolvedProvider: &config.ResolvedProvider{Name: "gemini", PromptMode: "none"},
+		ResolvedProvider: &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "gemini"}, PromptMode: "none"},
 		TemplateName:     "mayor",
 		InstanceName:     "mayor",
 	}
@@ -4072,9 +4159,11 @@ func TestPrepareStartCandidateUsesBuiltinAncestorForGCProviderEnv(t *testing.T) 
 		SessionName: "s-gc-test",
 		Alias:       "mayor",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:            "claude-max",
-			Kind:            "claude",
-			BuiltinAncestor: "claude",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{
+				Name:            "claude-max",
+				Kind:            "claude",
+				BuiltinAncestor: "claude",
+			},
 		},
 		TemplateName: "mayor",
 		InstanceName: "mayor",
@@ -4127,7 +4216,7 @@ func TestPrepareStartCandidate_EmptyBeadAliasPreservesTemplateGCAlias(t *testing
 		InstanceName:       "ants-ant-1",
 		PoolSlot:           1,
 		EnvIdentityStamped: true,
-		ResolvedProvider:   &config.ResolvedProvider{Name: "claude", PromptMode: "none"},
+		ResolvedProvider:   &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
 		TemplateName:       "ants",
 	}
 
@@ -4191,7 +4280,7 @@ func TestPrepareStartCandidate_PreservesStampedIdentityWhenItDiffersFromSessionN
 		InstanceName:       runtimeIdentity,
 		PoolSlot:           1,
 		EnvIdentityStamped: true,
-		ResolvedProvider:   &config.ResolvedProvider{Name: "claude", PromptMode: "none"},
+		ResolvedProvider:   &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
 		TemplateName:       "bd.dog",
 	}
 
@@ -4242,7 +4331,7 @@ func TestPrepareStartCandidate_EmptyAliasEverywhereKeepsEmptyForTmuxScrub(t *tes
 		WorkDir:          t.TempDir(),
 		SessionName:      "s-gc-test",
 		InstanceName:     "s-gc-test",
-		ResolvedProvider: &config.ResolvedProvider{Name: "claude", PromptMode: "none"},
+		ResolvedProvider: &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
 		TemplateName:     "s",
 		// EnvIdentityStamped is false — setTemplateEnvIdentity was not called.
 	}
@@ -4288,7 +4377,7 @@ func TestPrepareStartCandidate_NonEmptyBeadAliasOverridesTemplate(t *testing.T) 
 		WorkDir:          t.TempDir(),
 		SessionName:      "s-mayor",
 		InstanceName:     "mayor",
-		ResolvedProvider: &config.ResolvedProvider{Name: "claude", PromptMode: "none"},
+		ResolvedProvider: &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
 		TemplateName:     "mayor",
 	}
 

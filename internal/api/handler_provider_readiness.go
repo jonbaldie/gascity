@@ -42,9 +42,9 @@ const (
 )
 
 var (
-	providerProbePathEnv        = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
-	providerProbeGOOS           = runtime.GOOS
-	providerProbeCommandContext = exec.CommandContext
+	providerProbePathEnv        = newHook("/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin")
+	providerProbeGOOS           = newHook(runtime.GOOS)
+	providerProbeCommandContext = newHook(exec.CommandContext)
 	providerProbeCache          = newCachedProviderProbeStore()
 
 	defaultProviderReadinessItems = []string{"claude", "codex", "gemini"}
@@ -520,7 +520,7 @@ func probeGitHubCLIAuthStatus(ctx context.Context, homeDir, ghPath string) provi
 func findProbeBinary(name, homeDir string) (string, bool) {
 	// Readiness probes use a deterministic, user-aware path rather than the
 	// ambient process PATH so API calls do not depend on shell-specific edits.
-	for _, dir := range providerProbeSearchDirs(homeDir, providerProbeGOOS, providerProbePathEnv) {
+	for _, dir := range providerProbeSearchDirs(homeDir, providerProbeGOOS.v, providerProbePathEnv.v) {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
 			continue
@@ -543,7 +543,7 @@ func providerProbeSearchDirs(homeDir, goos, basePath string) []string {
 }
 
 func providerProbeSearchPath(homeDir string) string {
-	return searchpath.ExpandPath(homeDir, providerProbeGOOS, providerProbePathEnv)
+	return searchpath.ExpandPath(homeDir, providerProbeGOOS.v, providerProbePathEnv.v)
 }
 
 func runProbeCommand(
@@ -556,7 +556,7 @@ func runProbeCommand(
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := providerProbeCommandContext(ctx, path, args...)
+	cmd := providerProbeCommandContext.v(ctx, path, args...)
 	cmd.Dir = homeDir
 	cmd.Env = probeCommandEnv(homeDir)
 	var stdout bytes.Buffer

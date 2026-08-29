@@ -313,7 +313,7 @@ func handleReloadSocketCmd(conn net.Conn, payload string, ch chan reloadRequest)
 		return
 	}
 
-	reply, ok := waitReloadSocketReply(req.acceptedCh, controllerReloadAcceptTimeout)
+	reply, ok := waitReloadSocketReply(req.acceptedCh, controllerReloadAcceptTimeout.v)
 	if !ok {
 		writeReloadSocketMessage(conn, reloadOutcomeFailed, "Reload request was handed to the controller but was not acknowledged in time.")
 		return
@@ -358,7 +358,7 @@ func parseReloadSocketRequest(payload string) (reloadControlRequest, time.Durati
 }
 
 func setReloadSocketDeadline(conn net.Conn, wait bool, timeout time.Duration) {
-	total := 2*controllerReloadAcceptTimeout + 5*time.Second
+	total := 2*controllerReloadAcceptTimeout.v + 5*time.Second
 	if wait {
 		total += timeout
 	}
@@ -366,7 +366,7 @@ func setReloadSocketDeadline(conn net.Conn, wait bool, timeout time.Duration) {
 }
 
 func enqueueReloadSocketRequest(conn net.Conn, ch chan reloadRequest, req reloadRequest) bool {
-	timer := time.NewTimer(controllerReloadAcceptTimeout)
+	timer := time.NewTimer(controllerReloadAcceptTimeout.v)
 	defer timer.Stop()
 	select {
 	case ch <- req:
@@ -498,10 +498,10 @@ func controllerAlive(cityPath string) int {
 	return pid
 }
 
-// debounceDelay is the coalesce window for filesystem events. Multiple
+// debounceDelay.v is the coalesce window for filesystem events. Multiple
 // events within this window (vim atomic saves, git checkouts) produce a
 // single dirty signal. Tests may override this for faster response.
-var debounceDelay = 200 * time.Millisecond
+var debounceDelay = newHook(200 * time.Millisecond)
 
 // watchConfigTargets starts an fsnotify watcher on the given config paths and
 // sets dirty to true after a debounce window. Config source directories are
@@ -800,7 +800,7 @@ func resetConfigWatchDebounce(previous *time.Timer, markDirty func()) *time.Time
 	if previous != nil {
 		previous.Stop()
 	}
-	return time.AfterFunc(debounceDelay, markDirty)
+	return time.AfterFunc(debounceDelay.v, markDirty)
 }
 
 func configWatchCleanup(watcher *fsnotify.Watcher, done chan struct{}, eventLoopDone <-chan struct{}, registrationWG *sync.WaitGroup, enqueueMu *sync.Mutex) func() {

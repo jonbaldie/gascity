@@ -95,11 +95,11 @@ func TestCityStatusReportsObservationErrors(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	dops := newFakeDrainOps()
-	oldObserve := observeSessionTargetForStatus
-	observeSessionTargetForStatus = func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
+	oldObserve := observeSessionTargetForStatus.v
+	observeSessionTargetForStatus.set(func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
 		return worker.LiveObservation{}, errors.New("status observation unavailable")
-	}
-	t.Cleanup(func() { observeSessionTargetForStatus = oldObserve })
+	})
+	t.Cleanup(func() { observeSessionTargetForStatus.set(oldObserve) })
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "city"},
 		Agents: []config.Agent{
@@ -329,11 +329,11 @@ func TestCityStatusJSONReportsObservationErrors(t *testing.T) {
 	if err := sp.Start(context.Background(), "mayor", runtime.Config{Command: "echo"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	oldObserve := observeSessionTargetForStatus
-	observeSessionTargetForStatus = func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
+	oldObserve := observeSessionTargetForStatus.v
+	observeSessionTargetForStatus.set(func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
 		return worker.LiveObservation{}, errors.New("status observation unavailable")
-	}
-	t.Cleanup(func() { observeSessionTargetForStatus = oldObserve })
+	})
+	t.Cleanup(func() { observeSessionTargetForStatus.set(oldObserve) })
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "city"},
 		Agents: []config.Agent{
@@ -364,11 +364,11 @@ func TestCityStatusJSONReportsObservationErrors(t *testing.T) {
 
 func TestCityStatusJSONReportsStoreOpenError(t *testing.T) {
 	sp := runtime.NewFake()
-	oldOpen := openCityStoreAtForStatus
-	openCityStoreAtForStatus = func(string) (beads.Store, error) {
+	oldOpen := openCityStoreAtForStatus.v
+	openCityStoreAtForStatus.set(func(string) (beads.Store, error) {
 		return nil, errors.New("bead store unavailable")
-	}
-	t.Cleanup(func() { openCityStoreAtForStatus = oldOpen })
+	})
+	t.Cleanup(func() { openCityStoreAtForStatus.set(oldOpen) })
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "city"},
 	}
@@ -385,11 +385,11 @@ func TestCityStatusJSONReportsStoreOpenError(t *testing.T) {
 
 func TestCityStatusJSONReportsCatalogListError(t *testing.T) {
 	sp := runtime.NewFake()
-	oldOpen := openCityStoreAtForStatus
-	openCityStoreAtForStatus = func(string) (beads.Store, error) {
+	oldOpen := openCityStoreAtForStatus.v
+	openCityStoreAtForStatus.set(func(string) (beads.Store, error) {
 		return &listErrorStore{Store: beads.NewMemStore()}, nil
-	}
-	t.Cleanup(func() { openCityStoreAtForStatus = oldOpen })
+	})
+	t.Cleanup(func() { openCityStoreAtForStatus.set(oldOpen) })
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "city"},
 	}
@@ -528,13 +528,13 @@ func TestControllerStatusForCityPrefersRegisteredSupervisorState(t *testing.T) {
 
 	accepted := startFakeControllerSocket(t, cityPath, "1234\n")
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 4321 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return true, "", true }
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 4321 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return true, "", true })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	got := controllerStatusForCity(cityPath)
@@ -562,16 +562,16 @@ func TestControllerStatusForCityFallsBackToStandaloneWhenRegisteredSupervisorDow
 
 	startFakeControllerSocket(t, cityPath, "2468\n")
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 0 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) {
-		t.Fatal("supervisorCityRunningHook should not be called when supervisor is down")
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 0 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) {
+		t.Fatal("supervisorCityRunningHook.v should not be called when supervisor is down")
 		return false, "", false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	got := controllerStatusForCity(cityPath)
@@ -591,20 +591,20 @@ func TestControllerStatusForCityReusesSupervisorPIDWhenCityStateUnknown(t *testi
 		t.Fatalf("register city: %v", err)
 	}
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
 	calls := 0
-	supervisorAliveHook = func() int {
+	supervisorAliveHook.set(func() int {
 		calls++
 		if calls <= 2 {
 			return 4321
 		}
 		return 0
-	}
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return false, "", false }
+	})
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return false, "", false })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	got := controllerStatusForCity(cityPath)
@@ -615,7 +615,7 @@ func TestControllerStatusForCityReusesSupervisorPIDWhenCityStateUnknown(t *testi
 		t.Fatalf("controllerStatusLine(%+v) = %q, want unknown supervisor status", got, line)
 	}
 	if calls != 2 {
-		t.Fatalf("supervisorAliveHook calls = %d, want 2", calls)
+		t.Fatalf("supervisorAliveHook.v calls = %d, want 2", calls)
 	}
 }
 
@@ -633,20 +633,20 @@ func TestControllerStatusForCityReturnsSupervisorModeWhenProbeSucceedsAfterUnkno
 
 	startFakeControllerSocket(t, cityPath, "2468\n")
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
 	calls := 0
-	supervisorAliveHook = func() int {
+	supervisorAliveHook.set(func() int {
 		calls++
 		if calls == 1 {
 			return 4321
 		}
 		return 0
-	}
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return false, "", false }
+	})
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return false, "", false })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	got := controllerStatusForCity(cityPath)
@@ -654,7 +654,7 @@ func TestControllerStatusForCityReturnsSupervisorModeWhenProbeSucceedsAfterUnkno
 		t.Fatalf("controllerStatusForCity = %+v, want running supervisor-mode PID 2468", got)
 	}
 	if calls != 2 {
-		t.Fatalf("supervisorAliveHook calls = %d, want 2", calls)
+		t.Fatalf("supervisorAliveHook.v calls = %d, want 2", calls)
 	}
 }
 

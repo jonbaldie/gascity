@@ -90,11 +90,11 @@ func TestCollidesWithBootstrapPack(t *testing.T) {
 
 func TestBootstrapPackNamesMatchesEntries(t *testing.T) {
 	got := PackNames()
-	if len(got) != len(BootstrapPacks) {
-		t.Fatalf("BootstrapPackNames len = %d, want %d", len(got), len(BootstrapPacks))
+	if len(got) != len(BootstrapPacks.v) {
+		t.Fatalf("BootstrapPackNames len = %d, want %d", len(got), len(BootstrapPacks.v))
 	}
-	want := make([]string, len(BootstrapPacks))
-	for i, e := range BootstrapPacks {
+	want := make([]string, len(BootstrapPacks.v))
+	for i, e := range BootstrapPacks.v {
 		want[i] = e.Name
 	}
 	gotCopy := append([]string{}, got...)
@@ -107,14 +107,14 @@ func TestBootstrapPackNamesMatchesEntries(t *testing.T) {
 }
 
 func TestEnsureBootstrapForCityRefusesWriteOnCollision(t *testing.T) {
-	old := BootstrapPacks
-	BootstrapPacks = []Entry{{
+	old := BootstrapPacks.v
+	BootstrapPacks.set([]Entry{{
 		Name:     "core",
 		Source:   "github.com/gastownhall/gc-core",
 		Version:  "0.1.0",
 		AssetDir: "packs/core",
-	}}
-	t.Cleanup(func() { BootstrapPacks = old })
+	}})
+	t.Cleanup(func() { BootstrapPacks.set(old) })
 
 	gcHome := t.TempDir()
 
@@ -145,14 +145,14 @@ func TestEnsureBootstrapForCityRefusesWriteOnCollision(t *testing.T) {
 }
 
 func TestEnsureBootstrapForCityNilImportsBehavesAsLegacy(t *testing.T) {
-	old := BootstrapPacks
-	BootstrapPacks = []Entry{{
+	old := BootstrapPacks.v
+	BootstrapPacks.set([]Entry{{
 		Name:     "core",
 		Source:   "github.com/gastownhall/gc-core",
 		Version:  "0.1.0",
 		AssetDir: "packs/core",
-	}}
-	t.Cleanup(func() { BootstrapPacks = old })
+	}})
+	t.Cleanup(func() { BootstrapPacks.set(old) })
 
 	gcHome := t.TempDir()
 	if err := EnsureBootstrapForCity(gcHome, nil); err != nil {
@@ -168,14 +168,14 @@ func TestEnsureBootstrapForCityNilImportsBehavesAsLegacy(t *testing.T) {
 }
 
 func TestEnsureBootstrapForCityNonCollidingImportsAllowWrite(t *testing.T) {
-	old := BootstrapPacks
-	BootstrapPacks = []Entry{{
+	old := BootstrapPacks.v
+	BootstrapPacks.set([]Entry{{
 		Name:     "core",
 		Source:   "github.com/gastownhall/gc-core",
 		Version:  "0.1.0",
 		AssetDir: "packs/core",
-	}}
-	t.Cleanup(func() { BootstrapPacks = old })
+	}})
+	t.Cleanup(func() { BootstrapPacks.set(old) })
 
 	gcHome := t.TempDir()
 	userImports := map[string]config.Import{

@@ -753,9 +753,9 @@ func TestDoSlingNudgeFixedAgent(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
-	prev := startNudgePoller
-	startNudgePoller = func(_, _, _ string) error { return nil }
-	t.Cleanup(func() { startNudgePoller = prev })
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(_, _, _ string) error { return nil })
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 	opts := testOpts(a, "BL-1")
 	opts.Nudge = true
 	code := doSling(opts, deps, nil, stdout, stderr)
@@ -841,9 +841,9 @@ func TestDoSlingNudgePoolMember(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
-	prev := startNudgePoller
-	startNudgePoller = func(_, _, _ string) error { return nil }
-	t.Cleanup(func() { startNudgePoller = prev })
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(_, _, _ string) error { return nil })
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 	opts := testOpts(a, "BL-1")
 	opts.Nudge = true
 	code := doSling(opts, deps, nil, stdout, stderr)
@@ -2293,9 +2293,9 @@ func TestDoSlingBatchNudgeOnceAfterAll(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
-	prev := startNudgePoller
-	startNudgePoller = func(_, _, _ string) error { return nil }
-	t.Cleanup(func() { startNudgePoller = prev })
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(_, _, _ string) error { return nil })
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 	opts := testOpts(a, "CVY-1")
 	opts.Nudge = true
 	code := doSlingBatch(opts, deps, q, stdout, stderr)
@@ -2996,13 +2996,13 @@ title = "Do work"
 	opts := testOpts(a, "BL-42")
 	opts.OnFormula = "graph-work"
 
-	oldPoke := slingPokeControlDispatcher
-	defer func() { slingPokeControlDispatcher = oldPoke }()
+	oldPoke := slingPokeControlDispatcher.v
+	defer func() { slingPokeControlDispatcher.set(oldPoke) }()
 	pokes := 0
-	slingPokeControlDispatcher = func(string) error {
+	slingPokeControlDispatcher.set(func(string) error {
 		pokes++
 		return nil
-	}
+	})
 
 	code := doSling(opts, deps, nil, stdout, stderr)
 	if code != 0 {
@@ -4016,9 +4016,9 @@ func TestBatchOnNudgeOnce(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
-	prev := startNudgePoller
-	startNudgePoller = func(_, _, _ string) error { return nil }
-	t.Cleanup(func() { startNudgePoller = prev })
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(_, _, _ string) error { return nil })
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 	opts := testOpts(a, "CVY-1")
 	opts.Nudge = true
 	opts.OnFormula = "code-review"
@@ -5939,10 +5939,10 @@ func TestSlingStdinSingleLine(t *testing.T) {
 	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 
-	// Override slingStdin to provide test input.
-	old := slingStdin
-	slingStdin = func() io.Reader { return strings.NewReader("fix login bug\n") }
-	defer func() { slingStdin = old }()
+	// Override slingStdin.v to provide test input.
+	old := slingStdin.v
+	slingStdin.set(func() io.Reader { return strings.NewReader("fix login bug\n") })
+	defer func() { slingStdin.set(old) }()
 
 	// Simulate what cmdSling does for --stdin: read stdin, create bead, sling it.
 	content := "fix login bug"
@@ -5978,11 +5978,11 @@ func TestSlingStdinMultiLine(t *testing.T) {
 	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 
-	old := slingStdin
-	slingStdin = func() io.Reader {
+	old := slingStdin.v
+	slingStdin.set(func() io.Reader {
 		return strings.NewReader("fix login bug\nThe login page returns 500\nwhen email has a plus sign\n")
-	}
-	defer func() { slingStdin = old }()
+	})
+	defer func() { slingStdin.set(old) }()
 
 	// Create bead with description (simulating the stdin split).
 	created, err := deps.Store.Create(beads.Bead{
@@ -6019,9 +6019,9 @@ func TestSlingStdinEmpty(t *testing.T) {
 	cmd := newSlingCmd(&bytes.Buffer{}, &stderr)
 	cmd.SetArgs([]string{"mayor", "--stdin"})
 
-	old := slingStdin
-	slingStdin = func() io.Reader { return strings.NewReader("") }
-	defer func() { slingStdin = old }()
+	old := slingStdin.v
+	slingStdin.set(func() io.Reader { return strings.NewReader("") })
+	defer func() { slingStdin.set(old) }()
 
 	err := cmd.Execute()
 	if err == nil {

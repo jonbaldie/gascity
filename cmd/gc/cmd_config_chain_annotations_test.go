@@ -18,18 +18,24 @@ func TestRenderProviderChainAnnotations_Empty(t *testing.T) {
 }
 
 func TestRenderProviderChainAnnotations_BuiltinChain(t *testing.T) {
-	cfg := &config.City{
-		ResolvedProviders: map[string]config.ResolvedProvider{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"codex-max": {
-				Name:            "codex-max",
-				BuiltinAncestor: "codex",
-				Chain: []config.HopIdentity{
-					{Kind: "custom", Name: "codex-max"},
-					{Kind: "builtin", Name: "codex"},
+				ResolvedProviderTransport: config.ResolvedProviderTransport{
+					Name:            "codex-max",
+					BuiltinAncestor: "codex",
+				},
+				ResolvedProviderState: config.ResolvedProviderState{
+					Chain: []config.HopIdentity{
+						{Kind: "custom", Name: "codex-max"},
+						{Kind: "builtin", Name: "codex"},
+					},
 				},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 	got := renderProviderChainAnnotations(cfg)
 	if !strings.Contains(got, "codex-max") {
 		t.Errorf("missing provider name: %q", got)
@@ -43,17 +49,20 @@ func TestRenderProviderChainAnnotations_BuiltinChain(t *testing.T) {
 }
 
 func TestRenderProviderChainAnnotations_NoInheritance(t *testing.T) {
-	cfg := &config.City{
-		ResolvedProviders: map[string]config.ResolvedProvider{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"standalone": {
-				Name:            "standalone",
-				BuiltinAncestor: "",
-				Chain: []config.HopIdentity{
-					{Kind: "custom", Name: "standalone"},
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "standalone"},
+				ResolvedProviderState: config.ResolvedProviderState{
+					Chain: []config.HopIdentity{
+						{Kind: "custom", Name: "standalone"},
+					},
 				},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 	got := renderProviderChainAnnotations(cfg)
 	if !strings.Contains(got, "(no inheritance)") {
 		t.Errorf("expected '(no inheritance)', got %q", got)
@@ -61,18 +70,21 @@ func TestRenderProviderChainAnnotations_NoInheritance(t *testing.T) {
 }
 
 func TestRenderProviderChainAnnotations_CustomRootedNoBuiltin(t *testing.T) {
-	cfg := &config.City{
-		ResolvedProviders: map[string]config.ResolvedProvider{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"leaf": {
-				Name:            "leaf",
-				BuiltinAncestor: "",
-				Chain: []config.HopIdentity{
-					{Kind: "custom", Name: "leaf"},
-					{Kind: "custom", Name: "root"},
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "leaf"},
+				ResolvedProviderState: config.ResolvedProviderState{
+					Chain: []config.HopIdentity{
+						{Kind: "custom", Name: "leaf"},
+						{Kind: "custom", Name: "root"},
+					},
 				},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 	got := renderProviderChainAnnotations(cfg)
 	if !strings.Contains(got, "(no built-in ancestor)") {
 		t.Errorf("expected '(no built-in ancestor)', got %q", got)
@@ -80,13 +92,15 @@ func TestRenderProviderChainAnnotations_CustomRootedNoBuiltin(t *testing.T) {
 }
 
 func TestRenderProviderChainAnnotations_SortedDeterministic(t *testing.T) {
-	cfg := &config.City{
-		ResolvedProviders: map[string]config.ResolvedProvider{
-			"zebra": {Name: "zebra", Chain: []config.HopIdentity{{Kind: "custom", Name: "zebra"}}},
-			"alpha": {Name: "alpha", Chain: []config.HopIdentity{{Kind: "custom", Name: "alpha"}}},
-			"mid":   {Name: "mid", Chain: []config.HopIdentity{{Kind: "custom", Name: "mid"}}},
-		},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
+			"zebra": {ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "zebra"}, ResolvedProviderState: config.ResolvedProviderState{Chain: []config.HopIdentity{{Kind: "custom", Name: "zebra"}}}},
+			"alpha": {ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "alpha"}, ResolvedProviderState: config.ResolvedProviderState{Chain: []config.HopIdentity{{Kind: "custom", Name: "alpha"}}}},
+			"mid":   {ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "mid"}, ResolvedProviderState: config.ResolvedProviderState{Chain: []config.HopIdentity{{Kind: "custom", Name: "mid"}}}},
+		}
+		return cfg
+	}()
 	got := renderProviderChainAnnotations(cfg)
 	ai := strings.Index(got, "alpha")
 	mi := strings.Index(got, "mid")

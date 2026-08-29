@@ -32,11 +32,11 @@ type Entry struct {
 	AssetDir string
 }
 
-// BootstrapPacks is the currently-supported compatibility set. It is empty for
+// BootstrapPacks.v is the currently-supported compatibility set. It is empty for
 // the gc import launch path: cities rely on .gc/system/packs and explicit
 // [imports], not user-global implicit imports. Tests may override this list to
 // exercise the compatibility materialization path.
-var BootstrapPacks []Entry
+var BootstrapPacks = newHook[[]Entry](nil)
 
 // RetiredBootstrapPacks are legacy implicit imports that older gc releases
 // wrote into ~/.gc/implicit-import.toml. EnsureBootstrap prunes matching
@@ -139,7 +139,7 @@ func bootstrapCollisionError(userImports map[string]config.Import) error {
 }
 
 func materializeBootstrapPacks(gcHome string, imports map[string]implicitImport) (bool, error) {
-	if len(BootstrapPacks) == 0 {
+	if len(BootstrapPacks.v) == 0 {
 		return false, nil
 	}
 	cacheRoot := filepath.Join(gcHome, "cache", "repos")
@@ -147,7 +147,7 @@ func materializeBootstrapPacks(gcHome string, imports map[string]implicitImport)
 		return false, fmt.Errorf("creating bootstrap cache root: %w", err)
 	}
 	updated := false
-	for _, entry := range BootstrapPacks {
+	for _, entry := range BootstrapPacks.v {
 		changed, err := materializeBootstrapEntry(gcHome, cacheRoot, imports, entry)
 		if err != nil {
 			return false, err

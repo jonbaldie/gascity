@@ -2974,17 +2974,14 @@ func TestHandleSessionGetReservedNamedTargetIgnoresClosedHistoricalBead(t *testi
 	mgr := session.NewManager(fs.cityBeadStore, fs.sp)
 	info, err := mgr.CreateAliasedNamedWithTransport(
 		context.Background(),
-		"myrig/worker",
-		"",
-		"myrig/worker",
-		"Historic Worker",
-		"claude",
-		t.TempDir(),
-		"claude",
-		"",
-		nil,
-		session.ProviderResume{},
-		runtime.Config{},
+		session.CreateRequest{
+			Alias:    "myrig/worker",
+			Template: "myrig/worker",
+			Title:    "Historic Worker",
+			Command:  "claude",
+			WorkDir:  t.TempDir(),
+			Provider: "claude",
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateNamedWithTransport: %v", err)
@@ -3457,7 +3454,14 @@ func TestHandleSessionMessageRejectsClosedNamedSession(t *testing.T) {
 	_ = h
 
 	mgr := session.NewManager(fs.cityBeadStore, fs.sp)
-	info, err := mgr.CreateNamedWithTransport(context.Background(), "sky", "myrig/worker", "Sky", "claude", t.TempDir(), "claude", "", nil, session.ProviderResume{}, runtime.Config{})
+	info, err := mgr.CreateNamedWithTransport(context.Background(), session.CreateRequest{
+		ExplicitName: "sky",
+		Template:     "myrig/worker",
+		Title:        "Sky",
+		Command:      "claude",
+		WorkDir:      t.TempDir(),
+		Provider:     "claude",
+	})
 	if err != nil {
 		t.Fatalf("CreateNamedWithTransport: %v", err)
 	}
@@ -3635,7 +3639,15 @@ func TestHandleSessionStreamClosedNamedSessionReturnsSnapshot(t *testing.T) {
 		SessionIDFlag: "--session-id",
 	}
 	workDir := t.TempDir()
-	info, err := mgr.CreateNamedWithTransport(context.Background(), "sky", "myrig/worker", "Chat", "claude", workDir, "claude", "", nil, resume, runtime.Config{})
+	info, err := mgr.CreateNamedWithTransport(context.Background(), session.CreateRequest{
+		ExplicitName: "sky",
+		Template:     "myrig/worker",
+		Title:        "Chat",
+		Command:      "claude",
+		WorkDir:      workDir,
+		Provider:     "claude",
+		Resume:       resume,
+	})
 	if err != nil {
 		t.Fatalf("CreateNamedWithTransport: %v", err)
 	}
@@ -4065,10 +4077,10 @@ func TestHandleSessionStreamRawStallEmitsPendingWithoutTranscriptGrowth(t *testi
 	srv := New(fs)
 	srv.sessionLogSearchPaths = []string{searchBase}
 
-	prevStallTimeout := sessionStreamPendingStallTimeout
-	sessionStreamPendingStallTimeout = 50 * time.Millisecond
+	prevStallTimeout := sessionStreamPendingStallTimeout.v
+	sessionStreamPendingStallTimeout.set(50 * time.Millisecond)
 	defer func() {
-		sessionStreamPendingStallTimeout = prevStallTimeout
+		sessionStreamPendingStallTimeout.set(prevStallTimeout)
 	}()
 
 	mgr := session.NewManager(fs.cityBeadStore, fs.sp)
@@ -4125,10 +4137,10 @@ func TestHandleSessionStreamRawStallEmitsPendingEventOnCityRoute(t *testing.T) {
 	h := newTestCityHandlerWith(t, fs, srv)
 	srv.sessionLogSearchPaths = []string{searchBase}
 
-	prevStallTimeout := sessionStreamPendingStallTimeout
-	sessionStreamPendingStallTimeout = 50 * time.Millisecond
+	prevStallTimeout := sessionStreamPendingStallTimeout.v
+	sessionStreamPendingStallTimeout.set(50 * time.Millisecond)
 	defer func() {
-		sessionStreamPendingStallTimeout = prevStallTimeout
+		sessionStreamPendingStallTimeout.set(prevStallTimeout)
 	}()
 
 	mgr := session.NewManager(fs.cityBeadStore, fs.sp)
@@ -4561,19 +4573,21 @@ func TestHandleSessionGetMetadataFiltered(t *testing.T) {
 // provider doesn't declare one, routed through the resolved cache.
 func TestSessionToResponse_BaseOnlyDescendant_InheritsDisplayName(t *testing.T) {
 	baseCodex := "builtin:codex"
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Providers: map[string]config.ProviderSpec{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"codex-max": {Base: &baseCodex}, // no DisplayName, no Command
-		},
-		ResolvedProviders: map[string]config.ResolvedProvider{
+		}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"codex-max": {
-				Name:            "codex-max",
-				BuiltinAncestor: "codex",
-				Command:         "codex",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex-max", BuiltinAncestor: "codex"},
+				Command:                   "codex",
+				ResolvedProviderState:     config.ResolvedProviderState{},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	info := session.Info{
 		ID:       "sess-1",

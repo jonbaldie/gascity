@@ -61,12 +61,12 @@ func TestExtractRigFlag(t *testing.T) {
 		},
 	}
 
-	origRigFlag := rigFlag
-	defer func() { rigFlag = origRigFlag }()
+	origRigFlag := rigFlag.String()
+	defer func() { rigFlag.Set(origRigFlag) }()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rigFlag = ""
+			rigFlag.Set("")
 			gotRig, gotArgs := extractRigFlag(tt.args)
 			if gotRig != tt.wantRig {
 				t.Errorf("rig = %q, want %q", gotRig, tt.wantRig)
@@ -84,10 +84,10 @@ func TestExtractRigFlag(t *testing.T) {
 }
 
 func TestExtractRigFlagFallsBackToGlobal(t *testing.T) {
-	origRigFlag := rigFlag
-	defer func() { rigFlag = origRigFlag }()
+	origRigFlag := rigFlag.String()
+	defer func() { rigFlag.Set(origRigFlag) }()
 
-	rigFlag = "from-global"
+	rigFlag.Set("from-global")
 	gotRig, gotArgs := extractRigFlag([]string{"list"})
 	if gotRig != "from-global" {
 		t.Errorf("rig = %q, want %q", gotRig, "from-global")
@@ -98,15 +98,15 @@ func TestExtractRigFlagFallsBackToGlobal(t *testing.T) {
 }
 
 func TestExtractBdScopeFlags(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
 	}()
 
-	cityFlag = ""
-	rigFlag = ""
+	cityFlag.Set("")
+	rigFlag.Set("")
 	gotCity, gotRig, gotArgs := extractBdScopeFlags([]string{"--city=/tmp/city", "--rig", "repo", "context", "--json"})
 	if gotCity != "/tmp/city" {
 		t.Fatalf("city = %q, want %q", gotCity, "/tmp/city")
@@ -124,8 +124,8 @@ func TestExtractBdScopeFlags(t *testing.T) {
 		}
 	}
 
-	cityFlag = "/flag-city"
-	rigFlag = "flag-rig"
+	cityFlag.Set("/flag-city")
+	rigFlag.Set("flag-rig")
 	gotCity, gotRig, gotArgs = extractBdScopeFlags([]string{"list"})
 	if gotCity != "/flag-city" {
 		t.Fatalf("fallback city = %q, want %q", gotCity, "/flag-city")
@@ -139,11 +139,11 @@ func TestExtractBdScopeFlags(t *testing.T) {
 }
 
 func TestResolveBdScopeTarget(t *testing.T) {
-	origProbe := bdBeadExists
-	defer func() { bdBeadExists = origProbe }()
-	bdBeadExists = func(_ string, _ execStoreTarget, beadID string) bool {
+	origProbe := bdBeadExists.v
+	defer func() { bdBeadExists.set(origProbe) }()
+	bdBeadExists.set(func(_ string, _ execStoreTarget, beadID string) bool {
 		return beadID == "projectwrenunity-0xk" || beadID == "projectwrenunity-abc"
-	}
+	})
 	cityDir := filepath.Join(t.TempDir(), "city")
 	cfgForTest := func() *config.City {
 		return &config.City{
@@ -344,19 +344,19 @@ dolt.auto-start: false
 }
 
 func TestGcBdUsesProjectionNotAmbientEnv(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
-	origProbe := bdBeadExists
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
+	origProbe := bdBeadExists.v
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
-		bdBeadExists = origProbe
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
+		bdBeadExists.set(origProbe)
 	}()
-	bdBeadExists = func(_ string, _ execStoreTarget, beadID string) bool {
+	bdBeadExists.set(func(_ string, _ execStoreTarget, beadID string) bool {
 		return beadID == "repo-abc"
-	}
-	cityFlag = ""
-	rigFlag = ""
+	})
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	wantPort := strconv.Itoa(writeReachableManagedDoltState(t, cityDir))
@@ -469,17 +469,17 @@ set -eu
 }
 
 func TestGcBdDoesNotAutoRouteHyphenatedFlagValue(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
-	origProbe := bdBeadExists
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
+	origProbe := bdBeadExists.v
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
-		bdBeadExists = origProbe
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
+		bdBeadExists.set(origProbe)
 	}()
-	cityFlag = ""
-	rigFlag = ""
-	bdBeadExists = func(string, execStoreTarget, string) bool { return false }
+	cityFlag.Set("")
+	rigFlag.Set("")
+	bdBeadExists.set(func(string, execStoreTarget, string) bool { return false })
 
 	cityDir := t.TempDir()
 	rigDir := filepath.Join(cityDir, "repo")
@@ -557,14 +557,14 @@ set -eu
 }
 
 func TestGcBdRejectsGCBeadsFileOverride(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
 	}()
-	cityFlag = ""
-	rigFlag = ""
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`[workspace]
@@ -585,14 +585,14 @@ name = "demo"
 }
 
 func TestGcBdRejectsNonBdProvider(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
 	}()
-	cityFlag = ""
-	rigFlag = ""
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`[workspace]
@@ -615,14 +615,14 @@ provider = "file"
 }
 
 func TestGcBdAllowsRigPassthroughForBdBackedRigUnderFileCity(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
 	}()
-	cityFlag = ""
-	rigFlag = ""
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	rigDir := filepath.Join(cityDir, "frontend")
@@ -1260,9 +1260,9 @@ func listToMap(env []string) map[string]string {
 }
 
 func TestResolveBdScopeTargetUsesEnclosingRig(t *testing.T) {
-	origProbe := bdBeadExists
-	defer func() { bdBeadExists = origProbe }()
-	bdBeadExists = func(string, execStoreTarget, string) bool { return false }
+	origProbe := bdBeadExists.v
+	defer func() { bdBeadExists.set(origProbe) }()
+	bdBeadExists.set(func(string, execStoreTarget, string) bool { return false })
 
 	cityDir := filepath.Join(t.TempDir(), "city")
 	rigDir := filepath.Join(cityDir, "frontend")
@@ -1291,17 +1291,17 @@ func TestResolveBdScopeTargetUsesEnclosingRig(t *testing.T) {
 }
 
 func TestGcBdRespectsRawCityFlag(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
-	origProbe := bdBeadExists
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
+	origProbe := bdBeadExists.v
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
-		bdBeadExists = origProbe
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
+		bdBeadExists.set(origProbe)
 	}()
-	bdBeadExists = func(string, execStoreTarget, string) bool { return false }
-	cityFlag = ""
-	rigFlag = ""
+	bdBeadExists.set(func(string, execStoreTarget, string) bool { return false })
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	setCwd(t, t.TempDir())
@@ -1363,17 +1363,17 @@ set -eu
 }
 
 func TestGcBdUsesEnclosingRigWhenNoFlag(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
-	origProbe := bdBeadExists
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
+	origProbe := bdBeadExists.v
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
-		bdBeadExists = origProbe
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
+		bdBeadExists.set(origProbe)
 	}()
-	bdBeadExists = func(string, execStoreTarget, string) bool { return false }
-	cityFlag = ""
-	rigFlag = ""
+	bdBeadExists.set(func(string, execStoreTarget, string) bool { return false })
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	rigDir := filepath.Join(cityDir, "frontend")
@@ -1448,14 +1448,14 @@ set -eu
 }
 
 func TestGcBdWarnsOnExternalOverrideDrift(t *testing.T) {
-	origCityFlag := cityFlag
-	origRigFlag := rigFlag
+	origCityFlag := cityFlag.String()
+	origRigFlag := rigFlag.String()
 	defer func() {
-		cityFlag = origCityFlag
-		rigFlag = origRigFlag
+		cityFlag.Set(origCityFlag)
+		rigFlag.Set(origRigFlag)
 	}()
-	cityFlag = ""
-	rigFlag = ""
+	cityFlag.Set("")
+	rigFlag.Set("")
 
 	cityDir := t.TempDir()
 	rigDir := filepath.Join(cityDir, "repo")

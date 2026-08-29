@@ -27,7 +27,7 @@ func TestDoRigRestartUsesWorkerBoundaryForKnownSession(t *testing.T) {
 	agents := []config.Agent{{Name: "worker", Dir: "frontend", MaxActiveSessions: intPtrRestartBoundary(1)}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}

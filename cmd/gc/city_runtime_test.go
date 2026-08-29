@@ -105,10 +105,12 @@ func TestFilterReleasedAssignedWorkBeads_IgnoresMismatchedReleasedIndex(t *testi
 }
 
 func TestCityRuntimeRequestDeferredDrainFollowUpTick_PokesOnce(t *testing.T) {
-	cr := &CityRuntime{
-		sessionDrains: newDrainTracker(),
-		pokeCh:        make(chan struct{}, 1),
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.sessionDrains = newDrainTracker()
+		cr.pokeCh = make(chan struct{}, 1)
+		return cr
+	}()
 	cr.sessionDrains.set("bead-1", &drainState{followUp: true})
 
 	cr.requestDeferredDrainFollowUpTick()
@@ -148,17 +150,21 @@ func TestCityRuntimeShutdownMarksCityStopSleepReason(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	cr := &CityRuntime{
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "test-city"},
-			Daemon:    config.DaemonConfig{ShutdownTimeout: "0s"},
-		},
-		sp:                  runtime.NewFake(),
-		rec:                 events.Discard,
-		standaloneCityStore: store,
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cfg = func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "test-city"}
+			cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "0s"}
+			return cfg
+		}()
+		cr.sp = runtime.NewFake()
+		cr.rec = events.Discard
+		cr.standaloneCityStore = store
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	cr.shutdown()
 
@@ -173,17 +179,19 @@ func TestCityRuntimeShutdownMarksCityStopSleepReason(t *testing.T) {
 
 func TestCityRuntimeDemandSnapshotReusesStablePatrolDemand(t *testing.T) {
 	buildCalls := 0
-	cr := &CityRuntime{
-		cityName: "test-city",
-		cityPath: t.TempDir(),
-		cfg: &config.City{
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "test-city"
+		cr.cityPath = t.TempDir()
+		cr.cfg = &config.City{
 			Workspace: config.Workspace{Name: "test-city"},
-		},
-		cs: &controllerState{
+		}
+		cr.cs = &controllerState{
 			eventProv: events.NewFake(),
-		},
-		stderr: io.Discard,
-	}
+		}
+		cr.stderr = io.Discard
+		return cr
+	}()
 	cr.buildFnWithSessionBeads = func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult {
 		buildCalls++
 		return DesiredStateResult{
@@ -245,16 +253,18 @@ func (r *recordingOrderDispatcher) dispatch(context.Context, string, time.Time) 
 func TestCityRuntimeTickDispatchesOrdersBeforeDemandSnapshot(t *testing.T) {
 	store := beads.NewMemStore()
 	od := &recordingOrderDispatcher{}
-	cr := &CityRuntime{
-		cityName:            "test-city",
-		cityPath:            t.TempDir(),
-		cfg:                 &config.City{Workspace: config.Workspace{Name: "test-city"}},
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: store,
-		od:                  od,
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "test-city"
+		cr.cityPath = t.TempDir()
+		cr.cfg = &config.City{Workspace: config.Workspace{Name: "test-city"}}
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = store
+		cr.od = od
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 	cr.buildFnWithSessionBeads = func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult {
 		if !od.called.Load() {
 			t.Fatal("order dispatch should happen before demand snapshot build")
@@ -296,18 +306,20 @@ func TestCityRuntimeDemandSnapshotRefreshesWhenDemandCommandsAreCustom(t *testin
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			buildCalls := 0
-			cr := &CityRuntime{
-				cityName: "test-city",
-				cityPath: t.TempDir(),
-				cfg: &config.City{
+			cr := func() *CityRuntime {
+				cr := &CityRuntime{}
+				cr.cityName = "test-city"
+				cr.cityPath = t.TempDir()
+				cr.cfg = &config.City{
 					Workspace: config.Workspace{Name: "test-city"},
 					Agents:    []config.Agent{tc.agent},
-				},
-				cs: &controllerState{
+				}
+				cr.cs = &controllerState{
 					eventProv: events.NewFake(),
-				},
-				stderr: io.Discard,
-			}
+				}
+				cr.stderr = io.Discard
+				return cr
+			}()
 			cr.buildFnWithSessionBeads = func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult {
 				buildCalls++
 				return DesiredStateResult{State: map[string]TemplateParams{}}
@@ -328,17 +340,18 @@ func TestCityRuntimeDemandSnapshotReplaysACPRoutesOnCacheHit(t *testing.T) {
 	defaultSP := runtime.NewFake()
 	acpSP := runtime.NewFake()
 	sp := sessionauto.New(defaultSP, acpSP)
-	cr := &CityRuntime{
-		cityName: "test-city",
-		cityPath: t.TempDir(),
-		cfg: &config.City{
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "test-city"
+		cr.cityPath = t.TempDir()
+		cr.cfg = &config.City{
 			Workspace: config.Workspace{Name: "test-city"},
-		},
-		sp: sp,
-		cs: &controllerState{
+		}
+		cr.sp = sp
+		cr.cs = &controllerState{
 			eventProv: events.NewFake(),
-		},
-		demandSnapshot: &runtimeDemandSnapshot{
+		}
+		cr.demandSnapshot = &runtimeDemandSnapshot{
 			createdAt:          time.Now(),
 			sessionFingerprint: "",
 			result: DesiredStateResult{State: map[string]TemplateParams{
@@ -347,9 +360,10 @@ func TestCityRuntimeDemandSnapshotReplaysACPRoutesOnCacheHit(t *testing.T) {
 					IsACP:       true,
 				},
 			}},
-		},
-		stderr: io.Discard,
-	}
+		}
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	_ = cr.loadDemandSnapshot(nil, nil, "patrol", false)
 
@@ -1023,17 +1037,19 @@ func TestCityRuntimeBeadReconcileTick_TransientStoreQueryPartialKeepsRunningPool
 		t.Fatalf("Start: %v", err)
 	}
 
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "maintainer-city",
-		cfg:                 &config.City{Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}},
-		sp:                  sp,
-		standaloneCityStore: store,
-		sessionDrains:       newDrainTracker(),
-		rec:                 events.Discard,
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "maintainer-city"
+		cr.cfg = &config.City{Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}}
+		cr.sp = sp
+		cr.standaloneCityStore = store
+		cr.sessionDrains = newDrainTracker()
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	partialResult := DesiredStateResult{
 		State:             map[string]TemplateParams{},
@@ -1080,21 +1096,23 @@ func TestCityRuntimeBeadReconcileTick_TransientStoreQueryPartialKeepsRunningPool
 func TestCityRuntimeTick_LogsWispGCPurgeCountWithNonFatalError(t *testing.T) {
 	store := beads.NewMemStore()
 	var stdout, stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "test-city",
-		cfg:                 &config.City{},
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: store,
-		wg:                  fixedWispGC{purged: 2, err: fmt.Errorf("delete failed")},
-		rec:                 events.Discard,
-		logPrefix:           "test-city",
-		stdout:              &stdout,
-		stderr:              &stderr,
-		buildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "test-city"
+		cr.cfg = &config.City{}
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = store
+		cr.wg = fixedWispGC{purged: 2, err: fmt.Errorf("delete failed")}
+		cr.rec = events.Discard
+		cr.logPrefix = "test-city"
+		cr.stdout = &stdout
+		cr.stderr = &stderr
+		cr.buildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-	}
+		}
+		return cr
+	}()
 
 	var dirty atomic.Bool
 	var lastProviderName string
@@ -1112,24 +1130,26 @@ func TestCityRuntimeTick_LogsWispGCPurgeCountWithNonFatalError(t *testing.T) {
 func TestCityRuntimeTick_PrefixesEachJoinedWispGCErrorLine(t *testing.T) {
 	store := beads.NewMemStore()
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "test-city",
-		cfg:                 &config.City{},
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: store,
-		wg: fixedWispGC{err: fmt.Errorf("%s\n%s",
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "test-city"
+		cr.cfg = &config.City{}
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = store
+		cr.wg = fixedWispGC{err: fmt.Errorf("%s\n%s",
 			"deleting expired bead \"mol-1\": delete failed",
 			"listing closed order-tracking beads: list failed",
-		)},
-		rec:       events.Discard,
-		logPrefix: "test-city",
-		stdout:    io.Discard,
-		stderr:    &stderr,
-		buildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+		)}
+		cr.rec = events.Discard
+		cr.logPrefix = "test-city"
+		cr.stdout = io.Discard
+		cr.stderr = &stderr
+		cr.buildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-	}
+		}
+		return cr
+	}()
 
 	var dirty atomic.Bool
 	var lastProviderName string
@@ -1187,17 +1207,19 @@ func TestCityRuntimeBeadReconcileTick_KeepsAssignedPoolWorkerAwake(t *testing.T)
 		t.Fatalf("Start: %v", err)
 	}
 
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "maintainer-city",
-		cfg:                 &config.City{Agents: []config.Agent{{Name: "claude", Dir: "gascity", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}},
-		sp:                  sp,
-		standaloneCityStore: store,
-		sessionDrains:       newDrainTracker(),
-		rec:                 events.Discard,
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "maintainer-city"
+		cr.cfg = &config.City{Agents: []config.Agent{{Name: "claude", Dir: "gascity", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}}
+		cr.sp = sp
+		cr.standaloneCityStore = store
+		cr.sessionDrains = newDrainTracker()
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	result := DesiredStateResult{
 		State:            map[string]TemplateParams{},
@@ -1262,17 +1284,19 @@ func TestCityRuntimeBeadReconcileTick_SweepRespectsLiveAssignedWork(t *testing.T
 		t.Fatalf("Create work bead: %v", err)
 	}
 
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "maintainer-city",
-		cfg:                 &config.City{Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}},
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: store,
-		sessionDrains:       newDrainTracker(),
-		rec:                 events.Discard,
-		stdout:              io.Discard,
-		stderr:              io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "maintainer-city"
+		cr.cfg = &config.City{Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}}}
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = store
+		cr.sessionDrains = newDrainTracker()
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 
 	result := DesiredStateResult{
 		State:             map[string]TemplateParams{},
@@ -1344,17 +1368,19 @@ func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
 	var stderr bytes.Buffer
 	var mutated bool
 
-	cr := &CityRuntime{
-		cityPath:            cityPath,
-		cityName:            "my-city",
-		cfg:                 cfg,
-		sp:                  sp,
-		standaloneCityStore: store,
-		sessionDrains:       newDrainTracker(),
-		rec:                 events.Discard,
-		stdout:              io.Discard,
-		stderr:              &stderr,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = cityPath
+		cr.cityName = "my-city"
+		cr.cfg = cfg
+		cr.sp = sp
+		cr.standaloneCityStore = store
+		cr.sessionDrains = newDrainTracker()
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = &stderr
+		return cr
+	}()
 	cr.buildFnWithSessionBeads = func(
 		c *config.City,
 		currentSP runtime.Provider,
@@ -1363,7 +1389,11 @@ func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
 		sessionBeads *sessionBeadSnapshot,
 		trace *sessionReconcilerTraceCycle,
 	) DesiredStateResult {
-		result := buildDesiredStateWithSessionBeads("my-city", cityPath, time.Now(), c, currentSP, store, rigStores, sessionBeads, trace, &stderr)
+		result := buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+			cityName: "my-city", cityPath: cityPath, beaconTime: time.Now(),
+			cfg: c, sp: currentSP, store: store, rigStores: rigStores,
+			sessionBeads: sessionBeads, trace: trace, stderr: &stderr,
+		})
 		if !mutated {
 			if err := store.SetMetadata(manual.ID, "session_name", sessionNameFromBeadID(manual.ID)); err != nil {
 				t.Fatalf("SetMetadata(session_name): %v", err)
@@ -1427,21 +1457,23 @@ func TestCityRuntimeTickRunsOnDeathWithCanonicalRigEnv(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityPath:            cityPath,
-		cityName:            "my-city",
-		cfg:                 cfg,
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: beads.NewMemStore(),
-		sessionDrains:       newDrainTracker(),
-		poolDeathHandlers:   handlers,
-		rec:                 events.Discard,
-		stdout:              io.Discard,
-		stderr:              &stderr,
-		buildFnWithSessionBeads: func(_ *config.City, _ runtime.Provider, _ beads.Store, _ map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = cityPath
+		cr.cityName = "my-city"
+		cr.cfg = cfg
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = beads.NewMemStore()
+		cr.sessionDrains = newDrainTracker()
+		cr.poolDeathHandlers = handlers
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = &stderr
+		cr.buildFnWithSessionBeads = func(_ *config.City, _ runtime.Provider, _ beads.Store, _ map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-	}
+		}
+		return cr
+	}()
 
 	dirty := &atomic.Bool{}
 	var lastProviderName string
@@ -1463,31 +1495,33 @@ func TestCityRuntimeTickSkipsOnDeathWhenSessionListingIsPartial(t *testing.T) {
 
 	prevPoolRunning := map[string]bool{sessionName: true}
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityPath:  cityPath,
-		cityName:  "my-city",
-		logPrefix: "gc start",
-		cfg:       &config.City{},
-		sp: &partialListPoolProvider{
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = cityPath
+		cr.cityName = "my-city"
+		cr.logPrefix = "gc start"
+		cr.cfg = &config.City{}
+		cr.sp = &partialListPoolProvider{
 			Fake:      runtime.NewFake(),
 			listNames: []string{},
 			listErr:   &runtime.PartialListError{Err: runtime.ErrSessionNotFound},
-		},
-		standaloneCityStore: beads.NewMemStore(),
-		sessionDrains:       newDrainTracker(),
-		poolDeathHandlers: map[string]poolDeathInfo{
+		}
+		cr.standaloneCityStore = beads.NewMemStore()
+		cr.sessionDrains = newDrainTracker()
+		cr.poolDeathHandlers = map[string]poolDeathInfo{
 			sessionName: {
 				Command: "printf fired > " + shellQuotePath(outFile),
 				Dir:     cityPath,
 			},
-		},
-		rec:    events.Discard,
-		stdout: io.Discard,
-		stderr: &stderr,
-		buildFnWithSessionBeads: func(_ *config.City, _ runtime.Provider, _ beads.Store, _ map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
+		}
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = &stderr
+		cr.buildFnWithSessionBeads = func(_ *config.City, _ runtime.Provider, _ beads.Store, _ map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-	}
+		}
+		return cr
+	}()
 
 	dirty := &atomic.Bool{}
 	var lastProviderName string
@@ -1533,21 +1567,23 @@ func TestCityRuntimeBuildDesiredState_StandaloneIncludesRigStores(t *testing.T) 
 	rigStore := beads.NewMemStore()
 	var gotRigStores map[string]beads.Store
 
-	cr := &CityRuntime{
-		cityPath:            t.TempDir(),
-		cityName:            "maintainer-city",
-		cfg:                 &config.City{Rigs: []config.Rig{{Name: "gascity"}}},
-		sp:                  runtime.NewFake(),
-		standaloneCityStore: cityStore,
-		standaloneRigStores: map[string]beads.Store{"gascity": rigStore},
-		buildFnWithSessionBeads: func(_ *config.City, _ runtime.Provider, store beads.Store, rigStores map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityPath = t.TempDir()
+		cr.cityName = "maintainer-city"
+		cr.cfg = &config.City{Rigs: []config.Rig{{Name: "gascity"}}}
+		cr.sp = runtime.NewFake()
+		cr.standaloneCityStore = cityStore
+		cr.standaloneRigStores = map[string]beads.Store{"gascity": rigStore}
+		cr.buildFnWithSessionBeads = func(_ *config.City, _ runtime.Provider, store beads.Store, rigStores map[string]beads.Store, _ *sessionBeadSnapshot, _ *sessionReconcilerTraceCycle) DesiredStateResult {
 			if store != cityStore {
 				t.Fatalf("store = %v, want city store", store)
 			}
 			gotRigStores = rigStores
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-	}
+		}
+		return cr
+	}()
 
 	cr.buildDesiredState(nil, nil)
 
@@ -1570,20 +1606,22 @@ func TestCityRuntimeReloadProviderSwapPreservesDrainTracker(t *testing.T) {
 	}
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = io.Discard
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1619,20 +1657,22 @@ func TestCityRuntimeReloadProviderSwapFailsOnPartialSessionListing(t *testing.T)
 	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1669,20 +1709,22 @@ func TestCityRuntimeReloadProviderSwapFailsOnSessionListingError(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1716,20 +1758,22 @@ func TestCityRuntimeReloadAllowsRegistryAliasDifferentFromWorkspaceName(t *testi
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "machine-alias",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "machine-alias"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "machine-alias", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1760,21 +1804,23 @@ func TestCityRuntimeReloadLifecycleFailureKeepsOldConfig(t *testing.T) {
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		LogPrefix: "gc reload",
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.LogPrefix = "gc reload"
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1786,12 +1832,12 @@ func TestCityRuntimeReloadLifecycleFailureKeepsOldConfig(t *testing.T) {
 	oldDops := cr.dops
 	oldRev := cr.configRev
 
-	prev := cityRuntimeStartBeadsLifecycle
-	cityRuntimeStartBeadsLifecycle = func(string, string, *config.City, io.Writer) error {
+	prev := cityRuntimeStartBeadsLifecycle.v
+	cityRuntimeStartBeadsLifecycle.set(func(string, string, *config.City, io.Writer) error {
 		return fmt.Errorf("boom")
-	}
+	})
 	t.Cleanup(func() {
-		cityRuntimeStartBeadsLifecycle = prev
+		cityRuntimeStartBeadsLifecycle.set(prev)
 	})
 
 	data := []byte("[workspace]\nname = \"test-city\"\n\n[beads]\nprovider = \"file\"\n\n[session]\nprovider = \"fake\"\n\n[daemon]\nshutdown_timeout = \"1s\"\n")
@@ -1845,21 +1891,23 @@ func TestCityRuntimeReloadRetriesTransientLifecycleFailure(t *testing.T) {
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		LogPrefix: "gc reload",
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.LogPrefix = "gc reload"
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -1869,20 +1917,20 @@ func TestCityRuntimeReloadRetriesTransientLifecycleFailure(t *testing.T) {
 	oldCfg := cr.cfg
 	oldRev := cr.configRev
 
-	prevStart := cityRuntimeStartBeadsLifecycle
-	prevDelay := cityRuntimeReloadLifecycleRetryDelay
+	prevStart := cityRuntimeStartBeadsLifecycle.v
+	prevDelay := cityRuntimeReloadLifecycleRetryDelay.v
 	var calls int
-	cityRuntimeStartBeadsLifecycle = func(string, string, *config.City, io.Writer) error {
+	cityRuntimeStartBeadsLifecycle.set(func(string, string, *config.City, io.Writer) error {
 		calls++
 		if calls == 1 {
 			return fmt.Errorf("init city beads: exec beads init: signal: terminated")
 		}
 		return nil
-	}
-	cityRuntimeReloadLifecycleRetryDelay = 0
+	})
+	cityRuntimeReloadLifecycleRetryDelay.set(0)
 	t.Cleanup(func() {
-		cityRuntimeStartBeadsLifecycle = prevStart
-		cityRuntimeReloadLifecycleRetryDelay = prevDelay
+		cityRuntimeStartBeadsLifecycle.set(prevStart)
+		cityRuntimeReloadLifecycleRetryDelay.set(prevDelay)
 	})
 
 	data := []byte("[workspace]\nname = \"test-city\"\n\n[beads]\nprovider = \"file\"\n\n[session]\nprovider = \"fake\"\n\n[daemon]\nshutdown_timeout = \"1s\"\n")
@@ -1893,7 +1941,7 @@ func TestCityRuntimeReloadRetriesTransientLifecycleFailure(t *testing.T) {
 	reply := cr.reloadConfigTraced(context.Background(), &lastProviderName, cityPath, nil, reloadSourceManual)
 
 	if calls != 2 {
-		t.Fatalf("cityRuntimeStartBeadsLifecycle calls = %d, want 2", calls)
+		t.Fatalf("cityRuntimeStartBeadsLifecycle.v calls = %d, want 2", calls)
 	}
 	if reply.Outcome != reloadOutcomeApplied {
 		t.Fatalf("reply.Outcome = %q, want %q", reply.Outcome, reloadOutcomeApplied)
@@ -1922,9 +1970,9 @@ func TestCityRuntimeReloadRetriesTransientLifecycleFailure(t *testing.T) {
 }
 
 func TestCityRuntimeReloadStrictWarningsReturnedOnFailure(t *testing.T) {
-	oldStrict := strictMode
-	strictMode = true
-	t.Cleanup(func() { strictMode = oldStrict })
+	oldStrict := strictMode.Get()
+	strictMode.SetBool(true)
+	t.Cleanup(func() { strictMode.SetBool(oldStrict) })
 
 	cityPath := t.TempDir()
 	tomlPath := filepath.Join(cityPath, "city.toml")
@@ -1937,21 +1985,23 @@ func TestCityRuntimeReloadStrictWarningsReturnedOnFailure(t *testing.T) {
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		LogPrefix: "gc reload",
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.LogPrefix = "gc reload"
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	if err := os.WriteFile(tomlPath, []byte(`include = ["override.toml"]
 
@@ -1997,9 +2047,9 @@ install_agent_hooks = ["codex"]
 }
 
 func TestCityRuntimeReloadNonStrictWarningsReturnedOnValidationFailure(t *testing.T) {
-	oldStrict := strictMode
-	strictMode = false
-	t.Cleanup(func() { strictMode = oldStrict })
+	oldStrict := strictMode.Get()
+	strictMode.SetBool(false)
+	t.Cleanup(func() { strictMode.SetBool(oldStrict) })
 
 	cityPath := t.TempDir()
 	tomlPath := filepath.Join(cityPath, "city.toml")
@@ -2011,21 +2061,23 @@ func TestCityRuntimeReloadNonStrictWarningsReturnedOnValidationFailure(t *testin
 	}
 	sp := runtime.NewFake()
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		LogPrefix: "gc reload",
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.LogPrefix = "gc reload"
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = &stderr
+		return p
+	}())
 	oldCfg := cr.cfg
 
 	if err := os.WriteFile(tomlPath, []byte(`include = ["override.toml"]
@@ -2070,9 +2122,11 @@ install_agent_hooks = ["codex"]
 
 func TestCityRuntimeFailActiveReloadRepliesAndClears(t *testing.T) {
 	doneCh := make(chan reloadControlReply, 1)
-	cr := &CityRuntime{
-		activeReload: &reloadRequest{doneCh: doneCh},
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.activeReload = &reloadRequest{doneCh: doneCh}
+		return cr
+	}()
 
 	cr.failActiveReload("Reload canceled because the controller is shutting down.")
 
@@ -2098,9 +2152,11 @@ func TestCityRuntimeHandleReloadRequestInitializesConfigDirty(t *testing.T) {
 		acceptedCh: acceptedCh,
 		doneCh:     make(chan reloadControlReply, 1),
 	}
-	cr := &CityRuntime{
-		pokeCh: make(chan struct{}, 1),
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.pokeCh = make(chan struct{}, 1)
+		return cr
+	}()
 
 	cr.handleReloadRequest(req)
 
@@ -2141,21 +2197,23 @@ func TestCityRuntimeReloadSameRevisionIsNoOp(t *testing.T) {
 
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		ConfigRev: configRev,
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = io.Discard
+		return p
+	}())
 
 	oldCfg := cr.cfg
 	lastProviderName := "fake"
@@ -2206,23 +2264,25 @@ name = "fresh-agent"
 	t.Cleanup(cancel)
 
 	var startupAgentCount atomic.Int32
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "test-city",
-		TomlPath:  tomlPath,
-		ConfigRev: configRev,
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(cfg *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(cfg *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
 			startupAgentCount.Store(int32(len(cfg.Agents)))
 			cancel()
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = io.Discard
+		return p
+	}())
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
 	cr.setControllerState(cs)
@@ -2248,20 +2308,22 @@ func TestNewCityRuntimeUsesRegisteredAliasForEffectiveIdentity(t *testing.T) {
 	}
 
 	sp := runtime.NewFake()
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "machine-alias",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "machine-alias"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = io.Discard
+		return p
+	}())
 
 	if got := cr.cfg.EffectiveCityName(); got != "machine-alias" {
 		t.Fatalf("EffectiveCityName() = %q, want %q", got, "machine-alias")
@@ -2286,21 +2348,23 @@ func TestCityRuntimeReloadKeepsRegisteredAliasForEffectiveIdentity(t *testing.T)
 	configRev := config.Revision(fsys.OSFS{}, prov, cfg, cityPath)
 
 	sp := runtime.NewFake()
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:  cityPath,
-		CityName:  "machine-alias",
-		TomlPath:  tomlPath,
-		ConfigRev: configRev,
-		Cfg:       cfg,
-		SP:        sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "machine-alias"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = io.Discard
+		return p
+	}())
 
 	data, err := os.ReadFile(tomlPath)
 	if err != nil {
@@ -2343,27 +2407,29 @@ func TestCityRuntimeManualReloadReplyWaitsForTickCompletion(t *testing.T) {
 	dirty.Store(true)
 	sp := runtime.NewFake()
 	var stdout bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:    cityPath,
-		CityName:    "test-city",
-		TomlPath:    tomlPath,
-		ConfigRev:   configRev,
-		ConfigDirty: dirty,
-		Cfg:         cfg,
-		SP:          sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.ConfigDirty = dirty
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			select {
 			case reply := <-doneCh:
 				t.Fatalf("manual reload replied before desired-state rebuild: %+v", reply)
 			default:
 			}
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = io.Discard
+		return p
+	}())
 	t.Cleanup(cr.shutdown)
 	cr.activeReload = &reloadRequest{doneCh: doneCh}
 	lastProviderName := "fake"
@@ -2385,9 +2451,9 @@ func TestCityRuntimeManualReloadReplyWaitsForTickCompletion(t *testing.T) {
 }
 
 func TestCityRuntimeReloadRestartsConfigWatcherWithNewPackTargets(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	cityPath := t.TempDir()
 	tomlPath := filepath.Join(cityPath, "city.toml")
@@ -2411,24 +2477,26 @@ func TestCityRuntimeReloadRestartsConfigWatcherWithNewPackTargets(t *testing.T) 
 	dirty := &atomic.Bool{}
 	pokeCh := make(chan struct{}, 8)
 	var stdout, stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:     cityPath,
-		CityName:     "test-city",
-		TomlPath:     tomlPath,
-		WatchTargets: config.WatchTargets(prov, cfg, cityPath),
-		ConfigRev:    configRev,
-		ConfigDirty:  dirty,
-		Cfg:          cfg,
-		SP:           sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.WatchTargets = config.WatchTargets(prov, cfg, cityPath)
+		p.ConfigRev = configRev
+		p.ConfigDirty = dirty
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		PokeCh: pokeCh,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.PokeCh = pokeCh
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 	cr.restartConfigWatcher()
 	defer cr.stopConfigWatcher()
 
@@ -2490,22 +2558,24 @@ func TestCityRuntimeManualReloadPanicAfterReloadKeepsReloadReplyAndClears(t *tes
 	dirty.Store(true)
 	sp := runtime.NewFake()
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:    cityPath,
-		CityName:    "test-city",
-		TomlPath:    tomlPath,
-		ConfigRev:   configRev,
-		ConfigDirty: dirty,
-		Cfg:         cfg,
-		SP:          sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.ConfigDirty = dirty
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			panic("manual reload boom")
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = &stderr
+		return p
+	}())
 	cr.activeReload = &reloadRequest{doneCh: doneCh}
 	lastProviderName := "fake"
 	var prevPoolRunning map[string]bool
@@ -2545,22 +2615,24 @@ func TestCityRuntimeWatchReloadPanicRestoresDirty(t *testing.T) {
 	dirty.Store(true)
 	sp := runtime.NewFake()
 	var stderr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:    cityPath,
-		CityName:    "test-city",
-		TomlPath:    tomlPath,
-		ConfigRev:   configRev,
-		ConfigDirty: dirty,
-		Cfg:         cfg,
-		SP:          sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.ConfigRev = configRev
+		p.ConfigDirty = dirty
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			panic("watch reload boom")
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = io.Discard
+		p.Stderr = &stderr
+		return p
+	}())
 	lastProviderName := "fake"
 	var prevPoolRunning map[string]bool
 
@@ -2591,22 +2663,24 @@ func TestCityRuntimeRunStopsBeforeStartedWhenCanceledDuringStartup(t *testing.T)
 	od := &recordingOrderDispatcher{}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			cancel()
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:      newDrainOps(sp),
-		Rec:       events.Discard,
-		OnStarted: func() { started = true },
-		Stdout:    &stdout,
-		Stderr:    io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.OnStarted = func() { started = true }
+		p.Stdout = &stdout
+		p.Stderr = io.Discard
+		return p
+	}())
 	cr.od = od
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
@@ -2632,11 +2706,13 @@ func TestCityRuntimeRunStopsBeforeStartedWhenCanceledDuringStartup(t *testing.T)
 // cityRuntime.shutdown() -> gracefulStopAll (issue #663).
 func TestCityRuntimeSafeTick_RecoversFromPanicAndLogsTrigger(t *testing.T) {
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityName:  "test-city",
-		logPrefix: "test-city",
-		stderr:    &stderr,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "test-city"
+		cr.logPrefix = "test-city"
+		cr.stderr = &stderr
+		return cr
+	}()
 
 	called := false
 	cr.safeTick(func() {
@@ -2669,11 +2745,13 @@ func TestCityRuntimeSafeTick_RecoversFromPanicAndLogsTrigger(t *testing.T) {
 // wrapper is transparent in the common case.
 func TestCityRuntimeSafeTick_PassesThroughWhenNoPanic(t *testing.T) {
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cityName:  "test-city",
-		logPrefix: "test-city",
-		stderr:    &stderr,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cityName = "test-city"
+		cr.logPrefix = "test-city"
+		cr.stderr = &stderr
+		return cr
+	}()
 	called := false
 	cr.safeTick(func() { called = true }, "poke")
 	if !called {
@@ -2711,25 +2789,27 @@ func TestCityRuntimeRun_PanicInStartupDoesNotShutdownCity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			n := buildCalls.Add(1)
 			if n == 1 {
 				panic("simulated dolt eof nil deref")
 			}
 			cancel()
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -2780,28 +2860,30 @@ func TestCityRuntimeRun_RetriesStartupAfterRecoveredPanicBeforeStarted(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			n := buildCalls.Add(1)
 			if n == 1 {
 				panic("simulated startup panic")
 			}
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops: newDrainOps(sp),
-		Rec:  events.Discard,
-		OnStarted: func() {
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.OnStarted = func() {
 			started.Store(true)
 			cancel()
-		},
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
+		}
+		p.Stdout = &stdout
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -2875,25 +2957,27 @@ func TestCityRuntimeRun_ConvergenceStartupErrorDoesNotBlockStarted(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:             newDrainOps(sp),
-		Rec:              events.Discard,
-		ConvergenceReqCh: make(chan convergenceRequest, 1),
-		OnStarted: func() {
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.ConvergenceReqCh = make(chan convergenceRequest, 1)
+		p.OnStarted = func() {
 			started.Store(true)
 			cancel()
-		},
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	})
+		}
+		p.Stdout = io.Discard
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = store
@@ -2936,21 +3020,23 @@ func TestCityRuntimeRun_RetriesConvergenceStartupUntilIndexPopulated(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:             newDrainOps(sp),
-		Rec:              events.Discard,
-		ConvergenceReqCh: make(chan convergenceRequest, 1),
-		Stdout:           io.Discard,
-		Stderr:           &stderr,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.ConvergenceReqCh = make(chan convergenceRequest, 1)
+		p.Stdout = io.Discard
+		p.Stderr = &stderr
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = store
@@ -3007,21 +3093,23 @@ func TestCityRuntimeRunShutsDownSessionsOnContextCancel(t *testing.T) {
 
 	var stdout bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "test-city",
-		TomlPath: tomlPath,
-		Cfg:      cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "test-city"
+		p.TomlPath = tomlPath
+		p.Cfg = cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			cancel()
 			return DesiredStateResult{State: map[string]TemplateParams{}}
-		},
-		Dops:   newDrainOps(sp),
-		Rec:    events.Discard,
-		Stdout: &stdout,
-		Stderr: io.Discard,
-	})
+		}
+		p.Dops = newDrainOps(sp)
+		p.Rec = events.Discard
+		p.Stdout = &stdout
+		p.Stderr = io.Discard
+		return p
+	}())
 
 	cs := newControllerState(context.Background(), cfg, sp, events.NewFake(), "test-city", cityPath)
 	cs.cityBeadStore = beads.NewMemStore()
@@ -3065,14 +3153,16 @@ func TestCityRuntimeShutdownWarnsWhenSessionListingIsPartial(t *testing.T) {
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cr := &CityRuntime{
-		cfg:       cfg,
-		sp:        sp,
-		rec:       events.Discard,
-		logPrefix: "gc start",
-		stdout:    &stdout,
-		stderr:    &stderr,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cfg = cfg
+		cr.sp = sp
+		cr.rec = events.Discard
+		cr.logPrefix = "gc start"
+		cr.stdout = &stdout
+		cr.stderr = &stderr
+		return cr
+	}()
 
 	cr.shutdown()
 

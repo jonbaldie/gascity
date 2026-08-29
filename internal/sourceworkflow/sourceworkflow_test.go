@@ -12,6 +12,14 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 )
 
+func hasLocalLock(key string) bool {
+	registry := localLocks()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	_, ok := registry.locks[key]
+	return ok
+}
+
 func TestWithLockHonorsContextWhileWaitingForLocalLock(t *testing.T) {
 	cityPath := t.TempDir()
 	locked := make(chan struct{})
@@ -56,10 +64,7 @@ func TestWithLockReleasesLocalLockEntryAfterUnlock(t *testing.T) {
 	}
 
 	if err := WithLock(context.Background(), cityPath, "city:test", "BL-42", func() error {
-		localLocksMu.Lock()
-		_, ok := localLocks[key]
-		localLocksMu.Unlock()
-		if !ok {
+		if !hasLocalLock(key) {
 			t.Fatal("local lock entry missing while lock held")
 		}
 		return nil
@@ -67,10 +72,7 @@ func TestWithLockReleasesLocalLockEntryAfterUnlock(t *testing.T) {
 		t.Fatalf("WithLock: %v", err)
 	}
 
-	localLocksMu.Lock()
-	_, ok := localLocks[key]
-	localLocksMu.Unlock()
-	if ok {
+	if hasLocalLock(key) {
 		t.Fatal("local lock entry still present after unlock")
 	}
 }

@@ -1169,8 +1169,10 @@ func TestCreateProvider_RejectsInvalidLegacyBuiltinOptionDefaults(t *testing.T) 
 
 	err := ed.CreateProvider("codex-fast", config.ProviderSpec{
 		Command: "codex",
-		OptionDefaults: map[string]string{
-			"permission_mode": "typo",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+			OptionDefaults: map[string]string{
+				"permission_mode": "typo",
+			},
 		},
 	})
 	if err == nil {

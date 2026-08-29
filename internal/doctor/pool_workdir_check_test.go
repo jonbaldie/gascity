@@ -24,11 +24,13 @@ func TestPoolWorkDirIsolationCheck_WarnsOnShared(t *testing.T) {
 
 func TestPoolWorkDirIsolationCheck_OKAfterImplicitIsolation(t *testing.T) {
 	cityPath := t.TempDir()
-	cfg := &config.City{
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Providers: map[string]config.ProviderSpec{"claude": {}},
-		Rigs:      []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]config.ProviderSpec{"claude": {}}
+		cfg.Rigs = []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 	chk := NewPoolWorkDirIsolationCheck(cfg, cityPath)
 	res := chk.Run(&CheckContext{CityPath: cityPath})

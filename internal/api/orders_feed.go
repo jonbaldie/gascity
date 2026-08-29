@@ -13,7 +13,7 @@ import (
 
 const maxOrdersFeedLimit = 500
 
-var orderFeedLogf = log.Printf
+var orderFeedLogf = newHook(log.Printf)
 
 type monitorFeedItemResponse struct {
 	monitorFeedIdentity
@@ -357,7 +357,7 @@ func orderTrackingUpdatedAt(store beads.Store, tracking beads.Bead, scopedName s
 		Sort:  beads.SortCreatedDesc,
 	})
 	if err != nil {
-		orderFeedLogf("api: order feed update lookup failed for %s bead %s: %v", scopedName, tracking.ID, err)
+		orderFeedLogf.v("api: order feed update lookup failed for %s bead %s: %v", scopedName, tracking.ID, err)
 		return updatedAt
 	}
 	if len(runs) > 0 && runs[0].CreatedAt.After(updatedAt) {

@@ -2313,11 +2313,11 @@ dolt.auto-start: false
 func TestBdCommandRunnerWithManagedRetryRecoversAndRerunsWithFreshEnv(t *testing.T) {
 	t.Setenv("GC_BEADS", "bd")
 
-	origRunner := beadsExecCommandRunnerWithEnv
-	origRecover := recoverManagedBDCommand
+	origRunner := beadsExecCommandRunnerWithEnv.v
+	origRecover := recoverManagedBDCommand.v
 	t.Cleanup(func() {
-		beadsExecCommandRunnerWithEnv = origRunner
-		recoverManagedBDCommand = origRecover
+		beadsExecCommandRunnerWithEnv.set(origRunner)
+		recoverManagedBDCommand.set(origRecover)
 	})
 
 	port := "3307"
@@ -2325,7 +2325,7 @@ func TestBdCommandRunnerWithManagedRetryRecoversAndRerunsWithFreshEnv(t *testing
 	recoverCalls := 0
 	seenPorts := make([]string, 0, 2)
 
-	beadsExecCommandRunnerWithEnv = func(env map[string]string) beads.CommandRunner {
+	beadsExecCommandRunnerWithEnv.set(func(env map[string]string) beads.CommandRunner {
 		copied := map[string]string{}
 		for key, value := range env {
 			copied[key] = value
@@ -2338,12 +2338,12 @@ func TestBdCommandRunnerWithManagedRetryRecoversAndRerunsWithFreshEnv(t *testing
 			}
 			return []byte("ok"), nil
 		}
-	}
-	recoverManagedBDCommand = func(_ string) error {
+	})
+	recoverManagedBDCommand.set(func(_ string) error {
 		recoverCalls++
 		port = "3308"
 		return nil
-	}
+	})
 
 	runner := bdCommandRunnerWithManagedRetry(t.TempDir(), func(_ string) map[string]string {
 		return map[string]string{
@@ -2389,25 +2389,25 @@ dolt.port: 3307
 		t.Fatal(err)
 	}
 
-	origRunner := beadsExecCommandRunnerWithEnv
-	origRecover := recoverManagedBDCommand
+	origRunner := beadsExecCommandRunnerWithEnv.v
+	origRecover := recoverManagedBDCommand.v
 	t.Cleanup(func() {
-		beadsExecCommandRunnerWithEnv = origRunner
-		recoverManagedBDCommand = origRecover
+		beadsExecCommandRunnerWithEnv.set(origRunner)
+		recoverManagedBDCommand.set(origRecover)
 	})
 
 	attempts := 0
 	recoverCalls := 0
-	beadsExecCommandRunnerWithEnv = func(env map[string]string) beads.CommandRunner {
+	beadsExecCommandRunnerWithEnv.set(func(env map[string]string) beads.CommandRunner {
 		return func(_ string, _ string, _ ...string) ([]byte, error) {
 			attempts++
 			return nil, fmt.Errorf("server unreachable at 127.0.0.1:%s", env["GC_DOLT_PORT"])
 		}
-	}
-	recoverManagedBDCommand = func(_ string) error {
+	})
+	recoverManagedBDCommand.set(func(_ string) error {
 		recoverCalls++
 		return nil
-	}
+	})
 
 	runner := bdCommandRunnerWithManagedRetry(cityPath, func(_ string) map[string]string {
 		return map[string]string{

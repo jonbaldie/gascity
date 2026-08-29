@@ -3,11 +3,11 @@ package packman
 import "testing"
 
 func TestResolveVersionLatestMatchingConstraint(t *testing.T) {
-	prev := runGit
-	runGit = func(_ string, _ ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, _ ...string) (string, error) {
 		return "aaa\trefs/tags/v1.2.0\nbbb\trefs/tags/v1.3.1\nccc\trefs/tags/v2.0.0\n", nil
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := ResolveVersion("https://github.com/example/repo", "^1.2")
 	if err != nil {
@@ -19,11 +19,11 @@ func TestResolveVersionLatestMatchingConstraint(t *testing.T) {
 }
 
 func TestResolveVersionSupportsComparators(t *testing.T) {
-	prev := runGit
-	runGit = func(_ string, _ ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, _ ...string) (string, error) {
 		return "aaa\trefs/tags/v1.2.0\nbbb\trefs/tags/v1.2.5\nccc\trefs/tags/v1.3.0\n", nil
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := ResolveVersion("https://github.com/example/repo", ">=1.2.0,<1.3.0")
 	if err != nil {

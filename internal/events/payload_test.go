@@ -11,14 +11,17 @@ type samplePayload struct {
 
 func (samplePayload) IsEventPayload() {}
 
+func removePayload(eventType string) {
+	registry := payloadRegistry()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	delete(registry.entries, eventType)
+}
+
 func TestRegisterAndLookup(t *testing.T) {
 	const evt = "test.register.lookup"
 	// Clean up after the test to avoid polluting global registry.
-	t.Cleanup(func() {
-		payloadRegistryMu.Lock()
-		delete(payloadRegistry, evt)
-		payloadRegistryMu.Unlock()
-	})
+	t.Cleanup(func() { removePayload(evt) })
 
 	RegisterPayload(evt, samplePayload{})
 	got, ok := LookupPayload(evt)
@@ -32,11 +35,7 @@ func TestRegisterAndLookup(t *testing.T) {
 
 func TestDecodePayloadRegistered(t *testing.T) {
 	const evt = "test.decode.registered"
-	t.Cleanup(func() {
-		payloadRegistryMu.Lock()
-		delete(payloadRegistry, evt)
-		payloadRegistryMu.Unlock()
-	})
+	t.Cleanup(func() { removePayload(evt) })
 	RegisterPayload(evt, samplePayload{})
 
 	raw := json.RawMessage(`{"a":"hello"}`)
@@ -72,11 +71,7 @@ func TestDecodePayloadUnregistered(t *testing.T) {
 
 func TestDecodePayloadEmptyBytesZeroValue(t *testing.T) {
 	const evt = "test.decode.empty"
-	t.Cleanup(func() {
-		payloadRegistryMu.Lock()
-		delete(payloadRegistry, evt)
-		payloadRegistryMu.Unlock()
-	})
+	t.Cleanup(func() { removePayload(evt) })
 	RegisterPayload(evt, NoPayload{})
 
 	got, registered, err := DecodePayload(evt, nil)
@@ -93,11 +88,7 @@ func TestDecodePayloadEmptyBytesZeroValue(t *testing.T) {
 
 func TestRegisterConflictPanics(t *testing.T) {
 	const evt = "test.conflict"
-	t.Cleanup(func() {
-		payloadRegistryMu.Lock()
-		delete(payloadRegistry, evt)
-		payloadRegistryMu.Unlock()
-	})
+	t.Cleanup(func() { removePayload(evt) })
 	RegisterPayload(evt, samplePayload{})
 
 	defer func() {
@@ -110,11 +101,7 @@ func TestRegisterConflictPanics(t *testing.T) {
 
 func TestRegisterSameTypeIdempotent(t *testing.T) {
 	const evt = "test.idempotent"
-	t.Cleanup(func() {
-		payloadRegistryMu.Lock()
-		delete(payloadRegistry, evt)
-		payloadRegistryMu.Unlock()
-	})
+	t.Cleanup(func() { removePayload(evt) })
 	RegisterPayload(evt, samplePayload{})
 	// Second call with same type must not panic.
 	RegisterPayload(evt, samplePayload{})

@@ -2025,14 +2025,16 @@ func TestReconcileSessionBeads_PreservesConfiguredNamedSessionOutsideDesiredStat
 
 func TestReconcileSessionBeads_PreservedRunningNamedSessionStillIdleDrains(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Workspace:     config.Workspace{Name: "test-city"},
-		Agents:        []config.Agent{{Name: "worker", StartCommand: "true", MaxActiveSessions: intPtr(2)}},
-		NamedSessions: []config.NamedSession{{Template: "worker", Mode: "on_demand"}},
-	}
+		}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Agents = []config.Agent{{Name: "worker", StartCommand: "true", MaxActiveSessions: intPtr(2)}}
+		cfg.NamedSessions = []config.NamedSession{{Template: "worker", Mode: "on_demand"}}
+		return cfg
+	}()
 	sessionName := config.NamedSessionRuntimeName(env.cfg.Workspace.Name, env.cfg.Workspace, "worker")
 	session := env.createSessionBead(sessionName, "worker")
 	env.markSessionActive(&session)
@@ -3024,10 +3026,12 @@ func TestAllDependenciesAlive_WithSessionTemplate(t *testing.T) {
 
 func TestReconcileSessionBeads_DriftDrainUsesConfigTimeout(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		Agents: []config.Agent{{Name: "worker"}},
-		Daemon: config.DaemonConfig{DriftDrainTimeout: "7m"},
-	}
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		cfg.Daemon = config.DaemonConfig{DriftDrainTimeout: "7m"}
+		return cfg
+	}()
 	env.addRunningWorkerDesiredWithNewConfig()
 	session := env.createSessionBead("worker", "worker")
 	env.setSessionMetadata(&session, map[string]string{

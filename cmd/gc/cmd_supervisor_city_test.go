@@ -24,36 +24,36 @@ import (
 func withSupervisorTestHooks(t *testing.T, ensure func(stdout, stderr io.Writer) int, reload func(stdout, stderr io.Writer) int, alive func() int, running func(string) (bool, string, bool), timeout, poll time.Duration) {
 	t.Helper()
 
-	oldEnsure := ensureSupervisorRunningHook
-	oldReload := reloadSupervisorHook
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	oldError := supervisorCityErrorHook
-	oldWaitForStop := waitForSupervisorControllerStopHook
-	oldRegister := registerCityWithSupervisorTestHook
-	oldTimeout := supervisorCityReadyTimeout
-	oldPoll := supervisorCityPollInterval
+	oldEnsure := ensureSupervisorRunningHook.v
+	oldReload := reloadSupervisorHook.v
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	oldError := supervisorCityErrorHook.v
+	oldWaitForStop := waitForSupervisorControllerStopHook.v
+	oldRegister := registerCityWithSupervisorTestHook.v
+	oldTimeout := supervisorCityReadyTimeout.v
+	oldPoll := supervisorCityPollInterval.v
 
-	ensureSupervisorRunningHook = ensure
-	reloadSupervisorHook = reload
-	supervisorAliveHook = alive
-	supervisorCityRunningHook = running
-	supervisorCityErrorHook = supervisorCityError
-	waitForSupervisorControllerStopHook = waitForStandaloneControllerStop
-	registerCityWithSupervisorTestHook = nil
-	supervisorCityReadyTimeout = timeout
-	supervisorCityPollInterval = poll
+	ensureSupervisorRunningHook.set(ensure)
+	reloadSupervisorHook.set(reload)
+	supervisorAliveHook.set(alive)
+	supervisorCityRunningHook.set(running)
+	supervisorCityErrorHook.set(supervisorCityError)
+	waitForSupervisorControllerStopHook.set(waitForStandaloneControllerStop)
+	registerCityWithSupervisorTestHook.set(nil)
+	supervisorCityReadyTimeout.set(timeout)
+	supervisorCityPollInterval.set(poll)
 
 	t.Cleanup(func() {
-		ensureSupervisorRunningHook = oldEnsure
-		reloadSupervisorHook = oldReload
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
-		supervisorCityErrorHook = oldError
-		waitForSupervisorControllerStopHook = oldWaitForStop
-		registerCityWithSupervisorTestHook = oldRegister
-		supervisorCityReadyTimeout = oldTimeout
-		supervisorCityPollInterval = oldPoll
+		ensureSupervisorRunningHook.set(oldEnsure)
+		reloadSupervisorHook.set(oldReload)
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
+		supervisorCityErrorHook.set(oldError)
+		waitForSupervisorControllerStopHook.set(oldWaitForStop)
+		registerCityWithSupervisorTestHook.set(oldRegister)
+		supervisorCityReadyTimeout.set(oldTimeout)
+		supervisorCityPollInterval.set(oldPoll)
 	})
 }
 
@@ -94,7 +94,7 @@ func TestRegisterCityWithSupervisorKeepsRegistrationWhenCityNeverBecomesReady(t 
 		t.Fatalf("stderr = %q, want keep-registration message", stderr.String())
 	}
 	if reloads != 1 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 1", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 1", reloads)
 	}
 
 	reg := supervisor.NewRegistry(supervisor.RegistryPath())
@@ -177,10 +177,10 @@ func TestRegisterCityWithSupervisorRetriesControllerLockInitFailure(t *testing.T
 		20*time.Millisecond,
 		time.Millisecond,
 	)
-	supervisorCityErrorHook = func(string) string {
+	supervisorCityErrorHook.set(func(string) string {
 		return "controller lock: controller already running"
-	}
-	waitForSupervisorControllerStopHook = func(path string, timeout time.Duration) error {
+	})
+	waitForSupervisorControllerStopHook.set(func(path string, timeout time.Duration) error {
 		waited++
 		if canonicalTestPath(path) != canonicalTestPath(cityPath) {
 			t.Fatalf("wait path = %q, want %q", path, cityPath)
@@ -189,7 +189,7 @@ func TestRegisterCityWithSupervisorRetriesControllerLockInitFailure(t *testing.T
 			t.Fatalf("wait timeout = %s, want %s", timeout, supervisorCityStopTimeout(cityPath))
 		}
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := registerCityWithSupervisor(cityPath, &stdout, &stderr, "gc register", true)
@@ -197,10 +197,10 @@ func TestRegisterCityWithSupervisorRetriesControllerLockInitFailure(t *testing.T
 		t.Fatalf("registerCityWithSupervisor code = %d, want 0\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 	}
 	if reloads != 2 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 2", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 2", reloads)
 	}
 	if waited != 1 {
-		t.Fatalf("waitForSupervisorControllerStopHook called %d times, want 1", waited)
+		t.Fatalf("waitForSupervisorControllerStopHook.v called %d times, want 1", waited)
 	}
 	finalInfo, err := os.Stat(tomlPath)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestRegisterCityWithSupervisorKeepsRegistrationWhenReloadFails(t *testing.T
 		t.Fatalf("stderr = %q, want keep-registration message", stderr.String())
 	}
 	if reloads != 2 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 2", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 2", reloads)
 	}
 
 	reg := supervisor.NewRegistry(supervisor.RegistryPath())
@@ -706,7 +706,7 @@ func TestRegisterCityWithSupervisorAllowsAlreadyManagedCity(t *testing.T) {
 		t.Fatalf("registerCityWithSupervisorNamed code = %d, want 0: %s", code, stderr.String())
 	}
 	if reloads != 1 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 1", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 1", reloads)
 	}
 	if !strings.Contains(stdout.String(), "Registered city 'new-name'") {
 		t.Fatalf("stdout = %q, want updated registration message", stdout.String())
@@ -835,7 +835,7 @@ func TestRegisterCityWithSupervisorAllowsCityStartingUnderSupervisor(t *testing.
 		t.Fatalf("registerCityWithSupervisorNamed code = %d, want 0: %s", code, stderr.String())
 	}
 	if reloads != 1 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 1", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 1", reloads)
 	}
 	if !strings.Contains(stdout.String(), "Registered city 'new-name'") {
 		t.Fatalf("stdout = %q, want updated registration message", stdout.String())
@@ -983,11 +983,11 @@ func TestUnregisterCityFromSupervisorWaitsForControllerStop(t *testing.T) {
 
 	var waitedPath string
 	var waitedTimeout time.Duration
-	waitForSupervisorControllerStopHook = func(path string, timeout time.Duration) error {
+	waitForSupervisorControllerStopHook.set(func(path string, timeout time.Duration) error {
 		waitedPath = path
 		waitedTimeout = timeout
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	handled, code := unregisterCityFromSupervisor(cityPath, &stdout, &stderr, "gc unregister")
@@ -1033,14 +1033,14 @@ func TestUnregisterCityFromSupervisorSkipsProbesWhenCityDirMissing(t *testing.T)
 		time.Millisecond,
 	)
 
-	// If the guard regresses, the stale waitForSupervisorControllerStopHook
+	// If the guard regresses, the stale waitForSupervisorControllerStopHook.v
 	// default would call acquireControllerLock on the missing .gc dir and
 	// surface the cascading "probing standalone controller" spew — fail
 	// the test loudly if the probe path is entered.
-	waitForSupervisorControllerStopHook = func(string, time.Duration) error {
-		t.Fatalf("waitForSupervisorControllerStopHook called when city dir is gone")
+	waitForSupervisorControllerStopHook.set(func(string, time.Duration) error {
+		t.Fatalf("waitForSupervisorControllerStopHook.v called when city dir is gone")
 		return nil
-	}
+	})
 
 	if err := os.RemoveAll(cityPath); err != nil {
 		t.Fatal(err)
@@ -1058,7 +1058,7 @@ func TestUnregisterCityFromSupervisorSkipsProbesWhenCityDirMissing(t *testing.T)
 		t.Fatalf("stderr = %q, want empty (no cascading probe/restore spew)", stderr.String())
 	}
 	if reloads != 1 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 1 (nudge supervisor reconcile)", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 1 (nudge supervisor reconcile)", reloads)
 	}
 
 	entries, err := reg.List()
@@ -1102,10 +1102,10 @@ func TestUnregisterCityFromSupervisorReturnsReloadFailureWhenCityDirMissing(t *t
 		time.Millisecond,
 	)
 
-	waitForSupervisorControllerStopHook = func(string, time.Duration) error {
-		t.Fatalf("waitForSupervisorControllerStopHook called when city dir is gone")
+	waitForSupervisorControllerStopHook.set(func(string, time.Duration) error {
+		t.Fatalf("waitForSupervisorControllerStopHook.v called when city dir is gone")
 		return nil
-	}
+	})
 
 	if err := os.RemoveAll(cityPath); err != nil {
 		t.Fatal(err)
@@ -1126,7 +1126,7 @@ func TestUnregisterCityFromSupervisorReturnsReloadFailureWhenCityDirMissing(t *t
 		t.Fatalf("stderr = %q, want reload failure only", stderr.String())
 	}
 	if reloads != 1 {
-		t.Fatalf("reloadSupervisorHook called %d times, want 1", reloads)
+		t.Fatalf("reloadSupervisorHook.v called %d times, want 1", reloads)
 	}
 
 	entries, err := reg.List()
@@ -1216,9 +1216,9 @@ func TestUnregisterCityFromSupervisorRestoresRegistrationWhenControllerStopWaitF
 		time.Millisecond,
 	)
 
-	waitForSupervisorControllerStopHook = func(string, time.Duration) error {
+	waitForSupervisorControllerStopHook.set(func(string, time.Duration) error {
 		return io.EOF
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	handled, code := unregisterCityFromSupervisor(cityPath, &stdout, &stderr, "gc unregister")
@@ -1252,13 +1252,13 @@ func TestControllerStatusForSupervisorManagedCityStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return false, "", true }
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return false, "", true })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	ctrl := controllerStatusForCity(cityPath)
@@ -1280,13 +1280,13 @@ func TestControllerStatusForSupervisorManagedCityPreservesInitStatus(t *testing.
 		t.Fatal(err)
 	}
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return false, "starting_bead_store", true }
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return false, "starting_bead_store", true })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	ctrl := controllerStatusForCity(cityPath)
@@ -1405,18 +1405,20 @@ func TestReconcileCitiesNameDriftStopsBeadsProvider(t *testing.T) {
 	cfg := config.DefaultCity("old-name")
 	sp := runtime.NewFake()
 	var cityOut, cityErr bytes.Buffer
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath: cityPath,
-		CityName: "old-name",
-		Cfg:      &cfg,
-		SP:       sp,
-		BuildFn: func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
+	cr := newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = cityPath
+		p.CityName = "old-name"
+		p.Cfg = &cfg
+		p.SP = sp
+		p.BuildFn = func(*config.City, runtime.Provider, beads.Store) DesiredStateResult {
 			return DesiredStateResult{}
-		},
-		Rec:    events.Discard,
-		Stdout: &cityOut,
-		Stderr: &cityErr,
-	})
+		}
+		p.Rec = events.Discard
+		p.Stdout = &cityOut
+		p.Stderr = &cityErr
+		return p
+	}())
 
 	done := make(chan struct{})
 	close(done)
@@ -1607,7 +1609,11 @@ func TestListCitiesIncludesInitStatus(t *testing.T) {
 	reg.Add("/running", &managedCity{
 		name:    "running-city",
 		started: true,
-		cr:      &CityRuntime{cityName: "running-city"},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "running-city"
+			return cr
+		}(),
 	})
 	// Add init status via BatchUpdate (city not in main map yet).
 	reg.BatchUpdate(func(
@@ -1695,7 +1701,12 @@ func TestPublishManagedCityMarksRunningBeforeInitialReconcile(t *testing.T) {
 	cityPath := "/tmp/bright-lights"
 	cs := &controllerState{}
 	mc := &managedCity{
-		cr:     &CityRuntime{cityName: "bright-lights", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "bright-lights"
+			cr.cs = cs
+			return cr
+		}(),
 		name:   "bright-lights",
 		status: "adopting_sessions",
 	}

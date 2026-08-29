@@ -20,26 +20,26 @@ func TestDoImportAddRemoteWritesConfigAndLock(t *testing.T) {
 	dir := t.TempDir()
 	writeCityToml(t, dir, "[workspace]\nname = \"demo\"\n")
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "https://github.com/example/tools.git", "", "", &stdout, &stderr)
@@ -105,26 +105,26 @@ script = "commands/status.sh"
 session_live = ["echo hi"]
 `)
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "https://github.com/example/tools.git", "", "", &stdout, &stderr)
@@ -167,26 +167,26 @@ schema = 1
 source = "./packs/gastown"
 `)
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "https://github.com/example/tools.git", "", "", &stdout, &stderr)
@@ -236,21 +236,21 @@ schema = 1
 source = "./packs/foo"
 `)
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "https://github.com/example/tools.git", "", "", &stdout, &stderr)
@@ -286,26 +286,26 @@ source = "./packs/z-pack"
 source = "./packs/a-pack"
 `)
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "https://github.com/example/tools.git", "", "", &stdout, &stderr)
@@ -388,11 +388,11 @@ func TestDoImportAddPlainDirectoryOmitsVersion(t *testing.T) {
 	}
 	writePackToml(t, localPack, "[pack]\nname = \"local\"\nschema = 1\n")
 
-	prevSync := syncImports
-	t.Cleanup(func() { syncImports = prevSync })
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	prevSync := syncImports.v
+	t.Cleanup(func() { syncImports.set(prevSync) })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "./packs/local", "", "", &stdout, &stderr)
@@ -422,11 +422,11 @@ func TestDoImportRemoveRewritesConfig(t *testing.T) {
 	writeCityToml(t, dir, "[workspace]\nname = \"demo\"\n")
 	writePackToml(t, dir, "[pack]\nname = \"demo\"\nschema = 1\n\n[imports.tools]\nsource = \"https://github.com/example/tools.git\"\nversion = \"^1.4\"\n")
 
-	prevSync := syncImports
-	t.Cleanup(func() { syncImports = prevSync })
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	prevSync := syncImports.v
+	t.Cleanup(func() { syncImports.set(prevSync) })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportRemove(fsys.OSFS{}, dir, "tools", &stdout, &stderr)
@@ -459,11 +459,11 @@ version = "^1.4"
 source = "./packs/gastown"
 `)
 
-	prevSync := syncImports
-	t.Cleanup(func() { syncImports = prevSync })
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	prevSync := syncImports.v
+	t.Cleanup(func() { syncImports.set(prevSync) })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportRemove(fsys.OSFS{}, dir, "tools", &stdout, &stderr)
@@ -524,13 +524,13 @@ version = "^1.4"
 		t.Fatalf("WriteLockfile: %v", err)
 	}
 
-	prevSync := syncImports
-	prevInstall := installLockedImports
+	prevSync := syncImports.v
+	prevInstall := installLockedImports.v
 	t.Cleanup(func() {
-		syncImports = prevSync
-		installLockedImports = prevInstall
+		syncImports.set(prevSync)
+		installLockedImports.set(prevInstall)
 	})
-	syncImports = func(cityRoot string, imports map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(cityRoot string, imports map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
 		if cityRoot != dir {
 			t.Fatalf("cityRoot = %q, want %q", cityRoot, dir)
 		}
@@ -553,9 +553,9 @@ version = "^1.4"
 				"https://example.com/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 	called := false
-	installLockedImports = func(_ string) (*packman.Lockfile, error) {
+	installLockedImports.set(func(_ string) (*packman.Lockfile, error) {
 		called = true
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
@@ -563,7 +563,7 @@ version = "^1.4"
 				"https://example.com/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportInstall(dir, &stdout, &stderr)
@@ -597,21 +597,21 @@ version = "^1.0"
 		t.Fatalf("WriteLockfile: %v", err)
 	}
 
-	prevSync := syncImports
-	prevInstall := installLockedImports
+	prevSync := syncImports.v
+	prevInstall := installLockedImports.v
 	t.Cleanup(func() {
-		syncImports = prevSync
-		installLockedImports = prevInstall
+		syncImports.set(prevSync)
+		installLockedImports.set(prevInstall)
 	})
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://example.com/a.git": {Version: "1.0.0", Commit: "aaaa"},
 			},
 		}, nil
-	}
-	installLockedImports = func(cityRoot string) (*packman.Lockfile, error) {
+	})
+	installLockedImports.set(func(cityRoot string) (*packman.Lockfile, error) {
 		lock, err := packman.ReadLockfile(fsys.OSFS{}, cityRoot)
 		if err != nil {
 			t.Fatalf("ReadLockfile during install: %v", err)
@@ -623,7 +623,7 @@ version = "^1.0"
 			t.Fatalf("lock = %#v, want only import a", lock.Packs)
 		}
 		return lock, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportInstall(dir, &stdout, &stderr)
@@ -645,14 +645,14 @@ source = "https://example.com/tools.git"
 version = "^1.4"
 `)
 
-	prevSync := syncImports
-	prevInstall := installLockedImports
+	prevSync := syncImports.v
+	prevInstall := installLockedImports.v
 	t.Cleanup(func() {
-		syncImports = prevSync
-		installLockedImports = prevInstall
+		syncImports.set(prevSync)
+		installLockedImports.set(prevInstall)
 	})
 
-	syncImports = func(cityRoot string, imports map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(cityRoot string, imports map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
 		if cityRoot != dir {
 			t.Fatalf("cityRoot = %q, want %q", cityRoot, dir)
 		}
@@ -668,8 +668,8 @@ version = "^1.4"
 				"https://example.com/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
-	installLockedImports = func(cityRoot string) (*packman.Lockfile, error) {
+	})
+	installLockedImports.set(func(cityRoot string) (*packman.Lockfile, error) {
 		lock, err := packman.ReadLockfile(fsys.OSFS{}, cityRoot)
 		if err != nil {
 			t.Fatalf("ReadLockfile during install: %v", err)
@@ -678,7 +678,7 @@ version = "^1.4"
 			t.Fatalf("lock = %#v, want tools entry", lock.Packs)
 		}
 		return lock, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportInstall(dir, &stdout, &stderr)
@@ -746,9 +746,9 @@ version = "^3.0"
 transitive = false
 `)
 
-	prevCheck := checkInstalledImports
-	t.Cleanup(func() { checkInstalledImports = prevCheck })
-	checkInstalledImports = func(cityRoot string, imports map[string]config.Import) (*packman.CheckReport, error) {
+	prevCheck := checkInstalledImports.v
+	t.Cleanup(func() { checkInstalledImports.set(prevCheck) })
+	checkInstalledImports.set(func(cityRoot string, imports map[string]config.Import) (*packman.CheckReport, error) {
 		if cityRoot != dir {
 			t.Fatalf("cityRoot = %q, want %q", cityRoot, dir)
 		}
@@ -758,7 +758,7 @@ transitive = false
 			}
 		}
 		return &packman.CheckReport{CheckedSources: 3}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportCheck(dir, &stdout, &stderr)
@@ -783,9 +783,9 @@ source = "https://example.com/tools.git"
 version = "^1.0"
 `)
 
-	prevCheck := checkInstalledImports
-	t.Cleanup(func() { checkInstalledImports = prevCheck })
-	checkInstalledImports = func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
+	prevCheck := checkInstalledImports.v
+	t.Cleanup(func() { checkInstalledImports.set(prevCheck) })
+	checkInstalledImports.set(func(_ string, _ map[string]config.Import) (*packman.CheckReport, error) {
 		return &packman.CheckReport{
 			CheckedSources: 1,
 			Issues: []packman.CheckIssue{{
@@ -799,7 +799,7 @@ version = "^1.0"
 				RepairHint: `run "gc import install"`,
 			}},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportCheck(dir, &stdout, &stderr)
@@ -836,13 +836,13 @@ source = "https://example.com/b.git"
 version = "^2.0"
 `)
 
-	prevSync := syncImports
-	prevSelective := syncImportsSelective
+	prevSync := syncImports.v
+	prevSelective := syncImportsSelective.v
 	t.Cleanup(func() {
-		syncImports = prevSync
-		syncImportsSelective = prevSelective
+		syncImports.set(prevSync)
+		syncImportsSelective.set(prevSelective)
 	})
-	syncImportsSelective = func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
+	syncImportsSelective.set(func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
 		if len(imports) != 2 {
 			t.Fatalf("len(imports) = %d, want 2", len(imports))
 		}
@@ -865,13 +865,13 @@ version = "^2.0"
 				"https://example.com/b.git": {Version: "2.0.0", Commit: "bbbb"},
 			},
 		}, nil
-	}
-	syncImports = func(_ string, _ map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	syncImports.set(func(_ string, _ map[string]config.Import, mode packman.InstallMode) (*packman.Lockfile, error) {
 		if mode != packman.InstallUpgrade {
 			t.Fatalf("mode = %v, want InstallUpgrade", mode)
 		}
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportUpgrade(dir, "a", &stdout, &stderr)
@@ -911,9 +911,9 @@ source = "https://example.com/shared.git"
 version = ">=1.0"
 `)
 
-	prevSelective := syncImportsSelective
-	t.Cleanup(func() { syncImportsSelective = prevSelective })
-	syncImportsSelective = func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
+	prevSelective := syncImportsSelective.v
+	t.Cleanup(func() { syncImportsSelective.set(prevSelective) })
+	syncImportsSelective.set(func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
 		if len(imports) != 2 {
 			t.Fatalf("len(imports) = %d, want 2", len(imports))
 		}
@@ -935,7 +935,7 @@ version = ">=1.0"
 				"https://example.com/shared.git": {Version: "1.5.0", Commit: "bbbb"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportUpgrade(dir, "shared", &stdout, &stderr)
@@ -988,9 +988,9 @@ version = "^3.0"
 transitive = false
 `)
 
-	prevSelective := syncImportsSelective
-	t.Cleanup(func() { syncImportsSelective = prevSelective })
-	syncImportsSelective = func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
+	prevSelective := syncImportsSelective.v
+	t.Cleanup(func() { syncImportsSelective.set(prevSelective) })
+	syncImportsSelective.set(func(_ string, imports map[string]config.Import, upgradeSources map[string]struct{}) (*packman.Lockfile, error) {
 		if _, ok := imports["default-rig:worker"]; !ok {
 			t.Fatalf("imports = %#v, want default-rig:worker", imports)
 		}
@@ -1006,7 +1006,7 @@ transitive = false
 				"https://example.com/worker.git": {Version: "3.2.0", Commit: "worker"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportUpgrade(dir, "worker", &stdout, &stderr)
@@ -1031,14 +1031,14 @@ source = "https://example.com/worker.git"
 version = "^3.0"
 `)
 
-	prevSync := syncImports
-	t.Cleanup(func() { syncImports = prevSync })
-	syncImports = func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	prevSync := syncImports.v
+	t.Cleanup(func() { syncImports.set(prevSync) })
+	syncImports.set(func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		if _, ok := imports["default-rig:worker"]; ok {
 			t.Fatalf("imports = %#v, did not expect default-rig:worker", imports)
 		}
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportRemove(fsys.OSFS{}, dir, "worker", &stdout, &stderr)
@@ -1267,22 +1267,22 @@ source = "https://example.com/shared.git"
 version = "^1.0"
 `)
 
-	prevRigFlag := rigFlag
-	prevSync := syncImports
-	rigFlag = "frontend"
+	prevRigFlag := rigFlag.String()
+	prevSync := syncImports.v
+	_ = rigFlag.Set("frontend")
 	t.Cleanup(func() {
-		rigFlag = prevRigFlag
-		syncImports = prevSync
+		_ = rigFlag.Set(prevRigFlag)
+		syncImports.set(prevSync)
 	})
 
 	var syncedSources []string
-	syncImports = func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		for _, imp := range imports {
 			syncedSources = append(syncedSources, imp.Source)
 		}
 		sort.Strings(syncedSources)
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "./packs/local", "", "", &stdout, &stderr)
@@ -1357,22 +1357,22 @@ source = "https://example.com/shared.git"
 version = "^1.0"
 `)
 
-	prevRigFlag := rigFlag
-	prevSync := syncImports
-	rigFlag = "frontend"
+	prevRigFlag := rigFlag.String()
+	prevSync := syncImports.v
+	_ = rigFlag.Set("frontend")
 	t.Cleanup(func() {
-		rigFlag = prevRigFlag
-		syncImports = prevSync
+		_ = rigFlag.Set(prevRigFlag)
+		syncImports.set(prevSync)
 	})
 
 	var syncedSources []string
-	syncImports = func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(_ string, imports map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		for _, imp := range imports {
 			syncedSources = append(syncedSources, imp.Source)
 		}
 		sort.Strings(syncedSources)
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportRemove(fsys.OSFS{}, dir, "sidecar", &stdout, &stderr)
@@ -1470,9 +1470,9 @@ name = "base"
 schema = 1
 `)
 
-	prevRigFlag := rigFlag
-	rigFlag = "frontend"
-	t.Cleanup(func() { rigFlag = prevRigFlag })
+	prevRigFlag := rigFlag.String()
+	_ = rigFlag.Set("frontend")
+	t.Cleanup(func() { _ = rigFlag.Set(prevRigFlag) })
 
 	var stdout, stderr bytes.Buffer
 	code := doImportList(dir, false, &stdout, &stderr)
@@ -1512,23 +1512,23 @@ path = "./frontend"
 	}
 	writePackToml(t, localPack, "[pack]\nname = \"local\"\nschema = 1\n")
 
-	prevRigFlag := rigFlag
-	prevSync := syncImports
+	prevRigFlag := rigFlag.String()
+	prevSync := syncImports.v
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("Getwd: %v", err)
 	}
-	rigFlag = "./frontend"
+	_ = rigFlag.Set("./frontend")
 	t.Cleanup(func() {
-		rigFlag = prevRigFlag
-		syncImports = prevSync
+		_ = rigFlag.Set(prevRigFlag)
+		syncImports.set(prevSync)
 		if chdirErr := os.Chdir(cwd); chdirErr != nil {
 			t.Fatalf("restoring cwd: %v", chdirErr)
 		}
 	})
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	outsideDir := t.TempDir()
 	if err := os.Chdir(outsideDir); err != nil {
@@ -1572,16 +1572,16 @@ name = "frontend"
 	}
 	writePackToml(t, localPack, "[pack]\nname = \"local\"\nschema = 1\n")
 
-	prevRigFlag := rigFlag
-	prevSync := syncImports
-	rigFlag = "./frontend"
+	prevRigFlag := rigFlag.String()
+	prevSync := syncImports.v
+	_ = rigFlag.Set("./frontend")
 	t.Cleanup(func() {
-		rigFlag = prevRigFlag
-		syncImports = prevSync
+		_ = rigFlag.Set(prevRigFlag)
+		syncImports.set(prevSync)
 	})
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{Schema: packman.LockfileSchema, Packs: map[string]packman.LockedPack{}}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "./packs/local", "", "", &stdout, &stderr)
@@ -1961,29 +1961,29 @@ func TestDoImportAddBareGitHubSourceDefaultsVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeCityToml(t, dir, "[workspace]\nname = \"demo\"\n")
 
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
-	resolveImportVersion = func(source, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(source, _ string) (packman.ResolvedVersion, error) {
 		if source != "github.com/example/tools" {
 			t.Fatalf("ResolveVersion source = %q", source)
 		}
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"github.com/example/tools": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doImportAdd(fsys.OSFS{}, dir, "github.com/example/tools", "", "", &stdout, &stderr)
@@ -2005,18 +2005,18 @@ func TestDoImportAddBareGitHubSourceDefaultsVersion(t *testing.T) {
 }
 
 func TestDefaultImportVersionForSourceFallsBackToSHAWhenTagsAbsent(t *testing.T) {
-	prevResolve := resolveImportVersion
-	prevHead := resolveImportHeadCommit
+	prevResolve := resolveImportVersion.v
+	prevHead := resolveImportHeadCommit.v
 	t.Cleanup(func() {
-		resolveImportVersion = prevResolve
-		resolveImportHeadCommit = prevHead
+		resolveImportVersion.set(prevResolve)
+		resolveImportHeadCommit.set(prevHead)
 	})
-	resolveImportVersion = func(source, _ string) (packman.ResolvedVersion, error) {
+	resolveImportVersion.set(func(source, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{}, fmt.Errorf("%w for %q", packman.ErrNoSemverTags, source)
-	}
-	resolveImportHeadCommit = func(_ string) (string, error) {
+	})
+	resolveImportHeadCommit.set(func(_ string) (string, error) {
 		return "deadbeef", nil
-	}
+	})
 
 	got, err := defaultImportVersionForSource("github.com/example/tools")
 	if err != nil {
@@ -2069,13 +2069,13 @@ schema = 1
 		}
 	})
 
-	prevCityFlag := cityFlag
-	prevRigFlag := rigFlag
-	cityFlag = ""
-	rigFlag = ""
+	prevCityFlag := cityFlag.String()
+	prevRigFlag := rigFlag.String()
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		rigFlag = prevRigFlag
+		_ = cityFlag.Set(prevCityFlag)
+		_ = rigFlag.Set(prevRigFlag)
 	})
 
 	got, err := resolveImportRoot()
@@ -2112,31 +2112,31 @@ schema = 1
 		}
 	})
 
-	prevCityFlag := cityFlag
-	prevRigFlag := rigFlag
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
-	cityFlag = ""
-	rigFlag = ""
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	prevCityFlag := cityFlag.String()
+	prevRigFlag := rigFlag.String()
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(_ string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		return &packman.Lockfile{
 			Schema: packman.LockfileSchema,
 			Packs: map[string]packman.LockedPack{
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		rigFlag = prevRigFlag
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		_ = cityFlag.Set(prevCityFlag)
+		_ = rigFlag.Set(prevRigFlag)
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -2163,18 +2163,18 @@ name = "demo-pack"
 schema = 1
 `)
 
-	prevCityFlag := cityFlag
-	prevRigFlag := rigFlag
-	prevResolve := resolveImportVersion
-	prevConstraint := defaultImportConstraint
-	prevSync := syncImports
-	cityFlag = dir
-	rigFlag = ""
-	resolveImportVersion = func(_, _ string) (packman.ResolvedVersion, error) {
+	prevCityFlag := cityFlag.String()
+	prevRigFlag := rigFlag.String()
+	prevResolve := resolveImportVersion.v
+	prevConstraint := defaultImportConstraint.v
+	prevSync := syncImports.v
+	_ = cityFlag.Set(dir)
+	_ = rigFlag.Set("")
+	resolveImportVersion.set(func(_, _ string) (packman.ResolvedVersion, error) {
 		return packman.ResolvedVersion{Version: "1.4.2", Commit: "abc123"}, nil
-	}
-	defaultImportConstraint = func(_ string) (string, error) { return "^1.4", nil }
-	syncImports = func(cityRoot string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
+	})
+	defaultImportConstraint.set(func(_ string) (string, error) { return "^1.4", nil })
+	syncImports.set(func(cityRoot string, _ map[string]config.Import, _ packman.InstallMode) (*packman.Lockfile, error) {
 		if cityRoot != dir {
 			t.Fatalf("cityRoot = %q, want %q", cityRoot, dir)
 		}
@@ -2184,13 +2184,13 @@ schema = 1
 				"https://github.com/example/tools.git": {Version: "1.4.2", Commit: "abc123"},
 			},
 		}, nil
-	}
+	})
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
-		rigFlag = prevRigFlag
-		resolveImportVersion = prevResolve
-		defaultImportConstraint = prevConstraint
-		syncImports = prevSync
+		_ = cityFlag.Set(prevCityFlag)
+		_ = rigFlag.Set(prevRigFlag)
+		resolveImportVersion.set(prevResolve)
+		defaultImportConstraint.set(prevConstraint)
+		syncImports.set(prevSync)
 	})
 
 	var stdout, stderr bytes.Buffer

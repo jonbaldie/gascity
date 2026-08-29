@@ -79,7 +79,9 @@ func TestBuildProviderLaunchCommandIgnoresInitialMessageOverride(t *testing.T) {
 func TestBuildProviderLaunchCommandUsesACPCommand(t *testing.T) {
 	rp := &ResolvedProvider{
 		Command: "custom-opencode",
-		ACPArgs: []string{"acp"},
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			ACPArgs: []string{"acp"},
+		},
 	}
 
 	t.Run("acp transport uses ACPCommandString", func(t *testing.T) {

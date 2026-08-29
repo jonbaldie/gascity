@@ -953,7 +953,7 @@ func enqueueQueuedWaitNudge(cityPath string, store beads.Store, wait, session be
 	if sessionProviderFamily(session) != "codex" {
 		return nil
 	}
-	if err := startNudgePoller(cityPath, waitNudgeAgent(session), session.Metadata["session_name"]); err != nil {
+	if err := startNudgePoller.v(cityPath, waitNudgeAgent(session), session.Metadata["session_name"]); err != nil {
 		return fmt.Errorf("starting wait nudge poller: %w", err)
 	}
 	return nil

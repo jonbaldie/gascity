@@ -64,8 +64,8 @@ func TestEnsureRepoInCacheUsesExistingCloneWhenCheckoutMatches(t *testing.T) {
 	}
 
 	var calls [][]string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		calls = append(calls, append([]string(nil), args...))
 		if reflect.DeepEqual(args, []string{"rev-parse", "HEAD"}) {
 			return "abc123", nil
@@ -74,8 +74,8 @@ func TestEnsureRepoInCacheUsesExistingCloneWhenCheckoutMatches(t *testing.T) {
 			return "", nil
 		}
 		return "", fmt.Errorf("unexpected git call: %v", args)
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {
@@ -108,8 +108,8 @@ func TestEnsureRepoInCacheRepairsDirtyMatchingCheckout(t *testing.T) {
 	}
 
 	var calls [][]string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		calls = append(calls, append([]string(nil), args...))
 		switch args[0] {
 		case "rev-parse":
@@ -126,8 +126,8 @@ func TestEnsureRepoInCacheRepairsDirtyMatchingCheckout(t *testing.T) {
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {
@@ -162,8 +162,8 @@ func TestEnsureRepoInCacheRepairsExistingCloneCheckout(t *testing.T) {
 	}
 
 	var calls [][]string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		calls = append(calls, append([]string(nil), args...))
 		switch args[0] {
 		case "rev-parse":
@@ -177,8 +177,8 @@ func TestEnsureRepoInCacheRepairsExistingCloneCheckout(t *testing.T) {
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {
@@ -210,8 +210,8 @@ func TestEnsureRepoInCacheReclonesInvalidExistingCache(t *testing.T) {
 	}
 
 	var calls [][]string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		calls = append(calls, append([]string(nil), args...))
 		switch args[0] {
 		case "rev-parse":
@@ -232,8 +232,8 @@ func TestEnsureRepoInCacheReclonesInvalidExistingCache(t *testing.T) {
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {
@@ -261,8 +261,8 @@ func TestEnsureRepoInCacheCleansFreshCloneAfterPackValidationFailure(t *testing.
 		t.Fatalf("RepoCachePath: %v", err)
 	}
 
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		switch args[0] {
 		case "clone":
 			target := args[len(args)-1]
@@ -275,8 +275,8 @@ func TestEnsureRepoInCacheCleansFreshCloneAfterPackValidationFailure(t *testing.
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	if _, err := EnsureRepoInCache("https://github.com/example/repo", "abc123"); err == nil {
 		t.Fatal("EnsureRepoInCache succeeded, want pack validation error")
@@ -301,8 +301,8 @@ func TestEnsureRepoInCacheReclonesCacheDirWithoutGit(t *testing.T) {
 	}
 
 	var calls [][]string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		calls = append(calls, append([]string(nil), args...))
 		switch args[0] {
 		case "clone":
@@ -322,8 +322,8 @@ func TestEnsureRepoInCacheReclonesCacheDirWithoutGit(t *testing.T) {
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {
@@ -355,8 +355,8 @@ func TestEnsureRepoInCacheReclonesCacheFileWithoutGit(t *testing.T) {
 		t.Fatalf("WriteFile(cachePath): %v", err)
 	}
 
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		switch args[0] {
 		case "clone":
 			target := args[len(args)-1]
@@ -375,8 +375,8 @@ func TestEnsureRepoInCacheReclonesCacheFileWithoutGit(t *testing.T) {
 		default:
 			return "", fmt.Errorf("unexpected git call: %v", args)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := EnsureRepoInCache("https://github.com/example/repo", "abc123")
 	if err != nil {

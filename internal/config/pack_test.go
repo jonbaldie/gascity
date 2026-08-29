@@ -211,7 +211,12 @@ max_active_sessions = 3
 				Path:     "/big",
 				Includes: []string{"packs/gt"},
 				Overrides: []AgentOverride{
-					{Agent: "polecat", Pool: &PoolOverride{Max: &maxOverride}},
+					func() AgentOverride {
+						v := AgentOverride{}
+						v.Agent = "polecat"
+						v.Pool = &PoolOverride{Max: &maxOverride}
+						return v
+					}(),
 				},
 			},
 		},
@@ -721,11 +726,13 @@ DEBUG = "false"
 				Path:     "/hw",
 				Includes: []string{"packs/gt"},
 				Overrides: []AgentOverride{
-					{
-						Agent:     "witness",
-						Env:       map[string]string{"DEBUG": "true", "EXTRA": "val"},
-						EnvRemove: []string{"ROLE"},
-					},
+					func() AgentOverride {
+						v := AgentOverride{}
+						v.Agent = "witness"
+						v.Env = map[string]string{"DEBUG": "true", "EXTRA": "val"}
+						v.EnvRemove = []string{"ROLE"}
+						return v
+					}(),
 				},
 			},
 		},
@@ -1239,10 +1246,14 @@ install_agent_hooks = ["claude"]
 			Name:     "myrig",
 			Path:     "/repo",
 			Includes: []string{"packs/test"},
-			Overrides: []AgentOverride{{
-				Agent:             "polecat",
-				InstallAgentHooks: []string{"gemini", "copilot"},
-			}},
+			Overrides: []AgentOverride{
+				func() AgentOverride {
+					v := AgentOverride{}
+					v.Agent = "polecat"
+					v.InstallAgentHooks = []string{"gemini", "copilot"}
+					return v
+				}(),
+			},
 		}},
 	}
 
@@ -2997,13 +3008,17 @@ inject_fragments = ["tdd"]
 	cfg := &City{
 		Rigs: []Rig{{
 			Name: "hw", Path: "/tmp/hw", Includes: []string{"packs/test"},
-			Overrides: []AgentOverride{{
-				Agent:                   "polecat",
-				PreStartAppend:          []string{"extra-setup.sh"},
-				SessionSetupAppend:      []string{"tmux set mouse on"},
-				InstallAgentHooksAppend: []string{"gemini"},
-				InjectFragmentsAppend:   []string{"safety"},
-			}},
+			Overrides: []AgentOverride{
+				func() AgentOverride {
+					v := AgentOverride{}
+					v.Agent = "polecat"
+					v.PreStartAppend = []string{"extra-setup.sh"}
+					v.SessionSetupAppend = []string{"tmux set mouse on"}
+					v.InstallAgentHooksAppend = []string{"gemini"}
+					v.InjectFragmentsAppend = []string{"safety"}
+					return v
+				}(),
+			},
 		}},
 	}
 	if err := ExpandPacks(cfg, fsys.OSFS{}, dir, nil); err != nil {
@@ -3042,11 +3057,15 @@ pre_start = ["old-a.sh", "old-b.sh"]
 	cfg := &City{
 		Rigs: []Rig{{
 			Name: "hw", Path: "/tmp/hw", Includes: []string{"packs/test"},
-			Overrides: []AgentOverride{{
-				Agent:          "polecat",
-				PreStart:       []string{"new-base.sh"},
-				PreStartAppend: []string{"extra.sh"},
-			}},
+			Overrides: []AgentOverride{
+				func() AgentOverride {
+					v := AgentOverride{}
+					v.Agent = "polecat"
+					v.PreStart = []string{"new-base.sh"}
+					v.PreStartAppend = []string{"extra.sh"}
+					return v
+				}(),
+			},
 		}},
 	}
 	if err := ExpandPacks(cfg, fsys.OSFS{}, dir, nil); err != nil {
@@ -3071,11 +3090,15 @@ name = "polecat"
 	cfg := &City{
 		Rigs: []Rig{{
 			Name: "hw", Path: "/tmp/hw", Includes: []string{"packs/test"},
-			Overrides: []AgentOverride{{
-				Agent:              "polecat",
-				PreStartAppend:     []string{"setup.sh"},
-				SessionSetupAppend: []string{"tmux set mouse on"},
-			}},
+			Overrides: []AgentOverride{
+				func() AgentOverride {
+					v := AgentOverride{}
+					v.Agent = "polecat"
+					v.PreStartAppend = []string{"setup.sh"}
+					v.SessionSetupAppend = []string{"tmux set mouse on"}
+					return v
+				}(),
+			},
 		}},
 	}
 	if err := ExpandPacks(cfg, fsys.OSFS{}, dir, nil); err != nil {
@@ -3921,7 +3944,14 @@ session_live = []
 `)
 	cfg := &City{
 		Workspace: Workspace{Includes: []string{"packs/empty"}},
-		Agents:    []Agent{{Name: "untouched", SessionLive: []string{"existing"}}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "untouched"
+				agent.SessionLive = []string{"existing"}
+				return agent
+			}(),
+		},
 	}
 	if _, _, _, err := ExpandCityPacks(cfg, fsys.OSFS{}, dir); err != nil {
 		t.Fatalf("ExpandCityPacks: %v", err)

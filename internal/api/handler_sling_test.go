@@ -154,9 +154,9 @@ func TestSlingWithLookupFailureReturnsInternalServerError(t *testing.T) {
 		err:   errors.New("backend unavailable"),
 	}
 	var stderr bytes.Buffer
-	oldStderr := apiSlingStderr
-	apiSlingStderr = func() io.Writer { return &stderr }
-	t.Cleanup(func() { apiSlingStderr = oldStderr })
+	oldStderr := apiSlingStderr.v
+	apiSlingStderr.set(func() io.Writer { return &stderr })
+	t.Cleanup(func() { apiSlingStderr.set(oldStderr) })
 
 	body := `{"target":"myrig/worker","bead":"gc-zzzzz"}`
 	rec := httptest.NewRecorder()
@@ -415,9 +415,9 @@ func TestSlingLogsMalformedCustomSlingQueryWarning(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	oldStderr := apiSlingStderr
-	apiSlingStderr = func() io.Writer { return &stderr }
-	t.Cleanup(func() { apiSlingStderr = oldStderr })
+	oldStderr := apiSlingStderr.v
+	apiSlingStderr.set(func() io.Writer { return &stderr })
+	t.Cleanup(func() { apiSlingStderr.set(oldStderr) })
 
 	store := state.stores["myrig"]
 	b, err := store.Create(beads.Bead{Title: "test task", Type: "task"})

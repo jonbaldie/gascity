@@ -12,7 +12,7 @@ import (
 	"github.com/gastownhall/gascity/internal/citylayout"
 )
 
-var runRepoCacheGit = defaultRunRepoCacheGit
+var runRepoCacheGit = newHook(defaultRunRepoCacheGit)
 
 // includeCacheDir is the subdirectory under .gc/cache/includes/ where
 // remote pack includes are cached.
@@ -270,14 +270,14 @@ func validateLockedRemoteImportCache(cacheRoot, source, cacheDir, commit string)
 }
 
 func validateLockedRemoteCache(source, cacheDir, commit string) error {
-	head, err := runRepoCacheGit(cacheDir, "rev-parse", "HEAD")
+	head, err := runRepoCacheGit.v(cacheDir, "rev-parse", "HEAD")
 	if err != nil {
 		return fmt.Errorf("reading cached import %s HEAD: %w", source, err)
 	}
 	if !sameRepoCacheCommit(head, commit) {
 		return fmt.Errorf("cached import %s is checked out at %s, expected %s; run \"gc import install\"", source, strings.TrimSpace(head), commit)
 	}
-	status, err := runRepoCacheGit(cacheDir, "status", "--porcelain", "--ignored")
+	status, err := runRepoCacheGit.v(cacheDir, "status", "--porcelain", "--ignored")
 	if err != nil {
 		return fmt.Errorf("checking cached import %s worktree status: %w", source, err)
 	}

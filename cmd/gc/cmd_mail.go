@@ -694,7 +694,7 @@ func resolveRawMailTargetForStorelessProvider(identifier string, stderr io.Write
 	if !isStorelessMailProvider() {
 		return resolvedMailTarget{}, false
 	}
-	store, err := openMailTargetStore()
+	store, err := openMailTargetStore.v()
 	if err != nil {
 		if isNoCityStoreError(err) {
 			return resolvedMailTarget{display: identifier, recipients: []string{identifier}}, true
@@ -723,7 +723,7 @@ func isNoCityStoreError(err error) bool {
 	return strings.Contains(msg, "not in a city directory") || strings.Contains(msg, "not a city directory")
 }
 
-var openMailTargetStore = tryOpenCityStore
+var openMailTargetStore = newHook(tryOpenCityStore)
 
 func tryOpenCityStore() (beads.Store, error) {
 	cityPath, err := resolveCity()

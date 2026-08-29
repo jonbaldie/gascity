@@ -98,19 +98,21 @@ func TestSkillListAgentCityScopedDirMatchingRigDoesNotShowRigSharedSkills(t *tes
 	}
 	writeCatalogFile(t, cityDir, "imports/helper/skills/plan/SKILL.md", "rig-import skill")
 
-	cfg := &config.City{
-		Rigs: []config.Rig{{Name: "fe", Path: rigDir}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigDir}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{
 			"fe": {{
 				SourceDir:   rigSkills,
 				BindingName: "helper",
 				PackName:    "helper",
 			}},
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor", Scope: "city", Dir: "fe"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	entries, err := listVisibleSkillEntries(cityDir, cfg, nil, "mayor", "")
 	if err != nil {

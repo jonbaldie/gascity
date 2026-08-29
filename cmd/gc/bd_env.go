@@ -152,20 +152,20 @@ var projectedDoltEnvKeys = []string{
 	"BEADS_DOLT_PASSWORD",
 }
 
-var beadsExecCommandRunnerWithEnv = beads.ExecCommandRunnerWithEnv
+var beadsExecCommandRunnerWithEnv = newHook(beads.ExecCommandRunnerWithEnv)
 
-var recoverManagedBDCommand = func(cityPath string) error {
+var recoverManagedBDCommand = newHook(func(cityPath string) error {
 	script := gcBeadsBdScriptPath(cityPath)
 	overrides := citylayout.CityRuntimeEnvMap(cityPath)
 	setProjectedDoltEnvEmpty(overrides)
 	environ := mergeRuntimeEnv(os.Environ(), overrides)
 	environ = append(environ, providerLifecycleDoltPathEnv(cityPath)...)
-	if gcBin := resolveProviderLifecycleGCBinary(); gcBin != "" {
+	if gcBin := resolveProviderLifecycleGCBinary.v(); gcBin != "" {
 		environ = removeEnvKey(environ, "GC_BIN")
 		environ = append(environ, "GC_BIN="+gcBin)
 	}
 	return runProviderOpWithEnv(script, environ, "recover")
-}
+})
 
 func setProjectedDoltEnvEmpty(env map[string]string) {
 	for _, key := range projectedDoltEnvKeys {
@@ -302,17 +302,17 @@ func bdCommandRunnerWithManagedRetry(cityPath string, envFn func(dir string) map
 	return func(dir, name string, args ...string) ([]byte, error) {
 		env := envFn(dir)
 		ensureProjectedDoltEnvExplicit(env)
-		runner := beadsExecCommandRunnerWithEnv(env)
+		runner := beadsExecCommandRunnerWithEnv.v(env)
 		out, err := runner(dir, name, args...)
 		if name != "bd" || !bdTransportRetryableError(cityPath, dir, env, err) {
 			return out, err
 		}
-		if recErr := recoverManagedBDCommand(cityPath); recErr != nil {
+		if recErr := recoverManagedBDCommand.v(cityPath); recErr != nil {
 			return out, err
 		}
 		retryEnv := envFn(dir)
 		ensureProjectedDoltEnvExplicit(retryEnv)
-		retryRunner := beadsExecCommandRunnerWithEnv(retryEnv)
+		retryRunner := beadsExecCommandRunnerWithEnv.v(retryEnv)
 		return retryRunner(dir, name, args...)
 	}
 }

@@ -1670,7 +1670,7 @@ const (
 	doltNomsErrorBytes = int64(20) * 1024 * 1024 * 1024 // 20 GB
 )
 
-var doltVersionCommandTimeout = 10 * time.Second
+var doltVersionCommandTimeout = newHook(10 * time.Second)
 
 const doltDirMeasureTimeout = 60 * time.Second
 
@@ -2930,11 +2930,11 @@ func defaultDoltVersionOutput() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), doltVersionCommandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), doltVersionCommandTimeout.v)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		return string(out), fmt.Errorf("dolt version timed out after %s", doltVersionCommandTimeout)
+		return string(out), fmt.Errorf("dolt version timed out after %s", doltVersionCommandTimeout.v)
 	}
 	return string(out), err
 }

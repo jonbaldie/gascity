@@ -9,9 +9,67 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/beads/contract"
 	"github.com/gastownhall/gascity/internal/fsys"
 )
+
+func TestBuildFullWorkflowSQLSnapshot(t *testing.T) {
+	root := beads.Bead{
+		ID:     "root",
+		Title:  "Workflow root",
+		Status: "open",
+		Type:   "convoy",
+		Metadata: map[string]string{
+			"gc.workflow_id": "workflow-1",
+			"gc.scope_kind":  "city",
+			"gc.scope_ref":   "city-1",
+		},
+	}
+	child := beads.Bead{
+		ID:     "child",
+		Title:  "Step one",
+		Status: "in_progress",
+		Type:   "task",
+		Metadata: map[string]string{
+			"gc.step_ref": "step-one",
+		},
+	}
+	candidate := workflowSQLStoreCandidate{
+		info: workflowStoreInfo{ref: "city:city-1"},
+	}
+
+	snapshot, err := buildFullWorkflowSQLSnapshot(
+		candidate,
+		root,
+		"fallback-kind",
+		"fallback-ref",
+		7,
+		[]beads.Bead{root, child},
+		map[string]beads.Bead{root.ID: root, child.ID: child},
+		map[string][]beads.Dep{
+			child.ID: {{IssueID: child.ID, DependsOnID: root.ID, Type: "blocks"}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("buildFullWorkflowSQLSnapshot() error = %v", err)
+	}
+	if snapshot.WorkflowID != "workflow-1" || snapshot.RootBeadID != root.ID {
+		t.Fatalf("snapshot identity = (%q, %q)", snapshot.WorkflowID, snapshot.RootBeadID)
+	}
+	if snapshot.RootStoreRef != candidate.info.ref || snapshot.ScopeKind != "city" || snapshot.ScopeRef != "city-1" {
+		t.Fatalf("snapshot scope = (%q, %q, %q)", snapshot.RootStoreRef, snapshot.ScopeKind, snapshot.ScopeRef)
+	}
+	if snapshot.SnapshotVersion != 7 || snapshot.SnapshotEventSeq == nil || *snapshot.SnapshotEventSeq != 7 {
+		t.Fatalf("snapshot version = (%d, %v)", snapshot.SnapshotVersion, snapshot.SnapshotEventSeq)
+	}
+	if len(snapshot.Beads) != 2 || snapshot.Beads[1].StepRef != "step-one" {
+		t.Fatalf("snapshot beads = %#v", snapshot.Beads)
+	}
+	if len(snapshot.Deps) != 1 || snapshot.Deps[0].From != root.ID || snapshot.Deps[0].To != child.ID {
+		t.Fatalf("snapshot deps = %#v", snapshot.Deps)
+	}
+}
 
 func TestResolveDoltConnectionUsesCanonicalExternalEndpoint(t *testing.T) {
 	clearDoltAuthEnv(t)

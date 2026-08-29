@@ -73,8 +73,8 @@ func sessionProviderContextForCity(cfg *config.City, cityPath, providerOverride 
 }
 
 var (
-	openSessionProviderStore   = openCityStoreAt
-	buildSessionProviderByName = newSessionProviderByName
+	openSessionProviderStore   = newHook(openCityStoreAt)
+	buildSessionProviderByName = newHook(newSessionProviderByName)
 )
 
 // tmuxConfigFromSession converts a config.SessionConfig into a
@@ -177,7 +177,7 @@ func loadProviderSessionSnapshot(ctx sessionProviderContext) *sessionBeadSnapsho
 	if ctx.cityPath == "" || ctx.providerName == "acp" {
 		return nil
 	}
-	store, err := openSessionProviderStore(ctx.cityPath)
+	store, err := openSessionProviderStore.v(ctx.cityPath)
 	if err != nil {
 		return nil
 	}
@@ -207,7 +207,7 @@ func newSessionProviderFromContextWithError(ctx sessionProviderContext, sessionB
 	// so the Session field from overrides is already resolved here.
 	requireACPWrapper := requiresACPProviderWrapper(sessionBeads, ctx.cityName, ctx.cfg)
 	if ctx.providerName != "acp" && needsACPProviderWrapper(sessionBeads, ctx.cityName, ctx.cfg) {
-		acpSP, acpErr := buildSessionProviderByName("acp", ctx.sc, ctx.cityName, ctx.cityPath)
+		acpSP, acpErr := buildSessionProviderByName.v("acp", ctx.sc, ctx.cityName, ctx.cityPath)
 		if acpErr != nil {
 			if requireACPWrapper {
 				return nil, fmt.Errorf("acp provider: %w", acpErr)

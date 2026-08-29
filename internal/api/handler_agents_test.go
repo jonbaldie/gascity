@@ -932,16 +932,20 @@ func TestAgentList_BaseOnlyDescendantUsesResolvedCache(t *testing.T) {
 	baseCodex := "builtin:codex"
 	state.cfg.Providers = map[string]config.ProviderSpec{
 		// Base-only descendant: no Command, no DisplayName.
-		"codex-max": {Base: &baseCodex},
+		"codex-max": {ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &baseCodex}},
 	}
 	state.cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 		"codex-max": {
-			Name:            "codex-max",
-			BuiltinAncestor: "codex",
-			Command:         "codex", // inherited from builtin:codex
-			Chain: []config.HopIdentity{
-				{Kind: "custom", Name: "codex-max"},
-				{Kind: "builtin", Name: "codex"},
+			Command: "codex", // inherited from builtin:codex
+			ResolvedProviderTransport: config.ResolvedProviderTransport{
+				Name:            "codex-max",
+				BuiltinAncestor: "codex",
+			},
+			ResolvedProviderState: config.ResolvedProviderState{
+				Chain: []config.HopIdentity{
+					{Kind: "custom", Name: "codex-max"},
+					{Kind: "builtin", Name: "codex"},
+				},
 			},
 		},
 	}
@@ -992,18 +996,20 @@ func TestAgentList_BaseOnlyDescendantUsesResolvedCache(t *testing.T) {
 // Command on the raw spec.
 func TestProviderPathCheck_BaseOnlyDescendant(t *testing.T) {
 	baseCodex := "builtin:codex"
-	cfg := &config.City{
-		Providers: map[string]config.ProviderSpec{
-			"codex-max": {Base: &baseCodex},
-		},
-		ResolvedProviders: map[string]config.ResolvedProvider{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Providers = map[string]config.ProviderSpec{
+			"codex-max": {ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &baseCodex}},
+		}
+		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"codex-max": {
-				Name:            "codex-max",
-				BuiltinAncestor: "codex",
-				Command:         "codex",
+				ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex-max", BuiltinAncestor: "codex"},
+				Command:                   "codex",
+				ResolvedProviderState:     config.ResolvedProviderState{},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 	got := providerPathCheck("codex-max", cfg)
 	if got != "codex" {
 		t.Errorf("providerPathCheck = %q, want %q", got, "codex")

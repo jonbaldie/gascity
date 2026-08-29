@@ -605,19 +605,19 @@ func TestInstallSupervisorSystemdRestartsWhenUnitChangesAndServiceActive(t *test
 		t.Fatal(err)
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
-	supervisorSystemctlActive = func(service string) bool {
+	})
+	supervisorSystemctlActive.set(func(service string) bool {
 		return service == "gascity-supervisor.service"
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -664,17 +664,17 @@ func TestInstallSupervisorSystemdWritesPrivateUnitFile(t *testing.T) {
 		},
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
-	supervisorSystemctlRun = func(_ ...string) error {
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
+	supervisorSystemctlRun.set(func(_ ...string) error {
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -706,19 +706,19 @@ func TestInstallSupervisorSystemdStartsInactiveService(t *testing.T) {
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -751,19 +751,19 @@ func TestInstallSupervisorSystemdUsesIsolatedUnitNameForIsolatedGCHome(t *testin
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1007,19 +1007,19 @@ func TestInstallSupervisorSystemdRemovesMatchingLegacyDefaultUnitForIsolatedGCHo
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1068,9 +1068,9 @@ func TestInstallSupervisorSystemdIgnoresLegacyStopDisableFailures(t *testing.T) 
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
-	supervisorSystemctlRun = func(args ...string) error {
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
+	supervisorSystemctlRun.set(func(args ...string) error {
 		if len(args) >= 3 && args[1] == "stop" && args[2] == defaultSupervisorSystemdUnit {
 			return errors.New("legacy stop failed")
 		}
@@ -1078,13 +1078,13 @@ func TestInstallSupervisorSystemdIgnoresLegacyStopDisableFailures(t *testing.T) 
 			return errors.New("legacy disable failed")
 		}
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1122,22 +1122,22 @@ func TestInstallSupervisorSystemdKeepsLegacyUnitWhenNewServiceFails(t *testing.T
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) >= 3 && args[1] == "start" && args[2] == supervisorSystemdServiceName() {
 			return errors.New("new unit failed to start")
 		}
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1198,11 +1198,11 @@ func TestInstallSupervisorSystemdKeepsLegacyUnitWhenEarlySetupFails(t *testing.T
 				Path:          "/usr/local/bin:/usr/bin:/bin",
 			}
 
-			oldRun := supervisorSystemctlRun
-			oldActive := supervisorSystemctlActive
+			oldRun := supervisorSystemctlRun.v
+			oldActive := supervisorSystemctlActive.v
 			var calls []string
 			failed := false
-			supervisorSystemctlRun = func(args ...string) error {
+			supervisorSystemctlRun.set(func(args ...string) error {
 				call := strings.Join(args, " ")
 				calls = append(calls, call)
 				if !failed && len(args) >= 2 && args[1] == tc.failVerb {
@@ -1210,13 +1210,13 @@ func TestInstallSupervisorSystemdKeepsLegacyUnitWhenEarlySetupFails(t *testing.T
 					return errors.New("early setup failed")
 				}
 				return nil
-			}
-			supervisorSystemctlActive = func(_ string) bool {
+			})
+			supervisorSystemctlActive.set(func(_ string) bool {
 				return false
-			}
+			})
 			t.Cleanup(func() {
-				supervisorSystemctlRun = oldRun
-				supervisorSystemctlActive = oldActive
+				supervisorSystemctlRun.set(oldRun)
+				supervisorSystemctlActive.set(oldActive)
 			})
 
 			var stdout, stderr bytes.Buffer
@@ -1270,11 +1270,11 @@ func TestInstallSupervisorSystemdRestoresPreviousCurrentUnitWhenUpdateFails(t *t
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorSystemctlRun
-	oldActive := supervisorSystemctlActive
+	oldRun := supervisorSystemctlRun.v
+	oldActive := supervisorSystemctlActive.v
 	var calls []string
 	startCalls := 0
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) >= 3 && args[1] == "start" && args[2] == supervisorSystemdServiceName() {
 			startCalls++
@@ -1283,13 +1283,13 @@ func TestInstallSupervisorSystemdRestoresPreviousCurrentUnitWhenUpdateFails(t *t
 			}
 		}
 		return nil
-	}
-	supervisorSystemctlActive = func(_ string) bool {
+	})
+	supervisorSystemctlActive.set(func(_ string) bool {
 		return false
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
-		supervisorSystemctlActive = oldActive
+		supervisorSystemctlRun.set(oldRun)
+		supervisorSystemctlActive.set(oldActive)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1335,14 +1335,14 @@ func TestUninstallSupervisorSystemdRemovesMatchingLegacyDefaultUnitForIsolatedGC
 		}
 	}
 
-	oldRun := supervisorSystemctlRun
+	oldRun := supervisorSystemctlRun.v
 	var calls []string
-	supervisorSystemctlRun = func(args ...string) error {
+	supervisorSystemctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
+		supervisorSystemctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1388,8 +1388,8 @@ func TestUninstallSupervisorSystemdIgnoresLegacyStopDisableFailures(t *testing.T
 		}
 	}
 
-	oldRun := supervisorSystemctlRun
-	supervisorSystemctlRun = func(args ...string) error {
+	oldRun := supervisorSystemctlRun.v
+	supervisorSystemctlRun.set(func(args ...string) error {
 		if len(args) >= 3 && args[1] == "stop" && args[2] == defaultSupervisorSystemdUnit {
 			return errors.New("legacy stop failed")
 		}
@@ -1397,9 +1397,9 @@ func TestUninstallSupervisorSystemdIgnoresLegacyStopDisableFailures(t *testing.T
 			return errors.New("legacy disable failed")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorSystemctlRun = oldRun
+		supervisorSystemctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1446,14 +1446,14 @@ func TestInstallSupervisorLaunchdRemovesMatchingLegacyDefaultPlistForIsolatedGCH
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1493,12 +1493,12 @@ func TestInstallSupervisorLaunchdWritesPrivatePlist(t *testing.T) {
 		},
 	}
 
-	oldRun := supervisorLaunchctlRun
-	supervisorLaunchctlRun = func(_ ...string) error {
+	oldRun := supervisorLaunchctlRun.v
+	supervisorLaunchctlRun.set(func(_ ...string) error {
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1530,14 +1530,14 @@ func TestInstallSupervisorLaunchdEnablesAndKickstartsLoadedService(t *testing.T)
 		Path:         "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1596,15 +1596,15 @@ func TestInstallSupervisorLaunchdIgnoresLegacyUnloadFailures(t *testing.T) {
 		Path:          "/usr/local/bin:/usr/bin:/bin",
 	}
 
-	oldRun := supervisorLaunchctlRun
-	supervisorLaunchctlRun = func(args ...string) error {
+	oldRun := supervisorLaunchctlRun.v
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		if len(args) == 2 && args[0] == "unload" && args[1] == legacyPath {
 			return errors.New("legacy unload failed")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1650,17 +1650,17 @@ func TestInstallSupervisorLaunchdKeepsLegacyPlistWhenNewServiceFails(t *testing.
 	}
 
 	currentPath := filepath.Join(homeDir, "Library", "LaunchAgents", supervisorLaunchdLabel()+".plist")
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) == 2 && args[0] == "load" && args[1] == currentPath {
 			return errors.New("new plist failed to load")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1724,9 +1724,9 @@ func TestInstallSupervisorLaunchdRestoresLegacyPlistWhenEnableFails(t *testing.T
 	currentPath := filepath.Join(homeDir, "Library", "LaunchAgents", label+".plist")
 	currentTarget := "gui/" + strconv.Itoa(os.Getuid()) + "/" + label
 	legacyTarget := "gui/" + strconv.Itoa(os.Getuid()) + "/" + defaultSupervisorLaunchdLabel
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) == 2 && args[0] == "enable" && args[1] == currentTarget {
 			return errors.New("new plist failed to enable")
@@ -1735,9 +1735,9 @@ func TestInstallSupervisorLaunchdRestoresLegacyPlistWhenEnableFails(t *testing.T
 			return errors.New("legacy plist failed to restart")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1805,17 +1805,17 @@ func TestInstallSupervisorLaunchdRestoresLegacyPlistWhenKickstartFails(t *testin
 
 	currentPath := filepath.Join(homeDir, "Library", "LaunchAgents", label+".plist")
 	currentTarget := "gui/" + strconv.Itoa(os.Getuid()) + "/" + label
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) == 3 && args[0] == "kickstart" && args[2] == currentTarget {
 			return errors.New("new plist failed to start")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1867,10 +1867,10 @@ func TestInstallSupervisorLaunchdRestoresPreviousCurrentPlistWhenUpdateFails(t *
 
 	label := supervisorLaunchdLabel()
 	target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + label
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
 	loadCalls := 0
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) == 2 && args[0] == "load" && args[1] == currentPath {
 			loadCalls++
@@ -1879,9 +1879,9 @@ func TestInstallSupervisorLaunchdRestoresPreviousCurrentPlistWhenUpdateFails(t *
 			}
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1949,14 +1949,14 @@ func TestUninstallSupervisorLaunchdRemovesMatchingLegacyDefaultPlistForIsolatedG
 		}
 	}
 
-	oldRun := supervisorLaunchctlRun
+	oldRun := supervisorLaunchctlRun.v
 	var calls []string
-	supervisorLaunchctlRun = func(args ...string) error {
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -2012,15 +2012,15 @@ func TestUninstallSupervisorLaunchdIgnoresLegacyUnloadFailures(t *testing.T) {
 		}
 	}
 
-	oldRun := supervisorLaunchctlRun
-	supervisorLaunchctlRun = func(args ...string) error {
+	oldRun := supervisorLaunchctlRun.v
+	supervisorLaunchctlRun.set(func(args ...string) error {
 		if len(args) == 2 && args[0] == "unload" && args[1] == legacyPath {
 			return errors.New("legacy unload failed")
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		supervisorLaunchctlRun = oldRun
+		supervisorLaunchctlRun.set(oldRun)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -2104,23 +2104,23 @@ func TestEnsureSupervisorRunningRejectsHomeOverride(t *testing.T) {
 }
 
 func TestWaitForSupervisorReadyUsesHookedTimeout(t *testing.T) {
-	oldAlive := supervisorAliveHook
-	oldTimeout := supervisorReadyTimeout
-	oldPoll := supervisorReadyPollInterval
+	oldAlive := supervisorAliveHook.v
+	oldTimeout := supervisorReadyTimeout.v
+	oldPoll := supervisorReadyPollInterval.v
 	calls := 0
-	supervisorAliveHook = func() int {
+	supervisorAliveHook.set(func() int {
 		calls++
 		if calls < 4 {
 			return 0
 		}
 		return 4242
-	}
-	supervisorReadyTimeout = 25 * time.Millisecond
-	supervisorReadyPollInterval = time.Millisecond
+	})
+	supervisorReadyTimeout.set(25 * time.Millisecond)
+	supervisorReadyPollInterval.set(time.Millisecond)
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorReadyTimeout = oldTimeout
-		supervisorReadyPollInterval = oldPoll
+		supervisorAliveHook.set(oldAlive)
+		supervisorReadyTimeout.set(oldTimeout)
+		supervisorReadyPollInterval.set(oldPoll)
 	})
 
 	var stderr bytes.Buffer
@@ -2128,21 +2128,21 @@ func TestWaitForSupervisorReadyUsesHookedTimeout(t *testing.T) {
 		t.Fatalf("waitForSupervisorReady code = %d, want 0; stderr=%q", code, stderr.String())
 	}
 	if calls < 4 {
-		t.Fatalf("supervisorAliveHook called %d times, want at least 4", calls)
+		t.Fatalf("supervisorAliveHook.v called %d times, want at least 4", calls)
 	}
 }
 
 func TestWaitForSupervisorReadySucceedsWhenAlreadyReadyEvenWithZeroTimeout(t *testing.T) {
-	oldAlive := supervisorAliveHook
-	oldTimeout := supervisorReadyTimeout
-	oldPoll := supervisorReadyPollInterval
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorReadyTimeout = 0
-	supervisorReadyPollInterval = time.Millisecond
+	oldAlive := supervisorAliveHook.v
+	oldTimeout := supervisorReadyTimeout.v
+	oldPoll := supervisorReadyPollInterval.v
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorReadyTimeout.set(0)
+	supervisorReadyPollInterval.set(time.Millisecond)
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorReadyTimeout = oldTimeout
-		supervisorReadyPollInterval = oldPoll
+		supervisorAliveHook.set(oldAlive)
+		supervisorReadyTimeout.set(oldTimeout)
+		supervisorReadyPollInterval.set(oldPoll)
 	})
 
 	var stderr bytes.Buffer
@@ -2259,13 +2259,13 @@ func TestControllerStatusForSupervisorManagedCity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return true, "", true }
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return true, "", true })
 	defer func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	}()
 
 	ctrl := controllerStatusForCity(cityPath)
@@ -2290,13 +2290,13 @@ func TestSupervisorCityAPIClientRequiresRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldAlive := supervisorAliveHook
-	oldRunning := supervisorCityRunningHook
-	supervisorAliveHook = func() int { return 4242 }
-	supervisorCityRunningHook = func(string) (bool, string, bool) { return false, "", true }
+	oldAlive := supervisorAliveHook.v
+	oldRunning := supervisorCityRunningHook.v
+	supervisorAliveHook.set(func() int { return 4242 })
+	supervisorCityRunningHook.set(func(string) (bool, string, bool) { return false, "", true })
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		supervisorCityRunningHook = oldRunning
+		supervisorAliveHook.set(oldAlive)
+		supervisorCityRunningHook.set(oldRunning)
 	})
 
 	if client := supervisorCityAPIClient(cityPath); client != nil {
@@ -2307,7 +2307,12 @@ func TestSupervisorCityAPIClientRequiresRunning(t *testing.T) {
 func TestCityRegistryReportsRunningOnlyAfterStartup(t *testing.T) {
 	cs := &controllerState{}
 	mc := &managedCity{
-		cr:     &CityRuntime{cityName: "bright-lights", cs: cs},
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cityName = "bright-lights"
+			cr.cs = cs
+			return cr
+		}(),
 		name:   "bright-lights",
 		status: "adopting_sessions",
 	}
@@ -2471,13 +2476,13 @@ func TestDoStartRejectsStandaloneOnlyFlagsUnderSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldExtraConfigFiles := extraConfigFiles
-	oldNoStrictMode := noStrictMode
-	extraConfigFiles = []string{"override.toml"}
-	noStrictMode = true
+	oldExtraConfigFiles := extraConfigFiles.Slice()
+	oldNoStrictMode := noStrictMode.Get()
+	_ = extraConfigFiles.Replace([]string{"override.toml"})
+	noStrictMode.SetBool(true)
 	t.Cleanup(func() {
-		extraConfigFiles = oldExtraConfigFiles
-		noStrictMode = oldNoStrictMode
+		_ = extraConfigFiles.Replace(oldExtraConfigFiles)
+		noStrictMode.SetBool(oldNoStrictMode)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -2502,19 +2507,23 @@ func TestStopManagedCityForcesCleanupAfterTimeout(t *testing.T) {
 		cancel: func() {},
 		done:   make(chan struct{}),
 		closer: closer,
-		cr: &CityRuntime{
-			cfg: &config.City{
-				Session: config.SessionConfig{StartupTimeout: "20ms"},
-				Daemon: config.DaemonConfig{
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cfg = func() *config.City {
+				cfg := &config.City{}
+				cfg.Session = config.SessionConfig{StartupTimeout: "20ms"}
+				cfg.Daemon = config.DaemonConfig{
 					ShutdownTimeout:   "20ms",
 					DriftDrainTimeout: "20ms",
-				},
-			},
-			sp:     runtime.NewFake(),
-			rec:    events.Discard,
-			stdout: io.Discard,
-			stderr: io.Discard,
-		},
+				}
+				return cfg
+			}()
+			cr.sp = runtime.NewFake()
+			cr.rec = events.Discard
+			cr.stdout = io.Discard
+			cr.stderr = io.Discard
+			return cr
+		}(),
 	}
 
 	var stderr bytes.Buffer
@@ -2552,19 +2561,23 @@ func TestStopManagedCityDoesNotUseStartupOrDriftTimeouts(t *testing.T) {
 		cancel: func() {},
 		done:   make(chan struct{}),
 		closer: closer,
-		cr: &CityRuntime{
-			cfg: &config.City{
-				Session: config.SessionConfig{StartupTimeout: "3m"},
-				Daemon: config.DaemonConfig{
+		cr: func() *CityRuntime {
+			cr := &CityRuntime{}
+			cr.cfg = func() *config.City {
+				cfg := &config.City{}
+				cfg.Session = config.SessionConfig{StartupTimeout: "3m"}
+				cfg.Daemon = config.DaemonConfig{
 					ShutdownTimeout:   "20ms",
 					DriftDrainTimeout: "2m",
-				},
-			},
-			sp:     runtime.NewFake(),
-			rec:    events.Discard,
-			stdout: io.Discard,
-			stderr: io.Discard,
-		},
+				}
+				return cfg
+			}()
+			cr.sp = runtime.NewFake()
+			cr.rec = events.Discard
+			cr.stdout = io.Discard
+			cr.stderr = io.Discard
+			return cr
+		}(),
 	}
 
 	var stderr bytes.Buffer

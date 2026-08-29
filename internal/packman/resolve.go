@@ -65,7 +65,7 @@ func DefaultConstraint(version string) (string, error) {
 }
 
 func listRemoteTags(source string) (map[string]string, error) {
-	out, err := runGit("", "ls-remote", "--tags", normalizeRemoteSource(source).CloneURL)
+	out, err := runGit.v("", "ls-remote", "--tags", normalizeRemoteSource(source).CloneURL)
 	if err != nil {
 		return nil, fmt.Errorf("listing tags for %q: %w", source, err)
 	}

@@ -42,7 +42,7 @@ func TestDoRigRestart(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", &stdout, &stderr)
+	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -79,7 +79,7 @@ func TestDoRigRestartNoneRunning(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", &stdout, &stderr)
+	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}
@@ -109,7 +109,7 @@ func TestDoRigRestartWithPool(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", &stdout, &stderr)
+	code := doRigRestart(sp, rec, nil, nil, agents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -155,7 +155,7 @@ func TestDoRigRestart_UsesLogicalAgentSubjectForCustomSessionNames(t *testing.T)
 	agents := []config.Agent{{Name: "worker", Dir: "frontend", MaxActiveSessions: intPtr(1)}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -195,7 +195,7 @@ func TestDoRigRestart_UsesPoolSessionBeadsForCustomSessionNames(t *testing.T) {
 	}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -238,7 +238,7 @@ func TestDoRigRestart_UsesUnlimitedPoolSessionBeadsForCustomSessionNames(t *test
 	}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -280,7 +280,7 @@ func TestDoRigRestart_UsesLegacyPoolAgentLabelForCustomSessionNames(t *testing.T
 	}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -322,7 +322,7 @@ func TestDoRigRestart_UsesLegacyUnlimitedPoolAgentLabelForCustomSessionNames(t *
 	}}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", &stdout, &stderr)
+	code := doRigRestart(sp, rec, store, nil, agents, "frontend", "city", "{{.Agent}}", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -361,7 +361,7 @@ func TestDoRigRestart_UsesFullCityGraphForStopOrdering(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- doRigRestart(sp, rec, nil, fullCfg, rigAgents, "frontend", "city", "", &stdout, &stderr)
+		done <- doRigRestart(sp, rec, nil, fullCfg, rigAgents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	}()
 
 	firstWave := sp.waitForStops(t, 1)
@@ -401,7 +401,7 @@ func TestDoRigRestartStopError(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doRigRestart(wrapper, rec, nil, nil, agents, "frontend", "city", "", &stdout, &stderr)
+	code := doRigRestart(wrapper, rec, nil, nil, agents, "frontend", "city", "", rigRestartOutput{stdout: &stdout, stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("code = %d, want 0", code)
 	}

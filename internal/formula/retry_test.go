@@ -17,12 +17,12 @@ func TestApplyRetriesBasic(t *testing.T) {
 			Needs:       []string{"setup"},
 			Assignee:    "polecat",
 			Labels:      []string{"pool:polecat"},
-			Metadata: map[string]string{
+			stepAdvanced: stepAdvanced{Metadata: map[string]string{
 				"gc.scope_ref":  "body",
 				"gc.scope_role": "member",
 				"gc.on_fail":    "abort_scope",
 				"custom":        "value",
-			},
+			}},
 			Retry: &RetrySpec{
 				MaxAttempts: 3,
 				OnExhausted: "soft_fail",
@@ -232,14 +232,14 @@ func TestApplyRetriesDefaultOnExhausted(t *testing.T) {
 
 func TestApplyRetriesFrozenSpecRoundTrips(t *testing.T) {
 	original := &Step{
-		ID:          "deploy",
-		Title:       "Deploy {{service}}",
-		Description: "Deploy service to production",
-		Type:        "task",
-		Assignee:    "deployer",
-		Labels:      []string{"pool:deploy", "critical"},
-		Metadata:    map[string]string{"env": "prod"},
-		Retry:       &RetrySpec{MaxAttempts: 3, OnExhausted: "soft_fail"},
+		ID:           "deploy",
+		Title:        "Deploy {{service}}",
+		Description:  "Deploy service to production",
+		Type:         "task",
+		Assignee:     "deployer",
+		Labels:       []string{"pool:deploy", "critical"},
+		stepAdvanced: stepAdvanced{Metadata: map[string]string{"env": "prod"}},
+		Retry:        &RetrySpec{MaxAttempts: 3, OnExhausted: "soft_fail"},
 	}
 
 	got, err := ApplyRetries([]*Step{original})

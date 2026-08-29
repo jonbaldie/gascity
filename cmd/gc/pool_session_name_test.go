@@ -564,15 +564,17 @@ func TestReleaseOrphanedPoolAssignments_ReopensStaleDirectAssigneeForNamedBacked
 		t.Fatalf("Reload work bead: %v", err)
 	}
 
-	cfg := &config.City{
-		Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}},
-		NamedSessions: []config.NamedSession{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Agents = []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}}
+		cfg.NamedSessions = []config.NamedSession{{
 			Name:     "reviewer",
 			Template: "worker",
 			Mode:     "on_demand",
-		}},
-		ResolvedWorkspaceName: "test-city",
-	}
+		}}
+		cfg.ResolvedWorkspaceName = "test-city"
+		return cfg
+	}()
 
 	released := releaseOrphanedPoolAssignments(store, cfg, nil, []beads.Bead{work}, nil, nil)
 	if len(released) != 1 || released[0].ID != work.ID {
@@ -609,15 +611,17 @@ func TestReleaseOrphanedPoolAssignments_PreservesCanonicalNamedIdentity(t *testi
 		t.Fatalf("Reload work bead: %v", err)
 	}
 
-	cfg := &config.City{
-		Agents: []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}},
-		NamedSessions: []config.NamedSession{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Agents = []config.Agent{{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}}
+		cfg.NamedSessions = []config.NamedSession{{
 			Name:     "reviewer",
 			Template: "worker",
 			Mode:     "on_demand",
-		}},
-		ResolvedWorkspaceName: "test-city",
-	}
+		}}
+		cfg.ResolvedWorkspaceName = "test-city"
+		return cfg
+	}()
 
 	released := releaseOrphanedPoolAssignments(store, cfg, nil, []beads.Bead{work}, nil, nil)
 	if len(released) != 0 {

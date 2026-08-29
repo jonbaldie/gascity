@@ -156,13 +156,15 @@ type = "task"
 	})
 
 	store := &graphApplySpyStore{MemStore: beads.NewMemStore()}
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		Agents: []config.Agent{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.Agents = []config.Agent{
 			{Name: "worker", MaxActiveSessions: intPtr(1)},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 
 	deps := slingDeps{

@@ -129,11 +129,11 @@ func TestDoRigStatusReportsObservationErrors(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	dops := newFakeDrainOps()
-	oldObserve := observeSessionTargetForStatus
-	observeSessionTargetForStatus = func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
+	oldObserve := observeSessionTargetForStatus.v
+	observeSessionTargetForStatus.set(func(string, beads.Store, runtime.Provider, *config.City, string) (worker.LiveObservation, error) {
 		return worker.LiveObservation{}, errors.New("status observation unavailable")
-	}
-	t.Cleanup(func() { observeSessionTargetForStatus = oldObserve })
+	})
+	t.Cleanup(func() { observeSessionTargetForStatus.set(oldObserve) })
 	rig := config.Rig{Name: "frontend", Path: "/tmp/frontend"}
 	agents := []config.Agent{
 		{Name: "worker", Dir: "frontend", MaxActiveSessions: intPtr(1)},

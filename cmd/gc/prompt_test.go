@@ -7,9 +7,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/fsys"
 )
+
+func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx PromptContext, sessionTemplate string, stderr io.Writer, packDirs []string, injectFragments []string, store beads.Store) string {
+	return renderPromptWithOptions(fs, cityPath, cityName, templatePath, ctx, promptRenderOptions{
+		sessionTemplate: sessionTemplate,
+		stderr:          stderr,
+		packDirs:        packDirs,
+		injectFragments: injectFragments,
+		store:           store,
+	})
+}
 
 func TestRenderPromptEmptyPath(t *testing.T) {
 	f := fsys.NewFake()

@@ -95,14 +95,14 @@ func TestIsRunning(t *testing.T) {
 
 	// Pod exists + tmux alive → running.
 	addRunningPod(fake, "gc-test-agent", "gc-test-agent")
-	fake.setExecResult("gc-test-agent", []string{"tmux", "has-session", "-t", "main"}, "", nil)
+	fake.SetExecResult("gc-test-agent", []string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	if !p.IsRunning("gc-test-agent") {
 		t.Error("IsRunning returned false for running session")
 	}
 
 	// Pod exists but tmux dead → not running.
-	fake.setExecResult("gc-test-agent", []string{"tmux", "has-session", "-t", "main"}, "",
+	fake.SetExecResult("gc-test-agent", []string{"tmux", "has-session", "-t", "main"}, "",
 		fmt.Errorf("no session: main"))
 
 	if p.IsRunning("gc-test-agent") {
@@ -272,7 +272,7 @@ func TestMetaOps(t *testing.T) {
 	}
 
 	// GetMeta — configure fake to return the value.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "show-environment", "-t", "main", "GC_DRAIN"},
 		"GC_DRAIN=true\n", nil)
 
@@ -285,7 +285,7 @@ func TestMetaOps(t *testing.T) {
 	}
 
 	// GetMeta with unset key.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "show-environment", "-t", "main", "MISSING"},
 		"-MISSING\n", nil)
 
@@ -310,7 +310,7 @@ func TestPeek(t *testing.T) {
 	addRunningPod(fake, "gc-test-agent", "gc-test-agent")
 
 	// Configure fake to return captured output.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "capture-pane", "-t", "main", "-p", "-S", "-50"},
 		"line1\nline2\nline3\n", nil)
 
@@ -330,7 +330,7 @@ func TestGetLastActivity(t *testing.T) {
 	addRunningPod(fake, "gc-test-agent", "gc-test-agent")
 
 	// Configure fake to return epoch timestamp.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "display-message", "-t", "main", "-p", "#{session_activity}"},
 		"1709300000\n", nil)
 
@@ -392,7 +392,7 @@ func TestProcessAlive(t *testing.T) {
 
 	// Pod with process running.
 	addRunningPod(fake, "gc-test-agent", "gc-test-agent")
-	fake.setExecResult("gc-test-agent", []string{"pgrep", "-f", "claude"}, "1234\n", nil)
+	fake.SetExecResult("gc-test-agent", []string{"pgrep", "-f", "claude"}, "1234\n", nil)
 
 	if !p.ProcessAlive("gc-test-agent", []string{"claude"}) {
 		t.Error("ProcessAlive returned false when process is running")
@@ -427,7 +427,7 @@ func TestStartCreatesPodsAndWaits(t *testing.T) {
 
 	// Configure fake to make tmux has-session succeed immediately.
 	// The fake createPod sets phase=Running automatically.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -475,7 +475,7 @@ func TestStartDetectsStalePod(t *testing.T) {
 	}
 
 	// After deletion and recreation, tmux works.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -508,7 +508,7 @@ func TestStartRejectsExistingLiveSession(t *testing.T) {
 
 	// Pre-existing pod with live tmux.
 	addRunningPod(fake, "gc-test-agent", "gc-test-agent")
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -538,7 +538,7 @@ func TestStartTreatsYoungPodWithDeadTmuxAsInitializing(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	// tmux not up yet (workspace init still blocking).
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "",
 		fmt.Errorf("no server running on /tmp/tmux-1000/default"))
 
@@ -576,7 +576,7 @@ func TestStartDeletesOldPodWithDeadTmux(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	// tmux dead — genuinely stale.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "",
 		fmt.Errorf("no server running on /tmp/tmux-1000/default"))
 
@@ -1320,7 +1320,7 @@ func TestStartUsesPodBeadsRepairScript(t *testing.T) {
 	p.prebaked = true
 	p.postStartSettle = 0
 
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -1369,7 +1369,7 @@ func TestStartWarnsWhenInitBeadsInPodFails(t *testing.T) {
 		}
 		return "", nil
 	}
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -1462,7 +1462,7 @@ func TestStartSkipsStagingWhenPrebaked(t *testing.T) {
 	p.prebaked = true
 
 	// Configure fake so tmux check succeeds.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -1536,7 +1536,7 @@ func TestStartSucceedsWhenSessionStaysAlive(t *testing.T) {
 	p.postStartSettle = 0
 
 	// tmux has-session always succeeds.
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -1594,7 +1594,7 @@ func TestStartSendsNudge(t *testing.T) {
 	p := newProviderWithOps(fake)
 	p.postStartSettle = 0
 
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{
@@ -1639,7 +1639,7 @@ func TestStartSkipsNudgeWhenEmpty(t *testing.T) {
 	p := newProviderWithOps(fake)
 	p.postStartSettle = 0
 
-	fake.setExecResult("gc-test-agent",
+	fake.SetExecResult("gc-test-agent",
 		[]string{"tmux", "has-session", "-t", "main"}, "", nil)
 
 	cfg := runtime.Config{

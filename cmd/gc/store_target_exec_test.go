@@ -179,9 +179,9 @@ func TestGcExecLifecycleInitProcessEnvDoesNotLeakAmbientBEADS_DIRForGcBeadsK8s(t
 
 func TestGcExecStoreEnvProjectsGCBinForGcBeadsBd(t *testing.T) {
 	cityDir := t.TempDir()
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return "/opt/gc/bin/gc" }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return "/opt/gc/bin/gc" })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
 	env := gcExecStoreEnv(cityDir, execStoreTarget{
 		ScopeRoot: cityDir,
@@ -196,9 +196,9 @@ func TestGcExecStoreEnvProjectsGCBinForGcBeadsBd(t *testing.T) {
 
 func TestGcExecStoreEnvDoesNotProjectGCBinForUnrelatedExecProvider(t *testing.T) {
 	cityDir := t.TempDir()
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return "/opt/gc/bin/gc" }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return "/opt/gc/bin/gc" })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
 	env := gcExecStoreEnv(cityDir, execStoreTarget{
 		ScopeRoot: cityDir,

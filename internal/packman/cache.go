@@ -13,7 +13,7 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 )
 
-var runGit = defaultRunGit
+var runGit = newHook(defaultRunGit)
 
 // RepoCacheRoot returns the shared machine-local cache root for URL+commit clones.
 func RepoCacheRoot() (string, error) {
@@ -109,10 +109,10 @@ func handleMissingGitCache(cachePath string) (bool, error) {
 }
 
 func cloneAndValidateRepo(source, commit, cloneURL, cachePath string) (string, error) {
-	if _, err := runGit("", "clone", "--quiet", cloneURL, cachePath); err != nil {
+	if _, err := runGit.v("", "clone", "--quiet", cloneURL, cachePath); err != nil {
 		return "", fmt.Errorf("cloning %q: %w", source, err)
 	}
-	if _, err := runGit(cachePath, "checkout", "--quiet", commit); err != nil {
+	if _, err := runGit.v(cachePath, "checkout", "--quiet", commit); err != nil {
 		return "", fmt.Errorf("checking out %q: %w", commit, err)
 	}
 	if err := validateCachedPackRoot(source, cachePath); err != nil {
@@ -133,7 +133,7 @@ func withRepoCacheReadLock(fn func() error) error {
 }
 
 func checkoutExistingCache(cachePath, commit string) error {
-	head, headErr := runGit(cachePath, "rev-parse", "HEAD")
+	head, headErr := runGit.v(cachePath, "rev-parse", "HEAD")
 	if headErr == nil && sameCommit(head, commit) {
 		dirty, err := cachedRepoDirty(cachePath)
 		if err != nil {
@@ -144,7 +144,7 @@ func checkoutExistingCache(cachePath, commit string) error {
 		}
 		return resetCachedRepo(cachePath, commit)
 	}
-	if _, err := runGit(cachePath, "checkout", "--quiet", commit); err != nil {
+	if _, err := runGit.v(cachePath, "checkout", "--quiet", commit); err != nil {
 		if headErr != nil {
 			return fmt.Errorf("reading cached repo HEAD: %w; checking out %q: %w", headErr, commit, err)
 		}
@@ -154,7 +154,7 @@ func checkoutExistingCache(cachePath, commit string) error {
 }
 
 func cachedRepoDirty(cachePath string) (bool, error) {
-	status, err := runGit(cachePath, "status", "--porcelain", "--ignored")
+	status, err := runGit.v(cachePath, "status", "--porcelain", "--ignored")
 	if err != nil {
 		return false, fmt.Errorf("checking cached repo worktree status: %w", err)
 	}
@@ -162,7 +162,7 @@ func cachedRepoDirty(cachePath string) (bool, error) {
 }
 
 func validateCachedRepoCheckout(cachePath, commit string) error {
-	head, err := runGit(cachePath, "rev-parse", "HEAD")
+	head, err := runGit.v(cachePath, "rev-parse", "HEAD")
 	if err != nil {
 		return fmt.Errorf("reading cached repo HEAD: %w", err)
 	}
@@ -180,10 +180,10 @@ func validateCachedRepoCheckout(cachePath, commit string) error {
 }
 
 func resetCachedRepo(cachePath, commit string) error {
-	if _, err := runGit(cachePath, "reset", "--hard", "--quiet", commit); err != nil {
+	if _, err := runGit.v(cachePath, "reset", "--hard", "--quiet", commit); err != nil {
 		return fmt.Errorf("resetting cached repo to %q: %w", commit, err)
 	}
-	if _, err := runGit(cachePath, "clean", "-ffdx", "--quiet"); err != nil {
+	if _, err := runGit.v(cachePath, "clean", "-ffdx", "--quiet"); err != nil {
 		return fmt.Errorf("cleaning cached repo: %w", err)
 	}
 	return nil

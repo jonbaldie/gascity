@@ -2542,10 +2542,10 @@ func TestNewSessionSet_Nil(t *testing.T) {
 }
 
 func TestSessionPrefixPattern_AlwaysIncludesGCAndHQ(t *testing.T) {
-	// Even without PrefixResolver, the pattern should include gc and hq as safe defaults.
-	old := PrefixResolver
-	PrefixResolver = nil
-	defer func() { PrefixResolver = old }()
+	// Even without PrefixResolver.v, the pattern should include gc and hq as safe defaults.
+	old := PrefixResolver.v
+	PrefixResolver.set(nil)
+	defer func() { PrefixResolver.set(old) }()
 
 	pattern := sessionPrefixPattern()
 	if !strings.Contains(pattern, "gc") {
@@ -2724,10 +2724,10 @@ func TestSetBindings_PreserveFallbackOnRepeatedCalls(t *testing.T) {
 }
 
 func TestSessionPrefixPattern_WithPrefixResolver(t *testing.T) {
-	// Set a PrefixResolver that returns extra prefixes.
-	old := PrefixResolver
-	PrefixResolver = func() []string { return []string{"ab", "cd"} }
-	defer func() { PrefixResolver = old }()
+	// Set a PrefixResolver.v that returns extra prefixes.
+	old := PrefixResolver.v
+	PrefixResolver.set(func() []string { return []string{"ab", "cd"} })
+	defer func() { PrefixResolver.set(old) }()
 
 	pattern := sessionPrefixPattern()
 	// Must include defaults (gc, hq) plus injected prefixes.

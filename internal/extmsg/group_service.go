@@ -324,7 +324,7 @@ func ensureParticipantMembership(ctx context.Context, s *groupService, group Con
 		SessionID:      sessionID,
 		BackfillPolicy: MembershipBackfillAll,
 		Owner:          MembershipOwnerGroup,
-		Now:            timeNow(),
+		Now:            timeNow.v(),
 	})
 	if err != nil {
 		return wrapTranscriptSyncError("ensure transcript membership after participant upsert", err)
@@ -348,7 +348,7 @@ func cleanupParticipantMembership(ctx context.Context, s *groupService, group Co
 			Conversation: group.RootConversation,
 			SessionID:    cleanupSessionID,
 			Owner:        MembershipOwnerGroup,
-			Now:          timeNow(),
+			Now:          timeNow.v(),
 		})
 		if removeErr == nil || errors.Is(removeErr, ErrMembershipNotFound) {
 			continue
@@ -472,7 +472,7 @@ func removeParticipantMembership(ctx context.Context, s *groupService, group Con
 			Conversation: group.RootConversation,
 			SessionID:    sessionID,
 			Owner:        MembershipOwnerGroup,
-			Now:          timeNow(),
+			Now:          timeNow.v(),
 		}); err != nil && !errors.Is(err, ErrMembershipNotFound) {
 			return wrapTranscriptSyncError("remove transcript membership after participant removal", err)
 		}

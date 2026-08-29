@@ -333,31 +333,31 @@ func TestLifecycleCoordination_InitDirIfReady_RetriesTransientManagedDoltFailure
 	MaterializeBuiltinPacks(dir) //nolint:errcheck
 	t.Setenv("GC_BEADS", "bd")
 
-	originalEnsure := initDirIfReadyEnsureBeadsProvider
-	originalInitAndHook := initDirIfReadyInitAndHookDir
-	originalDelay := initDirIfReadyRetryDelay
+	originalEnsure := initDirIfReadyEnsureBeadsProvider.v
+	originalInitAndHook := initDirIfReadyInitAndHookDir.v
+	originalDelay := initDirIfReadyRetryDelay.v
 	t.Cleanup(func() {
-		initDirIfReadyEnsureBeadsProvider = originalEnsure
-		initDirIfReadyInitAndHookDir = originalInitAndHook
-		initDirIfReadyRetryDelay = originalDelay
+		initDirIfReadyEnsureBeadsProvider.set(originalEnsure)
+		initDirIfReadyInitAndHookDir.set(originalInitAndHook)
+		initDirIfReadyRetryDelay.set(originalDelay)
 	})
 
-	initDirIfReadyRetryDelay = 0
+	initDirIfReadyRetryDelay.set(0)
 
 	var ensureCalls int
-	initDirIfReadyEnsureBeadsProvider = func(_ string) error {
+	initDirIfReadyEnsureBeadsProvider.set(func(_ string) error {
 		ensureCalls++
 		return nil
-	}
+	})
 
 	var initCalls int
-	initDirIfReadyInitAndHookDir = func(_, _, _ string) error {
+	initDirIfReadyInitAndHookDir.set(func(_, _, _ string) error {
 		initCalls++
 		if initCalls == 1 {
 			return fmt.Errorf("exec beads init: signal: terminated")
 		}
 		return nil
-	}
+	})
 
 	deferred, err := initDirIfReady(dir, dir, "gc")
 	if err != nil {
@@ -386,28 +386,28 @@ func TestLifecycleCoordination_InitDirIfReady_DoesNotRetryNonManagedProviderFail
 	script := writeSpyScript(t, logFile)
 	t.Setenv("GC_BEADS", "exec:"+script)
 
-	originalEnsure := initDirIfReadyEnsureBeadsProvider
-	originalInitAndHook := initDirIfReadyInitAndHookDir
-	originalDelay := initDirIfReadyRetryDelay
+	originalEnsure := initDirIfReadyEnsureBeadsProvider.v
+	originalInitAndHook := initDirIfReadyInitAndHookDir.v
+	originalDelay := initDirIfReadyRetryDelay.v
 	t.Cleanup(func() {
-		initDirIfReadyEnsureBeadsProvider = originalEnsure
-		initDirIfReadyInitAndHookDir = originalInitAndHook
-		initDirIfReadyRetryDelay = originalDelay
+		initDirIfReadyEnsureBeadsProvider.set(originalEnsure)
+		initDirIfReadyInitAndHookDir.set(originalInitAndHook)
+		initDirIfReadyRetryDelay.set(originalDelay)
 	})
 
-	initDirIfReadyRetryDelay = 0
+	initDirIfReadyRetryDelay.set(0)
 
 	var ensureCalls int
-	initDirIfReadyEnsureBeadsProvider = func(_ string) error {
+	initDirIfReadyEnsureBeadsProvider.set(func(_ string) error {
 		ensureCalls++
 		return nil
-	}
+	})
 
 	var initCalls int
-	initDirIfReadyInitAndHookDir = func(_, _, _ string) error {
+	initDirIfReadyInitAndHookDir.set(func(_, _, _ string) error {
 		initCalls++
 		return fmt.Errorf("exec beads init: signal: terminated")
-	}
+	})
 
 	deferred, err := initDirIfReady(dir, dir, "gc")
 	if err == nil {

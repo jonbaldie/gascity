@@ -299,25 +299,27 @@ func TestExpandStepDoesNotMutateSharedTemplateState(t *testing.T) {
 	t.Parallel()
 
 	template := []*Step{{
-		ID:      "{target}.worker",
-		Title:   "Worker {target.title}",
-		Timeout: "{target.id}0s",
-		ExpandVars: map[string]string{
-			"who": "{target.id}",
-		},
-		Gate: &Gate{
-			Type:    "gh:run",
-			ID:      "{target.id}",
-			Timeout: "{target.title}",
-		},
-		Loop: &LoopSpec{
-			Until: "{target.id}",
-			Range: "{target.title}",
-			Var:   "item",
-			Body: []*Step{{
-				ID:    "{target}.loop",
-				Title: "Loop {target.title}",
-			}},
+		ID:    "{target}.worker",
+		Title: "Worker {target.title}",
+		stepAdvanced: stepAdvanced{
+			Timeout: "{target.id}0s",
+			ExpandVars: map[string]string{
+				"who": "{target.id}",
+			},
+			Gate: &Gate{
+				Type:    "gh:run",
+				ID:      "{target.id}",
+				Timeout: "{target.title}",
+			},
+			Loop: &LoopSpec{
+				Until: "{target.id}",
+				Range: "{target.title}",
+				Var:   "item",
+				Body: []*Step{{
+					ID:    "{target}.loop",
+					Title: "Loop {target.title}",
+				}},
+			},
 		},
 		Ralph: &RalphSpec{
 			MaxAttempts: 2,

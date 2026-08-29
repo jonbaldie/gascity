@@ -16,7 +16,7 @@ func TestBuiltinFamily_DirectBuiltinReturnsItself(t *testing.T) {
 func TestBuiltinFamily_ExplicitEmptyShadowedBuiltinHasNoFamily(t *testing.T) {
 	empty := ""
 	cityProviders := map[string]ProviderSpec{
-		"codex": {Base: &empty, Command: "codex"},
+		"codex": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &empty}, Command: "codex"},
 	}
 	if got := BuiltinFamily("codex", cityProviders); got != "" {
 		t.Errorf("BuiltinFamily(shadowed codex base empty) = %q, want empty", got)
@@ -39,9 +39,11 @@ func TestBuiltinFamily_WrappedCodexViaExplicitBase(t *testing.T) {
 	base := "builtin:codex"
 	cityProviders := map[string]ProviderSpec{
 		"codex-mini": {
-			Base:          &base,
-			Command:       "codex-mini",
-			ResumeCommand: "codex resume {{.SessionKey}}",
+			Command: "codex-mini",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          &base,
+				ResumeCommand: "codex resume {{.SessionKey}}",
+			},
 		},
 	}
 	if got := BuiltinFamily("codex-mini", cityProviders); got != "codex" {
@@ -54,7 +56,7 @@ func TestBuiltinFamily_WrappedCodexViaExplicitBase(t *testing.T) {
 func TestBuiltinFamily_WrappedGeminiViaExplicitBase(t *testing.T) {
 	base := "builtin:gemini"
 	cityProviders := map[string]ProviderSpec{
-		"gemini-fast": {Base: &base, Command: "gemini-fast"},
+		"gemini-fast": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base}, Command: "gemini-fast"},
 	}
 	if got := BuiltinFamily("gemini-fast", cityProviders); got != "gemini" {
 		t.Errorf("BuiltinFamily(gemini-fast via base=builtin:gemini) = %q, want %q", got, "gemini")
@@ -95,8 +97,8 @@ func TestBuiltinFamily_ProviderPrefixChainNoBuiltin(t *testing.T) {
 	b := "" // B is a chain root with no base
 	emptyBase := b
 	cityProviders := map[string]ProviderSpec{
-		"A": {Base: &a, Command: "my-a"},
-		"B": {Base: &emptyBase, Command: "my-b"},
+		"A": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &a}, Command: "my-a"},
+		"B": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &emptyBase}, Command: "my-b"},
 	}
 	if got := BuiltinFamily("A", cityProviders); got != "" {
 		t.Errorf("BuiltinFamily(A→provider:B→root) = %q, want empty (no built-in in chain)", got)
@@ -110,8 +112,8 @@ func TestBuiltinFamily_CycleReturnsEmpty(t *testing.T) {
 	aBase := "provider:B"
 	bBase := "provider:A"
 	cityProviders := map[string]ProviderSpec{
-		"A": {Base: &aBase},
-		"B": {Base: &bBase},
+		"A": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &aBase}},
+		"B": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &bBase}},
 	}
 	if got := BuiltinFamily("A", cityProviders); got != "" {
 		t.Errorf("BuiltinFamily(cycle A↔B) = %q, want empty (chain walk errors)", got)

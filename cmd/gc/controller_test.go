@@ -410,9 +410,9 @@ func writeControllerNamedSessionCityTOML(t *testing.T, dir, cityName, mode, idle
 }
 
 func TestControllerReloadsConfig(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := shortSocketTempDir(t, "gc-reload-")
 	tomlPath := writeCityTOML(t, dir, "test", "mayor")
@@ -507,9 +507,9 @@ func TestControllerReloadsConfig(t *testing.T) {
 }
 
 func TestControllerReloadsConfigImmediatelyOnWatchEvent(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := shortSocketTempDir(t, "gc-reload-poke-")
 	tomlPath := writeCityTOML(t, dir, "test", "mayor")
@@ -672,9 +672,9 @@ func TestControllerReloadsConventionDiscoveredAgentOnWatchEvent(t *testing.T) {
 // than a full controllerLoop to keep the test fast and free of
 // bead-store dependencies.
 func TestWatchConfigDirs_DetectsFileChangeAndSetsDirty(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	tomlPath := filepath.Join(dir, "city.toml")
@@ -753,9 +753,9 @@ func TestWatchConfigDirs_DetectsFileChangeAndSetsDirty(t *testing.T) {
 }
 
 func TestWatchConfigDirs_FileSeedStillWatchesFile(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	tomlPath := filepath.Join(dir, "city.toml")
@@ -784,9 +784,9 @@ func TestWatchConfigDirs_FileSeedStillWatchesFile(t *testing.T) {
 }
 
 func TestWatchConfigDirs_CityRootDoesNotWatchUnrelatedNestedSubdir(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	nestedDir := filepath.Join(dir, "rigs", "checkout")
@@ -825,9 +825,9 @@ func TestWatchConfigDirs_CityRootDoesNotWatchUnrelatedNestedSubdir(t *testing.T)
 }
 
 func TestWatchConfigDirs_SymlinkSeedDirWatchesNestedPreExistingDir(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	targetDir := filepath.Join(dir, "agents-target")
@@ -866,9 +866,9 @@ func TestWatchConfigDirs_SymlinkSeedDirWatchesNestedPreExistingDir(t *testing.T)
 }
 
 func TestWatchConfigDirs_RecreatedRecursiveSubdirStillWatched(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, "agents")
@@ -938,9 +938,9 @@ func TestWatchConfigDirs_RecreatedRecursiveSubdirStillWatched(t *testing.T) {
 // to those nested files used to fire no event, silently breaking hot
 // reload. This test proves nested edits to pre-existing subtrees now fire.
 func TestWatchConfigDirs_Regression780_DetectsEditInPreExistingNestedSubdir(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	// Pre-existing nested layout (mirrors pack v2 convention discovery):
@@ -1008,9 +1008,9 @@ func TestWatchConfigDirs_Regression780_DetectsEditInPreExistingNestedSubdir(t *t
 }
 
 func TestControllerReloadsNamedSessionModeAndAppliesIdleTimeout(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := t.TempDir()
 	tomlPath := writeControllerNamedSessionCityTOML(t, dir, "test", "always", "")
@@ -1245,9 +1245,9 @@ func TestHandleControllerConnControlDispatcher(t *testing.T) {
 }
 
 func TestControllerReloadInvalidConfig(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := shortSocketTempDir(t, "gc-invalid-")
 	tomlPath := writeCityTOML(t, dir, "test", "mayor")
@@ -1313,9 +1313,9 @@ func TestControllerReloadInvalidConfig(t *testing.T) {
 }
 
 func TestControllerReloadCityNameChange(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 5 * time.Millisecond
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(5 * time.Millisecond)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := shortSocketTempDir(t, "gc-rename-")
 	tomlPath := writeCityTOML(t, dir, "test", "mayor")
@@ -1406,9 +1406,9 @@ func TestConfigReloadSummary(t *testing.T) {
 }
 
 func TestControllerReloadCommandReloadsConfigImmediately(t *testing.T) {
-	old := debounceDelay
-	debounceDelay = 10 * time.Second
-	t.Cleanup(func() { debounceDelay = old })
+	old := debounceDelay.v
+	debounceDelay.set(10 * time.Second)
+	t.Cleanup(func() { debounceDelay.set(old) })
 
 	dir := shortSocketTempDir(t, "gc-reload-cmd-")
 	gcDir := filepath.Join(dir, ".gc")

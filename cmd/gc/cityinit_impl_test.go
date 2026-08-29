@@ -120,15 +120,15 @@ func TestLocalInitializerScaffoldCreatesCityRegistersAndEmitsCreated(t *testing.
 	cityPath := filepath.Join(t.TempDir(), "api-city")
 	reloadSawCreated := 0
 
-	oldReloadSupervisorNoWaitHook := reloadSupervisorNoWaitHook
-	reloadSupervisorNoWaitHook = func() {
+	oldReloadSupervisorNoWaitHook := reloadSupervisorNoWaitHook.v
+	reloadSupervisorNoWaitHook.set(func() {
 		evts, err := events.ReadFiltered(filepath.Join(cityPath, ".gc", "events.jsonl"), events.Filter{Type: events.CityCreated})
 		if err == nil {
 			reloadSawCreated = len(evts)
 		}
-	}
+	})
 	t.Cleanup(func() {
-		reloadSupervisorNoWaitHook = oldReloadSupervisorNoWaitHook
+		reloadSupervisorNoWaitHook.set(oldReloadSupervisorNoWaitHook)
 	})
 
 	result, err := localInitializer{}.Scaffold(context.Background(), cityinit.InitRequest{
@@ -192,12 +192,12 @@ func TestLocalInitializerScaffoldDoesNotEmitCreatedWhenRegisterFails(t *testing.
 	t.Setenv("GC_HOME", t.TempDir())
 	cityPath := filepath.Join(t.TempDir(), "api-city")
 
-	oldNewSupervisorRegistry := newSupervisorRegistry
-	newSupervisorRegistry = func() supervisorRegistry {
+	oldNewSupervisorRegistry := newSupervisorRegistry.v
+	newSupervisorRegistry.set(func() supervisorRegistry {
 		return &fakeSupervisorRegistry{registerErr: errors.New("boom")}
-	}
+	})
 	t.Cleanup(func() {
-		newSupervisorRegistry = oldNewSupervisorRegistry
+		newSupervisorRegistry.set(oldNewSupervisorRegistry)
 	})
 
 	_, err := localInitializer{}.Scaffold(context.Background(), cityinit.InitRequest{
@@ -240,12 +240,12 @@ func TestLocalInitializerScaffoldPreservesExistingDirectoryWhenRegisterFails(t *
 		t.Fatal(err)
 	}
 
-	oldNewSupervisorRegistry := newSupervisorRegistry
-	newSupervisorRegistry = func() supervisorRegistry {
+	oldNewSupervisorRegistry := newSupervisorRegistry.v
+	newSupervisorRegistry.set(func() supervisorRegistry {
 		return &fakeSupervisorRegistry{registerErr: errors.New("boom")}
-	}
+	})
 	t.Cleanup(func() {
-		newSupervisorRegistry = oldNewSupervisorRegistry
+		newSupervisorRegistry.set(oldNewSupervisorRegistry)
 	})
 
 	_, err := localInitializer{}.Scaffold(context.Background(), cityinit.InitRequest{
@@ -282,7 +282,7 @@ func TestLocalInitializerScaffoldPreservesExistingDirectoryWhenRegisterFails(t *
 		t.Fatalf("hooks/claude.json stat after failed registration = %v, want not exists", statErr)
 	}
 
-	newSupervisorRegistry = oldNewSupervisorRegistry
+	newSupervisorRegistry.set(oldNewSupervisorRegistry)
 	result, err := localInitializer{}.Scaffold(context.Background(), cityinit.InitRequest{
 		Dir:              cityPath,
 		Provider:         "codex",
@@ -385,8 +385,8 @@ func TestLocalInitializerUnregisterDoesNotEmitEventWhenRegistryWriteFails(t *tes
 		t.Fatal(err)
 	}
 
-	oldNewSupervisorRegistry := newSupervisorRegistry
-	newSupervisorRegistry = func() supervisorRegistry {
+	oldNewSupervisorRegistry := newSupervisorRegistry.v
+	newSupervisorRegistry.set(func() supervisorRegistry {
 		return &fakeSupervisorRegistry{
 			entries: []supervisor.CityEntry{{
 				Path: cityPath,
@@ -394,9 +394,9 @@ func TestLocalInitializerUnregisterDoesNotEmitEventWhenRegistryWriteFails(t *tes
 			}},
 			unregisterErr: errors.New("boom"),
 		}
-	}
+	})
 	t.Cleanup(func() {
-		newSupervisorRegistry = oldNewSupervisorRegistry
+		newSupervisorRegistry.set(oldNewSupervisorRegistry)
 	})
 
 	_, err := localInitializer{}.Unregister(context.Background(), cityinit.UnregisterRequest{

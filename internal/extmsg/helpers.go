@@ -201,7 +201,7 @@ func recordStatus(b beads.Bead) BindingStatus {
 
 func zeroNow(now time.Time) time.Time {
 	if now.IsZero() {
-		return timeNow()
+		return timeNow.v()
 	}
 	return now.UTC()
 }

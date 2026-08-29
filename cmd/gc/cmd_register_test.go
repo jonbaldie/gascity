@@ -11,9 +11,9 @@ import (
 )
 
 func TestDoRegister(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -52,9 +52,9 @@ func TestDoRegister(t *testing.T) {
 }
 
 func TestDoRegisterWithNameOverrideStoresAliasInRegistryWithoutMutatingCityToml(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -165,9 +165,9 @@ func TestRestartRegistrationNameCapturesExistingRegistryAlias(t *testing.T) {
 }
 
 func TestDoRegisterWithoutNameStillUsesWorkspaceName(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -202,9 +202,9 @@ func TestDoRegisterWithoutNameStillUsesWorkspaceName(t *testing.T) {
 }
 
 func TestDoRegisterWithoutNameUsesSiteBoundWorkspaceName(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -239,9 +239,9 @@ func TestDoRegisterWithoutNameUsesSiteBoundWorkspaceName(t *testing.T) {
 }
 
 func TestDoRegisterWithoutNameFallsBackToDirBasenameWithoutMutatingCityToml(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -285,9 +285,9 @@ func TestDoRegisterWithoutNameFallsBackToDirBasenameWithoutMutatingCityToml(t *t
 }
 
 func TestDoRegisterWithoutNameUsesDirBasenameWhenWorkspaceAndPackNameMissing(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -322,9 +322,9 @@ func TestDoRegisterWithoutNameUsesDirBasenameWhenWorkspaceAndPackNameMissing(t *
 }
 
 func TestDoRegisterWithNameOverrideRejectsInvalidCityTomlBeforeRegistryWrite(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	dir := t.TempDir()
 	cityPath := filepath.Join(dir, "my-city")
@@ -450,9 +450,9 @@ func TestDoCities(t *testing.T) {
 // gc register --name must not mutate committed city.toml. The supervisor
 // registry is the machine-local source of truth for registration aliases.
 func TestDoRegister_Regression602_DoesNotMutateCityToml(t *testing.T) {
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = nil
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(nil)
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	cases := []struct {
 		name         string

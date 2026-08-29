@@ -20,14 +20,14 @@ import (
 
 func disableBootstrapForTests(t *testing.T) {
 	t.Helper()
-	old := bootstrap.BootstrapPacks
-	bootstrap.BootstrapPacks = nil
-	t.Cleanup(func() { bootstrap.BootstrapPacks = old })
+	old := bootstrap.BootstrapPacks.Get()
+	bootstrap.BootstrapPacks.Set(nil)
+	t.Cleanup(func() { bootstrap.BootstrapPacks.Set(old) })
 }
 
 func TestMaybePrintWizardProviderGuidanceNeedsAuth(t *testing.T) {
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if fresh {
 			t.Fatal("wizard guidance should use cached probe mode")
 		}
@@ -39,8 +39,8 @@ func TestMaybePrintWizardProviderGuidanceNeedsAuth(t *testing.T) {
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	var stdout bytes.Buffer
 	maybePrintWizardProviderGuidance(wizardConfig{
@@ -70,8 +70,8 @@ func TestFinalizeInitBlocksProviderReadinessBeforeSupervisorRegistration(t *test
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -83,16 +83,16 @@ func TestFinalizeInitBlocksProviderReadinessBeforeSupervisorRegistration(t *test
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	calledRegister := false
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		calledRegister = true
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code = finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{
@@ -144,18 +144,18 @@ func TestFinalizeInitWarnsForUnprobeableCustomProviderAndContinues(t *testing.T)
 		t.Fatal(err)
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, providers []string, _ bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, providers []string, _ bool) (map[string]api.ReadinessItem, error) {
 		t.Fatalf("unexpected readiness probe for unprobeable provider: %v", providers)
 		return nil, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code := finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{
@@ -197,8 +197,8 @@ func TestFinalizeInitFetchesRemotePacksBeforeProviderReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, providers []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, providers []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -213,14 +213,14 @@ func TestFinalizeInitFetchesRemotePacksBeforeProviderReadiness(t *testing.T) {
 				Status:      api.ProbeStatusConfigured,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code := finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{
@@ -248,15 +248,15 @@ func TestFinalizeInitDoesNotWriteImplicitImportState(t *testing.T) {
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) { return "/usr/bin/" + name, nil })
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code = finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{
@@ -321,8 +321,8 @@ func TestFinalizeInitWithoutProgressSkipsStepCounter(t *testing.T) {
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -334,8 +334,8 @@ func TestFinalizeInitWithoutProgressSkipsStepCounter(t *testing.T) {
 				Status:      api.ProbeStatusConfigured,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	gcHome := t.TempDir()
 	t.Setenv("GC_HOME", gcHome)
@@ -381,8 +381,8 @@ func TestCmdInitResumesFinalizeForExistingCity(t *testing.T) {
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, providers []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, providers []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("cmdInit resume should force a fresh readiness probe")
 		}
@@ -397,16 +397,16 @@ func TestCmdInitResumesFinalizeForExistingCity(t *testing.T) {
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	calledRegister := false
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		calledRegister = true
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code = cmdInit([]string{cityPath}, "", "", &stdout, &stderr)
@@ -444,8 +444,8 @@ func TestCmdInitSkipProviderReadinessBypassesBlockedProvider(t *testing.T) {
 	}
 
 	probeCalled := false
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, _ bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, _ bool) (map[string]api.ReadinessItem, error) {
 		probeCalled = true
 		return map[string]api.ReadinessItem{
 			"claude": {
@@ -455,16 +455,16 @@ func TestCmdInitSkipProviderReadinessBypassesBlockedProvider(t *testing.T) {
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	calledRegister := false
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		calledRegister = true
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code = cmdInitWithOptions([]string{cityPath}, "", "", "", &stdout, &stderr, true)
@@ -506,29 +506,29 @@ func TestShellQuotePathForOSWindows(t *testing.T) {
 }
 
 func TestInitRunVersionTimesOutHungVersionCommand(t *testing.T) {
-	oldCommandContext := initRunVersionCommandContext
-	oldTimeout := initRunVersionTimeout
-	initRunVersionTimeout = 50 * time.Millisecond
-	initRunVersionCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+	oldCommandContext := initRunVersionCommandContext.v
+	oldTimeout := initRunVersionTimeout.v
+	initRunVersionTimeout.set(50 * time.Millisecond)
+	initRunVersionCommandContext.set(func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcessInitRunVersionHang", "--")
 		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
 		return cmd
-	}
+	})
 	t.Cleanup(func() {
-		initRunVersionCommandContext = oldCommandContext
-		initRunVersionTimeout = oldTimeout
+		initRunVersionCommandContext.set(oldCommandContext)
+		initRunVersionTimeout.set(oldTimeout)
 	})
 
 	start := time.Now()
-	line, err := initRunVersion("hung-binary")
+	line, err := initRunVersion.v("hung-binary")
 	if err == nil {
-		t.Fatal("initRunVersion error = nil, want timeout")
+		t.Fatal("initRunVersion.v error = nil, want timeout")
 	}
 	if line != "" {
-		t.Fatalf("initRunVersion line = %q, want empty on timeout", line)
+		t.Fatalf("initRunVersion.v line = %q, want empty on timeout", line)
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("initRunVersion elapsed = %v, want timeout-bound execution", elapsed)
+		t.Fatalf("initRunVersion.v elapsed = %v, want timeout-bound execution", elapsed)
 	}
 }
 
@@ -571,17 +571,17 @@ func initBareProviderPackRepo(t *testing.T, name, provider string) string {
 func TestCheckHardDependenciesTreatsExecGcBeadsBdAsBdContract(t *testing.T) {
 	t.Setenv("GC_BEADS", "exec:/tmp/gc-beads-bd")
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) {
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) {
 		if name == "dolt" {
 			return "", os.ErrNotExist
 		}
 		return "/usr/bin/" + name, nil
-	}
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	})
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRunVersion := initRunVersion
-	initRunVersion = func(binary string) (string, error) {
+	oldRunVersion := initRunVersion.v
+	initRunVersion.set(func(binary string) (string, error) {
 		switch binary {
 		case "bd":
 			return "bd version " + bdMinVersion, nil
@@ -590,8 +590,8 @@ func TestCheckHardDependenciesTreatsExecGcBeadsBdAsBdContract(t *testing.T) {
 		default:
 			return binary + " version " + doltMinVersion, nil
 		}
-	}
-	t.Cleanup(func() { initRunVersion = oldRunVersion })
+	})
+	t.Cleanup(func() { initRunVersion.set(oldRunVersion) })
 
 	missing := checkHardDependencies(t.TempDir())
 	if len(missing) != 1 {
@@ -605,19 +605,19 @@ func TestCheckHardDependenciesTreatsExecGcBeadsBdAsBdContract(t *testing.T) {
 func TestCheckHardDependenciesRequiresBoundedRunnerForBdContract(t *testing.T) {
 	t.Setenv("GC_BEADS", "bd")
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) {
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) {
 		switch name {
 		case "timeout", "gtimeout", "python3":
 			return "", os.ErrNotExist
 		default:
 			return "/usr/bin/" + name, nil
 		}
-	}
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	})
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRunVersion := initRunVersion
-	initRunVersion = func(binary string) (string, error) {
+	oldRunVersion := initRunVersion.v
+	initRunVersion.set(func(binary string) (string, error) {
 		switch binary {
 		case "bd":
 			return "bd version " + bdMinVersion, nil
@@ -626,8 +626,8 @@ func TestCheckHardDependenciesRequiresBoundedRunnerForBdContract(t *testing.T) {
 		default:
 			return binary + " version " + doltMinVersion, nil
 		}
-	}
-	t.Cleanup(func() { initRunVersion = oldRunVersion })
+	})
+	t.Cleanup(func() { initRunVersion.set(oldRunVersion) })
 
 	missing := checkHardDependencies(t.TempDir())
 	if len(missing) != 1 {
@@ -641,19 +641,19 @@ func TestCheckHardDependenciesRequiresBoundedRunnerForBdContract(t *testing.T) {
 func TestCheckHardDependenciesAcceptsPythonFallbackForBdContract(t *testing.T) {
 	t.Setenv("GC_BEADS", "bd")
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) {
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) {
 		switch name {
 		case "timeout", "gtimeout":
 			return "", os.ErrNotExist
 		default:
 			return "/usr/bin/" + name, nil
 		}
-	}
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	})
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRunVersion := initRunVersion
-	initRunVersion = func(binary string) (string, error) {
+	oldRunVersion := initRunVersion.v
+	initRunVersion.set(func(binary string) (string, error) {
 		switch binary {
 		case "bd":
 			return "bd version " + bdMinVersion, nil
@@ -662,8 +662,8 @@ func TestCheckHardDependenciesAcceptsPythonFallbackForBdContract(t *testing.T) {
 		default:
 			return binary + " version " + doltMinVersion, nil
 		}
-	}
-	t.Cleanup(func() { initRunVersion = oldRunVersion })
+	})
+	t.Cleanup(func() { initRunVersion.set(oldRunVersion) })
 
 	if missing := checkHardDependencies(t.TempDir()); len(missing) != 0 {
 		t.Fatalf("missing deps = %#v, want python3 fallback to satisfy bounded runner", missing)
@@ -693,17 +693,17 @@ prefix = "fe"
 		t.Fatal(err)
 	}
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) {
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) {
 		if name == "dolt" {
 			return "", os.ErrNotExist
 		}
 		return "/usr/bin/" + name, nil
-	}
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	})
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRunVersion := initRunVersion
-	initRunVersion = func(binary string) (string, error) {
+	oldRunVersion := initRunVersion.v
+	initRunVersion.set(func(binary string) (string, error) {
 		switch binary {
 		case "bd":
 			return "bd version " + bdMinVersion, nil
@@ -712,8 +712,8 @@ prefix = "fe"
 		default:
 			return binary + " version " + doltMinVersion, nil
 		}
-	}
-	t.Cleanup(func() { initRunVersion = oldRunVersion })
+	})
+	t.Cleanup(func() { initRunVersion.set(oldRunVersion) })
 
 	missing := checkHardDependencies(cityDir)
 	if len(missing) != 1 || missing[0].name != "dolt" {
@@ -752,17 +752,17 @@ path = "frontend"
 		t.Fatal(err)
 	}
 
-	oldLookPath := initLookPath
-	initLookPath = func(name string) (string, error) {
+	oldLookPath := initLookPath.v
+	initLookPath.set(func(name string) (string, error) {
 		if name == "dolt" {
 			return "", os.ErrNotExist
 		}
 		return "/usr/bin/" + name, nil
-	}
-	t.Cleanup(func() { initLookPath = oldLookPath })
+	})
+	t.Cleanup(func() { initLookPath.set(oldLookPath) })
 
-	oldRunVersion := initRunVersion
-	initRunVersion = func(binary string) (string, error) {
+	oldRunVersion := initRunVersion.v
+	initRunVersion.set(func(binary string) (string, error) {
 		switch binary {
 		case "bd":
 			return "bd version " + bdMinVersion, nil
@@ -771,8 +771,8 @@ path = "frontend"
 		default:
 			return binary + " version " + doltMinVersion, nil
 		}
-	}
-	t.Cleanup(func() { initRunVersion = oldRunVersion })
+	})
+	t.Cleanup(func() { initRunVersion.set(oldRunVersion) })
 
 	missing := checkHardDependencies(cityDir)
 	if len(missing) != 1 || missing[0].name != "dolt" {
@@ -795,8 +795,8 @@ func TestFinalizeInitCanonicalizesBdStoreBeforeProviderReadinessBlock(t *testing
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -814,16 +814,16 @@ func TestFinalizeInitCanonicalizesBdStoreBeforeProviderReadinessBlock(t *testing
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	calledRegister := false
-	oldRegister := registerCityWithSupervisorTestHook
-	registerCityWithSupervisorTestHook = func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
+	oldRegister := registerCityWithSupervisorTestHook.v
+	registerCityWithSupervisorTestHook.set(func(_ string, _ string, _ io.Writer, _ io.Writer) (bool, int) {
 		calledRegister = true
 		return true, 0
-	}
-	t.Cleanup(func() { registerCityWithSupervisorTestHook = oldRegister })
+	})
+	t.Cleanup(func() { registerCityWithSupervisorTestHook.set(oldRegister) })
 
 	var stdout, stderr bytes.Buffer
 	code = finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{commandName: "gc init"})
@@ -855,8 +855,8 @@ func TestFinalizeInitCanonicalizesBdStoreBeforeProviderReadinessBlockWithoutSkip
 		t.Fatalf("doInit = %d, want 0: %s", code, initStderr.String())
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -874,8 +874,8 @@ func TestFinalizeInitCanonicalizesBdStoreBeforeProviderReadinessBlockWithoutSkip
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	var stdout, stderr bytes.Buffer
 	code = finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{commandName: "gc init"})
@@ -922,8 +922,8 @@ func TestFinalizeInitDoesNotRunBdProviderBeforeProviderReadinessBlock(t *testing
 		t.Fatalf("WriteFile(city.toml): %v", err)
 	}
 
-	oldProbe := initProbeProvidersReadiness
-	initProbeProvidersReadiness = func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
+	oldProbe := initProbeProvidersReadiness.v
+	initProbeProvidersReadiness.set(func(_ context.Context, _ []string, fresh bool) (map[string]api.ReadinessItem, error) {
 		if !fresh {
 			t.Fatal("finalizeInit should force a fresh readiness probe")
 		}
@@ -935,8 +935,8 @@ func TestFinalizeInitDoesNotRunBdProviderBeforeProviderReadinessBlock(t *testing
 				Status:      api.ProbeStatusNeedsAuth,
 			},
 		}, nil
-	}
-	t.Cleanup(func() { initProbeProvidersReadiness = oldProbe })
+	})
+	t.Cleanup(func() { initProbeProvidersReadiness.set(oldProbe) })
 
 	var stdout, stderr bytes.Buffer
 	code = finalizeInit(cityPath, &stdout, &stderr, initFinalizeOptions{commandName: "gc init"})

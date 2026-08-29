@@ -39,7 +39,7 @@ type SessionStreamRawMessageEvent struct {
 	Pagination *sessionlog.PaginationInfo `json:"pagination,omitempty"`
 }
 
-var sessionStreamPendingStallTimeout = 5 * time.Second
+var sessionStreamPendingStallTimeout = newHook(5 * time.Second)
 
 func runtimePendingInteraction(pending *worker.PendingInteraction) runtime.PendingInteraction {
 	return runtime.PendingInteraction{

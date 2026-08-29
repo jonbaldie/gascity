@@ -1853,17 +1853,17 @@ exit 42
 	t.Setenv("INVOCATION_FILE", invocationFile)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	oldResetDirect := managedDoltResetProbeDirectFn
+	oldResetDirect := managedDoltResetProbeDirectFn.v
 	called := false
-	managedDoltResetProbeDirectFn = func(host, port, user string) error {
+	managedDoltResetProbeDirectFn.set(func(host, port, user string) error {
 		called = true
 		if host != "127.0.0.1" || port != "3311" || user != "root" {
-			t.Fatalf("managedDoltResetProbeDirectFn(%q, %q, %q), want requested connection", host, port, user)
+			t.Fatalf("managedDoltResetProbeDirectFn.v(%q, %q, %q), want requested connection", host, port, user)
 		}
 		return nil
-	}
+	})
 	t.Cleanup(func() {
-		managedDoltResetProbeDirectFn = oldResetDirect
+		managedDoltResetProbeDirectFn.set(oldResetDirect)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1872,7 +1872,7 @@ exit 42
 		t.Fatalf("run() = %d, stderr = %s", code, stderr.String())
 	}
 	if !called {
-		t.Fatalf("managedDoltResetProbeDirectFn was not called")
+		t.Fatalf("managedDoltResetProbeDirectFn.v was not called")
 	}
 	if _, err := os.Stat(invocationFile); !os.IsNotExist(err) {
 		t.Fatalf("dolt CLI invocation file exists after password reset path: err=%v", err)
@@ -2509,16 +2509,16 @@ func TestRecoverManagedDoltProcessReturnsWhenConcurrentStarterBecomesReady(t *te
 	}
 
 	t.Setenv("GC_DOLT_PASSWORD", "test-password")
-	oldQueryProbeDirect := managedDoltQueryProbeDirectFn
-	oldReadOnlyDirect := managedDoltReadOnlyStateDirectFn
-	oldConnectionCountDirect := managedDoltConnectionCountDirectFn
-	managedDoltQueryProbeDirectFn = func(_, _, _ string) error { return nil }
-	managedDoltReadOnlyStateDirectFn = func(_, _, _ string) (string, error) { return "false", nil }
-	managedDoltConnectionCountDirectFn = func(_, _, _ string) (string, error) { return "1", nil }
+	oldQueryProbeDirect := managedDoltQueryProbeDirectFn.v
+	oldReadOnlyDirect := managedDoltReadOnlyStateDirectFn.v
+	oldConnectionCountDirect := managedDoltConnectionCountDirectFn.v
+	managedDoltQueryProbeDirectFn.set(func(_, _, _ string) error { return nil })
+	managedDoltReadOnlyStateDirectFn.set(func(_, _, _ string) (string, error) { return "false", nil })
+	managedDoltConnectionCountDirectFn.set(func(_, _, _ string) (string, error) { return "1", nil })
 	defer func() {
-		managedDoltQueryProbeDirectFn = oldQueryProbeDirect
-		managedDoltReadOnlyStateDirectFn = oldReadOnlyDirect
-		managedDoltConnectionCountDirectFn = oldConnectionCountDirect
+		managedDoltQueryProbeDirectFn.set(oldQueryProbeDirect)
+		managedDoltReadOnlyStateDirectFn.set(oldReadOnlyDirect)
+		managedDoltConnectionCountDirectFn.set(oldConnectionCountDirect)
 	}()
 
 	report, err := recoverManagedDoltProcess(cityPath, "127.0.0.1", strconv.Itoa(port), "root", "warning", 3*time.Second)
@@ -2626,31 +2626,31 @@ esac
 	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GC_DOLT_PASSWORD", "test-password")
 
-	oldQueryProbeDirect := managedDoltQueryProbeDirectFn
-	oldReadOnlyDirect := managedDoltReadOnlyStateDirectFn
-	oldConnectionCountDirect := managedDoltConnectionCountDirectFn
-	managedDoltQueryProbeDirectFn = func(_, port, _ string) error {
+	oldQueryProbeDirect := managedDoltQueryProbeDirectFn.v
+	oldReadOnlyDirect := managedDoltReadOnlyStateDirectFn.v
+	oldConnectionCountDirect := managedDoltConnectionCountDirectFn.v
+	managedDoltQueryProbeDirectFn.set(func(_, port, _ string) error {
 		if port != strconv.Itoa(newPort) {
 			return fmt.Errorf("unexpected query probe port %s", port)
 		}
 		return nil
-	}
-	managedDoltReadOnlyStateDirectFn = func(_, port, _ string) (string, error) {
+	})
+	managedDoltReadOnlyStateDirectFn.set(func(_, port, _ string) (string, error) {
 		if port != strconv.Itoa(newPort) {
 			return "", fmt.Errorf("unexpected read-only probe port %s", port)
 		}
 		return "false", nil
-	}
-	managedDoltConnectionCountDirectFn = func(_, port, _ string) (string, error) {
+	})
+	managedDoltConnectionCountDirectFn.set(func(_, port, _ string) (string, error) {
 		if port != strconv.Itoa(newPort) {
 			return "", fmt.Errorf("unexpected connection-count probe port %s", port)
 		}
 		return "1", nil
-	}
+	})
 	defer func() {
-		managedDoltQueryProbeDirectFn = oldQueryProbeDirect
-		managedDoltReadOnlyStateDirectFn = oldReadOnlyDirect
-		managedDoltConnectionCountDirectFn = oldConnectionCountDirect
+		managedDoltQueryProbeDirectFn.set(oldQueryProbeDirect)
+		managedDoltReadOnlyStateDirectFn.set(oldReadOnlyDirect)
+		managedDoltConnectionCountDirectFn.set(oldConnectionCountDirect)
 	}()
 
 	report, err := recoverManagedDoltProcess(cityPath, "127.0.0.1", strconv.Itoa(oldPort), "root", "warning", 2*time.Second)
@@ -2724,11 +2724,11 @@ func TestDoltStateRecoverManagedCmdClearsPublishedStateWhenPreflightCleanupFails
 		t.Fatalf("writeDoltRuntimeStateFile(published): %v", err)
 	}
 
-	oldPreflight := managedDoltPreflightCleanupFn
-	managedDoltPreflightCleanupFn = func(string) error {
+	oldPreflight := managedDoltPreflightCleanupFn.v
+	managedDoltPreflightCleanupFn.set(func(string) error {
 		return errors.New("preflight cleanup failed")
-	}
-	defer func() { managedDoltPreflightCleanupFn = oldPreflight }()
+	})
+	defer func() { managedDoltPreflightCleanupFn.set(oldPreflight) }()
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"dolt-state", "recover-managed", "--city", cityPath, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--user", "root", "--timeout-ms", "5000"}, &stdout, &stderr)

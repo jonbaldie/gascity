@@ -39,11 +39,11 @@ contract = "` + builtinHealthzContract + `"
 	if svc.Workflow.Contract != builtinHealthzContract {
 		t.Errorf("workflow.contract = %q, want %q", svc.Workflow.Contract, builtinHealthzContract)
 	}
-	if svc.PublishModeOrDefault() != "direct" {
-		t.Errorf("PublishModeOrDefault() = %q, want direct", svc.PublishModeOrDefault())
+	if PublishModeOrDefault(svc) != "direct" {
+		t.Errorf("PublishModeOrDefault() = %q, want direct", PublishModeOrDefault(svc))
 	}
-	if svc.MountPathOrDefault() != "/svc/review-intake" {
-		t.Errorf("MountPathOrDefault() = %q, want /svc/review-intake", svc.MountPathOrDefault())
+	if MountPathOrDefault(svc) != "/svc/review-intake" {
+		t.Errorf("MountPathOrDefault() = %q, want /svc/review-intake", MountPathOrDefault(svc))
 	}
 	if err := ValidateServices(cfg.Services); err != nil {
 		t.Fatalf("ValidateServices: %v", err)
@@ -73,10 +73,10 @@ contract = "` + builtinHealthzContract + `"
 		t.Fatalf("len(Services) = %d, want 1", len(cfg.Services))
 	}
 	svc := cfg.Services[0]
-	if got := svc.PublicationVisibilityOrDefault(); got != "public" {
+	if got := PublicationVisibilityOrDefault(svc); got != "public" {
 		t.Fatalf("PublicationVisibilityOrDefault() = %q, want public", got)
 	}
-	if got := svc.PublicationHostnameOrDefault(); got != "review" {
+	if got := PublicationHostnameOrDefault(svc); got != "review" {
 		t.Fatalf("PublicationHostnameOrDefault() = %q, want review", got)
 	}
 	if !svc.Publication.AllowWebSockets {
@@ -189,8 +189,8 @@ health_path = "/healthz"
 		t.Fatalf("len(Services) = %d, want 1", len(cfg.Services))
 	}
 	svc := cfg.Services[0]
-	if svc.KindOrDefault() != "proxy_process" {
-		t.Fatalf("KindOrDefault = %q, want proxy_process", svc.KindOrDefault())
+	if KindOrDefault(svc) != "proxy_process" {
+		t.Fatalf("KindOrDefault = %q, want proxy_process", KindOrDefault(svc))
 	}
 	if len(svc.Process.Command) != 1 || svc.Process.Command[0] != "./scripts/start-bridge.sh" {
 		t.Fatalf("process.command = %#v, want start-bridge.sh", svc.Process.Command)
@@ -230,7 +230,7 @@ contract = "`+builtinHealthzContract+`"
 	if cfg.Services[0].Workflow.Contract != builtinHealthzContract {
 		t.Errorf("workflow.contract = %q, want %q", cfg.Services[0].Workflow.Contract, builtinHealthzContract)
 	}
-	if got := cfg.Services[0].StateRootOrDefault(); got != ".gc/services/github-intake" {
+	if got := StateRootOrDefault(cfg.Services[0]); got != ".gc/services/github-intake" {
 		t.Errorf("StateRootOrDefault() = %q, want %q", got, ".gc/services/github-intake")
 	}
 }

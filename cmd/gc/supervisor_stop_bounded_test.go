@@ -47,15 +47,19 @@ func TestStopManagedCityBoundsAForcedStopWhileShutdownIsAlreadyRunning(t *testin
 		entered:  make(chan struct{}),
 		release:  make(chan struct{}),
 	}
-	cr := &CityRuntime{
-		cfg: &config.City{
-			Daemon: config.DaemonConfig{ShutdownTimeout: "20ms"},
-		},
-		sp:     sp,
-		rec:    events.Discard,
-		stdout: io.Discard,
-		stderr: io.Discard,
-	}
+	cr := func() *CityRuntime {
+		cr := &CityRuntime{}
+		cr.cfg = func() *config.City {
+			cfg := &config.City{}
+			cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "20ms"}
+			return cfg
+		}()
+		cr.sp = sp
+		cr.rec = events.Discard
+		cr.stdout = io.Discard
+		cr.stderr = io.Discard
+		return cr
+	}()
 	mc := &managedCity{
 		name:   "bright-lights",
 		cancel: func() {},

@@ -30,7 +30,7 @@ import (
 // break supervisor multi-tenancy where multiple cities share one process).
 var cityDoltConfigs sync.Map // cityPath → config.DoltConfig
 
-var resolveProviderLifecycleGCBinary = func() string {
+var resolveProviderLifecycleGCBinary = newHook(func() string {
 	if isTestBinary() {
 		return ""
 	}
@@ -41,12 +41,12 @@ var resolveProviderLifecycleGCBinary = func() string {
 		return path
 	}
 	return ""
-}
+})
 
 var (
-	initDirIfReadyEnsureBeadsProvider = ensureBeadsProvider
-	initDirIfReadyInitAndHookDir      = initAndHookDir
-	initDirIfReadyRetryDelay          = time.Second
+	initDirIfReadyEnsureBeadsProvider = newHook(ensureBeadsProvider)
+	initDirIfReadyInitAndHookDir      = newHook(initAndHookDir)
+	initDirIfReadyRetryDelay          = newHook(time.Second)
 )
 
 const initDirIfReadyRetryLimit = 2
@@ -226,15 +226,15 @@ func initConfiguredDirIfReady(cityPath, dir, prefix, provider string) (bool, err
 func initDirIfReadyManagedDolt(cityPath, dir, prefix, provider string) error {
 	var err error
 	for attempt := 1; attempt <= initDirIfReadyRetryLimit; attempt++ {
-		if err = initDirIfReadyEnsureBeadsProvider(cityPath); err != nil {
+		if err = initDirIfReadyEnsureBeadsProvider.v(cityPath); err != nil {
 			err = fmt.Errorf("bead store: %w", err)
-		} else if err = initDirIfReadyInitAndHookDir(cityPath, dir, prefix); err == nil {
+		} else if err = initDirIfReadyInitAndHookDir.v(cityPath, dir, prefix); err == nil {
 			return nil
 		}
 		if attempt == initDirIfReadyRetryLimit || !shouldRetryInitDirIfReady(cityPath, provider, err) {
 			return err
 		}
-		time.Sleep(initDirIfReadyRetryDelay)
+		time.Sleep(initDirIfReadyRetryDelay.v)
 	}
 	return err
 }
@@ -1546,7 +1546,7 @@ func providerLifecycleProcessEnv(cityPath, provider string) []string {
 		env = removeEnvKey(env, key)
 	}
 	env = append(env, providerLifecycleDoltPathEnv(cityPath)...)
-	if gcBin := resolveProviderLifecycleGCBinary(); gcBin != "" {
+	if gcBin := resolveProviderLifecycleGCBinary.v(); gcBin != "" {
 		env = removeEnvKey(env, "GC_BIN")
 		env = append(env, "GC_BIN="+gcBin)
 	}

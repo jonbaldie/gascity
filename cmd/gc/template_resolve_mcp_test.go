@@ -23,11 +23,13 @@ command = "uvx"
 args = ["notes-mcp"]
 `)
 
-	cityCfg := &config.City{
-		Workspace:  config.Workspace{Provider: "gemini"},
-		Providers:  map[string]config.ProviderSpec{"gemini": {Command: "echo", PromptMode: "none"}, "cursor": {Command: "echo", PromptMode: "none"}},
-		PackMCPDir: filepath.Join(cityPath, "mcp"),
-	}
+	cityCfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "gemini"}
+		cfg.Providers = map[string]config.ProviderSpec{"gemini": {Command: "echo", PromptMode: "none"}, "cursor": {Command: "echo", PromptMode: "none"}}
+		cfg.PackMCPDir = filepath.Join(cityPath, "mcp")
+		return cfg
+	}()
 
 	buildParams := func(sessionProvider string) *agentBuildParams {
 		return &agentBuildParams{

@@ -264,10 +264,10 @@ func TestDoRigSetEndpointExternalWritesVerifiedExplicitConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
 	called := false
-	verifyRigExternalEndpoint = func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
+	verifyRigExternalEndpoint.set(func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
 		called = true
 		if databaseScopeRoot != rigDir {
 			t.Fatalf("databaseScopeRoot = %q, want %q", databaseScopeRoot, rigDir)
@@ -279,7 +279,7 @@ func TestDoRigSetEndpointExternalWritesVerifiedExplicitConfig(t *testing.T) {
 			t.Fatalf("state = %+v", state)
 		}
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -292,7 +292,7 @@ func TestDoRigSetEndpointExternalWritesVerifiedExplicitConfig(t *testing.T) {
 		t.Fatalf("doRigSetEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if !called {
-		t.Fatal("verifyRigExternalEndpoint was not called")
+		t.Fatal("verifyRigExternalEndpoint.v was not called")
 	}
 
 	state := readRigEndpointConfigState(t, rigDir)
@@ -347,9 +347,9 @@ prefix = "fe"
 		DoltPort:       "3307",
 	})
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -387,13 +387,13 @@ func TestDoRigSetEndpointExternalAdoptUnverifiedSkipsValidation(t *testing.T) {
 	writeRigEndpointCityConfig(t, cityDir, rigDir)
 	writeRigEndpointMetadata(t, rigDir, "fe")
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
 	called := false
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error {
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error {
 		called = true
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -406,7 +406,7 @@ func TestDoRigSetEndpointExternalAdoptUnverifiedSkipsValidation(t *testing.T) {
 		t.Fatalf("doRigSetEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if called {
-		t.Fatal("verifyRigExternalEndpoint should not run for --adopt-unverified")
+		t.Fatal("verifyRigExternalEndpoint.v should not run for --adopt-unverified")
 	}
 
 	state := readRigEndpointConfigState(t, rigDir)
@@ -452,9 +452,9 @@ func TestDoRigSetEndpointCanonicalizesExistingMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -563,9 +563,9 @@ func TestDoRigSetEndpointMetadataFailureDoesNotWriteConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -608,13 +608,13 @@ func TestDoRigSetEndpointDryRunDoesNotWriteFilesOrValidate(t *testing.T) {
 	beforeConfig := mustReadFile(t, filepath.Join(rigDir, ".beads", "config.yaml"))
 	beforeMeta := mustReadFile(t, filepath.Join(rigDir, ".beads", "metadata.json"))
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
 	called := false
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error {
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error {
 		called = true
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -627,7 +627,7 @@ func TestDoRigSetEndpointDryRunDoesNotWriteFilesOrValidate(t *testing.T) {
 		t.Fatalf("doRigSetEndpoint() = %d, stderr = %s", code, stderr.String())
 	}
 	if called {
-		t.Fatal("verifyRigExternalEndpoint should not run for --dry-run")
+		t.Fatal("verifyRigExternalEndpoint.v should not run for --dry-run")
 	}
 	if got := mustReadFile(t, filepath.Join(rigDir, ".beads", "config.yaml")); string(got) != string(beforeConfig) {
 		t.Fatalf("config.yaml changed during dry-run:\n%s", got)
@@ -664,9 +664,9 @@ func TestDoRigSetEndpointExternalValidationFailureDoesNotWriteFiles(t *testing.T
 	beforeConfig := mustReadFile(t, filepath.Join(rigDir, ".beads", "config.yaml"))
 	beforeMeta := mustReadFile(t, filepath.Join(rigDir, ".beads", "metadata.json"))
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error { return fmt.Errorf("boom") }
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error { return fmt.Errorf("boom") })
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -842,9 +842,9 @@ func TestDoRigSetEndpointExternalPreservesExistingUserWhenUserFlagOmitted(t *tes
 		DoltUser:       "rig-user",
 	})
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
 		if databaseScopeRoot != rigDir {
 			t.Fatalf("databaseScopeRoot = %q, want %q", databaseScopeRoot, rigDir)
 		}
@@ -855,7 +855,7 @@ func TestDoRigSetEndpointExternalPreservesExistingUserWhenUserFlagOmitted(t *tes
 			t.Fatalf("state.DoltUser = %q, want %q", state.DoltUser, "rig-user")
 		}
 		return nil
-	}
+	})
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -980,9 +980,9 @@ func TestDoRigSetEndpointConfigFailureRollsBackMetadata(t *testing.T) {
 	}
 	defer func() { _ = os.Chmod(configPath, 0o644) }()
 
-	origVerify := verifyRigExternalEndpoint
-	defer func() { verifyRigExternalEndpoint = origVerify }()
-	verifyRigExternalEndpoint = func(contract.ConfigState, string, string) error { return nil }
+	origVerify := verifyRigExternalEndpoint.v
+	defer func() { verifyRigExternalEndpoint.set(origVerify) }()
+	verifyRigExternalEndpoint.set(func(contract.ConfigState, string, string) error { return nil })
 
 	var stdout, stderr bytes.Buffer
 	code := doRigSetEndpoint(fsys.OSFS{}, cityDir, "frontend", rigEndpointOptions{
@@ -1172,9 +1172,9 @@ func TestVerifyExternalDoltEndpointRejectsProjectIdentityMismatch(t *testing.T) 
 	if err != nil {
 		t.Skip("dolt not installed")
 	}
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return currentGCBinaryForTests(t) }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
 	cityDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
@@ -1276,9 +1276,9 @@ func TestVerifyExternalDoltEndpointRejectsMissingLocalProjectID(t *testing.T) {
 	if err != nil {
 		t.Skip("dolt not installed")
 	}
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return currentGCBinaryForTests(t) }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
 	cityDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {

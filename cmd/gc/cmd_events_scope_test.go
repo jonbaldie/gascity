@@ -36,21 +36,21 @@ port = 9123
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldControllerAlive := eventsControllerAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldControllerAlive := eventsControllerAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		eventsControllerAliveHook = oldControllerAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		eventsControllerAliveHook.set(oldControllerAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 0 }
-	eventsControllerAliveHook = func(string) int { return 1234 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 0 })
+	eventsControllerAliveHook.set(func(string) int { return 1234 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("")
 	if err != nil {
@@ -84,21 +84,21 @@ port = 9123
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldControllerAlive := eventsControllerAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldControllerAlive := eventsControllerAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		eventsControllerAliveHook = oldControllerAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		eventsControllerAliveHook.set(oldControllerAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 0 }
-	eventsControllerAliveHook = func(string) int { return 0 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 0 })
+	eventsControllerAliveHook.set(func(string) int { return 0 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("")
 	if err != nil {
@@ -143,18 +143,18 @@ provider = "claude"
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 1234 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 1234 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("")
 	if err != nil {
@@ -196,18 +196,18 @@ provider = "claude"
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 1234 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 1234 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("http://localhost:8372")
 	if err != nil {
@@ -252,18 +252,18 @@ provider = "claude"
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 1234 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 1234 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("http://127.0.0.1:9123")
 	if err != nil {
@@ -302,18 +302,18 @@ provider = "claude"
 
 	t.Chdir(t.TempDir())
 
-	oldAlive := supervisorAliveHook
-	oldCityFlag := cityFlag
-	oldRigFlag := rigFlag
+	oldAlive := supervisorAliveHook.v
+	oldCityFlag := cityFlag.String()
+	oldRigFlag := rigFlag.String()
 	t.Cleanup(func() {
-		supervisorAliveHook = oldAlive
-		cityFlag = oldCityFlag
-		rigFlag = oldRigFlag
+		supervisorAliveHook.set(oldAlive)
+		_ = cityFlag.Set(oldCityFlag)
+		_ = rigFlag.Set(oldRigFlag)
 	})
 
-	supervisorAliveHook = func() int { return 0 }
-	cityFlag = cityDir
-	rigFlag = ""
+	supervisorAliveHook.set(func() int { return 0 })
+	_ = cityFlag.Set(cityDir)
+	_ = rigFlag.Set("")
 
 	scope, err := resolveEventsScope("http://localhost:8372")
 	if err != nil {

@@ -992,21 +992,21 @@ func TestDispatchReadyWaitNudges_StartsCodexPoller(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	called := false
-	prev := startNudgePoller
-	startNudgePoller = func(cityPath, agentName, sessionName string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(cityPath, agentName, sessionName string) error {
 		called = true
 		if cityPath != dir || agentName != "worker" || sessionName != "worker" {
 			t.Fatalf("unexpected poller args city=%q agent=%q session=%q", cityPath, agentName, sessionName)
 		}
 		return nil
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	if err := dispatchReadyWaitNudges(dir, store, sp, time.Now().UTC()); err != nil {
 		t.Fatalf("dispatchReadyWaitNudges: %v", err)
 	}
 	if !called {
-		t.Fatal("startNudgePoller was not called")
+		t.Fatal("startNudgePoller.v was not called")
 	}
 }
 
@@ -1090,11 +1090,11 @@ func TestDispatchReadyWaitNudges_PropagatesPollerFailure(t *testing.T) {
 	if err := sp.Start(context.Background(), "worker", runtime.Config{}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	prev := startNudgePoller
-	startNudgePoller = func(_, _, _ string) error {
+	prev := startNudgePoller.v
+	startNudgePoller.set(func(_, _, _ string) error {
 		return errors.New("poller failed")
-	}
-	t.Cleanup(func() { startNudgePoller = prev })
+	})
+	t.Cleanup(func() { startNudgePoller.set(prev) })
 
 	err = dispatchReadyWaitNudges(dir, store, sp, time.Now().UTC())
 	if err == nil || !strings.Contains(err.Error(), "starting wait nudge poller") {
@@ -1240,10 +1240,10 @@ func TestCmdSessionWait_DoesNotMaterializeTemplateTarget(t *testing.T) {
 	t.Setenv("GC_BEADS", "file")
 	t.Setenv("GC_SESSION", "fake")
 
-	prevCityFlag := cityFlag
-	cityFlag = ""
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
+		_ = cityFlag.Set(prevCityFlag)
 	})
 
 	cityPath := shortSocketTempDir(t, "gc-bd-city-")
@@ -1443,14 +1443,14 @@ func setupFreshManagedBdWaitTestCity(t *testing.T) (string, string) {
 	t.Setenv("DOLT_ROOT_PATH", homeDir)
 	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bdPath), filepath.Dir(doltPath), os.Getenv("PATH")}, string(os.PathListSeparator)))
 
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return currentGCBinaryForTests(t) }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
-	prevCityFlag := cityFlag
-	cityFlag = ""
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
+		_ = cityFlag.Set(prevCityFlag)
 	})
 
 	cityPath := shortSocketTempDir(t, "gc-bd-city-")
@@ -1503,14 +1503,14 @@ func setupManagedBdWaitTestCity(t *testing.T) (string, string) {
 	t.Setenv("DOLT_ROOT_PATH", homeDir)
 	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bdPath), filepath.Dir(doltPath), os.Getenv("PATH")}, string(os.PathListSeparator)))
 
-	oldResolve := resolveProviderLifecycleGCBinary
-	resolveProviderLifecycleGCBinary = func() string { return currentGCBinaryForTests(t) }
-	t.Cleanup(func() { resolveProviderLifecycleGCBinary = oldResolve })
+	oldResolve := resolveProviderLifecycleGCBinary.v
+	resolveProviderLifecycleGCBinary.set(func() string { return currentGCBinaryForTests(t) })
+	t.Cleanup(func() { resolveProviderLifecycleGCBinary.set(oldResolve) })
 
-	prevCityFlag := cityFlag
-	cityFlag = ""
+	prevCityFlag := cityFlag.String()
+	_ = cityFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = prevCityFlag
+		_ = cityFlag.Set(prevCityFlag)
 	})
 
 	templatePath := managedBdWaitTestTemplate(t, bdPath, doltPath)

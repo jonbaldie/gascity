@@ -34,19 +34,21 @@ func TestTmuxConfigFromSessionPreservesExplicitSocket(t *testing.T) {
 func TestSessionProviderContextForCityUsesTargetCityAndEnvOverride(t *testing.T) {
 	t.Setenv("GC_SESSION", "subprocess")
 
-	cfg := &config.City{
-		Workspace: config.Workspace{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{
 			Name:            "bright-lights",
 			SessionTemplate: "{{.Agent}}",
-		},
-		Session: config.SessionConfig{
+		}
+		cfg.Session = config.SessionConfig{
 			Provider: "tmux",
 			Socket:   "from-config",
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "mayor"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	ctx := sessionProviderContextForCity(cfg, "/tmp/city-a", os.Getenv("GC_SESSION"))
 	if ctx.cityPath != "/tmp/city-a" {
@@ -336,8 +338,8 @@ func TestConfiguredACPRouteNames_IncludeLegacyObservedACPProviderSessionsWithout
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
+				PathCheck:   "true",
 				ACPCommand:  "/bin/echo",
 				ACPArgs:     []string{"acp"},
 			},
@@ -366,8 +368,8 @@ func TestConfiguredACPRouteNames_IncludeLegacyObservedCustomACPProviderSessionsW
 		Providers: map[string]config.ProviderSpec{
 			"custom-acp": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
+				PathCheck:   "true",
 				ACPCommand:  "/bin/echo",
 				ACPArgs:     []string{"acp"},
 			},
@@ -470,10 +472,12 @@ func TestNewSessionProviderWrapsACPProvidersWithoutACPAgents(t *testing.T) {
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
-				ACPCommand:  "/bin/echo",
-				ACPArgs:     []string{"acp"},
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck:  "true",
+					ACPCommand: "/bin/echo",
+					ACPArgs:    []string{"acp"},
+				},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -493,10 +497,12 @@ func TestNewSessionProviderWrapsCustomACPProvidersWithExplicitACPConfig(t *testi
 		Providers: map[string]config.ProviderSpec{
 			"custom-acp": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
-				ACPCommand:  "/bin/echo",
-				ACPArgs:     []string{"acp"},
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck:  "true",
+					ACPCommand: "/bin/echo",
+					ACPArgs:    []string{"acp"},
+				},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -508,14 +514,14 @@ func TestNewSessionProviderWrapsCustomACPProvidersWithExplicitACPConfig(t *testi
 }
 
 func TestNewSessionProviderIgnoresACPInitFailureForUnusedACPProviders(t *testing.T) {
-	oldBuild := buildSessionProviderByName
-	t.Cleanup(func() { buildSessionProviderByName = oldBuild })
-	buildSessionProviderByName = func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	oldBuild := buildSessionProviderByName.v
+	t.Cleanup(func() { buildSessionProviderByName.set(oldBuild) })
+	buildSessionProviderByName.set(func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		if name == "acp" {
 			return nil, errors.New("acp unavailable")
 		}
 		return oldBuild(name, sc, cityName, cityPath)
-	}
+	})
 
 	ctx := sessionProviderContextForCity(&config.City{
 		Workspace: config.Workspace{
@@ -525,10 +531,12 @@ func TestNewSessionProviderIgnoresACPInitFailureForUnusedACPProviders(t *testing
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
-				ACPCommand:  "/bin/echo",
-				ACPArgs:     []string{"acp"},
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck:  "true",
+					ACPCommand: "/bin/echo",
+					ACPArgs:    []string{"acp"},
+				},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -543,14 +551,14 @@ func TestNewSessionProviderIgnoresACPInitFailureForUnusedACPProviders(t *testing
 }
 
 func TestNewSessionProviderRequiresACPInitForACPAgents(t *testing.T) {
-	oldBuild := buildSessionProviderByName
-	t.Cleanup(func() { buildSessionProviderByName = oldBuild })
-	buildSessionProviderByName = func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	oldBuild := buildSessionProviderByName.v
+	t.Cleanup(func() { buildSessionProviderByName.set(oldBuild) })
+	buildSessionProviderByName.set(func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		if name == "acp" {
 			return nil, errors.New("acp unavailable")
 		}
 		return oldBuild(name, sc, cityName, cityPath)
-	}
+	})
 
 	ctx := sessionProviderContextForCity(&config.City{
 		Workspace: config.Workspace{
@@ -562,10 +570,12 @@ func TestNewSessionProviderRequiresACPInitForACPAgents(t *testing.T) {
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
-				ACPCommand:  "/bin/echo",
-				ACPArgs:     []string{"acp"},
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck:  "true",
+					ACPCommand: "/bin/echo",
+					ACPArgs:    []string{"acp"},
+				},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -576,14 +586,14 @@ func TestNewSessionProviderRequiresACPInitForACPAgents(t *testing.T) {
 }
 
 func TestNewSessionProviderRequiresACPInitForImplicitACPTemplates(t *testing.T) {
-	oldBuild := buildSessionProviderByName
-	t.Cleanup(func() { buildSessionProviderByName = oldBuild })
-	buildSessionProviderByName = func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	oldBuild := buildSessionProviderByName.v
+	t.Cleanup(func() { buildSessionProviderByName.set(oldBuild) })
+	buildSessionProviderByName.set(func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		if name == "acp" {
 			return nil, errors.New("acp unavailable")
 		}
 		return oldBuild(name, sc, cityName, cityPath)
-	}
+	})
 
 	ctx := sessionProviderContextForCity(&config.City{
 		Workspace: config.Workspace{
@@ -595,10 +605,12 @@ func TestNewSessionProviderRequiresACPInitForImplicitACPTemplates(t *testing.T) 
 		Providers: map[string]config.ProviderSpec{
 			"custom-acp": {
 				Command:     "/bin/echo",
-				PathCheck:   "true",
 				SupportsACP: boolPtr(true),
-				ACPCommand:  "/bin/echo",
-				ACPArgs:     []string{"acp"},
+				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+					PathCheck:  "true",
+					ACPCommand: "/bin/echo",
+					ACPArgs:    []string{"acp"},
+				},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -671,14 +683,14 @@ func TestNewSessionProviderRoutesLegacyObservedACPProviderSessionsWithoutTranspo
 }
 
 func TestLoadProviderSessionSnapshotLoadsStoreWithoutACPAgents(t *testing.T) {
-	oldOpen := openSessionProviderStore
-	t.Cleanup(func() { openSessionProviderStore = oldOpen })
+	oldOpen := openSessionProviderStore.v
+	t.Cleanup(func() { openSessionProviderStore.set(oldOpen) })
 
 	calls := 0
-	openSessionProviderStore = func(string) (beads.Store, error) {
+	openSessionProviderStore.set(func(string) (beads.Store, error) {
 		calls++
 		return beads.NewMemStore(), nil
-	}
+	})
 
 	snapshot := loadProviderSessionSnapshot(sessionProviderContext{
 		providerName: "tmux",
@@ -691,13 +703,13 @@ func TestLoadProviderSessionSnapshotLoadsStoreWithoutACPAgents(t *testing.T) {
 		t.Fatal("loadProviderSessionSnapshot() = nil, want empty snapshot")
 	}
 	if calls != 1 {
-		t.Fatalf("openSessionProviderStore called %d times, want 1", calls)
+		t.Fatalf("openSessionProviderStore.v called %d times, want 1", calls)
 	}
 }
 
 func TestLoadProviderSessionSnapshotLoadsOpenACPAgents(t *testing.T) {
-	oldOpen := openSessionProviderStore
-	t.Cleanup(func() { openSessionProviderStore = oldOpen })
+	oldOpen := openSessionProviderStore.v
+	t.Cleanup(func() { openSessionProviderStore.set(oldOpen) })
 
 	store := beads.NewMemStore()
 	if _, err := store.Create(beads.Bead{
@@ -713,10 +725,10 @@ func TestLoadProviderSessionSnapshotLoadsOpenACPAgents(t *testing.T) {
 	}
 
 	calls := 0
-	openSessionProviderStore = func(string) (beads.Store, error) {
+	openSessionProviderStore.set(func(string) (beads.Store, error) {
 		calls++
 		return store, nil
-	}
+	})
 
 	snapshot := loadProviderSessionSnapshot(sessionProviderContext{
 		providerName: "tmux",
@@ -726,7 +738,7 @@ func TestLoadProviderSessionSnapshotLoadsOpenACPAgents(t *testing.T) {
 		},
 	})
 	if calls != 1 {
-		t.Fatalf("openSessionProviderStore called %d times, want 1", calls)
+		t.Fatalf("openSessionProviderStore.v called %d times, want 1", calls)
 	}
 	if snapshot == nil {
 		t.Fatal("loadProviderSessionSnapshot() = nil, want snapshot")

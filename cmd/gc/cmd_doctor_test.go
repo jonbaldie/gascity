@@ -155,20 +155,20 @@ prefix = "fe"
 	}
 	t.Setenv("GC_CITY_PATH", cityDir)
 
-	oldCityCheck := newDoctorDoltServerCheck
-	oldRigCheck := newDoctorRigDoltServerCheck
+	oldCityCheck := newDoctorDoltServerCheck.v
+	oldRigCheck := newDoctorRigDoltServerCheck.v
 	var citySkip, rigSkip *bool
-	newDoctorDoltServerCheck = func(cityPath string, skip bool) *doctor.DoltServerCheck {
+	newDoctorDoltServerCheck.set(func(cityPath string, skip bool) *doctor.DoltServerCheck {
 		citySkip = &skip
 		return doctor.NewDoltServerCheck(cityPath, true)
-	}
-	newDoctorRigDoltServerCheck = func(cityPath string, rig config.Rig, skip bool) *doctor.RigDoltServerCheck {
+	})
+	newDoctorRigDoltServerCheck.set(func(cityPath string, rig config.Rig, skip bool) *doctor.RigDoltServerCheck {
 		rigSkip = &skip
 		return doctor.NewRigDoltServerCheck(cityPath, rig, true)
-	}
+	})
 	t.Cleanup(func() {
-		newDoctorDoltServerCheck = oldCityCheck
-		newDoctorRigDoltServerCheck = oldRigCheck
+		newDoctorDoltServerCheck.set(oldCityCheck)
+		newDoctorRigDoltServerCheck.set(oldRigCheck)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -221,17 +221,17 @@ dolt_port = "3308"
 	}
 	t.Setenv("GC_CITY_PATH", cityDir)
 
-	oldCityCheck := newDoctorDoltServerCheck
-	oldRigCheck := newDoctorRigDoltServerCheck
-	newDoctorDoltServerCheck = func(cityPath string, _ bool) *doctor.DoltServerCheck {
+	oldCityCheck := newDoctorDoltServerCheck.v
+	oldRigCheck := newDoctorRigDoltServerCheck.v
+	newDoctorDoltServerCheck.set(func(cityPath string, _ bool) *doctor.DoltServerCheck {
 		return doctor.NewDoltServerCheck(cityPath, true)
-	}
-	newDoctorRigDoltServerCheck = func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
+	})
+	newDoctorRigDoltServerCheck.set(func(cityPath string, rig config.Rig, _ bool) *doctor.RigDoltServerCheck {
 		return doctor.NewRigDoltServerCheck(cityPath, rig, true)
-	}
+	})
 	t.Cleanup(func() {
-		newDoctorDoltServerCheck = oldCityCheck
-		newDoctorRigDoltServerCheck = oldRigCheck
+		newDoctorDoltServerCheck.set(oldCityCheck)
+		newDoctorRigDoltServerCheck.set(oldRigCheck)
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -261,9 +261,9 @@ func TestDoDoctorReportsLegacyBDSplitStore(t *testing.T) {
 	}
 
 	t.Setenv("GC_BEADS", "file")
-	origCityFlag := cityFlag
-	cityFlag = cityDir
-	t.Cleanup(func() { cityFlag = origCityFlag })
+	origCityFlag := cityFlag.String()
+	_ = cityFlag.Set(cityDir)
+	t.Cleanup(func() { _ = cityFlag.Set(origCityFlag) })
 
 	var stdout, stderr bytes.Buffer
 	_ = doDoctor(false, false, &stdout, &stderr)
@@ -285,9 +285,11 @@ func TestCollectPackDirsEmpty(t *testing.T) {
 }
 
 func TestCollectPackDirsCityLevel(t *testing.T) {
-	cfg := &config.City{
-		PackDirs: []string{"/a", "/b"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackDirs = []string{"/a", "/b"}
+		return cfg
+	}()
 	dirs := collectPackDirs(cfg)
 	if len(dirs) != 2 {
 		t.Fatalf("expected 2 dirs, got %d: %v", len(dirs), dirs)
@@ -298,12 +300,14 @@ func TestCollectPackDirsCityLevel(t *testing.T) {
 }
 
 func TestCollectPackDirsRigLevel(t *testing.T) {
-	cfg := &config.City{
-		RigPackDirs: map[string][]string{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.RigPackDirs = map[string][]string{
 			"rig1": {"/x", "/y"},
 			"rig2": {"/z"},
-		},
-	}
+		}
+		return cfg
+	}()
 	dirs := collectPackDirs(cfg)
 	if len(dirs) != 3 {
 		t.Fatalf("expected 3 dirs, got %d: %v", len(dirs), dirs)
@@ -311,12 +315,14 @@ func TestCollectPackDirsRigLevel(t *testing.T) {
 }
 
 func TestCollectPackDirsDeduplicates(t *testing.T) {
-	cfg := &config.City{
-		PackDirs: []string{"/shared", "/a"},
-		RigPackDirs: map[string][]string{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackDirs = []string{"/shared", "/a"}
+		cfg.RigPackDirs = map[string][]string{
 			"rig1": {"/shared", "/b"}, // /shared is a duplicate
-		},
-	}
+		}
+		return cfg
+	}()
 	dirs := collectPackDirs(cfg)
 	// /shared should appear only once.
 	count := 0
@@ -334,12 +340,14 @@ func TestCollectPackDirsDeduplicates(t *testing.T) {
 }
 
 func TestCollectPackDirsMixed(t *testing.T) {
-	cfg := &config.City{
-		PackDirs: []string{"/city-topo"},
-		RigPackDirs: map[string][]string{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackDirs = []string{"/city-topo"}
+		cfg.RigPackDirs = map[string][]string{
 			"rig1": {"/rig-topo"},
-		},
-	}
+		}
+		return cfg
+	}()
 	dirs := collectPackDirs(cfg)
 	if len(dirs) != 2 {
 		t.Fatalf("expected 2 dirs, got %d: %v", len(dirs), dirs)

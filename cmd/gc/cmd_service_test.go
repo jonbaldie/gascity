@@ -35,12 +35,14 @@ func (f fakeServiceReader) GetService(name string) (workspacesvc.Status, error) 
 }
 
 func TestDoServiceListUsesLiveStatuses(t *testing.T) {
-	cfg := &config.City{
-		Services: []config.Service{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Services = []config.Service{{
 			Name:     "healthz",
 			Workflow: config.ServiceWorkflowConfig{Contract: "gc.healthz.v1"},
-		}},
-	}
+		}}
+		return cfg
+	}()
 	reader := fakeServiceReader{
 		items: []workspacesvc.Status{{
 			ServiceName:      "healthz",
@@ -65,13 +67,15 @@ func TestDoServiceListUsesLiveStatuses(t *testing.T) {
 }
 
 func TestDoServiceDoctorFallsBackToConfigView(t *testing.T) {
-	cfg := &config.City{
-		Services: []config.Service{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Services = []config.Service{{
 			Name:        "review-intake",
 			PublishMode: "private",
 			Workflow:    config.ServiceWorkflowConfig{Contract: "pack.gc/review.v1"},
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	var stdout, stderr bytes.Buffer
 	if code := doServiceDoctor(cfg, nil, "review-intake", &stdout, &stderr); code != 0 {

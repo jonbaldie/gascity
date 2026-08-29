@@ -21,15 +21,15 @@ import (
 )
 
 var (
-	syncImports             = packman.SyncLock
-	syncImportsSelective    = packman.SyncLockSelectiveUpgrade
-	installLockedImports    = packman.InstallLocked
-	checkInstalledImports   = packman.CheckInstalled
+	syncImports             = newHook(packman.SyncLock)
+	syncImportsSelective    = newHook(packman.SyncLockSelectiveUpgrade)
+	installLockedImports    = newHook(packman.InstallLocked)
+	checkInstalledImports   = newHook(packman.CheckInstalled)
 	readImportLockfile      = packman.ReadLockfile
 	writeImportLockfile     = packman.WriteLockfile
-	resolveImportVersion    = packman.ResolveVersion
-	defaultImportConstraint = packman.DefaultConstraint
-	resolveImportHeadCommit = defaultImportHeadCommit
+	resolveImportVersion    = newHook(packman.ResolveVersion)
+	defaultImportConstraint = newHook(packman.DefaultConstraint)
+	resolveImportHeadCommit = newHook(defaultImportHeadCommit)
 )
 
 const cityPackSchema = 1
@@ -565,7 +565,7 @@ func persistImportAdd(fs fsys.FS, cityPath string, plan importAddPlan) error {
 		return err
 	}
 	allImports[plan.scope.syntheticKey(plan.name)] = plan.scope.imports[plan.name]
-	lock, err := syncImports(cityPath, allImports, packman.InstallResolveIfNeeded)
+	lock, err := syncImports.v(cityPath, allImports, packman.InstallResolveIfNeeded)
 	if err != nil {
 		return err
 	}
@@ -603,7 +603,7 @@ func doImportRemove(fs fsys.FS, cityPath, name string, stdout, stderr io.Writer)
 	}
 	delete(allImports, scope.syntheticKey(name))
 	delete(allImports, "default-rig:"+strings.TrimPrefix(name, "default-rig:"))
-	lock, err := syncImports(cityPath, allImports, packman.InstallResolveIfNeeded)
+	lock, err := syncImports.v(cityPath, allImports, packman.InstallResolveIfNeeded)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import remove %q: %v\n", name, err) //nolint:errcheck
 		return 1
@@ -645,7 +645,7 @@ func doImportInstall(cityPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gc import install: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	lock, err := syncImports(cityPath, allImports, packman.InstallResolveIfNeeded)
+	lock, err := syncImports.v(cityPath, allImports, packman.InstallResolveIfNeeded)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import install: %v\n", err) //nolint:errcheck
 		return 1
@@ -655,7 +655,7 @@ func doImportInstall(cityPath string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	lock, err = installLockedImports(cityPath)
+	lock, err = installLockedImports.v(cityPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import install: %v\n", err) //nolint:errcheck
 		return 1
@@ -670,7 +670,7 @@ func doImportCheck(cityPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gc import check: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	report, err := checkInstalledImports(cityPath, allImports)
+	report, err := checkInstalledImports.v(cityPath, allImports)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import check: %v\n", err) //nolint:errcheck
 		return 1
@@ -742,7 +742,7 @@ func doImportUpgrade(cityPath, target string, stdout, stderr io.Writer) int {
 
 func resolveImportUpgrade(cityPath, target string, scope *importScopeState, allImports map[string]config.Import) (*packman.Lockfile, error) {
 	if target == "" {
-		return syncImports(cityPath, allImports, packman.InstallUpgrade)
+		return syncImports.v(cityPath, allImports, packman.InstallUpgrade)
 	}
 	inspectImports, err := collectInspectableImportsFS(fsys.OSFS{}, cityPath, scope)
 	if err != nil {
@@ -755,7 +755,7 @@ func resolveImportUpgrade(cityPath, target string, scope *importScopeState, allI
 	if !isRemoteImportSource(targetImp.Source) {
 		return nil, fmt.Errorf("import %q is a path import and cannot be upgraded", target)
 	}
-	lock, err := syncImportsSelective(cityPath, allImports, map[string]struct{}{targetImp.Source: {}})
+	lock, err := syncImportsSelective.v(cityPath, allImports, map[string]struct{}{targetImp.Source: {}})
 	if err != nil {
 		return nil, fmt.Errorf("import %q: %w", target, err)
 	}
@@ -1375,14 +1375,14 @@ func hasRepositoryRefInSource(source string) bool {
 }
 
 func defaultImportVersionForSource(source string) (string, error) {
-	resolved, err := resolveImportVersion(source, "")
+	resolved, err := resolveImportVersion.v(source, "")
 	if err == nil {
-		return defaultImportConstraint(resolved.Version)
+		return defaultImportConstraint.v(resolved.Version)
 	}
 	if !errors.Is(err, packman.ErrNoSemverTags) {
 		return "", err
 	}
-	commit, err := resolveImportHeadCommit(source)
+	commit, err := resolveImportHeadCommit.v(source)
 	if err != nil {
 		return "", err
 	}

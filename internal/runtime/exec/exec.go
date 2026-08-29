@@ -65,7 +65,7 @@ type startupWatchFirstResult struct {
 	err         error
 }
 
-var startupWatchFirstEventTimeout = runtime.StartupDialogTimeout
+var startupWatchFirstEventTimeout = newHook(runtime.StartupDialogTimeout)
 
 const startupWatchCloseTimeout = 200 * time.Millisecond
 
@@ -193,7 +193,7 @@ func (o *scriptOps) dismissStartupDialogs(ctx context.Context, name string, cfg 
 	}
 
 	dialogTimeout := runtime.StartupDialogTimeout()
-	snapshots, closeWatch, ok, err := p.startStartupWatch(ctx, name, startupWatchFirstEventTimeout())
+	snapshots, closeWatch, ok, err := p.startStartupWatch(ctx, name, startupWatchFirstEventTimeout.v())
 	if err != nil {
 		return err
 	}

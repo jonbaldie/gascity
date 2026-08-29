@@ -119,13 +119,13 @@ func TestFindProbeBinaryUsesUserLocalInstallDir(t *testing.T) {
 	}
 	writeExecutable(t, userBin, "claude", "#!/bin/sh\nexit 0\n")
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = "/usr/local/bin:/usr/bin:/bin"
-	providerProbeGOOS = "linux"
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set("/usr/local/bin:/usr/bin:/bin")
+	providerProbeGOOS.set("linux")
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
 
 	got, ok := findProbeBinary("claude", homeDir)
@@ -146,13 +146,13 @@ func TestFindProbeBinaryUsesNVMInstallDir(t *testing.T) {
 	}
 	writeExecutable(t, nvmBin, "claude", "#!/bin/sh\nexit 0\n")
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = filepath.Join(homeDir, "empty-path")
-	providerProbeGOOS = "test"
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set(filepath.Join(homeDir, "empty-path"))
+	providerProbeGOOS.set("test")
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
 
 	got, ok := findProbeBinary("claude", homeDir)
@@ -168,13 +168,13 @@ func TestFindProbeBinaryUsesNVMInstallDir(t *testing.T) {
 func TestProbeCommandEnvUsesCuratedProbePath(t *testing.T) {
 	homeDir := t.TempDir()
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = "/usr/local/bin:/usr/bin:/bin"
-	providerProbeGOOS = "linux"
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set("/usr/local/bin:/usr/bin:/bin")
+	providerProbeGOOS.set("linux")
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
 
 	env := probeCommandEnv(homeDir)
@@ -200,13 +200,13 @@ func TestProbeCommandEnvIncludesNVMInstallDir(t *testing.T) {
 		t.Fatalf("mkdir nvm bin: %v", err)
 	}
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = "/usr/local/bin:/usr/bin:/bin"
-	providerProbeGOOS = "darwin"
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set("/usr/local/bin:/usr/bin:/bin")
+	providerProbeGOOS.set("darwin")
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
 
 	env := probeCommandEnv(homeDir)
@@ -267,13 +267,13 @@ printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPar
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -355,13 +355,13 @@ printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPar
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -406,13 +406,13 @@ func TestHandleProviderReadinessFreshBypassesCache(t *testing.T) {
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -475,10 +475,10 @@ func TestHandleProviderReadinessReturnsNeedsAuthForCodexWithoutTokens(t *testing
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -520,10 +520,10 @@ func TestHandleProviderReadinessReturnsNeedsAuthForCodexWithEmptyTokensObject(t 
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -542,13 +542,13 @@ printf '%s\n' '{"loggedIn":false,"authMethod":"claude.ai","apiProvider":"firstPa
 `)
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -567,13 +567,13 @@ printf '%s\n' 'not-json'
 `)
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -592,13 +592,13 @@ printf '%s\n' 'not-json'
 `)
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	originalCommandContext := providerProbeCommandContext
-	providerProbePathEnv = binDir
-	providerProbeCommandContext = exec.CommandContext
+	originalPathEnv := providerProbePathEnv.v
+	originalCommandContext := providerProbeCommandContext.v
+	providerProbePathEnv.set(binDir)
+	providerProbeCommandContext.set(exec.CommandContext)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeCommandContext = originalCommandContext
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeCommandContext.set(originalCommandContext)
 	}()
 
 	state := newFakeState(t)
@@ -624,14 +624,14 @@ func TestHandleProviderReadinessReturnsNotInstalledWhenBinaryMissing(t *testing.
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = filepath.Join(homeDir, "bin")
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set(filepath.Join(homeDir, "bin"))
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
-	providerProbeGOOS = "test"
+	providerProbeGOOS.set("test")
 
 	state := newFakeState(t)
 	h := newTestCityHandler(t, state)
@@ -686,10 +686,10 @@ func TestHandleProviderReadinessReturnsInvalidConfigurationForUnsupportedAuthMod
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -734,10 +734,10 @@ func TestHandleProviderReadinessIncludesInvalidConfigurationDetail(t *testing.T)
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -779,10 +779,10 @@ func TestHandleProviderReadinessReturnsNeedsAuthForGeminiWithoutSelectedType(t *
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -817,10 +817,10 @@ func TestHandleProviderReadinessReturnsNeedsAuthForGeminiWithoutRefreshToken(t *
 	}
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -838,10 +838,10 @@ func TestHandleReadinessReturnsNeedsAuthForGitHubCLIWithoutHostsFile(t *testing.
 	unsetGitHubCLITokenEnv(t)
 
 	t.Setenv("HOME", homeDir)
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -874,10 +874,10 @@ func TestHandleReadinessReturnsConfiguredForGitHubCLIEnvToken(t *testing.T) {
 	t.Setenv("GH_TOKEN", "token")
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -907,10 +907,10 @@ func TestHandleReadinessReturnsConfiguredForGitHubCLICustomConfigDir(t *testing.
 	t.Setenv("GH_CONFIG_DIR", configDir)
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -923,14 +923,14 @@ func TestHandleReadinessReturnsNotInstalledForGitHubCLIWithoutBinary(t *testing.
 	unsetGitHubCLITokenEnv(t)
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	originalGOOS := providerProbeGOOS
-	providerProbePathEnv = filepath.Join(homeDir, "bin")
+	originalPathEnv := providerProbePathEnv.v
+	originalGOOS := providerProbeGOOS.v
+	providerProbePathEnv.set(filepath.Join(homeDir, "bin"))
 	defer func() {
-		providerProbePathEnv = originalPathEnv
-		providerProbeGOOS = originalGOOS
+		providerProbePathEnv.set(originalPathEnv)
+		providerProbeGOOS.set(originalGOOS)
 	}()
-	providerProbeGOOS = "linux"
+	providerProbeGOOS.set("linux")
 
 	state := newFakeState(t)
 	h := newTestCityHandler(t, state)
@@ -957,10 +957,10 @@ func TestHandleReadinessReturnsNeedsAuthForGitHubCLIWithoutStoredTokens(t *testi
 	unsetGitHubCLITokenEnv(t)
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -988,10 +988,10 @@ func TestHandleReadinessReturnsConfiguredForGitHubCLIAuthStatusFallback(t *testi
 	unsetGitHubCLITokenEnv(t)
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)
@@ -1019,10 +1019,10 @@ func TestHandleReadinessReturnsProbeErrorForGitHubCLIMalformedHostsFile(t *testi
 	unsetGitHubCLITokenEnv(t)
 	t.Setenv("HOME", homeDir)
 
-	originalPathEnv := providerProbePathEnv
-	providerProbePathEnv = binDir
+	originalPathEnv := providerProbePathEnv.v
+	providerProbePathEnv.set(binDir)
 	defer func() {
-		providerProbePathEnv = originalPathEnv
+		providerProbePathEnv.set(originalPathEnv)
 	}()
 
 	state := newFakeState(t)

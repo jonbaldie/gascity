@@ -22,11 +22,11 @@ type managedDoltSQLHealthReport struct {
 const managedDoltProbeDatabase = "__gc_probe"
 
 var (
-	managedDoltQueryProbeDirectFn      = managedDoltQueryProbeDirect
-	managedDoltReadOnlyStateDirectFn   = managedDoltReadOnlyStateDirect
-	managedDoltConnectionCountDirectFn = managedDoltConnectionCountDirect
-	managedDoltResetProbeDirectFn      = managedDoltResetProbeDirect
-	managedDoltSQLCommandTimeout       = 5 * time.Second
+	managedDoltQueryProbeDirectFn      = newHook(managedDoltQueryProbeDirect)
+	managedDoltReadOnlyStateDirectFn   = newHook(managedDoltReadOnlyStateDirect)
+	managedDoltConnectionCountDirectFn = newHook(managedDoltConnectionCountDirect)
+	managedDoltResetProbeDirectFn      = newHook(managedDoltResetProbeDirect)
+	managedDoltSQLCommandTimeout       = newHook(5 * time.Second)
 )
 
 // The probe database is intentionally persistent. Dropping Dolt databases leaves
@@ -42,7 +42,7 @@ var managedDoltReadOnlyProbeSQL = strings.Join(managedDoltReadOnlyProbeStatement
 
 func managedDoltQueryProbe(host, port, user string) error {
 	if managedDoltPassword() != "" {
-		return managedDoltQueryProbeDirectFn(host, port, user)
+		return managedDoltQueryProbeDirectFn.v(host, port, user)
 	}
 	_, err := runManagedDoltSQL(host, port, user, "-q", "SELECT active_branch()")
 	if err == nil {
@@ -56,7 +56,7 @@ func managedDoltQueryProbe(host, port, user string) error {
 
 func managedDoltReadOnlyState(host, port, user string) (string, error) {
 	if managedDoltPassword() != "" {
-		return managedDoltReadOnlyStateDirectFn(host, port, user)
+		return managedDoltReadOnlyStateDirectFn.v(host, port, user)
 	}
 	_, err := runManagedDoltSQL(host, port, user, "-q", managedDoltReadOnlyProbeSQL)
 	if err == nil {
@@ -71,7 +71,7 @@ func managedDoltReadOnlyState(host, port, user string) (string, error) {
 
 func managedDoltConnectionCount(host, port, user string) (string, error) {
 	if managedDoltPassword() != "" {
-		return managedDoltConnectionCountDirectFn(host, port, user)
+		return managedDoltConnectionCountDirectFn.v(host, port, user)
 	}
 	out, err := runManagedDoltSQL(host, port, user, "-r", "csv", "-q", "SELECT COUNT(*) AS cnt FROM information_schema.PROCESSLIST")
 	if err != nil {
@@ -220,7 +220,7 @@ func managedDoltConnectionCountDirect(host, port, user string) (string, error) {
 
 func managedDoltResetProbe(host, port, user string) error {
 	if managedDoltPassword() != "" {
-		return managedDoltResetProbeDirectFn(host, port, user)
+		return managedDoltResetProbeDirectFn.v(host, port, user)
 	}
 	_, err := runManagedDoltSQL(host, port, user, "-q", "DROP DATABASE IF EXISTS "+managedDoltProbeDatabase)
 	return err
@@ -260,16 +260,16 @@ func runManagedDoltSQL(host, port, user string, args ...string) (string, error) 
 		"--no-tls",
 		"sql",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), managedDoltSQLCommandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), managedDoltSQLCommandTimeout.v)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "dolt", append(baseArgs, args...)...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
-			return "", fmt.Errorf("timed out after %s: %s", managedDoltSQLCommandTimeout, msg)
+			return "", fmt.Errorf("timed out after %s: %s", managedDoltSQLCommandTimeout.v, msg)
 		}
-		return "", fmt.Errorf("timed out after %s", managedDoltSQLCommandTimeout)
+		return "", fmt.Errorf("timed out after %s", managedDoltSQLCommandTimeout.v)
 	}
 	if err == nil {
 		return string(out), nil

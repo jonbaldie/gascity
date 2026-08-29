@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var managedDoltPreflightCleanupFn = preflightManagedDoltCleanup
+var managedDoltPreflightCleanupFn = newHook(preflightManagedDoltCleanup)
 
 const managedDoltLsofTimeout = 500 * time.Millisecond
 

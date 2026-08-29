@@ -14,16 +14,14 @@ func TestApplyGraphControlsRecursesIntoNestedChildren(t *testing.T) {
 				Children: []*Step{
 					{
 						ID:    "survey",
-						Title: "Survey",
-						OnComplete: &OnCompleteSpec{
+						Title: "Survey", stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
 							ForEach: "output.items",
 							Bond:    "review-fragment",
-						},
+						}},
 					},
 					{
-						ID:       "member",
-						Title:    "Member",
-						Metadata: map[string]string{"gc.scope_ref": "body", "gc.scope_role": "member"},
+						ID:    "member",
+						Title: "Member", stepAdvanced: stepAdvanced{Metadata: map[string]string{"gc.scope_ref": "body", "gc.scope_role": "member"}},
 					},
 				},
 			},
@@ -83,10 +81,7 @@ func TestApplyGraphControlsRalphOnCompleteOnlyControlsLogicalStep(t *testing.T) 
 			{
 				ID:    "review-loop",
 				Title: "Review loop",
-				OnComplete: &OnCompleteSpec{
-					ForEach: "output.items",
-					Bond:    "review-fragment",
-				},
+
 				Ralph: &RalphSpec{
 					MaxAttempts: 3,
 					Check: &RalphCheckSpec{
@@ -97,7 +92,10 @@ func TestApplyGraphControlsRalphOnCompleteOnlyControlsLogicalStep(t *testing.T) 
 				Children: []*Step{
 					{ID: "review", Title: "Review", Type: "task"},
 					{ID: "synthesize", Title: "Synthesize", Type: "task", Needs: []string{"review"}},
-				},
+				}, stepAdvanced: stepAdvanced{OnComplete: &OnCompleteSpec{
+					ForEach: "output.items",
+					Bond:    "review-fragment",
+				}},
 			},
 		},
 	}
@@ -168,18 +166,18 @@ func TestApplyGraphControlsSimpleRalphInsideScopeDoesNotCreateRunScopeCheck(t *t
 			{
 				ID:    "review-loop",
 				Title: "Review loop",
-				Metadata: map[string]string{
-					"gc.scope_ref":  "body",
-					"gc.scope_role": "member",
-					"gc.on_fail":    "abort_scope",
-				},
+
 				Ralph: &RalphSpec{
 					MaxAttempts: 2,
 					Check: &RalphCheckSpec{
 						Mode: "exec",
 						Path: ".gascity/checks/review.sh",
 					},
-				},
+				}, stepAdvanced: stepAdvanced{Metadata: map[string]string{
+					"gc.scope_ref":  "body",
+					"gc.scope_role": "member",
+					"gc.on_fail":    "abort_scope",
+				}},
 			},
 		},
 	}

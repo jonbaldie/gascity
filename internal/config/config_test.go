@@ -1112,7 +1112,15 @@ name = "mayor"
 func TestPreStartRoundTrip(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents:    []Agent{{Name: "worker", Dir: "/repo", PreStart: []string{"echo hello"}}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Dir = "/repo"
+				agent.PreStart = []string{"echo hello"}
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -1257,10 +1265,16 @@ name = "mayor"
 func TestPoolRoundTrip(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents: []Agent{{
-			Name:              "worker",
-			MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(5), ScaleCheck: "echo 3",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.MinActiveSessions = ptrInt(1)
+				agent.MaxActiveSessions = ptrInt(5)
+				agent.ScaleCheck = "echo 3"
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -1298,7 +1312,12 @@ func TestEffectiveWorkQueryDefault(t *testing.T) {
 }
 
 func TestEffectiveWorkQueryCustom(t *testing.T) {
-	a := Agent{Name: "mayor", WorkQuery: "bd ready --label=pool:polecats"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "mayor"
+		agent.WorkQuery = "bd ready --label=pool:polecats"
+		return agent
+	}()
 	got := a.EffectiveWorkQuery()
 	want := "bd ready --label=pool:polecats"
 	if got != want {
@@ -1353,7 +1372,12 @@ func TestEffectiveSlingQueryPoolDefault(t *testing.T) {
 }
 
 func TestEffectiveSlingQueryCustom(t *testing.T) {
-	a := Agent{Name: "worker", SlingQuery: "custom-dispatch {} --target=worker"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "worker"
+		agent.SlingQuery = "custom-dispatch {} --target=worker"
+		return agent
+	}()
 	got := a.EffectiveSlingQuery()
 	want := "custom-dispatch {} --target=worker"
 	if got != want {
@@ -1363,12 +1387,15 @@ func TestEffectiveSlingQueryCustom(t *testing.T) {
 
 func TestEffectiveWorkQueryPoolNameOverride(t *testing.T) {
 	// Pool instance with PoolName set — work query uses PoolName for gc.routed_to.
-	a := Agent{
-		Name:              "dog-1",
-		Dir:               "hello-world",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3),
-		PoolName: "hello-world/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-1"
+		agent.Dir = "hello-world"
+		agent.MinActiveSessions = ptrInt(1)
+		agent.MaxActiveSessions = ptrInt(3)
+		agent.PoolName = "hello-world/dog"
+		return agent
+	}()
 	got := a.EffectiveWorkQuery()
 	if !strings.Contains(got, "bd ready --metadata-field gc.routed_to=hello-world/dog --unassigned --json --limit=1") {
 		t.Errorf("EffectiveWorkQuery() missing tier 3 routed_to with pool name: %q", got)
@@ -1453,12 +1480,15 @@ esac
 }
 
 func TestEffectiveSlingQueryPoolNameOverride(t *testing.T) {
-	a := Agent{
-		Name:              "dog-1",
-		Dir:               "hello-world",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3),
-		PoolName: "hello-world/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-1"
+		agent.Dir = "hello-world"
+		agent.MinActiveSessions = ptrInt(1)
+		agent.MaxActiveSessions = ptrInt(3)
+		agent.PoolName = "hello-world/dog"
+		return agent
+	}()
 	got := a.EffectiveSlingQuery()
 	want := "bd update {} --set-metadata gc.routed_to=hello-world/dog-1"
 	if got != want {
@@ -1467,12 +1497,15 @@ func TestEffectiveSlingQueryPoolNameOverride(t *testing.T) {
 }
 
 func TestDefaultPoolCheckUsesPoolName(t *testing.T) {
-	a := Agent{
-		Name:              "dog-1",
-		Dir:               "hello-world",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3),
-		PoolName: "hello-world/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-1"
+		agent.Dir = "hello-world"
+		agent.MinActiveSessions = ptrInt(1)
+		agent.MaxActiveSessions = ptrInt(3)
+		agent.PoolName = "hello-world/dog"
+		return agent
+	}()
 	check := a.EffectiveScaleCheck()
 	if !strings.Contains(check, "gc.routed_to=hello-world/dog-1") {
 		t.Errorf("EffectiveScaleCheck() = %q, want gc.routed_to=hello-world/dog-1", check)
@@ -1499,45 +1532,69 @@ func TestDefaultPoolCheckUsesBdReady(t *testing.T) {
 
 func TestValidateAgentsCustomQueries(t *testing.T) {
 	// Both set: OK
-	agents := []Agent{{
-		Name:              "polecat",
-		Dir:               "rig",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3), ScaleCheck: "echo 1",
-		WorkQuery:  "custom-query",
-		SlingQuery: "custom-sling {}",
-	}}
+	agents := []Agent{
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "polecat"
+			agent.Dir = "rig"
+			agent.MinActiveSessions = ptrInt(1)
+			agent.MaxActiveSessions = ptrInt(3)
+			agent.ScaleCheck = "echo 1"
+			agent.WorkQuery = "custom-query"
+			agent.SlingQuery = "custom-sling {}"
+			return agent
+		}(),
+	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("both set: unexpected error: %v", err)
 	}
 
 	// Neither set: OK (uses defaults)
-	agents = []Agent{{
-		Name:              "polecat",
-		Dir:               "rig",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3), ScaleCheck: "echo 1",
-	}}
+	agents = []Agent{
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "polecat"
+			agent.Dir = "rig"
+			agent.MinActiveSessions = ptrInt(1)
+			agent.MaxActiveSessions = ptrInt(3)
+			agent.ScaleCheck = "echo 1"
+			return agent
+		}(),
+	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("neither set: unexpected error: %v", err)
 	}
 
 	// Only sling_query set: OK (no matched-pair requirement after pool removal)
-	agents = []Agent{{
-		Name:              "polecat",
-		Dir:               "rig",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3), ScaleCheck: "echo 1",
-		SlingQuery: "custom-sling {}",
-	}}
+	agents = []Agent{
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "polecat"
+			agent.Dir = "rig"
+			agent.MinActiveSessions = ptrInt(1)
+			agent.MaxActiveSessions = ptrInt(3)
+			agent.ScaleCheck = "echo 1"
+			agent.SlingQuery = "custom-sling {}"
+			return agent
+		}(),
+	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("only sling_query set: unexpected error: %v", err)
 	}
 
 	// Only work_query set: OK
-	agents = []Agent{{
-		Name:              "polecat",
-		Dir:               "rig",
-		MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3), ScaleCheck: "echo 1",
-		WorkQuery: "custom-query",
-	}}
+	agents = []Agent{
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "polecat"
+			agent.Dir = "rig"
+			agent.MinActiveSessions = ptrInt(1)
+			agent.MaxActiveSessions = ptrInt(3)
+			agent.ScaleCheck = "echo 1"
+			agent.WorkQuery = "custom-query"
+			return agent
+		}(),
+	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("only work_query set: unexpected error: %v", err)
 	}
@@ -1545,10 +1602,14 @@ func TestValidateAgentsCustomQueries(t *testing.T) {
 
 func TestValidateAgentsFixedAgentUnpairedOK(t *testing.T) {
 	// Fixed agents don't require matched pairs.
-	agents := []Agent{{
-		Name:       "mayor",
-		SlingQuery: "custom-sling {}",
-	}}
+	agents := []Agent{
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "mayor"
+			agent.SlingQuery = "custom-sling {}"
+			return agent
+		}(),
+	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("fixed agent with only sling_query: unexpected error: %v", err)
 	}
@@ -1565,10 +1626,14 @@ func TestEffectiveScalingNil(t *testing.T) {
 }
 
 func TestEffectiveScalingExplicit(t *testing.T) {
-	a := Agent{
-		Name:              "worker",
-		MinActiveSessions: ptrInt(2), MaxActiveSessions: ptrInt(10), ScaleCheck: "echo 5",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "worker"
+		agent.MinActiveSessions = ptrInt(2)
+		agent.MaxActiveSessions = ptrInt(10)
+		agent.ScaleCheck = "echo 5"
+		return agent
+	}()
 	if a.EffectiveMinActiveSessions() != 2 {
 		t.Errorf("EffectiveMinActiveSessions = %d, want 2", a.EffectiveMinActiveSessions())
 	}
@@ -1846,7 +1911,14 @@ func TestMaxActiveSessionsMultiInstance(t *testing.T) {
 func TestValidateAgentsValid(t *testing.T) {
 	agents := []Agent{
 		{Name: "mayor"},
-		{Name: "worker", MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(10), ScaleCheck: "echo 3"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.MinActiveSessions = ptrInt(0)
+			agent.MaxActiveSessions = ptrInt(10)
+			agent.ScaleCheck = "echo 3"
+			return agent
+		}(),
 	}
 	if err := ValidateAgents(agents); err != nil {
 		t.Errorf("ValidateAgents: unexpected error: %v", err)
@@ -2294,7 +2366,12 @@ func TestDrainTimeoutDefault(t *testing.T) {
 }
 
 func TestDrainTimeoutCustom(t *testing.T) {
-	a := Agent{Name: "test", DrainTimeout: "30s"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "test"
+		agent.DrainTimeout = "30s"
+		return agent
+	}()
 	got := a.DrainTimeoutDuration()
 	if got != 30*time.Second {
 		t.Errorf("DrainTimeoutDuration() = %v, want 30s", got)
@@ -2302,7 +2379,12 @@ func TestDrainTimeoutCustom(t *testing.T) {
 }
 
 func TestDrainTimeoutInvalid(t *testing.T) {
-	a := Agent{Name: "test", DrainTimeout: "not-a-duration"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "test"
+		agent.DrainTimeout = "not-a-duration"
+		return agent
+	}()
 	got := a.DrainTimeoutDuration()
 	if got != 5*time.Minute {
 		t.Errorf("DrainTimeoutDuration() = %v, want 5m (default for invalid)", got)
@@ -2342,10 +2424,17 @@ drain_timeout = "2m"
 func TestDrainTimeoutRoundTrip(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents: []Agent{{
-			Name:              "worker",
-			MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5), ScaleCheck: "echo 3", DrainTimeout: "3m",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.MinActiveSessions = ptrInt(0)
+				agent.MaxActiveSessions = ptrInt(5)
+				agent.ScaleCheck = "echo 3"
+				agent.DrainTimeout = "3m"
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -2363,10 +2452,16 @@ func TestDrainTimeoutRoundTrip(t *testing.T) {
 func TestDrainTimeoutOmittedWhenEmpty(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents: []Agent{{
-			Name:              "worker",
-			MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5), ScaleCheck: "echo 3",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.MinActiveSessions = ptrInt(0)
+				agent.MaxActiveSessions = ptrInt(5)
+				agent.ScaleCheck = "echo 3"
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -2629,31 +2724,37 @@ func TestEffectiveHQPrefix_Derived(t *testing.T) {
 }
 
 func TestEffectiveHQPrefix_FallbackToResolvedName(t *testing.T) {
-	cfg := &City{
-		Workspace:             Workspace{},
-		ResolvedWorkspaceName: "my-project",
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Workspace = Workspace{}
+		cfg.ResolvedWorkspaceName = "my-project"
+		return cfg
+	}()
 	if got := EffectiveHQPrefix(cfg); got != "mp" {
 		t.Errorf("EffectiveHQPrefix() = %q, want %q", got, "mp")
 	}
 }
 
 func TestEffectiveHQPrefix_ExplicitPrefixOverridesAll(t *testing.T) {
-	cfg := &City{
-		Workspace:             Workspace{Name: "gascity", Prefix: "custom"},
-		ResolvedWorkspaceName: "other",
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Workspace = Workspace{Name: "gascity", Prefix: "custom"}
+		cfg.ResolvedWorkspaceName = "other"
+		return cfg
+	}()
 	if got := EffectiveHQPrefix(cfg); got != "custom" {
 		t.Errorf("EffectiveHQPrefix() = %q, want %q", got, "custom")
 	}
 }
 
 func TestEffectiveHQPrefix_ResolvedPrefixOverridesDeclaredPrefix(t *testing.T) {
-	cfg := &City{
-		Workspace:               Workspace{Name: "declared-city", Prefix: "declared"},
-		ResolvedWorkspaceName:   "site-city",
-		ResolvedWorkspacePrefix: "sc",
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Workspace = Workspace{Name: "declared-city", Prefix: "declared"}
+		cfg.ResolvedWorkspaceName = "site-city"
+		cfg.ResolvedWorkspacePrefix = "sc"
+		return cfg
+	}()
 	if got := EffectiveHQPrefix(cfg); got != "sc" {
 		t.Errorf("EffectiveHQPrefix() = %q, want %q", got, "sc")
 	}
@@ -2838,8 +2939,20 @@ func TestValidateAgentsSameNameCityWide(t *testing.T) {
 func TestValidateAgentsDupNameWithProvenance(t *testing.T) {
 	// When both agents have SourceDir set, the error should include provenance.
 	agents := []Agent{
-		{Name: "worker", Dir: "myrig", SourceDir: "packs/base"},
-		{Name: "worker", Dir: "myrig", SourceDir: "packs/extras"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.Dir = "myrig"
+			agent.SourceDir = "packs/base"
+			return agent
+		}(),
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.Dir = "myrig"
+			agent.SourceDir = "packs/extras"
+			return agent
+		}(),
 	}
 	err := ValidateAgents(agents)
 	if err == nil {
@@ -2859,7 +2972,12 @@ func TestValidateAgentsDupNameMixedProvenance(t *testing.T) {
 	// should still include the available provenance.
 	agents := []Agent{
 		{Name: "worker"},
-		{Name: "worker", SourceDir: "packs/extras"},
+		func() Agent {
+			agent := Agent{}
+			agent.Name = "worker"
+			agent.SourceDir = "packs/extras"
+			return agent
+		}(),
 	}
 	err := ValidateAgents(agents)
 	if err == nil {
@@ -2901,14 +3019,24 @@ func TestIdleTimeoutDurationEmpty(t *testing.T) {
 }
 
 func TestIdleTimeoutDurationValid(t *testing.T) {
-	a := Agent{Name: "mayor", IdleTimeout: "15m"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "mayor"
+		agent.IdleTimeout = "15m"
+		return agent
+	}()
 	if got := a.IdleTimeoutDuration(); got != 15*time.Minute {
 		t.Errorf("IdleTimeoutDuration() = %v, want 15m", got)
 	}
 }
 
 func TestIdleTimeoutDurationInvalid(t *testing.T) {
-	a := Agent{Name: "mayor", IdleTimeout: "bogus"}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "mayor"
+		agent.IdleTimeout = "bogus"
+		return agent
+	}()
 	if got := a.IdleTimeoutDuration(); got != 0 {
 		t.Errorf("IdleTimeoutDuration() = %v, want 0 for invalid", got)
 	}
@@ -2917,7 +3045,14 @@ func TestIdleTimeoutDurationInvalid(t *testing.T) {
 func TestIdleTimeoutRoundTrip(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents:    []Agent{{Name: "mayor", IdleTimeout: "30m"}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "mayor"
+				agent.IdleTimeout = "30m"
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -2997,10 +3132,14 @@ func TestInstallAgentHooksRoundTrip(t *testing.T) {
 			Name:              "test",
 			InstallAgentHooks: []string{"claude", "copilot"},
 		},
-		Agents: []Agent{{
-			Name:              "mayor",
-			InstallAgentHooks: []string{"gemini"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "mayor"
+				agent.InstallAgentHooks = []string{"gemini"}
+				return agent
+			}(),
+		},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -3236,7 +3375,13 @@ func TestDefaultSlingFormulaRoundTrip(t *testing.T) {
 	c := City{
 		Workspace: Workspace{Name: "test"},
 		Agents: []Agent{
-			{Name: "polecat", Dir: "rig", DefaultSlingFormula: strPtr("mol-polecat-work")},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "polecat"
+				agent.Dir = "rig"
+				agent.DefaultSlingFormula = strPtr("mol-polecat-work")
+				return agent
+			}(),
 		},
 	}
 	data, err := c.Marshal()
@@ -3589,10 +3734,14 @@ func TestEffectiveOnDeathDefault(t *testing.T) {
 }
 
 func TestEffectiveOnDeathCustom(t *testing.T) {
-	a := Agent{
-		Name:              "dog",
-		MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5), OnDeath: "custom-death-cmd",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog"
+		agent.MinActiveSessions = ptrInt(0)
+		agent.MaxActiveSessions = ptrInt(5)
+		agent.OnDeath = "custom-death-cmd"
+		return agent
+	}()
 	cmd := a.EffectiveOnDeath()
 	if cmd != "custom-death-cmd" {
 		t.Errorf("EffectiveOnDeath() = %q, want %q", cmd, "custom-death-cmd")
@@ -3610,12 +3759,15 @@ func TestEffectiveOnDeathFixedAgent(t *testing.T) {
 }
 
 func TestEffectiveOnDeathBackfillsMissingRouteOnReopen(t *testing.T) {
-	a := Agent{
-		Name:              "dog-1",
-		Dir:               "hello-world",
-		MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5),
-		PoolName: "hello-world/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-1"
+		agent.Dir = "hello-world"
+		agent.MinActiveSessions = ptrInt(0)
+		agent.MaxActiveSessions = ptrInt(5)
+		agent.PoolName = "hello-world/dog"
+		return agent
+	}()
 
 	log := runLifecycleHookCommand(t, a.EffectiveOnDeath(), nil, `#!/bin/sh
 set -eu
@@ -3640,12 +3792,15 @@ esac
 }
 
 func TestEffectiveOnDeathPreservesExistingRouteOnReopen(t *testing.T) {
-	a := Agent{
-		Name:              "dog-1",
-		Dir:               "hello-world",
-		MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5),
-		PoolName: "hello-world/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-1"
+		agent.Dir = "hello-world"
+		agent.MinActiveSessions = ptrInt(0)
+		agent.MaxActiveSessions = ptrInt(5)
+		agent.PoolName = "hello-world/dog"
+		return agent
+	}()
 
 	log := runLifecycleHookCommand(t, a.EffectiveOnDeath(), nil, `#!/bin/sh
 set -eu
@@ -3688,12 +3843,15 @@ func TestEffectiveOnBootDefault(t *testing.T) {
 
 func TestEffectiveOnBootDefaultPoolName(t *testing.T) {
 	// Pool instance uses PoolName for gc.routed_to (template name, not instance name).
-	a := Agent{
-		Name:              "dog-3",
-		Dir:               "myrig",
-		MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5),
-		PoolName: "myrig/dog",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog-3"
+		agent.Dir = "myrig"
+		agent.MinActiveSessions = ptrInt(0)
+		agent.MaxActiveSessions = ptrInt(5)
+		agent.PoolName = "myrig/dog"
+		return agent
+	}()
 	got := a.EffectiveOnBoot()
 	for _, want := range []string{"bd list --metadata-field gc.routed_to=myrig/dog", "--status=in_progress", "--no-assignee", "--status open"} {
 		if !strings.Contains(got, want) {
@@ -3706,10 +3864,14 @@ func TestEffectiveOnBootDefaultPoolName(t *testing.T) {
 }
 
 func TestEffectiveOnBootCustom(t *testing.T) {
-	a := Agent{
-		Name:              "dog",
-		MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(5), OnBoot: "custom-boot-cmd",
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "dog"
+		agent.MinActiveSessions = ptrInt(0)
+		agent.MaxActiveSessions = ptrInt(5)
+		agent.OnBoot = "custom-boot-cmd"
+		return agent
+	}()
 	cmd := a.EffectiveOnBoot()
 	if cmd != "custom-boot-cmd" {
 		t.Errorf("EffectiveOnBoot() = %q, want %q", cmd, "custom-boot-cmd")
@@ -3739,35 +3901,66 @@ func TestValidateDependsOn(t *testing.T) {
 			name: "valid deps",
 			agents: []Agent{
 				{Name: "mayor"},
-				{Name: "worker", DependsOn: []string{"mayor"}},
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "worker"
+					agent.DependsOn = []string{"mayor"}
+					return agent
+				}(),
 			},
 		},
 		{
 			name: "qualified deps",
 			agents: []Agent{
 				{Name: "db", Dir: "infra"},
-				{Name: "worker", Dir: "infra", DependsOn: []string{"infra/db"}},
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "worker"
+					agent.Dir = "infra"
+					agent.DependsOn = []string{"infra/db"}
+					return agent
+				}(),
 			},
 		},
 		{
 			name: "unknown dep",
 			agents: []Agent{
-				{Name: "worker", DependsOn: []string{"nobody"}},
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "worker"
+					agent.DependsOn = []string{"nobody"}
+					return agent
+				}(),
 			},
 			wantErr: "unknown agent",
 		},
 		{
 			name: "self reference",
 			agents: []Agent{
-				{Name: "worker", DependsOn: []string{"worker"}},
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "worker"
+					agent.DependsOn = []string{"worker"}
+					return agent
+				}(),
 			},
 			wantErr: "self-reference",
 		},
 		{
 			name: "cycle",
 			agents: []Agent{
-				{Name: "a", DependsOn: []string{"b"}},
-				{Name: "b", DependsOn: []string{"a"}},
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "a"
+					agent.DependsOn = []string{"b"}
+					return agent
+				}(),
+				func() Agent {
+					agent := Agent{}
+					agent.Name = "b"
+					agent.DependsOn = []string{"a"}
+					return agent
+				}(),
 			},
 			wantErr: "cycle",
 		},
@@ -3799,7 +3992,11 @@ func TestValidateDependsOn(t *testing.T) {
 func TestInjectImplicitAgents_NoProviders(t *testing.T) {
 	// Even with no configured model providers, the built-in control-dispatcher
 	// lane is always available.
-	cfg := &City{Daemon: DaemonConfig{FormulaV2: true}}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 1 {
@@ -3816,10 +4013,12 @@ func TestInjectImplicitAgents_NoProviders(t *testing.T) {
 
 func TestInjectImplicitAgents_WorkspaceProvider(t *testing.T) {
 	// workspace.provider alone is enough — no [providers.claude] section needed.
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Workspace: Workspace{Provider: "claude"},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Workspace = Workspace{Provider: "claude"}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 2 {
@@ -3839,13 +4038,15 @@ func TestInjectImplicitAgents_WorkspaceProvider(t *testing.T) {
 
 func TestInjectImplicitAgents_WorkspaceProviderPlusExplicit(t *testing.T) {
 	// workspace.provider = "claude" + [providers.codex] → both get implicit agents.
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Workspace: Workspace{Provider: "claude"},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Workspace = Workspace{Provider: "claude"}
+		cfg.Providers = map[string]ProviderSpec{
 			"codex": {},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 3 {
@@ -3865,13 +4066,15 @@ func TestInjectImplicitAgents_WorkspaceProviderPlusExplicit(t *testing.T) {
 
 func TestInjectImplicitAgents_WorkspaceProviderNoDuplicate(t *testing.T) {
 	// workspace.provider = "claude" + [providers.claude] → no duplicate.
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Workspace: Workspace{Provider: "claude"},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Workspace = Workspace{Provider: "claude"}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 2 {
@@ -3882,10 +4085,12 @@ func TestInjectImplicitAgents_WorkspaceProviderNoDuplicate(t *testing.T) {
 func TestInjectImplicitAgents_WorkspaceProviderNonBuiltin(t *testing.T) {
 	// A non-builtin workspace.provider without a matching [providers.X]
 	// section must NOT create an implicit agent (it would fail at resolution).
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Workspace: Workspace{Provider: "my-custom-llm"},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Workspace = Workspace{Provider: "my-custom-llm"}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 1 {
@@ -3896,13 +4101,15 @@ func TestInjectImplicitAgents_WorkspaceProviderNonBuiltin(t *testing.T) {
 func TestInjectImplicitAgents_WorkspaceProviderNonBuiltinWithEntry(t *testing.T) {
 	// A non-builtin workspace.provider WITH a matching [providers.X]
 	// section should still work.
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Workspace: Workspace{Provider: "my-custom-llm"},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Workspace = Workspace{Provider: "my-custom-llm"}
+		cfg.Providers = map[string]ProviderSpec{
 			"my-custom-llm": {Command: "ollama"},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 2 {
@@ -3917,15 +4124,17 @@ func TestInjectImplicitAgents_ExplicitAgentUnconfiguredProvider(t *testing.T) {
 	// An explicit agent referencing a provider NOT in cfg.Providers or
 	// workspace.provider is preserved, but no implicit agent is created
 	// for that provider.
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-		Agents: []Agent{
+		}
+		cfg.Agents = []Agent{
 			{Name: "my-gemini-worker", Provider: "gemini"},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	// 1 explicit (gemini) + 1 implicit (claude) + control-dispatcher = 3
@@ -3951,13 +4160,15 @@ func TestInjectImplicitAgents_ExplicitAgentUnconfiguredProvider(t *testing.T) {
 
 func TestInjectImplicitAgents_ConfiguredOnly(t *testing.T) {
 	// Only providers in cfg.Providers get implicit agents.
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
 			"codex":  {},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 3 {
@@ -3989,15 +4200,17 @@ func TestInjectImplicitAgents_ConfiguredOnly(t *testing.T) {
 func TestInjectImplicitAgents_CustomProvider(t *testing.T) {
 	// Multiple builtins + multiple custom providers: builtins come first
 	// in canonical order, then customs in alphabetical order.
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"codex":    {},
 			"claude":   {},
 			"zebra":    {Command: "zebra-llm"},
 			"my-local": {Command: "ollama"},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	if len(cfg.Agents) != 5 {
@@ -4016,16 +4229,18 @@ func TestInjectImplicitAgents_CustomProvider(t *testing.T) {
 }
 
 func TestInjectImplicitAgents_ExplicitWins(t *testing.T) {
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
 			"codex":  {},
-		},
-		Agents: []Agent{
+		}
+		cfg.Agents = []Agent{
 			{Name: "claude", Provider: "claude", MinActiveSessions: ptrInt(1), MaxActiveSessions: ptrInt(3)},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	// 1 explicit claude + 1 implicit codex + control-dispatcher.
@@ -4056,17 +4271,19 @@ func TestInjectImplicitAgents_ExplicitWins(t *testing.T) {
 
 func TestInjectImplicitAgents_RigScopedExplicitDoesNotBlockCity(t *testing.T) {
 	// An explicit rig-scoped "claude" should NOT prevent the implicit city-scoped one.
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
 			"codex":  {},
-		},
-		Rigs: []Rig{{Name: "my-rig", Path: "/tmp/my-rig"}},
-		Agents: []Agent{
+		}
+		cfg.Rigs = []Rig{{Name: "my-rig", Path: "/tmp/my-rig"}}
+		cfg.Agents = []Agent{
 			{Name: "claude", Dir: "my-rig", Provider: "claude"},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	// 1 explicit rig-scoped claude + 2 implicit city-scoped + 1 implicit rig-scoped codex
@@ -4102,17 +4319,19 @@ func TestInjectImplicitAgents_RigScopedExplicitDoesNotBlockCity(t *testing.T) {
 
 func TestInjectImplicitAgents_RigInjection(t *testing.T) {
 	// With rigs defined, implicit agents are injected for each rig too.
-	cfg := &City{
-		Daemon: DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
 			"codex":  {},
-		},
-		Rigs: []Rig{
+		}
+		cfg.Rigs = []Rig{
 			{Name: "frontend", Path: "/tmp/frontend"},
 			{Name: "backend", Path: "/tmp/backend"},
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	// 2 city-scoped + 2×2 rig-scoped + 3 control-dispatcher (city + 2 rigs) = 9
@@ -4147,11 +4366,13 @@ func TestInjectImplicitAgents_RigInjection(t *testing.T) {
 func TestInjectImplicitAgents_RigScopedGetIsolatedWorkDir(t *testing.T) {
 	// Regression for #1181: rig-scoped implicit pools must not cwd into the
 	// shared rig root. Per-instance {{.AgentBase}} keeps parallel dispatches apart.
-	cfg := &City{
-		Daemon:    DaemonConfig{FormulaV2: true},
-		Providers: map[string]ProviderSpec{"claude": {}},
-		Rigs:      []Rig{{Name: "demo", Path: "/tmp/demo"}},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{FormulaV2: true}
+		cfg.Providers = map[string]ProviderSpec{"claude": {}}
+		cfg.Rigs = []Rig{{Name: "demo", Path: "/tmp/demo"}}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 
 	var agent *Agent
@@ -4191,14 +4412,16 @@ func TestInjectImplicitAgents_RigScopedGetIsolatedWorkDir(t *testing.T) {
 func TestAgentDefaultsSlingFormula_ImplicitAgents(t *testing.T) {
 	// When agent_defaults.default_sling_formula is set, implicit agents
 	// should use it instead of the hardcoded "mol-do-work".
-	cfg := &City{
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-		AgentDefaults: AgentDefaults{
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 	ApplyAgentDefaults(cfg)
 
@@ -4213,17 +4436,19 @@ func TestAgentDefaultsSlingFormula_ImplicitAgents(t *testing.T) {
 func TestAgentDefaultsSlingFormula_ExplicitAgentInherits(t *testing.T) {
 	// Explicit agents without their own default_sling_formula should
 	// inherit from agent_defaults.
-	cfg := &City{
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-		Agents: []Agent{
+		}
+		cfg.Agents = []Agent{
 			{Name: "worker", Provider: "claude"},
-		},
-		AgentDefaults: AgentDefaults{
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 	ApplyAgentDefaults(cfg)
 
@@ -4240,17 +4465,21 @@ func TestAgentDefaultsSlingFormula_ExplicitAgentInherits(t *testing.T) {
 }
 
 func TestAgentDefaultsSlingFormula_InheritedPackDefaultBeatsCityDefault(t *testing.T) {
-	cfg := &City{
-		Agents: []Agent{
-			{
-				Name:                         "worker",
-				InheritedDefaultSlingFormula: strPtr("mol-pack-default"),
-			},
-		},
-		AgentDefaults: AgentDefaults{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.InheritedDefaultSlingFormula = strPtr("mol-pack-default")
+				return agent
+			}(),
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-city-default",
-		},
-	}
+		}
+		return cfg
+	}()
 	ApplyAgentDefaults(cfg)
 
 	if got := cfg.Agents[0].EffectiveDefaultSlingFormula(); got != "mol-pack-default" {
@@ -4262,21 +4491,25 @@ func TestAgentDefaultsSlingFormula_InheritedPackDefaultBeatsCityDefault(t *testi
 }
 
 func TestAgentDefaultsSharedAttachments_InheritAndPreserveExplicitLists(t *testing.T) {
-	cfg := &City{
-		Agents: []Agent{
-			{
-				Name:         "worker",
-				Skills:       []string{"agent-skill"},
-				MCP:          []string{"agent-mcp"},
-				SharedSkills: []string{"pack-skill"},
-				SharedMCP:    []string{"pack-mcp"},
-			},
-		},
-		AgentDefaults: AgentDefaults{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Skills = []string{"agent-skill"}
+				agent.MCP = []string{"agent-mcp"}
+				agent.SharedSkills = []string{"pack-skill"}
+				agent.SharedMCP = []string{"pack-mcp"}
+				return agent
+			}(),
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			Skills: []string{"city-skill", "pack-skill"},
 			MCP:    []string{"city-mcp", "pack-mcp"},
-		},
-	}
+		}
+		return cfg
+	}()
 	ApplyAgentDefaults(cfg)
 
 	got := cfg.Agents[0]
@@ -4297,17 +4530,25 @@ func TestAgentDefaultsSharedAttachments_InheritAndPreserveExplicitLists(t *testi
 func TestAgentDefaultsSlingFormula_ExplicitOverrideWins(t *testing.T) {
 	// Explicit agents with their own default_sling_formula should NOT be
 	// overridden by agent_defaults.
-	cfg := &City{
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-		Agents: []Agent{
-			{Name: "worker", Provider: "claude", DefaultSlingFormula: strPtr("mol-custom")},
-		},
-		AgentDefaults: AgentDefaults{
+		}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Provider = "claude"
+				agent.DefaultSlingFormula = strPtr("mol-custom")
+				return agent
+			}(),
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 	ApplyAgentDefaults(cfg)
 
@@ -4344,17 +4585,19 @@ func TestAgentDefaultsSlingFormula_FallbackToMolDoWork(t *testing.T) {
 
 func TestAgentDefaultsSlingFormula_RigScoped(t *testing.T) {
 	// Rig-scoped implicit agents should also inherit from agent_defaults.
-	cfg := &City{
-		Providers: map[string]ProviderSpec{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Providers = map[string]ProviderSpec{
 			"claude": {},
-		},
-		Rigs: []Rig{
+		}
+		cfg.Rigs = []Rig{
 			{Name: "myrig", Path: "/tmp/myrig"},
-		},
-		AgentDefaults: AgentDefaults{
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 	ApplyAgentDefaults(cfg)
 
@@ -4369,14 +4612,16 @@ func TestAgentDefaultsSlingFormula_RigScoped(t *testing.T) {
 func TestAgentDefaultsSlingFormula_NoProviders(t *testing.T) {
 	// Explicit agents should receive the default even when no providers
 	// are configured (InjectImplicitAgents early-returns in this case).
-	cfg := &City{
-		Agents: []Agent{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Agents = []Agent{
 			{Name: "worker"},
-		},
-		AgentDefaults: AgentDefaults{
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	InjectImplicitAgents(cfg)
 	ApplyAgentDefaults(cfg)
 
@@ -4389,14 +4634,21 @@ func TestAgentDefaultsSlingFormula_NoProviders(t *testing.T) {
 func TestAgentDefaultsSlingFormula_ExplicitEmptyClearSurvives(t *testing.T) {
 	// An explicit empty-string clear via AgentPatch should survive
 	// ApplyAgentDefaults — the city default must not clobber it.
-	cfg := &City{
-		Agents: []Agent{
-			{Name: "worker", DefaultSlingFormula: strPtr("")},
-		},
-		AgentDefaults: AgentDefaults{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.DefaultSlingFormula = strPtr("")
+				return agent
+			}(),
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	ApplyAgentDefaults(cfg)
 
 	if cfg.Agents[0].DefaultSlingFormula == nil {
@@ -4409,10 +4661,12 @@ func TestAgentDefaultsSlingFormula_ExplicitEmptyClearSurvives(t *testing.T) {
 }
 
 func TestAgentDefaultsSlingFormula_InheritedPackDefaultFallback(t *testing.T) {
-	a := Agent{
-		Name:                         "worker",
-		InheritedDefaultSlingFormula: strPtr("mol-pack-default"),
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "worker"
+		agent.InheritedDefaultSlingFormula = strPtr("mol-pack-default")
+		return agent
+	}()
 
 	if got := a.EffectiveDefaultSlingFormula(); got != "mol-pack-default" {
 		t.Fatalf("EffectiveDefaultSlingFormula() = %q, want %q", got, "mol-pack-default")
@@ -4420,11 +4674,13 @@ func TestAgentDefaultsSlingFormula_InheritedPackDefaultFallback(t *testing.T) {
 }
 
 func TestAgentDefaultsSlingFormula_ExplicitValueBeatsInheritedPackDefault(t *testing.T) {
-	a := Agent{
-		Name:                         "worker",
-		DefaultSlingFormula:          strPtr(""),
-		InheritedDefaultSlingFormula: strPtr("mol-pack-default"),
-	}
+	a := func() Agent {
+		agent := Agent{}
+		agent.Name = "worker"
+		agent.DefaultSlingFormula = strPtr("")
+		agent.InheritedDefaultSlingFormula = strPtr("mol-pack-default")
+		return agent
+	}()
 
 	if got := a.EffectiveDefaultSlingFormula(); got != "" {
 		t.Fatalf("EffectiveDefaultSlingFormula() = %q, want explicit empty-string override", got)
@@ -4433,14 +4689,21 @@ func TestAgentDefaultsSlingFormula_ExplicitValueBeatsInheritedPackDefault(t *tes
 
 func TestAgentDefaultsSlingFormula_ControlDispatcherSkipped(t *testing.T) {
 	// Control-dispatcher agents should not receive the city default.
-	cfg := &City{
-		Agents: []Agent{
-			{Name: ControlDispatcherAgentName, Implicit: true},
-		},
-		AgentDefaults: AgentDefaults{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = ControlDispatcherAgentName
+				agent.Implicit = true
+				return agent
+			}(),
+		}
+		cfg.AgentDefaults = AgentDefaults{
 			DefaultSlingFormula: "mol-focus-review",
-		},
-	}
+		}
+		return cfg
+	}()
 	ApplyAgentDefaults(cfg)
 
 	if cfg.Agents[0].DefaultSlingFormula != nil {

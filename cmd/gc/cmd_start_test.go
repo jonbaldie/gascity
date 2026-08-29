@@ -19,12 +19,12 @@ import (
 func bootstrapPackNameForTest(t *testing.T) string {
 	t.Helper()
 	const name = "bootstrap-pack"
-	prev := append([]bootstrap.Entry(nil), bootstrap.BootstrapPacks...)
-	bootstrap.BootstrapPacks = []bootstrap.Entry{{
+	prev := append([]bootstrap.Entry(nil), bootstrap.BootstrapPacks.Get()...)
+	bootstrap.BootstrapPacks.Set([]bootstrap.Entry{{
 		Name:   name,
 		Source: "github.com/example/" + name,
-	}}
-	t.Cleanup(func() { bootstrap.BootstrapPacks = prev })
+	}})
+	t.Cleanup(func() { bootstrap.BootstrapPacks.Set(prev) })
 	return name
 }
 
@@ -640,19 +640,21 @@ func TestAgentBuildParams_FPExtraStableAcrossCatalogTransients(t *testing.T) {
 	}
 	symlinkOrSkip(t, emptyImportRoot, emptyImportLink)
 
-	cfgGood := &config.City{
-		Workspace:     config.Workspace{Provider: "claude"},
-		PackSkillsDir: skillsRoot,
-		PackSkills: []config.DiscoveredSkillCatalog{{
+	cfgGood := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Provider: "claude"}
+		cfg.PackSkillsDir = skillsRoot
+		cfg.PackSkills = []config.DiscoveredSkillCatalog{{
 			SourceDir:   emptyImportLink,
 			BindingName: "transient",
 			PackName:    "helper",
-		}},
-		Providers: map[string]config.ProviderSpec{
+		}}
+		cfg.Providers = map[string]config.ProviderSpec{
 			"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
-		},
-		Session: config.SessionConfig{Provider: "tmux"},
-	}
+		}
+		cfg.Session = config.SessionConfig{Provider: "tmux"}
+		return cfg
+	}()
 
 	agent := &config.Agent{
 		Name:              "claude",
@@ -728,14 +730,16 @@ func TestNewAgentBuildParams_CachesLastGoodCatalog(t *testing.T) {
 	}
 	symlinkOrSkip(t, emptyImportRoot, emptyImportLink)
 
-	cfgGood := &config.City{
-		PackSkillsDir: skillsRoot,
-		PackSkills: []config.DiscoveredSkillCatalog{{
+	cfgGood := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = skillsRoot
+		cfg.PackSkills = []config.DiscoveredSkillCatalog{{
 			SourceDir:   emptyImportLink,
 			BindingName: "transient",
 			PackName:    "helper",
-		}},
-	}
+		}}
+		return cfg
+	}()
 	// First call: real load succeeds and caches the catalog.
 	bpGood := newAgentBuildParams("city", cityPath, cfgGood, nil, time.Unix(0, 0), nil, io.Discard)
 	if bpGood.skillCatalog == nil {
@@ -768,13 +772,15 @@ func TestNewAgentBuildParams_SharedCatalogErrorReusesLastGoodCatalogAcrossRepeat
 	writeCatalogFile(t, importSkills, "plan/SKILL.md", "helper skill")
 	symlinkOrSkip(t, importSkills, importLink)
 
-	cfg := &config.City{
-		PackSkills: []config.DiscoveredSkillCatalog{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkills = []config.DiscoveredSkillCatalog{{
 			SourceDir:   importLink,
 			BindingName: "helper",
 			PackName:    "helper",
-		}},
-	}
+		}}
+		return cfg
+	}()
 	bpGood := newAgentBuildParams("city", cityPath, cfg, nil, time.Unix(0, 0), nil, io.Discard)
 	if bpGood.skillCatalog == nil || len(bpGood.skillCatalog.Entries) == 0 {
 		t.Fatalf("baseline: expected non-empty imported catalog, got %+v", bpGood.skillCatalog)
@@ -804,7 +810,11 @@ func TestNewAgentBuildParams_EmptyCatalogClearsLastGoodCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{PackSkillsDir: filepath.Join(cityPath, "skills")}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		return cfg
+	}()
 	bpGood := newAgentBuildParams("city", cityPath, cfg, nil, time.Unix(0, 0), nil, io.Discard)
 	if bpGood.skillCatalog == nil || len(bpGood.skillCatalog.Entries) == 0 {
 		t.Fatalf("baseline: expected non-empty catalog, got %+v", bpGood.skillCatalog)

@@ -75,10 +75,12 @@ func TestBuiltinClaudeCommandString(t *testing.T) {
 	// Schema-managed flags come from ResolveDefaultArgs() instead.
 	p := BuiltinProviders()["claude"]
 	rp := &ResolvedProvider{
-		Command:           p.Command,
-		Args:              p.Args,
-		OptionsSchema:     p.OptionsSchema,
-		EffectiveDefaults: ComputeEffectiveDefaults(p.OptionsSchema, p.OptionDefaults, nil),
+		Command: p.Command,
+		Args:    p.Args,
+		ResolvedProviderOptions: ResolvedProviderOptions{
+			OptionsSchema:     p.OptionsSchema,
+			EffectiveDefaults: ComputeEffectiveDefaults(p.OptionsSchema, p.OptionDefaults, nil),
+		},
 	}
 	cs := rp.CommandString()
 	if cs != "claude" {
@@ -284,10 +286,12 @@ func TestACPCommandString(t *testing.T) {
 		{
 			name: "FullOverride",
 			rp: ResolvedProvider{
-				Command:    "opencode",
-				Args:       []string{"--verbose"},
-				ACPCommand: "opencode-acp",
-				ACPArgs:    []string{"--json-rpc"},
+				Command: "opencode",
+				Args:    []string{"--verbose"},
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					ACPCommand: "opencode-acp",
+					ACPArgs:    []string{"--json-rpc"},
+				},
 			},
 			want: "opencode-acp --json-rpc",
 		},
@@ -302,28 +306,30 @@ func TestACPCommandString(t *testing.T) {
 		{
 			name: "PartialOverride_CommandOnly",
 			rp: ResolvedProvider{
-				Command:    "opencode",
-				Args:       []string{"--verbose"},
-				ACPCommand: "opencode-acp",
+				Command:                   "opencode",
+				Args:                      []string{"--verbose"},
+				ResolvedProviderTransport: ResolvedProviderTransport{ACPCommand: "opencode-acp"},
 			},
 			want: "opencode-acp --verbose",
 		},
 		{
 			name: "PartialOverride_ArgsOnly",
 			rp: ResolvedProvider{
-				Command: "opencode",
-				Args:    []string{"--verbose"},
-				ACPArgs: []string{"--json-rpc"},
+				Command:                   "opencode",
+				Args:                      []string{"--verbose"},
+				ResolvedProviderTransport: ResolvedProviderTransport{ACPArgs: []string{"--json-rpc"}},
 			},
 			want: "opencode --json-rpc",
 		},
 		{
 			name: "EmptyACPArgs",
 			rp: ResolvedProvider{
-				Command:    "opencode",
-				Args:       []string{"--verbose"},
-				ACPCommand: "opencode-acp",
-				ACPArgs:    []string{},
+				Command: "opencode",
+				Args:    []string{"--verbose"},
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					ACPCommand: "opencode-acp",
+					ACPArgs:    []string{},
+				},
 			},
 			want: "opencode-acp",
 		},
@@ -356,24 +362,30 @@ func TestDefaultSessionTransportOpenCodeFamilyDefaultsToACP(t *testing.T) {
 		{
 			name: "direct builtin name",
 			rp: ResolvedProvider{
-				Name:        "opencode",
-				SupportsACP: true,
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:        "opencode",
+					SupportsACP: true,
+				},
 			},
 		},
 		{
 			name: "builtin ancestor",
 			rp: ResolvedProvider{
-				Name:            "custom-opencode",
-				BuiltinAncestor: "opencode",
-				SupportsACP:     true,
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:            "custom-opencode",
+					SupportsACP:     true,
+					BuiltinAncestor: "opencode",
+				},
 			},
 		},
 		{
 			name: "deprecated kind fallback",
 			rp: ResolvedProvider{
-				Name:        "custom-opencode",
-				Kind:        "opencode",
-				SupportsACP: true,
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:        "custom-opencode",
+					SupportsACP: true,
+					Kind:        "opencode",
+				},
 			},
 		},
 	}
@@ -389,8 +401,10 @@ func TestDefaultSessionTransportOpenCodeFamilyDefaultsToACP(t *testing.T) {
 
 func TestDefaultSessionTransportSupportsACPDoesNotImplyACPDefault(t *testing.T) {
 	rp := &ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+		},
 	}
 	if got := rp.DefaultSessionTransport(); got != "" {
 		t.Fatalf("DefaultSessionTransport() = %q, want empty default transport", got)
@@ -405,25 +419,31 @@ func TestProviderSessionCreateTransportUsesExplicitACPOverrides(t *testing.T) {
 		{
 			name: "explicit acp command",
 			rp: ResolvedProvider{
-				Name:        "custom-acp",
-				SupportsACP: true,
-				ACPCommand:  "/bin/custom-acp",
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:        "custom-acp",
+					SupportsACP: true,
+					ACPCommand:  "/bin/custom-acp",
+				},
 			},
 		},
 		{
 			name: "explicit acp args",
 			rp: ResolvedProvider{
-				Name:        "custom-acp",
-				SupportsACP: true,
-				ACPArgs:     []string{"acp"},
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:        "custom-acp",
+					SupportsACP: true,
+					ACPArgs:     []string{"acp"},
+				},
 			},
 		},
 		{
 			name: "opencode family remains acp",
 			rp: ResolvedProvider{
-				Name:            "custom-opencode",
-				BuiltinAncestor: "opencode",
-				SupportsACP:     true,
+				ResolvedProviderTransport: ResolvedProviderTransport{
+					Name:            "custom-opencode",
+					SupportsACP:     true,
+					BuiltinAncestor: "opencode",
+				},
 			},
 		},
 	}
@@ -439,8 +459,10 @@ func TestProviderSessionCreateTransportUsesExplicitACPOverrides(t *testing.T) {
 
 func TestProviderSessionCreateTransportSupportsACPAloneStaysDefault(t *testing.T) {
 	rp := &ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+		},
 	}
 	if got := rp.ProviderSessionCreateTransport(); got != "" {
 		t.Fatalf("ProviderSessionCreateTransport() = %q, want empty transport", got)
@@ -449,8 +471,10 @@ func TestProviderSessionCreateTransportSupportsACPAloneStaysDefault(t *testing.T
 
 func TestResolveSessionCreateTransportPrefersAgentSessionOverride(t *testing.T) {
 	got := ResolveSessionCreateTransport("acp", &ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+		},
 	})
 	if got != "acp" {
 		t.Fatalf("ResolveSessionCreateTransport() = %q, want %q", got, "acp")
@@ -459,9 +483,11 @@ func TestResolveSessionCreateTransportPrefersAgentSessionOverride(t *testing.T) 
 
 func TestResolveSessionCreateTransportFallsBackToProviderCreateTransport(t *testing.T) {
 	got := ResolveSessionCreateTransport("", &ResolvedProvider{
-		Name:        "custom-acp",
-		SupportsACP: true,
-		ACPCommand:  "/bin/echo",
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			Name:        "custom-acp",
+			SupportsACP: true,
+			ACPCommand:  "/bin/echo",
+		},
 	})
 	if got != "acp" {
 		t.Fatalf("ResolveSessionCreateTransport() = %q, want %q", got, "acp")

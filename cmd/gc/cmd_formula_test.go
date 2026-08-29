@@ -10,6 +10,31 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 )
 
+func TestFormulaNamesFromPaths(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	for path, contents := range map[string]string{
+		filepath.Join(first, "beta.toml"):           "formula = \"beta\"",
+		filepath.Join(first, "alpha.formula.toml"):  "formula = \"alpha\"",
+		filepath.Join(first, "README.md"):           "not a formula",
+		filepath.Join(second, "alpha.toml"):         "formula = \"alpha\"",
+		filepath.Join(second, "gamma.formula.toml"): "formula = \"gamma\"",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(first, "nested.toml"), 0o755); err != nil {
+		t.Fatalf("mkdir nested.toml: %v", err)
+	}
+
+	got := formulaNamesFromPaths([]string{first, second, filepath.Join(first, "missing")})
+	want := []string{"alpha", "beta", "gamma"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("formulaNamesFromPaths() = %v, want %v", got, want)
+	}
+}
+
 // TestResolveFormulaScope_RigFlagWins verifies that an explicit --rig flag
 // takes priority over the cwd, and that the rig's FormulaLayers are used.
 func TestResolveFormulaScope_RigFlagWins(t *testing.T) {
@@ -22,24 +47,26 @@ func TestResolveFormulaScope_RigFlagWins(t *testing.T) {
 		}
 	}
 
-	cfg := &config.City{
-		Rigs: []config.Rig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{
 			{Name: "my-project", Path: rigPath},
 			{Name: "other-rig", Path: otherPath},
-		},
-		FormulaLayers: config.FormulaLayers{
+		}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/city/formulas"},
 			Rigs: map[string][]string{
 				"my-project": {"/city/formulas", "/rigs/my-project/formulas"},
 				"other-rig":  {"/city/formulas", "/rigs/other-rig/formulas"},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	t.Chdir(otherPath) // cwd would otherwise resolve to other-rig
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = "my-project"
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("my-project")
 
 	scope, err := resolveFormulaScope(cfg, cityPath)
 	if err != nil {
@@ -64,22 +91,24 @@ func TestResolveFormulaScope_CwdInsideRig(t *testing.T) {
 		t.Fatalf("mkdir rig: %v", err)
 	}
 
-	cfg := &config.City{
-		Rigs: []config.Rig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{
 			{Name: "my-project", Path: rigPath},
-		},
-		FormulaLayers: config.FormulaLayers{
+		}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/city/formulas"},
 			Rigs: map[string][]string{
 				"my-project": {"/city/formulas", "/rigs/my-project/formulas"},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	t.Chdir(rigPath)
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = ""
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("")
 
 	scope, err := resolveFormulaScope(cfg, cityPath)
 	if err != nil {
@@ -98,17 +127,19 @@ func TestResolveFormulaScope_CwdInsideRig(t *testing.T) {
 // cwd is inside the city root but outside any declared rig and --rig is unset.
 func TestResolveFormulaScope_CityScopeWhenNoRig(t *testing.T) {
 	cityPath := t.TempDir()
-	cfg := &config.City{
-		Rigs: []config.Rig{},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/city/formulas"},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	t.Chdir(cityPath)
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = ""
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("")
 
 	scope, err := resolveFormulaScope(cfg, cityPath)
 	if err != nil {
@@ -131,9 +162,9 @@ func TestResolveFormulaScope_UnknownRigErrors(t *testing.T) {
 		Rigs: []config.Rig{{Name: "real", Path: filepath.Join(cityPath, "real")}},
 	}
 
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = "ghost"
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("ghost")
 
 	_, err := resolveFormulaScope(cfg, cityPath)
 	if err == nil {
@@ -152,9 +183,9 @@ func TestResolveFormulaScope_UnboundRigErrors(t *testing.T) {
 		Rigs: []config.Rig{{Name: "unbound", Path: ""}},
 	}
 
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = "unbound"
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("unbound")
 
 	_, err := resolveFormulaScope(cfg, cityPath)
 	if err == nil {
@@ -172,16 +203,18 @@ func TestResolveFormulaScope_RigFallsBackToCityLayers(t *testing.T) {
 	cityPath := t.TempDir()
 	rigPath := filepath.Join(cityPath, "bare-rig")
 
-	cfg := &config.City{
-		Rigs: []config.Rig{{Name: "bare-rig", Path: rigPath}},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{{Name: "bare-rig", Path: rigPath}}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/city/formulas"},
-		},
-	}
+		}
+		return cfg
+	}()
 
-	prev := rigFlag
-	t.Cleanup(func() { rigFlag = prev })
-	rigFlag = "bare-rig"
+	prev := rigFlag.String()
+	t.Cleanup(func() { _ = rigFlag.Set(prev) })
+	_ = rigFlag.Set("bare-rig")
 
 	scope, err := resolveFormulaScope(cfg, cityPath)
 	if err != nil {

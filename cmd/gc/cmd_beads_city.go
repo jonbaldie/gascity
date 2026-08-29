@@ -41,7 +41,7 @@ type managedCityEndpointStop struct {
 	env    []string
 }
 
-var verifyCityExternalEndpoint = verifyExternalDoltEndpoint
+var verifyCityExternalEndpoint = newHook(verifyExternalDoltEndpoint)
 
 func newBeadsCityCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -394,14 +394,14 @@ func planCityRigEndpointUpdates(cityPath string, rigs []config.Rig, currentCityS
 }
 
 func validateCityExternalEndpointChange(cityPath string, targetState contract.ConfigState, plans []cityRigEndpointPlan) error {
-	if err := verifyCityExternalEndpoint(targetState, cityPath, cityPath); err != nil {
+	if err := verifyCityExternalEndpoint.v(targetState, cityPath, cityPath); err != nil {
 		return fmt.Errorf("city scope: %w", err)
 	}
 	for _, plan := range plans {
 		if !plan.Update {
 			continue
 		}
-		if err := verifyCityExternalEndpoint(plan.Target, plan.Rig.Path, cityPath); err != nil {
+		if err := verifyCityExternalEndpoint.v(plan.Target, plan.Rig.Path, cityPath); err != nil {
 			return fmt.Errorf("rig %s: %w", plan.Rig.Name, err)
 		}
 	}

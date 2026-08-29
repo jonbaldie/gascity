@@ -37,7 +37,7 @@ func TestResolveProviderChain_NoBase(t *testing.T) {
 
 func TestResolveProviderChain_ExplicitEmpty(t *testing.T) {
 	// base = "" — explicit opt-out; no chain walk.
-	leaf := ProviderSpec{Base: basePtr(""), Command: "foo"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("")}, Command: "foo"}
 	r, err := ResolveProviderChain("foo", leaf, customs(map[string]ProviderSpec{}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -53,10 +53,12 @@ func TestResolveProviderChain_ExplicitEmpty(t *testing.T) {
 func TestResolveProviderChain_BuiltinDirect(t *testing.T) {
 	// base = "builtin:codex" on a leaf (aimux wrapper — needs resume_command).
 	leaf := ProviderSpec{
-		Base:          basePtr("builtin:codex"),
-		Command:       "aimux",
-		Args:          []string{"run", "codex"},
-		ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		Command: "aimux",
+		Args:    []string{"run", "codex"},
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			Base:          basePtr("builtin:codex"),
+			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		},
 	}
 	r, err := ResolveProviderChain("codex-mini", leaf, customs(map[string]ProviderSpec{}))
 	if err != nil {
@@ -85,9 +87,11 @@ func TestResolveProviderChain_SelfExclusion(t *testing.T) {
 	// Custom provider named "codex" shadows built-in codex; bare
 	// base="codex" resolves via self-exclusion to built-in codex.
 	leaf := ProviderSpec{
-		Base:          basePtr("codex"),
-		Command:       "aimux",
-		ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		Command: "aimux",
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			Base:          basePtr("codex"),
+			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		},
 	}
 	r, err := ResolveProviderChain("codex", leaf, customs(map[string]ProviderSpec{
 		"codex": leaf, // the shadowing custom provider
@@ -103,8 +107,8 @@ func TestResolveProviderChain_SelfExclusion(t *testing.T) {
 func TestResolveProviderChain_ThreeLayer(t *testing.T) {
 	// codex-max → codex → builtin:codex
 	custom := map[string]ProviderSpec{
-		"codex":     {Base: basePtr("builtin:codex"), Command: "aimux", Args: []string{"run", "codex", "--"}, ResumeCommand: "aimux run codex -- resume {{.SessionKey}}"},
-		"codex-max": {Base: basePtr("codex"), ArgsAppend: []string{"-m", "gpt-5.4"}},
+		"codex":     {Command: "aimux", Args: []string{"run", "codex", "--"}, ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("builtin:codex"), ResumeCommand: "aimux run codex -- resume {{.SessionKey}}"}},
+		"codex-max": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("codex"), ArgsAppend: []string{"-m", "gpt-5.4"}}},
 	}
 	r, err := ResolveProviderChain("codex-max", custom["codex-max"], customs(custom))
 	if err != nil {
@@ -128,7 +132,7 @@ func TestResolveProviderChain_ThreeLayer(t *testing.T) {
 
 func TestResolveProviderChain_SelfCycleWithBareName(t *testing.T) {
 	// base = "foo" inside [providers.foo] with no built-in foo.
-	leaf := ProviderSpec{Base: basePtr("foo"), Command: "bar"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("foo")}, Command: "bar"}
 	_, err := ResolveProviderChain("foo", leaf, customs(map[string]ProviderSpec{
 		"foo": leaf,
 	}))
@@ -144,8 +148,8 @@ func TestResolveProviderChain_SelfCycleWithBareName(t *testing.T) {
 func TestResolveProviderChain_TransitiveCycle(t *testing.T) {
 	// A → B → A
 	custom := map[string]ProviderSpec{
-		"A": {Base: basePtr("provider:B"), Command: "a"},
-		"B": {Base: basePtr("provider:A"), Command: "b"},
+		"A": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:B")}, Command: "a"},
+		"B": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:A")}, Command: "b"},
 	}
 	_, err := ResolveProviderChain("A", custom["A"], customs(custom))
 	if err == nil {
@@ -161,7 +165,7 @@ func TestResolveProviderChain_TransitiveCycle(t *testing.T) {
 }
 
 func TestResolveProviderChain_UnknownBase(t *testing.T) {
-	leaf := ProviderSpec{Base: basePtr("builtin:nonexistent"), Command: "foo"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("builtin:nonexistent")}, Command: "foo"}
 	_, err := ResolveProviderChain("foo", leaf, customs(map[string]ProviderSpec{}))
 	if err == nil {
 		t.Fatal("expected error")
@@ -174,7 +178,7 @@ func TestResolveProviderChain_UnknownBase(t *testing.T) {
 
 func TestResolveProviderChain_ProviderPrefix_SelfCycle(t *testing.T) {
 	// base = "provider:foo" inside [providers.foo] — self-cycle via provider prefix.
-	leaf := ProviderSpec{Base: basePtr("provider:foo"), Command: "bar"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:foo")}, Command: "bar"}
 	_, err := ResolveProviderChain("foo", leaf, customs(map[string]ProviderSpec{"foo": leaf}))
 	var pcErr *ProviderChainError
 	if !errors.As(err, &pcErr) || pcErr.Kind != "cycle" {
@@ -187,9 +191,9 @@ func TestResolveProviderChain_BuiltinAncestorFromHopIdentity(t *testing.T) {
 	// NOT reach the built-in (base = "provider:X"). BuiltinAncestor
 	// must be empty — name-matching would falsely match built-in codex.
 	custom := map[string]ProviderSpec{
-		"codex":   {Base: basePtr("provider:my-root"), Command: "custom"},
+		"codex":   {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:my-root")}, Command: "custom"},
 		"my-root": {Command: "root"}, // no base
-		"leaf":    {Base: basePtr("provider:codex")},
+		"leaf":    {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:codex")}},
 	}
 	r, err := ResolveProviderChain("leaf", custom["leaf"], customs(custom))
 	if err != nil {
@@ -204,9 +208,9 @@ func TestResolveProviderChain_WrapperResumeMissing(t *testing.T) {
 	// codex-mini wraps aimux around built-in codex (subcommand resume).
 	// No resume_command declared → error.
 	leaf := ProviderSpec{
-		Base:    basePtr("builtin:codex"),
-		Command: "aimux",
-		Args:    []string{"run", "codex", "--"},
+		Command:              "aimux",
+		Args:                 []string{"run", "codex", "--"},
+		ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("builtin:codex")},
 	}
 	_, err := ResolveProviderChain("codex-mini", leaf, customs(map[string]ProviderSpec{}))
 	if err == nil {
@@ -221,10 +225,12 @@ func TestResolveProviderChain_WrapperResumeMissing(t *testing.T) {
 func TestResolveProviderChain_WrapperResumeProvided(t *testing.T) {
 	// Same wrapper, but resume_command declared → no error.
 	leaf := ProviderSpec{
-		Base:          basePtr("builtin:codex"),
-		Command:       "aimux",
-		Args:          []string{"run", "codex", "--"},
-		ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		Command: "aimux",
+		Args:    []string{"run", "codex", "--"},
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			Base:          basePtr("builtin:codex"),
+			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		},
 	}
 	_, err := ResolveProviderChain("codex-mini", leaf, customs(map[string]ProviderSpec{}))
 	if err != nil {
@@ -234,7 +240,7 @@ func TestResolveProviderChain_WrapperResumeProvided(t *testing.T) {
 
 func TestResolveProviderChain_NonWrapperResume(t *testing.T) {
 	// Leaf inherits command from builtin codex — not a wrapper.
-	leaf := ProviderSpec{Base: basePtr("builtin:codex")}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("builtin:codex")}}
 	r, err := ResolveProviderChain("codex-plain", leaf, customs(map[string]ProviderSpec{}))
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
@@ -245,7 +251,7 @@ func TestResolveProviderChain_NonWrapperResume(t *testing.T) {
 }
 
 func TestResolveProviderChain_UnknownPrefix(t *testing.T) {
-	leaf := ProviderSpec{Base: basePtr("foo:bar"), Command: "x"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("foo:bar")}, Command: "x"}
 	_, err := ResolveProviderChain("leaf", leaf, customs(map[string]ProviderSpec{}))
 	var pcErr *ProviderChainError
 	if !errors.As(err, &pcErr) || pcErr.Kind != "unknown_base" {
@@ -254,7 +260,7 @@ func TestResolveProviderChain_UnknownPrefix(t *testing.T) {
 }
 
 func TestResolveProviderChain_EmptyBuiltinSuffix(t *testing.T) {
-	leaf := ProviderSpec{Base: basePtr("builtin:"), Command: "x"}
+	leaf := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("builtin:")}, Command: "x"}
 	_, err := ResolveProviderChain("leaf", leaf, customs(map[string]ProviderSpec{}))
 	if err == nil {
 		t.Fatal("expected error for empty builtin suffix")
@@ -264,11 +270,14 @@ func TestResolveProviderChain_EmptyBuiltinSuffix(t *testing.T) {
 func TestResolveProviderChain_SharedAncestorDAG(t *testing.T) {
 	// A → C, B → C. Both resolve independently with their own visited sets.
 	custom := map[string]ProviderSpec{
-		"A": {Base: basePtr("provider:C")},
-		"B": {Base: basePtr("provider:C")},
+		"A": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:C")}},
+		"B": {ProviderSpecAdvanced: ProviderSpecAdvanced{Base: basePtr("provider:C")}},
 		"C": {
-			Base: basePtr("builtin:codex"), Command: "aimux", Args: []string{"run", "codex"},
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command: "aimux", Args: []string{"run", "codex"},
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          basePtr("builtin:codex"),
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 	}
 	rA, err := ResolveProviderChain("A", custom["A"], customs(custom))

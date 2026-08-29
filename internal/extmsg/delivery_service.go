@@ -64,7 +64,7 @@ func recordDeliveryLocked(
 	label, title string,
 	fields map[string]string,
 ) error {
-	activeBinding, err := resolveActiveBindingLocked(ctx, s.store, deliveryCleaner{s.store, s.locks}, s.transcript, ref, timeNow())
+	activeBinding, err := resolveActiveBindingLocked(ctx, s.store, deliveryCleaner{s.store, s.locks}, s.transcript, ref, timeNow.v())
 	if err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func resolveDeliveryContext(s *deliveryContextService, ctx context.Context, sess
 	label := deliveryRouteLabel(ref, sessionID)
 	var out *DeliveryContextRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		activeBinding, err := resolveActiveBindingLocked(ctx, s.store, deliveryCleaner{s.store, s.locks}, s.transcript, ref, timeNow())
+		activeBinding, err := resolveActiveBindingLocked(ctx, s.store, deliveryCleaner{s.store, s.locks}, s.transcript, ref, timeNow.v())
 		if err != nil {
 			return err
 		}

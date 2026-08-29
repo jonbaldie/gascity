@@ -8,11 +8,13 @@ func TestProviderProvenance_TwoLayerChain(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]ProviderSpec{
 		"codex-max": {
-			Base:          &b,
-			Command:       "aimux",
-			Args:          []string{"run", "codex"},
-			ReadyDelayMs:  5000,
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command:      "aimux",
+			Args:         []string{"run", "codex"},
+			ReadyDelayMs: 5000,
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          &b,
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 	}
 	r, err := ResolveProviderChain("codex-max", city["codex-max"], city)
@@ -42,14 +44,16 @@ func TestProviderProvenance_MapKeyAttribution(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]ProviderSpec{
 		"codex-max": {
-			Base: &b,
 			// Leaf adds its own effort override; permission_mode stays
 			// inherited from builtin.
-			OptionDefaults: map[string]string{
-				"effort": "xhigh-leaf",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base: &b,
+				OptionDefaults: map[string]string{
+					"effort": "xhigh-leaf",
+				},
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
 			},
-			Command:       "aimux",
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command: "aimux",
 		},
 	}
 	r, err := ResolveProviderChain("codex-max", city["codex-max"], city)
@@ -82,9 +86,11 @@ func TestProviderProvenance_MapKeyAttribution(t *testing.T) {
 func TestProviderProvenance_ChainPopulated(t *testing.T) {
 	b := "builtin:codex"
 	r, err := ResolveProviderChain("foo", ProviderSpec{
-		Base:          &b,
-		Command:       "aimux",
-		ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		Command: "aimux",
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			Base:          &b,
+			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+		},
 	}, nil)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)

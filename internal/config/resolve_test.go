@@ -50,12 +50,14 @@ func TestResolveProviderAgentStartCommand(t *testing.T) {
 }
 
 func TestResolveProviderAgentStartCommandHonorsExplicitPromptMode(t *testing.T) {
-	agent := &Agent{
-		Name:         "mayor",
-		StartCommand: "my-custom-cli --flag",
-		PromptMode:   "arg",
-		PromptFlag:   "--prompt",
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "mayor"
+		agent.StartCommand = "my-custom-cli --flag"
+		agent.PromptMode = "arg"
+		agent.PromptFlag = "--prompt"
+		return agent
+	}()
 	rp, err := ResolveProvider(agent, nil, nil, lookPathNone)
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
@@ -271,11 +273,11 @@ func TestResolveProviderUserDefinedProvider(t *testing.T) {
 	agent := &Agent{Name: "scout", Provider: "kiro"}
 	cityProviders := map[string]ProviderSpec{
 		"kiro": {
-			Command:      "kiro",
-			Args:         []string{"--autonomous"},
-			PromptMode:   "arg",
-			ReadyDelayMs: 5000,
-			ProcessNames: []string{"kiro", "node"},
+			Command:              "kiro",
+			Args:                 []string{"--autonomous"},
+			PromptMode:           "arg",
+			ReadyDelayMs:         5000,
+			ProviderSpecAdvanced: ProviderSpecAdvanced{ProcessNames: []string{"kiro", "node"}},
 		},
 	}
 	rp, err := ResolveProvider(agent, nil, cityProviders, lookPathOnly("kiro"))
@@ -331,11 +333,13 @@ func TestResolveProviderNotInPath(t *testing.T) {
 // --- Agent-level field overrides ---
 
 func TestResolveProviderAgentArgsOverride(t *testing.T) {
-	agent := &Agent{
-		Name:     "scout",
-		Provider: "claude",
-		Args:     []string{"--dangerously-skip-permissions", "--verbose"},
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "scout"
+		agent.Provider = "claude"
+		agent.Args = []string{"--dangerously-skip-permissions", "--verbose"}
+		return agent
+	}()
 	rp, err := ResolveProvider(agent, nil, nil, lookPathOnly("claude"))
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
@@ -348,11 +352,13 @@ func TestResolveProviderAgentArgsOverride(t *testing.T) {
 
 func TestResolveProviderAgentReadyDelayOverride(t *testing.T) {
 	delay := 15000
-	agent := &Agent{
-		Name:         "scout",
-		Provider:     "claude",
-		ReadyDelayMs: &delay,
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "scout"
+		agent.Provider = "claude"
+		agent.ReadyDelayMs = &delay
+		return agent
+	}()
 	rp, err := ResolveProvider(agent, nil, nil, lookPathOnly("claude"))
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
@@ -364,11 +370,13 @@ func TestResolveProviderAgentReadyDelayOverride(t *testing.T) {
 
 func TestResolveProviderAgentEmitsPermissionWarningOverride(t *testing.T) {
 	f := false
-	agent := &Agent{
-		Name:                   "scout",
-		Provider:               "claude",
-		EmitsPermissionWarning: &f,
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "scout"
+		agent.Provider = "claude"
+		agent.EmitsPermissionWarning = &f
+		return agent
+	}()
 	rp, err := ResolveProvider(agent, nil, nil, lookPathOnly("claude"))
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
@@ -380,11 +388,13 @@ func TestResolveProviderAgentEmitsPermissionWarningOverride(t *testing.T) {
 }
 
 func TestResolveProviderAgentEnvMerges(t *testing.T) {
-	agent := &Agent{
-		Name:     "scout",
-		Provider: "claude",
-		Env:      map[string]string{"EXTRA": "yes"},
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "scout"
+		agent.Provider = "claude"
+		agent.Env = map[string]string{"EXTRA": "yes"}
+		return agent
+	}()
 	cityProviders := map[string]ProviderSpec{
 		"claude": {
 			Command: "claude",
@@ -405,11 +415,13 @@ func TestResolveProviderAgentEnvMerges(t *testing.T) {
 }
 
 func TestResolveProviderAgentEnvOverridesBase(t *testing.T) {
-	agent := &Agent{
-		Name:     "scout",
-		Provider: "claude",
-		Env:      map[string]string{"KEY": "agent-val"},
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "scout"
+		agent.Provider = "claude"
+		agent.Env = map[string]string{"KEY": "agent-val"}
+		return agent
+	}()
 	cityProviders := map[string]ProviderSpec{
 		"claude": {
 			Command: "claude",
@@ -517,10 +529,12 @@ func TestLookupProviderBaseChainIntegration(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]ProviderSpec{
 		"codex-mini": {
-			Base:          &b,
-			Command:       "aimux",
-			Args:          []string{"run", "codex", "--", "-m", "gpt-5.3"},
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command: "aimux",
+			Args:    []string{"run", "codex", "--", "-m", "gpt-5.3"},
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          &b,
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 	}
 	spec, err := lookupProvider("codex-mini", city, lookPathAll)
@@ -572,8 +586,8 @@ func TestLookupProviderExplicitEmptyBaseOptsOutOfLegacyMerge(t *testing.T) {
 	empty := ""
 	city := map[string]ProviderSpec{
 		"codex": {
-			Base:    &empty,
-			Command: "codex",
+			Command:              "codex",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &empty},
 		},
 	}
 	spec, err := lookupProvider("codex", city, lookPathAll)
@@ -600,10 +614,12 @@ func TestResolveProviderBaseChainEmitsDangerousBypass(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]ProviderSpec{
 		"codex-mini": {
-			Base:          &b,
-			Command:       "aimux",
-			Args:          []string{"run", "codex", "--", "-m", "gpt-5.3"},
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command: "aimux",
+			Args:    []string{"run", "codex", "--", "-m", "gpt-5.3"},
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          &b,
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 	}
 	agent := &Agent{Name: "codex-mini", Provider: "codex-mini"}
@@ -635,7 +651,6 @@ func TestResolveProviderBaseChainStripsCodexAliases(t *testing.T) {
 	b := "builtin:codex"
 	city := map[string]ProviderSpec{
 		"codex-max": {
-			Base:    &b,
 			Command: "aimux",
 			Args: []string{
 				"run", "codex", "--",
@@ -643,7 +658,10 @@ func TestResolveProviderBaseChainStripsCodexAliases(t *testing.T) {
 				"-m", "gpt-5.5",
 				"-c", "model_reasoning_effort=\"xhigh\"",
 			},
-			ResumeCommand: "aimux run codex -- --dangerously-bypass-approvals-and-sandbox -m gpt-5.5 resume {{.SessionKey}}",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          &b,
+				ResumeCommand: "aimux run codex -- --dangerously-bypass-approvals-and-sandbox -m gpt-5.5 resume {{.SessionKey}}",
+			},
 		},
 	}
 	agent := &Agent{Name: "codex-max", Provider: "codex-max"}
@@ -676,14 +694,18 @@ func TestResolveProviderBaseChainStripsCodexAliases(t *testing.T) {
 func TestResolveProviderChainArgsAppendAffectsResolvedArgs(t *testing.T) {
 	custom := map[string]ProviderSpec{
 		"codex": {
-			Base:          basePtr("builtin:codex"),
-			Command:       "aimux",
-			Args:          []string{"run", "codex", "--"},
-			ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			Command: "aimux",
+			Args:    []string{"run", "codex", "--"},
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:          basePtr("builtin:codex"),
+				ResumeCommand: "aimux run codex -- resume {{.SessionKey}}",
+			},
 		},
 		"codex-max": {
-			Base:       basePtr("codex"),
-			ArgsAppend: []string{"-m", "gpt-5.4"},
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				Base:       basePtr("codex"),
+				ArgsAppend: []string{"-m", "gpt-5.4"},
+			},
 		},
 	}
 	resolved, err := ResolveProviderChain("codex-max", custom["codex-max"], custom)
@@ -698,25 +720,26 @@ func TestResolveProviderChainArgsAppendAffectsResolvedArgs(t *testing.T) {
 
 func TestMergeProviderOverBuiltinOptionsSchemaByKeyAndOmit(t *testing.T) {
 	base := ProviderSpec{
-		OptionsSchema: []ProviderOption{
-			{Key: "model", Label: "Model", Default: "old"},
-			{Key: "permission_mode", Label: "Permission", Default: "plan"},
-		},
-		OptionDefaults: map[string]string{
-			"model":           "old",
-			"permission_mode": "plan",
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			OptionsSchema: []ProviderOption{
+				{Key: "model", Label: "Model", Default: "old"},
+				{Key: "permission_mode", Label: "Permission", Default: "plan"},
+			},
+			OptionDefaults: map[string]string{
+				"model":           "old",
+				"permission_mode": "plan",
+			},
 		},
 	}
 	city := ProviderSpec{
-		OptionsSchemaMerge: "by_key",
-		OptionsSchema: []ProviderOption{
-			{Key: "model", Label: "Model", Default: "new"},
-			{Key: "permission_mode", Omit: true},
-			{Key: "effort", Label: "Effort", Default: "high"},
-		},
-		OptionDefaults: map[string]string{
-			"model":  "new",
-			"effort": "high",
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			OptionsSchema: []ProviderOption{
+				{Key: "model", Label: "Model", Default: "new"},
+				{Key: "permission_mode", Omit: true},
+				{Key: "effort", Label: "Effort", Default: "high"},
+			},
+			OptionsSchemaMerge: "by_key",
+			OptionDefaults:     map[string]string{"model": "new", "effort": "high"},
 		},
 	}
 	merged := MergeProviderOverBuiltin(base, city)
@@ -859,10 +882,12 @@ func TestMergeProviderOverBuiltin(t *testing.T) {
 		PromptMode:        "flag",
 		PromptFlag:        "--prompt",
 		ReadyDelayMs:      5000,
-		ReadyPromptPrefix: "❯ ",
 		SupportsACP:       boolPtr(true),
 		Env:               map[string]string{"BASE_KEY": "base_val"},
-		PermissionModes:   map[string]string{"unrestricted": "--yolo"},
+		ReadyPromptPrefix: "❯ ",
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			PermissionModes: map[string]string{"unrestricted": "--yolo"},
+		},
 	}
 
 	city := ProviderSpec{
@@ -907,8 +932,8 @@ func TestResolveProviderBuiltinOpenCodeCustomCommandKeepsACPArgsOnCustomBinary(t
 	base := "builtin:opencode"
 	cityProviders := map[string]ProviderSpec{
 		"custom-opencode": {
-			Base:    &base,
-			Command: "custom-opencode",
+			Command:              "custom-opencode",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base},
 		},
 	}
 	agent := &Agent{Name: "worker", Provider: "custom-opencode"}
@@ -936,8 +961,8 @@ func TestResolveProviderBuiltinOpenCodeCustomCommandKeepsACPArgsOnCustomBinary(t
 
 func TestMergeProviderOverBuiltinTriStateChildDisablesParentEnable(t *testing.T) {
 	// Parent sets &true, child explicitly sets &false → final &false.
-	base := ProviderSpec{Command: "x", SupportsHooks: boolPtr(true)}
-	city := ProviderSpec{SupportsHooks: boolPtr(false)}
+	base := ProviderSpec{Command: "x", ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(true)}}
+	city := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(false)}}
 	result := MergeProviderOverBuiltin(base, city)
 	if result.SupportsHooks == nil {
 		t.Fatal("SupportsHooks = nil, want &false")
@@ -949,7 +974,7 @@ func TestMergeProviderOverBuiltinTriStateChildDisablesParentEnable(t *testing.T)
 
 func TestMergeProviderOverBuiltinTriStateChildNilInheritsParent(t *testing.T) {
 	// Parent sets &true, child absent (nil) → final inherits &true.
-	base := ProviderSpec{Command: "x", SupportsHooks: boolPtr(true)}
+	base := ProviderSpec{Command: "x", ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(true)}}
 	city := ProviderSpec{}
 	result := MergeProviderOverBuiltin(base, city)
 	if result.SupportsHooks == nil {
@@ -963,7 +988,7 @@ func TestMergeProviderOverBuiltinTriStateChildNilInheritsParent(t *testing.T) {
 func TestMergeProviderOverBuiltinTriStateChildEnablesParentNil(t *testing.T) {
 	// Parent absent (nil), child sets &true → final &true.
 	base := ProviderSpec{Command: "x"}
-	city := ProviderSpec{SupportsHooks: boolPtr(true)}
+	city := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(true)}}
 	result := MergeProviderOverBuiltin(base, city)
 	if result.SupportsHooks == nil {
 		t.Fatal("SupportsHooks = nil, want &true")
@@ -1021,11 +1046,11 @@ supports_hooks = false
 // no local declaration, produces a final &false on the merged spec.
 func TestSupportsHooksComposeFragmentDisables(t *testing.T) {
 	// Fragment that disables hooks on a provider already present in base.
-	base := ProviderSpec{Command: "claude", SupportsHooks: boolPtr(true)}
+	base := ProviderSpec{Command: "claude", ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(true)}}
 	// deepMergeProvider uses fragMeta.IsDefined to detect explicit
 	// presence, so simulate that by merging directly through
 	// MergeProviderOverBuiltin which is the authoritative path.
-	frag := ProviderSpec{SupportsHooks: boolPtr(false)}
+	frag := ProviderSpec{ProviderSpecAdvanced: ProviderSpecAdvanced{SupportsHooks: boolPtr(false)}}
 	merged := MergeProviderOverBuiltin(base, frag)
 	if merged.SupportsHooks == nil || *merged.SupportsHooks != false {
 		t.Errorf("merged SupportsHooks = %v, want &false", merged.SupportsHooks)
@@ -1035,7 +1060,12 @@ func TestSupportsHooksComposeFragmentDisables(t *testing.T) {
 // --- ResolveInstallHooks tests ---
 
 func TestResolveInstallHooksAgentOverridesWorkspace(t *testing.T) {
-	agent := &Agent{Name: "polecat", InstallAgentHooks: []string{"gemini"}}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "polecat"
+		agent.InstallAgentHooks = []string{"gemini"}
+		return agent
+	}()
 	ws := &Workspace{InstallAgentHooks: []string{"claude", "copilot"}}
 	got := ResolveInstallHooks(agent, ws)
 	if len(got) != 1 || got[0] != "gemini" {
@@ -1105,7 +1135,12 @@ func TestAgentHasHooks_NoHooksByDefault(t *testing.T) {
 
 func TestAgentHasHooks_ExplicitOverrideTrue(t *testing.T) {
 	yes := true
-	agent := &Agent{Name: "worker", HooksInstalled: &yes}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "worker"
+		agent.HooksInstalled = &yes
+		return agent
+	}()
 	ws := &Workspace{Name: "test"}
 	if !AgentHasHooks(agent, ws, "codex", nil) {
 		t.Error("hooks_installed=true should override to true")
@@ -1114,7 +1149,12 @@ func TestAgentHasHooks_ExplicitOverrideTrue(t *testing.T) {
 
 func TestAgentHasHooks_ExplicitOverrideFalse(t *testing.T) {
 	no := false
-	agent := &Agent{Name: "worker", HooksInstalled: &no}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "worker"
+		agent.HooksInstalled = &no
+		return agent
+	}()
 	ws := &Workspace{Name: "test"}
 	// Even claude should be overridden to false when explicit.
 	if AgentHasHooks(agent, ws, "claude", nil) {
@@ -1123,7 +1163,12 @@ func TestAgentHasHooks_ExplicitOverrideFalse(t *testing.T) {
 }
 
 func TestAgentHasHooks_AgentLevelInstallHooks(t *testing.T) {
-	agent := &Agent{Name: "worker", InstallAgentHooks: []string{"copilot"}}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "worker"
+		agent.InstallAgentHooks = []string{"copilot"}
+		return agent
+	}()
 	ws := &Workspace{InstallAgentHooks: []string{"claude"}}
 	// Agent-level overrides workspace — only copilot in list.
 	if !AgentHasHooks(agent, ws, "copilot", nil) {
@@ -1141,7 +1186,7 @@ func TestAgentHasHooks_AgentLevelInstallHooks(t *testing.T) {
 func TestAgentHasHooks_WrappedClaudeRecognizedViaBuiltinFamily(t *testing.T) {
 	base := "builtin:claude"
 	cityProviders := map[string]ProviderSpec{
-		"claude-max": {Base: &base, Command: "claude-max"},
+		"claude-max": {Command: "claude-max", ProviderSpecAdvanced: ProviderSpecAdvanced{Base: &base}},
 	}
 	agent := &Agent{Name: "mayor"}
 	ws := &Workspace{Name: "test"}
@@ -1211,9 +1256,11 @@ func TestResolveProviderCustomPermissionModes(t *testing.T) {
 		"custom": {
 			Command:    "my-agent",
 			PromptMode: "arg",
-			PermissionModes: map[string]string{
-				"safe": "--safe-mode",
-				"yolo": "--unsafe",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				PermissionModes: map[string]string{
+					"safe": "--safe-mode",
+					"yolo": "--unsafe",
+				},
 			},
 		},
 	}
@@ -1235,8 +1282,10 @@ func TestResolveProviderResumeCommandFromSpec(t *testing.T) {
 	agent := &Agent{Name: "worker", Provider: "custom"}
 	providers := map[string]ProviderSpec{
 		"custom": {
-			Command:       "my-agent",
-			ResumeCommand: "my-agent --resume {{.SessionKey}}",
+			Command: "my-agent",
+			ProviderSpecAdvanced: ProviderSpecAdvanced{
+				ResumeCommand: "my-agent --resume {{.SessionKey}}",
+			},
 		},
 	}
 	rp, err := ResolveProvider(agent, nil, providers, lookPathOnly("my-agent"))
@@ -1249,11 +1298,13 @@ func TestResolveProviderResumeCommandFromSpec(t *testing.T) {
 }
 
 func TestResolveProviderResumeCommandAgentOverride(t *testing.T) {
-	agent := &Agent{
-		Name:          "worker",
-		Provider:      "claude",
-		ResumeCommand: "claude --resume {{.SessionKey}} --custom-flag",
-	}
+	agent := func() *Agent {
+		agent := &Agent{}
+		agent.Name = "worker"
+		agent.Provider = "claude"
+		agent.ResumeCommand = "claude --resume {{.SessionKey}} --custom-flag"
+		return agent
+	}()
 	rp, err := ResolveProvider(agent, nil, nil, lookPathOnly("claude"))
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
@@ -1281,34 +1332,36 @@ func TestResolveProviderResumeCommandAgentOverride(t *testing.T) {
 func TestMergeProviderOverBuiltinFieldSync(t *testing.T) {
 	basePtr := "builtin:custom"
 	city := ProviderSpec{
-		Base:                   &basePtr,
-		ArgsAppend:             []string{"--extra"},
-		OptionsSchemaMerge:     "by_key",
-		DisplayName:            "Custom",
-		Command:                "custom-cmd",
-		Args:                   []string{"--flag"},
-		PromptMode:             "flag",
-		PromptFlag:             "--prompt",
-		ReadyDelayMs:           5000,
-		ReadyPromptPrefix:      "$ ",
-		ProcessNames:           []string{"custom"},
-		EmitsPermissionWarning: boolPtr(true),
-		Env:                    map[string]string{"K": "V"},
-		PathCheck:              "custom-bin",
-		SupportsACP:            boolPtr(true),
-		SupportsHooks:          boolPtr(true),
-		InstructionsFile:       "CUSTOM.md",
-		ResumeFlag:             "--resume",
-		ResumeStyle:            "flag",
-		ResumeCommand:          "custom-cmd --resume {{.SessionKey}}",
-		SessionIDFlag:          "--session-id",
-		PermissionModes:        map[string]string{"yolo": "--yolo"},
-		OptionDefaults:         map[string]string{"permission_mode": "yolo"},
-		OptionsSchema:          []ProviderOption{{Key: "model"}},
-		PrintArgs:              []string{"-p"},
-		TitleModel:             "haiku",
-		ACPCommand:             "custom-acp",
-		ACPArgs:                []string{"acp-mode"},
+		DisplayName:       "Custom",
+		Command:           "custom-cmd",
+		Args:              []string{"--flag"},
+		PromptMode:        "flag",
+		PromptFlag:        "--prompt",
+		ReadyDelayMs:      5000,
+		Env:               map[string]string{"K": "V"},
+		SupportsACP:       boolPtr(true),
+		ResumeFlag:        "--resume",
+		ResumeStyle:       "flag",
+		ReadyPromptPrefix: "$ ",
+		PathCheck:         "custom-bin",
+		ACPCommand:        "custom-acp",
+		ACPArgs:           []string{"acp-mode"},
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			Base:                   &basePtr,
+			ProcessNames:           []string{"custom"},
+			ResumeCommand:          "custom-cmd --resume {{.SessionKey}}",
+			SessionIDFlag:          "--session-id",
+			OptionsSchema:          []ProviderOption{{Key: "model"}},
+			ArgsAppend:             []string{"--extra"},
+			OptionsSchemaMerge:     "by_key",
+			EmitsPermissionWarning: boolPtr(true),
+			SupportsHooks:          boolPtr(true),
+			InstructionsFile:       "CUSTOM.md",
+			PermissionModes:        map[string]string{"yolo": "--yolo"},
+			OptionDefaults:         map[string]string{"permission_mode": "yolo"},
+			PrintArgs:              []string{"-p"},
+			TitleModel:             "haiku",
+		},
 	}
 
 	// Verify every field on city is non-zero (catches new fields not added to test data).

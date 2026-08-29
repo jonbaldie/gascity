@@ -765,7 +765,7 @@ func TestOrderDispatchExecFailure(t *testing.T) {
 	mad.stderr = &stderr
 
 	logs := captureCmdOrderLogs(t, func() {
-		mad.dispatchExec(context.Background(), store, execStoreTarget{ScopeRoot: t.TempDir()}, aa[0], t.TempDir(), tracking.ID)
+		dispatchExec(mad, context.Background(), store, execStoreTarget{ScopeRoot: t.TempDir()}, aa[0], t.TempDir(), tracking.ID)
 	})
 
 	// Check tracking bead has exec-failed label.
@@ -819,7 +819,7 @@ func TestOrderDispatchExecFailureRedactsSecrets(t *testing.T) {
 	mad.stderr = &stderr
 
 	logs := captureCmdOrderLogs(t, func() {
-		mad.dispatchExec(context.Background(), store, execStoreTarget{ScopeRoot: t.TempDir()}, aa[0], t.TempDir(), tracking.ID)
+		dispatchExec(mad, context.Background(), store, execStoreTarget{ScopeRoot: t.TempDir()}, aa[0], t.TempDir(), tracking.ID)
 	})
 
 	combined := logs + "\n" + stderr.String()
@@ -1884,7 +1884,7 @@ func TestOrderRigSuspended(t *testing.T) {
 			if tt.name == "nil cfg" {
 				target = &memoryOrderDispatcher{}
 			}
-			if got := target.orderRigSuspended(tt.a); got != tt.want {
+			if got := orderRigSuspended(target, tt.a); got != tt.want {
 				t.Errorf("orderRigSuspended() = %v, want %v", got, tt.want)
 			}
 		})
@@ -1903,7 +1903,7 @@ func TestOrderRigSuspendedFallsBackToOrderRigOnPoolResolutionError(t *testing.T)
 	}
 	m := &memoryOrderDispatcher{cfg: cfg}
 
-	if got := m.orderRigSuspended(orders.Order{Rig: "frozen", Pool: "dog"}); !got {
+	if got := orderRigSuspended(m, orders.Order{Rig: "frozen", Pool: "dog"}); !got {
 		t.Fatal("orderRigSuspended() = false, want true for suspended rig when pool resolution fails")
 	}
 }
@@ -2265,14 +2265,16 @@ interval = "5m"
 pool = "polecat"
 `)
 
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{"/nonexistent/city-layer"}, // no city orders
 			Rigs: map[string][]string{
 				"demo": {"/nonexistent/city-layer", rigDir},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(t.TempDir(), cfg, events.Discard, &stderr)
@@ -2514,11 +2516,13 @@ pool = "worker"
 	}
 	writeFile(t, filepath.Join(layerDir, "test-formula.formula.toml"), string(formulaText))
 
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{layerDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(cityDir, cfg, events.Discard, &stderr)
@@ -2573,20 +2577,22 @@ pool = "worker"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "demo", Prefix: "ct"},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "demo", Prefix: "ct"}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{cityLayer},
 			Rigs: map[string][]string{
 				"frontend": {cityLayer, rigLayer},
 			},
-		},
-		Rigs: []config.Rig{{
+		}
+		cfg.Rigs = []config.Rig{{
 			Name:   "frontend",
 			Path:   "frontend",
 			Prefix: "fe",
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(cityDir, cfg, events.Discard, &stderr)
@@ -2661,20 +2667,22 @@ pool = "worker"
 		t.Fatalf("Create(legacy city run): %v", err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "demo", Prefix: "ct"},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "demo", Prefix: "ct"}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{cityLayer},
 			Rigs: map[string][]string{
 				"frontend": {cityLayer, rigLayer},
 			},
-		},
-		Rigs: []config.Rig{{
+		}
+		cfg.Rigs = []config.Rig{{
 			Name:   "frontend",
 			Path:   "frontend",
 			Prefix: "fe",
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(cityDir, cfg, events.Discard, &stderr)
@@ -2940,11 +2948,13 @@ pool = "worker"
 	}
 	writeFile(t, filepath.Join(layerDir, "test-formula.formula.toml"), string(formulaText))
 
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{layerDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	ad := buildOrderDispatcher(cityDir, cfg, events.Discard, &bytes.Buffer{})
 	if ad == nil {
@@ -3004,11 +3014,13 @@ trigger = "cooldown"
 interval = "2m"
 `)
 
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{sysDir, topoDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(t.TempDir(), cfg, events.Discard, &stderr)
@@ -3059,16 +3071,18 @@ interval = "2m"
 `)
 
 	tenSec := "10s"
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{sysDir, topoDir},
-		},
-		Orders: config.OrdersConfig{
+		}
+		cfg.Orders = config.OrdersConfig{
 			Overrides: []config.OrderOverride{
 				{Name: "wasteland-poll", Interval: &tenSec},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(t.TempDir(), cfg, events.Discard, &stderr)
@@ -3110,16 +3124,18 @@ interval = "30s"
 `)
 
 	tenSec := "10s"
-	cfg := &config.City{
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{sysDir},
-		},
-		Orders: config.OrdersConfig{
+		}
+		cfg.Orders = config.OrdersConfig{
 			Overrides: []config.OrderOverride{
 				{Name: "wasteland-poll", Interval: &tenSec},
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr bytes.Buffer
 	ad := buildOrderDispatcher(t.TempDir(), cfg, events.Discard, &stderr)

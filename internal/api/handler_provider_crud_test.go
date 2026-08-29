@@ -145,9 +145,11 @@ func TestHandleProviderGet_IncludesACPTransportOverrides(t *testing.T) {
 func TestHandleProviderGetPreservesExplicitEmptyACPArgs(t *testing.T) {
 	fs := newFakeState(t)
 	fs.cfg.Providers["custom"] = config.ProviderSpec{
-		Command:    "custom",
-		ACPCommand: "custom-acp",
-		ACPArgs:    []string{},
+		Command: "custom",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+			ACPCommand: "custom-acp",
+			ACPArgs:    []string{},
+		},
 	}
 	h := newTestCityHandler(t, fs)
 

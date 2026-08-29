@@ -230,7 +230,7 @@ func (s *bindingLookupOps) ResolveByConversation(ctx context.Context, ref Conver
 	if err != nil {
 		return nil, err
 	}
-	return resolveActiveBinding(ctx, s.locks, s.store, s.delivery, s.transcript, ref, timeNow())
+	return resolveActiveBinding(ctx, s.locks, s.store, s.delivery, s.transcript, ref, timeNow.v())
 }
 
 func (s *bindingLookupOps) ListBySession(ctx context.Context, sessionID string) ([]SessionBindingRecord, error) {
@@ -260,7 +260,7 @@ func sessionBindingsFromItems(ctx context.Context, service *bindingService, item
 			continue
 		}
 		seen[conversationLockKey(record.Conversation)] = true
-		active, err := resolveActiveBinding(ctx, service.locks, service.store, service.delivery, service.transcript, record.Conversation, timeNow())
+		active, err := resolveActiveBinding(ctx, service.locks, service.store, service.delivery, service.transcript, record.Conversation, timeNow.v())
 		if err != nil {
 			return nil, err
 		}

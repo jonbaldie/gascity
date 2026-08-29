@@ -11,19 +11,19 @@ import (
 
 func withZeroDialogTimings(t *testing.T) {
 	t.Helper()
-	oldPollInterval := dialogPollInterval
-	oldPollTimeout := dialogPollTimeout
-	oldAcceptDelay := startupDialogAcceptDelay
-	oldConfirmDelay := bypassDialogConfirmDelay
-	dialogPollInterval = 0
-	dialogPollTimeout = 0
-	startupDialogAcceptDelay = 0
-	bypassDialogConfirmDelay = 0
+	oldPollInterval := dialogPollInterval.v
+	oldPollTimeout := dialogPollTimeout.v
+	oldAcceptDelay := startupDialogAcceptDelay.v
+	oldConfirmDelay := bypassDialogConfirmDelay.v
+	dialogPollInterval.set(0)
+	dialogPollTimeout.set(0)
+	startupDialogAcceptDelay.set(0)
+	bypassDialogConfirmDelay.set(0)
 	t.Cleanup(func() {
-		dialogPollInterval = oldPollInterval
-		dialogPollTimeout = oldPollTimeout
-		startupDialogAcceptDelay = oldAcceptDelay
-		bypassDialogConfirmDelay = oldConfirmDelay
+		dialogPollInterval.set(oldPollInterval)
+		dialogPollTimeout.set(oldPollTimeout)
+		startupDialogAcceptDelay.set(oldAcceptDelay)
+		bypassDialogConfirmDelay.set(oldConfirmDelay)
 	})
 }
 
@@ -76,7 +76,7 @@ func TestContainsWorkspaceTrustDialog(t *testing.T) {
 func TestAcceptStartupDialogsAcceptsCodexTrustDialog(t *testing.T) {
 	withZeroDialogTimings(t)
 	// Override timeout to allow at least one poll iteration.
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -102,7 +102,7 @@ func TestAcceptStartupDialogsAcceptsCodexTrustDialog(t *testing.T) {
 
 func TestAcceptStartupDialogsAcceptsGeminiTrustDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -128,7 +128,7 @@ func TestAcceptStartupDialogsAcceptsGeminiTrustDialog(t *testing.T) {
 
 func TestAcceptStartupDialogsPeeksDeepEnoughForLateTrustDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -154,7 +154,7 @@ func TestAcceptStartupDialogsPeeksDeepEnoughForLateTrustDialog(t *testing.T) {
 
 func TestAcceptStartupDialogsSkipsCodexUpdateDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -184,7 +184,7 @@ func TestAcceptStartupDialogsSkipsCodexUpdateDialog(t *testing.T) {
 
 func TestAcceptStartupDialogsSkipsUpdateThenHandlesTrustDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	staleUpdateReturned := false
@@ -245,7 +245,7 @@ func TestAcceptStartupDialogsFromStreamSkipsCodexUpdateDialog(t *testing.T) {
 
 func TestAcceptStartupDialogsAcceptsBypassPermissionsWarning(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	call := 0
@@ -274,7 +274,7 @@ func TestAcceptStartupDialogsAcceptsBypassPermissionsWarning(t *testing.T) {
 
 func TestAcceptStartupDialogsAcceptsCustomAPIKeyDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	call := 0
@@ -373,10 +373,10 @@ func TestAcceptStartupDialogsFromStreamPrefersLaterDialogOverEarlierPrompt(t *te
 }
 
 func TestAcceptStartupDialogsFromStreamWaitsBrieflyForDelayedDialogAfterPrompt(t *testing.T) {
-	oldGrace := startupDialogStreamReadyGrace
-	startupDialogStreamReadyGrace = 75 * time.Millisecond
+	oldGrace := startupDialogStreamReadyGrace.v
+	startupDialogStreamReadyGrace.set(75 * time.Millisecond)
 	t.Cleanup(func() {
-		startupDialogStreamReadyGrace = oldGrace
+		startupDialogStreamReadyGrace.set(oldGrace)
 	})
 
 	var sent []string
@@ -406,10 +406,10 @@ func TestAcceptStartupDialogsFromStreamWaitsBrieflyForDelayedDialogAfterPrompt(t
 }
 
 func TestAcceptBypassPermissionsWarningFromStreamSendsKeysSeparately(t *testing.T) {
-	oldDelay := bypassDialogConfirmDelay
-	bypassDialogConfirmDelay = 10 * time.Millisecond
+	oldDelay := bypassDialogConfirmDelay.v
+	bypassDialogConfirmDelay.set(10 * time.Millisecond)
 	t.Cleanup(func() {
-		bypassDialogConfirmDelay = oldDelay
+		bypassDialogConfirmDelay.set(oldDelay)
 	})
 
 	stream := &replayableSnapshotStream{update: make(chan struct{})}
@@ -603,7 +603,7 @@ func codexUpdateDialogFixture() string {
 
 func TestExitsEarlyOnPrompt(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -626,7 +626,7 @@ func TestExitsEarlyOnPrompt(t *testing.T) {
 
 func TestExitsEarlyOnClaudeNBSPPrompt(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	err := AcceptStartupDialogs(
@@ -649,7 +649,7 @@ func TestExitsEarlyOnClaudeNBSPPrompt(t *testing.T) {
 
 func TestPollsUntilDialogAppears(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var peekCount atomic.Int32
 	err := AcceptStartupDialogs(
@@ -675,8 +675,8 @@ func TestPollsUntilDialogAppears(t *testing.T) {
 
 func TestRespectsContextCancellation(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollInterval = 50 * time.Millisecond
-	dialogPollTimeout = 5 * time.Second
+	dialogPollInterval.set(50 * time.Millisecond)
+	dialogPollTimeout.set(5 * time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -697,7 +697,7 @@ func TestRespectsContextCancellation(t *testing.T) {
 
 func TestAcceptStartupDialogsDismissesRateLimitDialog(t *testing.T) {
 	withZeroDialogTimings(t)
-	dialogPollTimeout = time.Second
+	dialogPollTimeout.set(time.Second)
 
 	var sent []string
 	call := 0

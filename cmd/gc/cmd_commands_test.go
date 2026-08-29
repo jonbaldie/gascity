@@ -358,9 +358,10 @@ func TestTryDiscoveredCommandFallback_PrefersLongestMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "testcity"},
-		PackCommands: []config.DiscoveredCommand{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "testcity"}
+		cfg.PackCommands = []config.DiscoveredCommand{
 			{
 				BindingName: "gs",
 				PackName:    "mypack",
@@ -375,8 +376,9 @@ func TestTryDiscoveredCommandFallback_PrefersLongestMatch(t *testing.T) {
 				RunScript:   filepath.Join(syncDir, "run.sh"),
 				SourceDir:   syncDir,
 			},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stdout, stderr bytes.Buffer
 	ok, err := tryDiscoveredCommandFallback([]string{"gs", "repo", "sync", "now"}, cfg, dir, &stdout, &stderr)
@@ -400,16 +402,18 @@ func TestTryDiscoveredCommandFallbackReturnsCommandExitCode(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(scriptDir, "run.sh"), []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "testcity"},
-		PackCommands: []config.DiscoveredCommand{{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "testcity"}
+		cfg.PackCommands = []config.DiscoveredCommand{{
 			BindingName: "gs",
 			PackName:    "mypack",
 			Command:     []string{"fail"},
 			RunScript:   filepath.Join(scriptDir, "run.sh"),
 			SourceDir:   scriptDir,
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	ok, err := tryDiscoveredCommandFallback([]string{"gs", "fail"}, cfg, dir, &bytes.Buffer{}, &bytes.Buffer{})
 	if !ok {

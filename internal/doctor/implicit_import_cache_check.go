@@ -31,7 +31,7 @@ func (c *ImplicitImportCacheCheck) Name() string { return "implicit-import-cache
 // Run checks bootstrap-managed implicit import cache paths.
 func (c *ImplicitImportCacheCheck) Run(_ *CheckContext) *CheckResult {
 	r := &CheckResult{Name: c.Name()}
-	if len(bootstrap.BootstrapPacks) == 0 {
+	if len(bootstrap.BootstrapPacks.Get()) == 0 {
 		r.Status = StatusOK
 		r.Message = "no bootstrap implicit imports configured"
 		return r
@@ -84,7 +84,7 @@ func (c *ImplicitImportCacheCheck) CanFix() bool { return true }
 // Fix re-materializes bootstrap-managed implicit imports and prunes stale
 // legacy-key cache directories when a canonical cache is present.
 func (c *ImplicitImportCacheCheck) Fix(_ *CheckContext) error {
-	if len(bootstrap.BootstrapPacks) == 0 {
+	if len(bootstrap.BootstrapPacks.Get()) == 0 {
 		return nil
 	}
 	return fixBootstrapImplicitImportCaches()
@@ -141,8 +141,8 @@ func inspectBootstrapImplicitImportCaches(gcHome string, imports map[string]conf
 		return nil
 	}
 
-	bootstrapByName := make(map[string]bootstrap.Entry, len(bootstrap.BootstrapPacks))
-	for _, entry := range bootstrap.BootstrapPacks {
+	bootstrapByName := make(map[string]bootstrap.Entry, len(bootstrap.BootstrapPacks.Get()))
+	for _, entry := range bootstrap.BootstrapPacks.Get() {
 		bootstrapByName[entry.Name] = entry
 	}
 

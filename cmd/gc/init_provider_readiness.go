@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	initProbeProvidersReadiness = api.ProbeProviders
+	initProbeProvidersReadiness = newHook(api.ProbeProviders)
 	errInitProviderPreflight    = errors.New("provider readiness preflight failed")
 )
 
@@ -127,7 +127,7 @@ func maybePrintWizardProviderGuidance(wiz wizardConfig, stdout io.Writer) {
 	if !api.SupportsProviderReadiness(wiz.provider) {
 		return
 	}
-	items, err := initProbeProvidersReadiness(context.Background(), []string{wiz.provider}, false)
+	items, err := initProbeProvidersReadiness.v(context.Background(), []string{wiz.provider}, false)
 	if err != nil {
 		return
 	}
@@ -178,7 +178,7 @@ func runInitProviderPreflight(cityPath string, stdout, stderr io.Writer, command
 	}
 
 	probeNames := uniqueProbeNames(targets)
-	items, err := initProbeProvidersReadiness(context.Background(), probeNames, true)
+	items, err := initProbeProvidersReadiness.v(context.Background(), probeNames, true)
 	if err != nil {
 		printInitPreflightFailure(stderr, commandName, "provider readiness", fmt.Sprintf("checking provider readiness: %v", err), "the provider issue")
 		return errInitProviderPreflight
@@ -277,7 +277,7 @@ func collectInitProviderTargets(cfg *config.City) ([]initProviderTarget, []strin
 }
 
 func initProviderTargetForRef(cfg *config.City, builtins map[string]config.ProviderSpec, ref string) (initProviderTarget, string, bool, error) {
-	if _, err := config.ResolveProvider(&config.Agent{Provider: ref}, &cfg.Workspace, cfg.Providers, initLookPath); err != nil {
+	if _, err := config.ResolveProvider(&config.Agent{Provider: ref}, &cfg.Workspace, cfg.Providers, initLookPath.v); err != nil {
 		return initProviderTarget{}, "", false, fmt.Errorf("provider %q: %w", ref, err)
 	}
 	displayName := initProviderDisplayName(cfg, builtins, ref)
@@ -480,30 +480,30 @@ type hardDependency struct {
 	available   func() bool
 }
 
-// initLookPath is the exec.LookPath function used by checkHardDependencies.
+// initLookPath.v is the exec.LookPath function used by checkHardDependencies.
 // Tests can override this to simulate missing binaries.
-var initLookPath = exec.LookPath
+var initLookPath = newHook(exec.LookPath)
 
-var initRunVersionCommandContext = exec.CommandContext
+var initRunVersionCommandContext = newHook(exec.CommandContext)
 
-var initRunVersionTimeout = 2 * time.Second
+var initRunVersionTimeout = newHook(2 * time.Second)
 
-// initRunVersion runs "<binary> version" and returns the first line.
+// initRunVersion.v runs "<binary> version" and returns the first line.
 // Tests can override this.
-var initRunVersion = func(binary string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), initRunVersionTimeout)
+var initRunVersion = newHook(func(binary string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), initRunVersionTimeout.v)
 	defer cancel()
 
-	out, err := initRunVersionCommandContext(ctx, binary, "version").Output()
+	out, err := initRunVersionCommandContext.v(ctx, binary, "version").Output()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "", fmt.Errorf("%s version probe timed out after %s", binary, initRunVersionTimeout)
+		return "", fmt.Errorf("%s version probe timed out after %s", binary, initRunVersionTimeout.v)
 	}
 	if err != nil {
 		return "", err
 	}
 	line := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
 	return line, nil
-}
+})
 
 // Minimum versions for beads-provider binaries.
 const (
@@ -585,7 +585,7 @@ func checkHardDependency(dep hardDependency) (missingDep, bool) {
 	if dep.available != nil {
 		return hardDependencyAvailability(dep)
 	}
-	if _, err := initLookPath(dep.name); err != nil {
+	if _, err := initLookPath.v(dep.name); err != nil {
 		return missingDep{name: dep.name, installHint: dep.installHint}, true
 	}
 	return hardDependencyVersion(dep)
@@ -614,7 +614,7 @@ func hardDependencyVersion(dep hardDependency) (missingDep, bool) {
 
 func initAnyToolAvailable(names ...string) bool {
 	for _, name := range names {
-		if _, err := initLookPath(name); err == nil {
+		if _, err := initLookPath.v(name); err == nil {
 			return true
 		}
 	}
@@ -644,7 +644,7 @@ func initNeedsBdTooling(cityPath string) bool {
 // parseDepVersion runs "<binary> version" and extracts a semver-like version string.
 // Returns "" if the version cannot be determined (non-fatal).
 func parseDepVersion(binary string) string {
-	line, err := initRunVersion(binary)
+	line, err := initRunVersion.v(binary)
 	if err != nil {
 		return ""
 	}

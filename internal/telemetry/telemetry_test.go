@@ -11,15 +11,9 @@ import (
 // independently of each other.
 func resetInitState(t *testing.T) {
 	t.Helper()
-	initMu.Lock()
-	initDone = false
-	globalProvider = nil
-	initMu.Unlock()
+	ResetForTest()
 	t.Cleanup(func() {
-		initMu.Lock()
-		initDone = false
-		globalProvider = nil
-		initMu.Unlock()
+		ResetForTest()
 	})
 }
 

@@ -6,25 +6,37 @@ import (
 )
 
 func TestValidateDurationsAllValid(t *testing.T) {
-	cfg := &City{
-		Session: SessionConfig{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Session = SessionConfig{
 			SetupTimeout:       "10s",
 			NudgeReadyTimeout:  "10s",
 			NudgeRetryInterval: "500ms",
 			NudgeLockTimeout:   "30s",
 			StartupTimeout:     "60s",
-		},
-		Daemon: DaemonConfig{
+		}
+		cfg.Daemon = DaemonConfig{
 			PatrolInterval:    "30s",
 			RestartWindow:     "1h",
 			ShutdownTimeout:   "5s",
 			DriftDrainTimeout: "2m",
-		},
-		Agents: []Agent{
-			{Name: "mayor", IdleTimeout: "15m"},
-			{Name: "worker", DrainTimeout: "5m"},
-		},
-	}
+		}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "mayor"
+				agent.IdleTimeout = "15m"
+				return agent
+			}(),
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.DrainTimeout = "5m"
+				return agent
+			}(),
+		}
+		return cfg
+	}()
 	warnings := ValidateDurations(cfg, "city.toml")
 	if len(warnings) != 0 {
 		t.Errorf("expected no warnings for valid config, got: %v", warnings)
@@ -42,7 +54,12 @@ func TestValidateDurationsEmptyFieldsOK(t *testing.T) {
 func TestValidateDurationsBadAgentIdleTimeout(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "mayor", IdleTimeout: "5mins"},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "mayor"
+				agent.IdleTimeout = "5mins"
+				return agent
+			}(),
 		},
 	}
 	warnings := ValidateDurations(cfg, "city.toml")
@@ -61,9 +78,11 @@ func TestValidateDurationsBadAgentIdleTimeout(t *testing.T) {
 }
 
 func TestValidateDurationsBadSessionTimeout(t *testing.T) {
-	cfg := &City{
-		Session: SessionConfig{SetupTimeout: "ten seconds"},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Session = SessionConfig{SetupTimeout: "ten seconds"}
+		return cfg
+	}()
 	warnings := ValidateDurations(cfg, "city.toml")
 	if len(warnings) != 1 {
 		t.Fatalf("expected 1 warning, got %d: %v", len(warnings), warnings)
@@ -77,13 +96,15 @@ func TestValidateDurationsBadSessionTimeout(t *testing.T) {
 }
 
 func TestValidateDurationsBadDaemonFields(t *testing.T) {
-	cfg := &City{
-		Daemon: DaemonConfig{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Daemon = DaemonConfig{
 			PatrolInterval:  "30sec",
 			RestartWindow:   "one hour",
 			ShutdownTimeout: "5 seconds",
-		},
-	}
+		}
+		return cfg
+	}()
 	warnings := ValidateDurations(cfg, "city.toml")
 	if len(warnings) != 3 {
 		t.Fatalf("expected 3 warnings, got %d: %v", len(warnings), warnings)
@@ -93,7 +114,13 @@ func TestValidateDurationsBadDaemonFields(t *testing.T) {
 func TestValidateDurationsBadPoolDrainTimeout(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "worker", Dir: "hw", DrainTimeout: "5min"},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Dir = "hw"
+				agent.DrainTimeout = "5min"
+				return agent
+			}(),
 		},
 	}
 	warnings := ValidateDurations(cfg, "city.toml")
@@ -109,14 +136,21 @@ func TestValidateDurationsBadPoolDrainTimeout(t *testing.T) {
 }
 
 func TestValidateDurationsMultipleIssues(t *testing.T) {
-	cfg := &City{
-		Session: SessionConfig{NudgeReadyTimeout: "bad1"},
-		Daemon:  DaemonConfig{WispGCInterval: "bad2", WispTTL: "bad3"},
-		Orders:  OrdersConfig{MaxTimeout: "bad4"},
-		Agents: []Agent{
-			{Name: "a1", IdleTimeout: "bad5"},
-		},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Session = SessionConfig{NudgeReadyTimeout: "bad1"}
+		cfg.Daemon = DaemonConfig{WispGCInterval: "bad2", WispTTL: "bad3"}
+		cfg.Orders = OrdersConfig{MaxTimeout: "bad4"}
+		cfg.Agents = []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "a1"
+				agent.IdleTimeout = "bad5"
+				return agent
+			}(),
+		}
+		return cfg
+	}()
 	warnings := ValidateDurations(cfg, "test.toml")
 	if len(warnings) != 5 {
 		t.Fatalf("expected 5 warnings, got %d: %v", len(warnings), warnings)
@@ -124,9 +158,11 @@ func TestValidateDurationsMultipleIssues(t *testing.T) {
 }
 
 func TestValidateDurationsIncludesSource(t *testing.T) {
-	cfg := &City{
-		Session: SessionConfig{SetupTimeout: "invalid"},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.Session = SessionConfig{SetupTimeout: "invalid"}
+		return cfg
+	}()
 	warnings := ValidateDurations(cfg, "/path/to/city.toml")
 	if len(warnings) == 0 {
 		t.Fatal("expected warning")

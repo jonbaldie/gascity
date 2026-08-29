@@ -123,9 +123,9 @@ func TestExpandStepSubstitutesStepTimeout(t *testing.T) {
 	}
 	template := []*Step{
 		{
-			ID:      "{target}.check",
-			Title:   "Check {target.title}",
-			Timeout: "{step_timeout}",
+			ID:           "{target}.check",
+			Title:        "Check {target.title}",
+			stepAdvanced: stepAdvanced{Timeout: "{step_timeout}"},
 			Ralph: &RalphSpec{
 				MaxAttempts: 2,
 				Check: &RalphCheckSpec{
@@ -1735,9 +1735,9 @@ func TestMaterializeExpansion(t *testing.T) {
 					Type:    TypeExpansion,
 					Template: []*Step{
 						{
-							ID:      "{target}.check",
-							Title:   "Check",
-							Timeout: tt.timeout,
+							ID:           "{target}.check",
+							Title:        "Check",
+							stepAdvanced: stepAdvanced{Timeout: tt.timeout},
 							Ralph: &RalphSpec{
 								MaxAttempts: 1,
 								Check: &RalphCheckSpec{

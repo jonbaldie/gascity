@@ -72,13 +72,13 @@ gate = "manual"
 // resetFlags saves and restores cityFlag and rigFlag globals.
 func resetFlags(t *testing.T) {
 	t.Helper()
-	oldCity := cityFlag
-	oldRig := rigFlag
-	cityFlag = ""
-	rigFlag = ""
+	oldCity := cityFlag.String()
+	oldRig := rigFlag.String()
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
 	t.Cleanup(func() {
-		cityFlag = oldCity
-		rigFlag = oldRig
+		_ = cityFlag.Set(oldCity)
+		_ = rigFlag.Set(oldRig)
 	})
 }
 
@@ -141,8 +141,8 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 		t.Setenv("GC_HOME", t.TempDir())
 		cityPath := setupCity(t, "alpha")
 
-		cityFlag = cityPath
-		rigFlag = "myrig"
+		_ = cityFlag.Set(cityPath)
+		_ = rigFlag.Set("myrig")
 
 		ctx, err := resolveContext()
 		if err != nil {
@@ -169,7 +169,7 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 		toml := "[workspace]\nname = \"beta\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"frontend\"\npath = \"" + rigDir + "\"\n"
 		writeRigAnywhereCityToml(t, cityPath, toml)
 
-		cityFlag = cityPath
+		_ = cityFlag.Set(cityPath)
 		setCwd(t, rigDir)
 
 		ctx, err := resolveContext()
@@ -187,7 +187,7 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 		t.Setenv("GC_HOME", t.TempDir())
 		cityPath := setupCity(t, "gamma")
 
-		cityFlag = cityPath
+		_ = cityFlag.Set(cityPath)
 		// cwd is not inside any rig
 		setCwd(t, t.TempDir())
 
@@ -214,7 +214,7 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 
 		registerRigBindingForResolution(t, gcHome, cityPath, "delta", "myapp", rigDir)
 
-		rigFlag = "myapp"
+		_ = rigFlag.Set("myapp")
 		setCwd(t, t.TempDir()) // cwd somewhere unrelated
 
 		ctx, err := resolveContext()
@@ -240,7 +240,7 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 
 		registerRigBindingForResolution(t, gcHome, cityPath, "epsilon", "myapp", rigDir)
 
-		rigFlag = rigDir // path, not name
+		_ = rigFlag.Set(rigDir) // path, not name
 		setCwd(t, t.TempDir())
 
 		ctx, err := resolveContext()
@@ -444,7 +444,7 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 		registerCityForRigResolution(t, gcHome, city1, "city1")
 		registerCityForRigResolution(t, gcHome, city2, "city2")
 
-		rigFlag = "shared-rig"
+		_ = rigFlag.Set("shared-rig")
 		setCwd(t, t.TempDir())
 
 		_, err := resolveContext()
@@ -490,8 +490,8 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 		flagCity := setupCity(t, "flag-city")
 		envCity := setupCity(t, "env-city")
 
-		cityFlag = flagCity
-		rigFlag = "flagrig"
+		_ = cityFlag.Set(flagCity)
+		_ = rigFlag.Set("flagrig")
 		t.Setenv("GC_CITY", envCity)
 		t.Setenv("GC_RIG", "envrig")
 
@@ -823,7 +823,7 @@ func TestRigAnywhere_RigRemove(t *testing.T) {
 
 		registerCityForRigResolution(t, gcHome, cityPath, "rm-city")
 
-		cityFlag = cityPath
+		_ = cityFlag.Set(cityPath)
 		var stdout, stderr bytes.Buffer
 		code := cmdRigRemove("rm-rig", &stdout, &stderr)
 		if code != 0 {
@@ -856,7 +856,7 @@ func TestRigAnywhere_RigRemove(t *testing.T) {
 		toml := "[workspace]\nname = \"solo-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"solo-rig\"\npath = \"" + rigDir + "\"\n"
 		writeRigAnywhereCityToml(t, cityPath, toml)
 
-		cityFlag = cityPath
+		_ = cityFlag.Set(cityPath)
 		var stdout, stderr bytes.Buffer
 		code := cmdRigRemove("solo-rig", &stdout, &stderr)
 		if code != 0 {
@@ -923,7 +923,7 @@ path = "packs/missing"
 			log.SetPrefix(oldPrefix)
 		})
 
-		cityFlag = cityPath
+		_ = cityFlag.Set(cityPath)
 		var stdout, stderr bytes.Buffer
 		code := cmdRigRemove("quiet-rig", &stdout, &stderr)
 		if code != 0 {
@@ -959,7 +959,7 @@ path = "packs/missing"
 			writeRigAnywhereCityToml(t, cp, toml)
 		}
 
-		cityFlag = cityA
+		_ = cityFlag.Set(cityA)
 		var stdout, stderr bytes.Buffer
 		code := cmdRigRemove("shared-rig", &stdout, &stderr)
 		if code != 0 {

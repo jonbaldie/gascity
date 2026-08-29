@@ -12,9 +12,9 @@ func TestApplyRalph_Basic(t *testing.T) {
 			DependsOn:   []string{"design"},
 			Needs:       []string{"setup"},
 			Labels:      []string{"frontend"},
-			Metadata: map[string]string{
+			stepAdvanced: stepAdvanced{Metadata: map[string]string{
 				"custom": "value",
-			},
+			}},
 			Ralph: &RalphSpec{
 				MaxAttempts: 3,
 				Check: &RalphCheckSpec{
@@ -545,10 +545,10 @@ func TestApplyRalph_NestedRetryControlsPreserveOwnStepID(t *testing.T) {
 func TestApplyRalph_StepTimeoutPropagated(t *testing.T) {
 	steps := []*Step{
 		{
-			ID:      "build",
-			Title:   "Build project",
-			Type:    "task",
-			Timeout: "10m",
+			ID:           "build",
+			Title:        "Build project",
+			Type:         "task",
+			stepAdvanced: stepAdvanced{Timeout: "10m"},
 			Ralph: &RalphSpec{
 				MaxAttempts: 3,
 				Check: &RalphCheckSpec{

@@ -1416,9 +1416,11 @@ prefix = "ct"
 
 func TestOrderRunExecHonorsOrdersMaxTimeout(t *testing.T) {
 	cityDir := t.TempDir()
-	cfg := &config.City{
-		Orders: config.OrdersConfig{MaxTimeout: "50ms"},
-	}
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Orders = config.OrdersConfig{MaxTimeout: "50ms"}
+		return cfg
+	}()
 	a := orders.Order{
 		Name:    "slow-exec",
 		Trigger: "manual",

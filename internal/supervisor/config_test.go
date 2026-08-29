@@ -108,14 +108,14 @@ policy_ref = "platform-sso"
 	if cfg.Supervisor.PatrolIntervalDuration() != 5*time.Second {
 		t.Errorf("expected patrol 5s, got %v", cfg.Supervisor.PatrolIntervalDuration())
 	}
-	if cfg.Publication.ProviderOrDefault() != "hosted" {
-		t.Errorf("Publication.ProviderOrDefault() = %q, want hosted", cfg.Publication.ProviderOrDefault())
+	if ProviderOrDefault(cfg.Publication) != "hosted" {
+		t.Errorf("ProviderOrDefault() = %q, want hosted", ProviderOrDefault(cfg.Publication))
 	}
-	if cfg.Publication.TenantSlugOrDefault() != "acme" {
-		t.Errorf("Publication.TenantSlugOrDefault() = %q, want acme", cfg.Publication.TenantSlugOrDefault())
+	if TenantSlugOrDefault(cfg.Publication) != "acme" {
+		t.Errorf("TenantSlugOrDefault() = %q, want acme", TenantSlugOrDefault(cfg.Publication))
 	}
-	if cfg.Publication.BaseDomainForVisibility("public") != "apps.example.com" {
-		t.Errorf("Publication.BaseDomainForVisibility(public) = %q, want apps.example.com", cfg.Publication.BaseDomainForVisibility("public"))
+	if BaseDomainForVisibility(cfg.Publication, "public") != "apps.example.com" {
+		t.Errorf("BaseDomainForVisibility(public) = %q, want apps.example.com", BaseDomainForVisibility(cfg.Publication, "public"))
 	}
 	if cfg.Publication.TenantAuth.PolicyRef != "platform-sso" {
 		t.Errorf("Publication.TenantAuth.PolicyRef = %q, want platform-sso", cfg.Publication.TenantAuth.PolicyRef)

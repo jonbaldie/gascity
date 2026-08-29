@@ -39,23 +39,25 @@ func startedSessionNames(sp *runtime.Fake) map[string]bool {
 }
 
 func TestResolveSessionSleepPolicyPrecedence(t *testing.T) {
-	cfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Rigs: []config.Rig{{
+		}
+		cfg.Rigs = []config.Rig{{
 			Name: "rig-a",
 			SessionSleep: config.SessionSleepConfig{
 				InteractiveResume: "5m",
 			},
-		}},
-		Agents: []config.Agent{{
+		}}
+		cfg.Agents = []config.Agent{{
 			Name:                 "worker",
 			Dir:                  "rig-a",
 			SleepAfterIdle:       "10s",
 			SleepAfterIdleSource: "agent",
-		}},
-	}
+		}}
+		return cfg
+	}()
 
 	session := makeBead("b1", map[string]string{
 		"template":     "rig-a/worker",
@@ -76,12 +78,14 @@ func TestResolveSessionSleepPolicyPrecedence(t *testing.T) {
 
 func TestWakeReasonsInteractiveResumeGraceWindow(t *testing.T) {
 	now := time.Date(2026, 3, 23, 12, 0, 0, 0, time.UTC)
-	cfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	session := makeBead("b1", map[string]string{
 		"template":            "worker",
 		"session_name":        "worker",
@@ -103,15 +107,17 @@ func TestWakeReasonsInteractiveResumeGraceWindow(t *testing.T) {
 
 func TestWakeReasonsNonInteractiveImmediateUsesHardWakeReasons(t *testing.T) {
 	now := time.Date(2026, 3, 23, 12, 0, 0, 0, time.UTC)
-	cfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
-		},
-		Agents: []config.Agent{{
+		}
+		cfg.Agents = []config.Agent{{
 			Name:   "worker",
 			Attach: boolPtr(false),
-		}},
-	}
+		}}
+		return cfg
+	}()
 	session := makeBead("b1", map[string]string{
 		"template":            "worker",
 		"session_name":        "worker",
@@ -160,12 +166,14 @@ func TestWakeReasons_DependencyOnlyFloorDoesNotGetWakeConfig(t *testing.T) {
 
 func TestReconcileDetachedAtUsesRoutedSleepCapability(t *testing.T) {
 	now := time.Date(2026, 3, 23, 12, 0, 0, 0, time.UTC)
-	cfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	store := beads.NewMemStore()
 	session, err := store.Create(beads.Bead{
 		Title:  "worker",
@@ -204,12 +212,14 @@ func TestReconcileDetachedAtUsesRoutedSleepCapability(t *testing.T) {
 
 func TestReconcileSessionBeads_StartsIdleDrainAfterGrace(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
 	ts := env.clk.Time.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
@@ -270,12 +280,14 @@ func TestReconcileSessionBeads_StartsIdleDrainAfterGrace(t *testing.T) {
 
 func TestReconcileSessionBeads_WaitHoldBypassesIdleProbe(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
 	ts := env.clk.Time.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
@@ -307,12 +319,14 @@ func TestReconcileSessionBeads_WaitHoldBypassesIdleProbe(t *testing.T) {
 
 func TestReconcileSessionBeads_IdleLatchedSessionDoesNotWake(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", false)
 	session := env.createSessionBead("worker", "worker")
 	policy := resolveSessionSleepPolicy(session, env.cfg, env.sp)
@@ -336,12 +350,14 @@ func TestReconcileSessionBeads_IdleLatchedSessionDoesNotWake(t *testing.T) {
 
 func TestReconcileSessionBeads_ConfigChangeDoesNotWakeIdleLatchedSession(t *testing.T) {
 	env := newReconcilerTestEnv()
-	oldCfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	oldCfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.cfg = oldCfg
 	env.addDesired("worker", "worker", false)
 	session := env.createSessionBead("worker", "worker")
@@ -369,12 +385,14 @@ func TestReconcileSessionBeads_ConfigChangeDoesNotWakeIdleLatchedSession(t *test
 func TestReconcileSessionBeads_ConfigChangeDoesNotRetryIdleLatchedSingletonWake(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.sp = runtime.NewFailFake()
-	oldCfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	oldCfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.cfg = oldCfg
 	env.addDesired("worker", "worker", false)
 	session := env.createSessionBead("worker", "worker")
@@ -409,12 +427,14 @@ func TestReconcileSessionBeads_ConfigChangeDoesNotRetryIdleLatchedSingletonWake(
 
 func TestReconcileSessionBeads_ConfigChangeCancelsPendingIdleDrain(t *testing.T) {
 	env := newReconcilerTestEnv()
-	oldCfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	oldCfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.cfg = oldCfg
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
@@ -627,12 +647,14 @@ func TestReconcileSessionBeads_IdleTimeoutDoesNotRetryWithoutExplicitWakeReason(
 
 func TestReconcileSessionBeads_RecoversPendingIdleSleep(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{{Name: "worker"}},
-	}
+		}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", false)
 	session := env.createSessionBead("worker", "worker")
 	policy := resolveSessionSleepPolicy(session, env.cfg, env.sp)
@@ -701,15 +723,17 @@ func TestRecoverPendingIdleSleep_PreservesPreDrainFingerprint(t *testing.T) {
 
 func TestReconcileSessionBeads_DoesNotRecoverPendingIdleSleepWhileZombieStillRunning(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
-		},
-		Agents: []config.Agent{{
+		}
+		cfg.Agents = []config.Agent{{
 			Name:   "worker",
 			Attach: boolPtr(false),
-		}},
-	}
+		}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", true)
 	tp := env.desiredState["worker"]
 	tp.Hints.ProcessNames = []string{"claude"}
@@ -744,15 +768,17 @@ func TestReconcileSessionBeads_DoesNotRecoverPendingIdleSleepWhileZombieStillRun
 
 func TestReconcileSessionBeads_IdleStopPendingRestartsDrainAsIdle(t *testing.T) {
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
-		},
-		Agents: []config.Agent{{
+		}
+		cfg.Agents = []config.Agent{{
 			Name:   "worker",
 			Attach: boolPtr(false),
-		}},
-	}
+		}}
+		return cfg
+	}()
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
 	lastWoke := env.clk.Time.Add(-10 * time.Second).UTC().Format(time.RFC3339)
@@ -797,15 +823,17 @@ func TestReconcileSessionBeads_AsleepSingletonsDoNotWakeViaScaleCheck(t *testing
 	// They wake only via direct assignment to their alias. The reconciler
 	// creates fresh sessions to fill demand instead of reusing asleep ones.
 	env := newReconcilerTestEnv()
-	env.cfg = &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	env.cfg = func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "db", Attach: boolPtr(false)},
 			{Name: "api", Attach: boolPtr(false), DependsOn: []string{"db"}},
-		},
-	}
+		}
+		return cfg
+	}()
 	env.addDesired("db", "db", false)
 	env.addDesired("api", "api", false)
 	dbSession := env.createSessionBead("db", "db")
@@ -842,15 +870,17 @@ func TestReconcileSessionBeads_AsleepSingletonsDoNotWakeViaScaleCheck(t *testing
 }
 
 func TestComputeWakeEvaluations_KeepWarmDoesNotPropagateDependencies(t *testing.T) {
-	cfg := &config.City{
-		SessionSleep: config.SessionSleepConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.SessionSleep = config.SessionSleepConfig{
 			InteractiveResume: "60s",
-		},
-		Agents: []config.Agent{
+		}
+		cfg.Agents = []config.Agent{
 			{Name: "db"},
 			{Name: "api", DependsOn: []string{"db"}},
-		},
-	}
+		}
+		return cfg
+	}()
 	now := time.Now().UTC()
 	sessions := []beads.Bead{
 		makeBead("db-bead", map[string]string{
@@ -971,23 +1001,21 @@ func TestAdvanceSessionDrainsWithSessions_UsesProvidedWakeEvaluations(t *testing
 
 	advanceSessionDrainsWithSessions(
 		dt,
-		sp,
-		nil,
-		func(id string) *beads.Bead {
-			if id == bead.ID {
-				return &bead
-			}
-			return nil
+		sessionDrainAdvanceRequest{
+			sp: sp,
+			sessionLookup: func(id string) *beads.Bead {
+				if id == bead.ID {
+					return &bead
+				}
+				return nil
+			},
+			sessions: []beads.Bead{bead},
+			wakeEvals: map[string]wakeEvaluation{
+				bead.ID: {Reasons: []WakeReason{WakeWork}},
+			},
+			cfg: &config.City{},
+			clk: &clock.Fake{Time: now},
 		},
-		[]beads.Bead{bead},
-		map[string]wakeEvaluation{
-			bead.ID: {Reasons: []WakeReason{WakeWork}},
-		},
-		&config.City{},
-		nil,
-		nil,
-		nil,
-		&clock.Fake{Time: now},
 	)
 
 	if got := dt.get(bead.ID); got != nil {

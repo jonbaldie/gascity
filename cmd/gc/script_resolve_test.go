@@ -219,16 +219,18 @@ func TestPruneLegacyConfiguredScripts_PrunesCityAndRigOnly(t *testing.T) {
 	writeLegacyScriptLink(t, rigPath, "scripts/rig.sh", rigSrcFile)
 	writeLegacyScriptLink(t, dir, "scripts/cwd.sh", citySrcFile)
 
-	cfg := &config.City{
-		PackDirs: []string{filepath.Join(dir, "packs/city")},
-		Rigs: []config.Rig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackDirs = []string{filepath.Join(dir, "packs/city")}
+		cfg.Rigs = []config.Rig{
 			{Name: "app", Path: "rig"},
 			{Name: "unbound"},
-		},
-		RigPackDirs: map[string][]string{
+		}
+		cfg.RigPackDirs = map[string][]string{
 			"app": {filepath.Join(dir, "packs/rig")},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var warnings []string
 	pruneLegacyConfiguredScripts(cityPath, cfg, func(scope string, err error) {

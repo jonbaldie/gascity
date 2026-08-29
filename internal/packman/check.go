@@ -284,7 +284,7 @@ func (s *importCheckState) cachedRepoStatIssue(name, source, commit, cachePath, 
 }
 
 func (s *importCheckState) validateCachedRepoHead(name, source, commit, cachePath string) bool {
-	head, err := runGit(cachePath, "rev-parse", "HEAD")
+	head, err := runGit.v(cachePath, "rev-parse", "HEAD")
 	if err != nil {
 		return s.cacheValidationIssue(CheckIssue{
 			Code:       "unreadable-cache-git",

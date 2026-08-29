@@ -283,9 +283,11 @@ func TestWatchDirs_WithPackV2Imports(t *testing.T) {
 		Sources: []string{filepath.Join(dir, "city.toml")},
 	}
 	importDir := filepath.Join(dir, ".gc", "cache", "repos", "abc123", "packs", "base")
-	cfg := &City{
-		PackDirs: []string{importDir},
-	}
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.PackDirs = []string{importDir}
+		return cfg
+	}()
 
 	dirs := WatchDirs(prov, cfg, dir)
 
@@ -307,11 +309,13 @@ func TestWatchDirs_WithRigPackV2Imports(t *testing.T) {
 		Sources: []string{filepath.Join(dir, "city.toml")},
 	}
 	rigImportDir := filepath.Join(dir, ".gc", "cache", "repos", "abc123", "packs", "rig")
-	cfg := &City{
-		RigPackDirs: map[string][]string{
+	cfg := func() *City {
+		cfg := &City{}
+		cfg.RigPackDirs = map[string][]string{
 			"alpha": {rigImportDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	dirs := WatchDirs(prov, cfg, dir)
 

@@ -26,8 +26,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// slingStdin returns the reader for --stdin input. Extracted for testability.
-var slingStdin = func() io.Reader { return os.Stdin }
+// slingStdin.v returns the reader for --stdin input. Extracted for testability.
+var slingStdin = newHook(func() io.Reader { return os.Stdin })
 
 // BeadQuerier is an alias for sling.BeadQuerier.
 type BeadQuerier = sling.BeadQuerier
@@ -172,8 +172,8 @@ func configureSlingFlags(cmd *cobra.Command, flags *slingCommandFlags) {
 type slingOpts = sling.SlingOpts
 
 var (
-	slingPokeController        = pokeController
-	slingPokeControlDispatcher = pokeControlDispatch
+	slingPokeController        = newHook(pokeController)
+	slingPokeControlDispatcher = newHook(pokeControlDispatch)
 )
 
 // slingDeps is an alias for sling.SlingDeps.
@@ -279,7 +279,7 @@ func readSlingStdin(fromStdin bool) (slingStdinInput, error) {
 	if !fromStdin {
 		return slingStdinInput{}, nil
 	}
-	data, err := io.ReadAll(slingStdin())
+	data, err := io.ReadAll(slingStdin.v())
 	if err != nil {
 		return slingStdinInput{}, fmt.Errorf("reading stdin: %w", err)
 	}
@@ -546,11 +546,11 @@ func (cliBranchResolver) DefaultBranch(dir string) string {
 type cliNotifier struct{}
 
 func (cliNotifier) PokeController(cityPath string) {
-	_ = slingPokeController(cityPath)
+	_ = slingPokeController.v(cityPath)
 }
 
 func (cliNotifier) PokeControlDispatch(cityPath string) {
-	_ = slingPokeControlDispatcher(cityPath)
+	_ = slingPokeControlDispatcher.v(cityPath)
 }
 
 type cliBeadRouter struct {

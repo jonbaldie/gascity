@@ -21,9 +21,9 @@ prompt_template = "prompts/mayor.md"
 `)
 	writeMigrateTestFile(t, cityDir, "prompts/mayor.md", "hello\n")
 
-	origCityFlag := cityFlag
-	t.Cleanup(func() { cityFlag = origCityFlag })
-	cityFlag = cityDir
+	origCityFlag := cityFlag.String()
+	t.Cleanup(func() { _ = cityFlag.Set(origCityFlag) })
+	_ = cityFlag.Set(cityDir)
 
 	var stdout, stderr bytes.Buffer
 	if code := doImportMigrate(true, &stdout, &stderr); code != 0 {
@@ -50,9 +50,9 @@ fallback = true
 `)
 	writeMigrateTestFile(t, cityDir, "prompts/mayor.md", "Hello {{.Agent}}\n")
 
-	origCityFlag := cityFlag
-	t.Cleanup(func() { cityFlag = origCityFlag })
-	cityFlag = cityDir
+	origCityFlag := cityFlag.String()
+	t.Cleanup(func() { _ = cityFlag.Set(origCityFlag) })
+	_ = cityFlag.Set(cityDir)
 
 	var stdout, stderr bytes.Buffer
 	if code := doImportMigrate(false, &stdout, &stderr); code != 0 {

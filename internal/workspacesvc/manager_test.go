@@ -85,9 +85,10 @@ func registerWorkflowContractForTest(t *testing.T, contract string, factory Work
 	t.Helper()
 	RegisterWorkflowContract(contract, factory)
 	t.Cleanup(func() {
-		workflowFactoriesMu.Lock()
-		delete(workflowFactories, contract)
-		workflowFactoriesMu.Unlock()
+		registry := workflowFactories()
+		registry.mu.Lock()
+		delete(registry.factories, contract)
+		registry.mu.Unlock()
 	})
 }
 
@@ -175,16 +176,18 @@ func TestManagerUsesCachedPublicationRefsAfterStoreDisappears(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -245,16 +248,18 @@ func TestManagerUsesCachedPublicationRefsAfterReadError(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -316,12 +321,14 @@ func TestManagerReloadWorkflowServiceCreatesStateRoot(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -376,16 +383,18 @@ func TestManagerReloadWorkflowServicePublishesWithSupervisorConfig(t *testing.T)
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -457,16 +466,18 @@ func TestManagerReloadWorkflowServiceUsesAuthoritativePublicationStore(t *testin
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -516,16 +527,18 @@ func TestManagerReloadWorkflowServiceBlocksPublicationWithoutSupervisor(t *testi
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -554,12 +567,14 @@ func TestManagerReloadUnsupportedContractDegradesService(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: "missing.contract"},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -600,16 +615,18 @@ func TestManagerReloadPublishedMetadataBumpsURLVersionOnRouteChange(t *testing.T
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Workspace: config.Workspace{Name: "demo-app"},
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Workspace = config.Workspace{Name: "demo-app"}
+			cfg.Services = []config.Service{{
 				Name: "review-intake",
 				Publication: config.ServicePublicationConfig{
 					Visibility: "public",
 				},
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		pubCfg: supervisor.PublicationConfig{
 			Provider:         "hosted",
 			TenantSlug:       "acme",
@@ -676,12 +693,14 @@ func TestManagerReloadReusesUnchangedInstances(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -718,12 +737,14 @@ func TestManagerReloadSyncsCanonicalStateFromLegacyInstanceStatus(t *testing.T) 
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -772,12 +793,14 @@ func TestManagerReloadClosesChangedInstances(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: firstContract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -822,12 +845,14 @@ func TestManagerServeHTTPRoutesToWorkflowInstance(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -854,12 +879,14 @@ func TestManagerServeHTTPUsesBuiltinHealthzWorkflow(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "healthz",
 				Workflow: config.ServiceWorkflowConfig{Contract: HealthzWorkflowContract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -910,12 +937,14 @@ func TestManagerCloseStopsRoutingAndProjectsStoppedStatus(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -970,12 +999,14 @@ func TestManagerCloseProjectsCloseErrorWithoutRouting(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -1030,12 +1061,14 @@ func TestManagerCloseRetriesFailedInstance(t *testing.T) {
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: contract},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}
@@ -1072,12 +1105,14 @@ func TestManagerAuthorizeAndServeHTTPRunsAuthorizationWithoutInstance(t *testing
 	rt := &testRuntime{
 		cityPath: t.TempDir(),
 		cityName: "test-city",
-		cfg: &config.City{
-			Services: []config.Service{{
+		cfg: func() *config.City {
+			cfg := &config.City{}
+			cfg.Services = []config.Service{{
 				Name:     "review-intake",
 				Workflow: config.ServiceWorkflowConfig{Contract: "missing.contract"},
-			}},
-		},
+			}}
+			return cfg
+		}(),
 		sp:    runtime.NewFake(),
 		store: beads.NewMemStore(),
 	}

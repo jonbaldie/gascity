@@ -871,7 +871,7 @@ func maybeStartNudgePoller(target nudgeTarget) {
 	if target.sessionTransport() == "acp" {
 		return
 	}
-	if err := startNudgePoller(target.cityPath, target.pollerKey(), target.sessionName); err != nil {
+	if err := startNudgePoller.v(target.cityPath, target.pollerKey(), target.sessionName); err != nil {
 		return
 	}
 }
@@ -907,7 +907,7 @@ func nudgeTargetNeedsFence(store beads.Store, target nudgeTarget) bool {
 	return target.sessionID == "" || target.continuationEpoch == ""
 }
 
-var startNudgePoller = ensureNudgePoller
+var startNudgePoller = newHook(ensureNudgePoller)
 
 func splitQueuedNudgesForTarget(target nudgeTarget, items []queuedNudge) ([]queuedNudge, []queuedNudge) {
 	if len(items) == 0 {

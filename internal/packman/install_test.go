@@ -144,8 +144,8 @@ func TestSyncLockResolveIfNeededResolvesAndCaches(t *testing.T) {
 	city := t.TempDir()
 	t.Setenv("HOME", home)
 
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		switch args[0] {
 		case "ls-remote":
 			return "aaaa\trefs/tags/v1.0.0\n", nil
@@ -172,8 +172,8 @@ func TestSyncLockResolveIfNeededResolvesAndCaches(t *testing.T) {
 		default:
 			return "", nil
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	got, err := SyncLock(city, map[string]config.Import{
 		"a": {Source: "https://example.com/a.git", Version: "^1.0"},
@@ -206,8 +206,8 @@ func TestInstallLockedEnsuresEveryLockedRepo(t *testing.T) {
 	}
 
 	var seen []string
-	prev := runGit
-	runGit = func(_ string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(_ string, args ...string) (string, error) {
 		switch args[0] {
 		case "clone":
 			target := args[len(args)-1]
@@ -224,8 +224,8 @@ func TestInstallLockedEnsuresEveryLockedRepo(t *testing.T) {
 		default:
 			return "", nil
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	lock, err := InstallLocked(city)
 	if err != nil {
@@ -328,8 +328,8 @@ func TestSyncLockMergesCompatibleDirectConstraints(t *testing.T) {
 	city := t.TempDir()
 	t.Setenv("HOME", home)
 
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		switch args[0] {
 		case "ls-remote":
 			return "aaaa\trefs/tags/v2.0.0\nbbbb\trefs/tags/v1.5.0\n", nil
@@ -356,8 +356,8 @@ func TestSyncLockMergesCompatibleDirectConstraints(t *testing.T) {
 		default:
 			return "", nil
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	lock, err := SyncLock(city, map[string]config.Import{
 		"a": {Source: "https://example.com/a.git", Version: ">=1.0"},
@@ -377,8 +377,8 @@ func TestSyncLockSelectiveUpgradeMergesSameSourceConstraints(t *testing.T) {
 	city := t.TempDir()
 	t.Setenv("HOME", home)
 
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		switch args[0] {
 		case "ls-remote":
 			return "cccc\trefs/tags/v2.0.0\nbbbb\trefs/tags/v1.5.0\n", nil
@@ -405,8 +405,8 @@ func TestSyncLockSelectiveUpgradeMergesSameSourceConstraints(t *testing.T) {
 		default:
 			return "", nil
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	lock, err := SyncLockSelectiveUpgrade(city, map[string]config.Import{
 		"pack:shared":         {Source: "https://example.com/shared.git", Version: ">=1.0"},
@@ -507,8 +507,8 @@ version = "<2.0"
 `)
 
 	stubCachedPackGit(t)
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		switch args[0] {
 		case "ls-remote":
 			switch args[len(args)-1] {
@@ -522,8 +522,8 @@ version = "<2.0"
 		default:
 			return prev(dir, args...)
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	lock, err := SyncLock(city, map[string]config.Import{
 		"a_shared":   {Source: "https://example.com/shared.git", Version: ">=1.0"},
@@ -585,8 +585,8 @@ func TestSyncLockAllowsMultipleSubpathsFromSameRepoWithSharedClone(t *testing.T)
 	t.Setenv("HOME", home)
 
 	cloneCount := 0
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		switch args[0] {
 		case "ls-remote":
 			return "aaaa\trefs/tags/v1.2.3\n", nil
@@ -623,8 +623,8 @@ func TestSyncLockAllowsMultipleSubpathsFromSameRepoWithSharedClone(t *testing.T)
 		default:
 			return "", nil
 		}
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 
 	lock, err := SyncLock(city, map[string]config.Import{
 		"a": {Source: "file:///tmp/repo.git//packs/a", Version: "^1.2"},

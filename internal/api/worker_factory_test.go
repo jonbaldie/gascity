@@ -29,14 +29,14 @@ func TestResolveWorkerSessionRuntimePreservesStoredResolvedCommandAndBackfillsCu
 
 	srv := New(fs)
 	info := session.Info{
-		ID:            "sess-1",
-		Template:      "myrig/worker",
-		Command:       "/bin/echo --composed",
-		Provider:      "persisted-provider",
-		WorkDir:       t.TempDir(),
-		ResumeFlag:    "--resume-persisted",
-		ResumeStyle:   "subcommand",
-		ResumeCommand: "persisted resume {{.SessionKey}}",
+		ID:          "sess-1",
+		Template:    "myrig/worker",
+		Command:     "/bin/echo --composed",
+		Provider:    "persisted-provider",
+		WorkDir:     t.TempDir(),
+		ResumeFlag:  "--resume-persisted",
+		ResumeStyle: "subcommand",
+		InfoRuntime: session.InfoRuntime{ResumeCommand: "persisted resume {{.SessionKey}}"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntime(info)
@@ -91,14 +91,14 @@ func TestResolveWorkerSessionRuntimeUsesResolvedCommandWhenPersistedCommandIsSta
 
 	srv := New(fs)
 	info := session.Info{
-		ID:            "sess-1",
-		Template:      "myrig/worker",
-		Command:       "legacy-agent --dangerously-skip-permissions",
-		Provider:      "persisted-provider",
-		WorkDir:       t.TempDir(),
-		ResumeFlag:    "--resume-persisted",
-		ResumeStyle:   "subcommand",
-		ResumeCommand: "persisted resume {{.SessionKey}}",
+		ID:          "sess-1",
+		Template:    "myrig/worker",
+		Command:     "legacy-agent --dangerously-skip-permissions",
+		Provider:    "persisted-provider",
+		WorkDir:     t.TempDir(),
+		ResumeFlag:  "--resume-persisted",
+		ResumeStyle: "subcommand",
+		InfoRuntime: session.InfoRuntime{ResumeCommand: "persisted resume {{.SessionKey}}"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntime(info)
@@ -218,12 +218,12 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 	workDir := filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant")
 	srv := New(fs)
 	info := session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntime(info)
@@ -290,12 +290,12 @@ command = [broken
 
 	srv := New(fs)
 	info := session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   workDir,
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     workDir,
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntimeWithMetadata(info, "", metadata)
@@ -372,12 +372,12 @@ command = [broken
 
 	srv := New(fs)
 	info := session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant"),
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant"),
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntimeWithMetadata(info, "", metadata)
@@ -450,12 +450,12 @@ command = [broken
 
 	srv := New(fs)
 	info := session.Info{
-		ID:        "sess-1",
-		Template:  "myrig/ant",
-		Alias:     "ant",
-		AgentName: "myrig/ant-adhoc-123",
-		Transport: "acp",
-		WorkDir:   filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant"),
+		ID:          "sess-1",
+		Template:    "myrig/ant",
+		Alias:       "ant",
+		Transport:   "acp",
+		WorkDir:     filepath.Join(fs.cityPath, ".gc", "worktrees", "myrig", "ants", "ant"),
+		InfoRuntime: session.InfoRuntime{AgentName: "myrig/ant-adhoc-123"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntimeWithMetadata(info, "", metadata)
@@ -547,13 +547,13 @@ func TestResolveWorkerSessionRuntimeFallsBackToPersistedRuntimeOnIncompleteResol
 
 	srv := New(fs)
 	info := session.Info{
-		Template:      "myrig/worker",
-		Command:       "persisted-worker --dangerously-skip-permissions",
-		Provider:      "persisted-provider",
-		WorkDir:       "/tmp/persisted-workdir",
-		ResumeFlag:    "--resume-persisted",
-		ResumeStyle:   "subcommand",
-		ResumeCommand: "persisted resume {{.SessionKey}}",
+		Template:    "myrig/worker",
+		Command:     "persisted-worker --dangerously-skip-permissions",
+		Provider:    "persisted-provider",
+		WorkDir:     "/tmp/persisted-workdir",
+		ResumeFlag:  "--resume-persisted",
+		ResumeStyle: "subcommand",
+		InfoRuntime: session.InfoRuntime{ResumeCommand: "persisted resume {{.SessionKey}}"},
 	}
 
 	runtimeCfg, err := srv.resolveWorkerSessionRuntimeWithMetadata(info, "", nil)

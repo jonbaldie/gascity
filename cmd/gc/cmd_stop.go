@@ -37,7 +37,7 @@ running, delegates shutdown to it.`,
 	return cmd
 }
 
-var sessionProviderForStopCity = newSessionProviderForCity
+var sessionProviderForStopCity = newHook(newSessionProviderForCity)
 
 const sleepReasonCityStop = "city-stop"
 
@@ -59,7 +59,7 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	sp := sessionProviderForStopCity(cfg, cityPath)
+	sp := sessionProviderForStopCity.v(cfg, cityPath)
 	st := cfg.Workspace.SessionTemplate
 	sessionNames, desired := stopConfiguredSessions(cfg, store, cityName, st, sp, stderr)
 	recorder := stopEventRecorder(cityPath, stderr)
@@ -101,7 +101,7 @@ func stopSupervisorManagedCity(cityPath string, stdout, stderr io.Writer) (bool,
 	if code != 0 {
 		return true, code
 	}
-	if supervisorAliveHook() == 0 {
+	if supervisorAliveHook.v() == 0 {
 		return false, 0
 	}
 	stopCityManagedBeadsProviderIfRunning(cityPath, stderr)

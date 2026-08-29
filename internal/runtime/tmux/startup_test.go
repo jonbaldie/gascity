@@ -239,10 +239,10 @@ func TestDoStartSession_FireAndForget(t *testing.T) {
 }
 
 func TestEnsureInstanceTokenReturnsErrorWhenReaderFails(t *testing.T) {
-	oldReader := instanceTokenReader
-	instanceTokenReader = errReader{}
+	oldReader := instanceTokenReader.v
+	instanceTokenReader.set(errReader{})
 	defer func() {
-		instanceTokenReader = oldReader
+		instanceTokenReader.set(oldReader)
 	}()
 
 	if _, err := ensureInstanceToken(nil); !errors.Is(err, io.ErrUnexpectedEOF) {

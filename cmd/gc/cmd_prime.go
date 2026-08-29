@@ -43,7 +43,7 @@ and execute it.
 
 const primeHookReadTimeout = 500 * time.Millisecond
 
-var primeStdin = func() *os.File { return os.Stdin }
+var primeStdin = newHook(func() *os.File { return os.Stdin })
 
 type primeHookInput struct {
 	SessionID string `json:"session_id"`
@@ -501,7 +501,7 @@ func shouldReadPrimeHookStdin() bool {
 }
 
 func readPrimeHookStdin() *primeHookInput {
-	stdin := primeStdin()
+	stdin := primeStdin.v()
 	stat, err := stdin.Stat()
 	if err != nil {
 		return nil

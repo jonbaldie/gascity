@@ -759,10 +759,10 @@ func TestDoSlingDryRunInlineTextSkipsMissingBeadValidation(t *testing.T) {
 	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
 
 	result, err := DoSling(SlingOpts{
-		Target:        a,
-		BeadOrFormula: "write docs",
-		DryRun:        true,
-		InlineText:    true,
+		Target:            a,
+		BeadOrFormula:     "write docs",
+		DryRun:            true,
+		SlingRouteContext: SlingRouteContext{InlineText: true},
 	}, deps, nil)
 	if err != nil {
 		t.Fatalf("DoSling dry-run inline text: %v", err)
@@ -1166,13 +1166,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1224,13 +1226,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1295,13 +1299,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1386,13 +1392,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1480,13 +1488,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1562,13 +1572,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1662,13 +1674,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1756,13 +1770,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1836,13 +1852,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1931,13 +1949,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -2021,13 +2041,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -2108,13 +2130,15 @@ title = "Do work"
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		Daemon:    config.DaemonConfig{FormulaV2: true},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -2222,12 +2246,14 @@ title = "Do work"
 }
 
 func TestSlingAttachNonGraphFormulaAllowsExistingLiveWorkflow(t *testing.T) {
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test"},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test"}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{sharedTestFormulaDir},
-		},
-	}
+		}
+		return cfg
+	}()
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
 	source, err := deps.Store.Create(beads.Bead{ID: "BL-42", Title: "work", Type: "task", Status: "open"})

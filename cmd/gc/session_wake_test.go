@@ -1105,12 +1105,21 @@ func TestAdvanceSessionDrains_ConfigDriftCancelableOnPendingWake(t *testing.T) {
 	})
 
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
-	advanceSessionDrainsWithSessionsTraced(dt, sp, store, func(id string) *beads.Bead {
-		got, _ := store.Get(id)
-		return &got
-	}, []beads.Bead{b}, map[string]wakeEvaluation{
-		b.ID: {Reasons: []WakeReason{WakePending}},
-	}, cfg, map[string]int{"worker": 1}, nil, nil, clk, nil)
+	advanceSessionDrainsWithSessionsTraced(dt, sessionDrainAdvanceRequest{
+		sp:    sp,
+		store: store,
+		sessionLookup: func(id string) *beads.Bead {
+			got, _ := store.Get(id)
+			return &got
+		},
+		sessions: []beads.Bead{b},
+		wakeEvals: map[string]wakeEvaluation{
+			b.ID: {Reasons: []WakeReason{WakePending}},
+		},
+		cfg:         cfg,
+		poolDesired: map[string]int{"worker": 1},
+		clk:         clk,
+	})
 
 	if dt.get(b.ID) != nil {
 		t.Error("config-drift drain should be canceled by a pending wake")

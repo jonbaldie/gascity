@@ -382,8 +382,8 @@ func writeTestLockfile(t *testing.T, city string, packs map[string]LockedPack) {
 
 func stubCachedPackGit(t *testing.T) {
 	t.Helper()
-	prev := runGit
-	runGit = func(dir string, args ...string) (string, error) {
+	prev := runGit.v
+	runGit.set(func(dir string, args ...string) (string, error) {
 		if len(args) >= 2 && args[0] == "rev-parse" && args[1] == "HEAD" {
 			data, err := os.ReadFile(filepath.Join(dir, ".packman-test-commit"))
 			if err != nil {
@@ -407,8 +407,8 @@ func stubCachedPackGit(t *testing.T) {
 			return "", nil
 		}
 		return prev(dir, args...)
-	}
-	t.Cleanup(func() { runGit = prev })
+	})
+	t.Cleanup(func() { runGit.set(prev) })
 }
 
 func stageCachedPackAtCommit(t *testing.T, source, cacheCommit, headCommit, packToml string) {

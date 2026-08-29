@@ -13,8 +13,8 @@ import (
 // the current (noop) global MeterProvider during tests.
 func resetInstruments(t *testing.T) {
 	t.Helper()
-	instOnce = sync.Once{}
-	t.Cleanup(func() { instOnce = sync.Once{} })
+	recorder().once = sync.Once{}
+	t.Cleanup(func() { recorder().once = sync.Once{} })
 }
 
 // --- helper functions ---

@@ -227,17 +227,19 @@ func TestSharedSkillCatalogForAgentDoesNotFallBackWhenRigCatalogFails(t *testing
 		t.Skip("environment ignores chmod 000 (likely running as root)")
 	}
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Rigs:          []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{
 			"fe": {{
 				SourceDir:   badRigCatalog,
 				BindingName: "ops",
 				PackName:    "helper",
 			}},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	var stderr strings.Builder
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, &stderr)
@@ -262,17 +264,19 @@ func TestSharedSkillCatalogForAgentUsesCachedRigCatalogAfterFailure(t *testing.T
 	writeSkillSource(t, filepath.Join(realRigCatalog, "ops"))
 	symlinkOrSkip(t, realRigCatalog, rigCatalog)
 
-	cfg := &config.City{
-		PackSkillsDir: filepath.Join(cityPath, "skills"),
-		Rigs:          []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{
 			"fe": {{
 				SourceDir:   rigCatalog,
 				BindingName: "ops",
 				PackName:    "helper",
 			}},
-		},
-	}
+		}
+		return cfg
+	}()
 	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
@@ -298,16 +302,18 @@ func TestNewAgentBuildParams_EmptyRigCatalogClearsLastGoodCatalog(t *testing.T) 
 	cityPath := t.TempDir()
 	realRigCatalog := filepath.Join(cityPath, "rig-skills")
 	writeSkillSource(t, filepath.Join(realRigCatalog, "ops"))
-	cfg := &config.City{
-		Rigs: []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}},
-		RigPackSkills: map[string][]config.DiscoveredSkillCatalog{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Rigs = []config.Rig{{Name: "fe", Path: filepath.Join(cityPath, "rigs", "fe")}}
+		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{
 			"fe": {{
 				SourceDir:   realRigCatalog,
 				BindingName: "ops",
 				PackName:    "helper",
 			}},
-		},
-	}
+		}
+		return cfg
+	}()
 	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)

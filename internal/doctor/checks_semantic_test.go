@@ -12,21 +12,23 @@ import (
 // --- DurationRangeCheck ---
 
 func TestDurationRangeCheck_AllReasonable(t *testing.T) {
-	cfg := &config.City{
-		Session: config.SessionConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{
 			SetupTimeout:       "10s",
 			NudgeReadyTimeout:  "10s",
 			NudgeRetryInterval: "500ms",
 			NudgeLockTimeout:   "30s",
 			StartupTimeout:     "60s",
-		},
-		Daemon: config.DaemonConfig{
+		}
+		cfg.Daemon = config.DaemonConfig{
 			PatrolInterval:    "30s",
 			RestartWindow:     "1h",
 			ShutdownTimeout:   "5s",
 			DriftDrainTimeout: "2m",
-		},
-	}
+		}
+		return cfg
+	}()
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusOK {
@@ -35,11 +37,13 @@ func TestDurationRangeCheck_AllReasonable(t *testing.T) {
 }
 
 func TestDurationRangeCheck_TooSmall(t *testing.T) {
-	cfg := &config.City{
-		Session: config.SessionConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{
 			StartupTimeout: "1ns",
-		},
-	}
+		}
+		return cfg
+	}()
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusWarning {
@@ -60,11 +64,13 @@ func TestDurationRangeCheck_TooSmall(t *testing.T) {
 }
 
 func TestDurationRangeCheck_TooLarge(t *testing.T) {
-	cfg := &config.City{
-		Daemon: config.DaemonConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Daemon = config.DaemonConfig{
 			PatrolInterval: "720h", // 30 days — exceeds 24h max
-		},
-	}
+		}
+		return cfg
+	}()
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusWarning {
@@ -93,11 +99,13 @@ func TestDurationRangeCheck_EmptySkipped(t *testing.T) {
 func TestDurationRangeCheck_UnparseableSkipped(t *testing.T) {
 	// Unparseable durations are handled by ValidateDurations; this check
 	// should skip them rather than erroring.
-	cfg := &config.City{
-		Session: config.SessionConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{
 			StartupTimeout: "5mins", // invalid
-		},
-	}
+		}
+		return cfg
+	}()
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusOK {
@@ -144,12 +152,14 @@ func TestDurationRangeCheck_AgentPoolDrainTimeout(t *testing.T) {
 }
 
 func TestDurationRangeCheck_MultipleIssues(t *testing.T) {
-	cfg := &config.City{
-		Session: config.SessionConfig{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Session = config.SessionConfig{
 			StartupTimeout: "1ns",   // too small
 			SetupTimeout:   "9999h", // too large
-		},
-	}
+		}
+		return cfg
+	}()
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusWarning {

@@ -57,33 +57,33 @@ func TestManagedDoltHealthCheckWithPasswordUsesDirectHelpers(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GC_DOLT_PASSWORD", "secret")
 
-	oldQuery := managedDoltQueryProbeDirectFn
-	oldReadOnly := managedDoltReadOnlyStateDirectFn
-	oldConnCount := managedDoltConnectionCountDirectFn
+	oldQuery := managedDoltQueryProbeDirectFn.v
+	oldReadOnly := managedDoltReadOnlyStateDirectFn.v
+	oldConnCount := managedDoltConnectionCountDirectFn.v
 	defer func() {
-		managedDoltQueryProbeDirectFn = oldQuery
-		managedDoltReadOnlyStateDirectFn = oldReadOnly
-		managedDoltConnectionCountDirectFn = oldConnCount
+		managedDoltQueryProbeDirectFn.set(oldQuery)
+		managedDoltReadOnlyStateDirectFn.set(oldReadOnly)
+		managedDoltConnectionCountDirectFn.set(oldConnCount)
 	}()
 
 	calledQuery := false
 	calledReadOnly := false
 	calledConnCount := false
-	managedDoltQueryProbeDirectFn = func(host, port, user string) error {
+	managedDoltQueryProbeDirectFn.set(func(host, port, user string) error {
 		calledQuery = true
 		if host != "0.0.0.0" || port != "3311" || user != "root" {
 			t.Fatalf("query direct args = %q %q %q", host, port, user)
 		}
 		return nil
-	}
-	managedDoltReadOnlyStateDirectFn = func(_, _, _ string) (string, error) {
+	})
+	managedDoltReadOnlyStateDirectFn.set(func(_, _, _ string) (string, error) {
 		calledReadOnly = true
 		return "false", nil
-	}
-	managedDoltConnectionCountDirectFn = func(_, _, _ string) (string, error) {
+	})
+	managedDoltConnectionCountDirectFn.set(func(_, _, _ string) (string, error) {
 		calledConnCount = true
 		return "7", nil
-	}
+	})
 
 	report, err := managedDoltHealthCheck("0.0.0.0", "3311", "root", true)
 	if err != nil {
@@ -103,25 +103,25 @@ func TestManagedDoltHealthCheckWithPasswordUsesDirectHelpers(t *testing.T) {
 func TestManagedDoltHealthCheckWithPasswordPropagatesReadOnlyProbeErrors(t *testing.T) {
 	t.Setenv("GC_DOLT_PASSWORD", "secret")
 
-	oldQuery := managedDoltQueryProbeDirectFn
-	oldReadOnly := managedDoltReadOnlyStateDirectFn
-	oldConnCount := managedDoltConnectionCountDirectFn
+	oldQuery := managedDoltQueryProbeDirectFn.v
+	oldReadOnly := managedDoltReadOnlyStateDirectFn.v
+	oldConnCount := managedDoltConnectionCountDirectFn.v
 	defer func() {
-		managedDoltQueryProbeDirectFn = oldQuery
-		managedDoltReadOnlyStateDirectFn = oldReadOnly
-		managedDoltConnectionCountDirectFn = oldConnCount
+		managedDoltQueryProbeDirectFn.set(oldQuery)
+		managedDoltReadOnlyStateDirectFn.set(oldReadOnly)
+		managedDoltConnectionCountDirectFn.set(oldConnCount)
 	}()
 
-	managedDoltQueryProbeDirectFn = func(_, _, _ string) error {
+	managedDoltQueryProbeDirectFn.set(func(_, _, _ string) error {
 		return nil
-	}
-	managedDoltReadOnlyStateDirectFn = func(_, _, _ string) (string, error) {
+	})
+	managedDoltReadOnlyStateDirectFn.set(func(_, _, _ string) (string, error) {
 		return "unknown", errors.New("read-only probe failed")
-	}
-	managedDoltConnectionCountDirectFn = func(_, _, _ string) (string, error) {
+	})
+	managedDoltConnectionCountDirectFn.set(func(_, _, _ string) (string, error) {
 		t.Fatal("connection count should not run after read-only probe failure")
 		return "", nil
-	}
+	})
 
 	_, err := managedDoltHealthCheck("127.0.0.1", "3311", "root", true)
 	if err == nil {
@@ -141,9 +141,9 @@ func TestRunManagedDoltSQLTimesOut(t *testing.T) {
 
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	oldTimeout := managedDoltSQLCommandTimeout
-	managedDoltSQLCommandTimeout = 50 * time.Millisecond
-	defer func() { managedDoltSQLCommandTimeout = oldTimeout }()
+	oldTimeout := managedDoltSQLCommandTimeout.v
+	managedDoltSQLCommandTimeout.set(50 * time.Millisecond)
+	defer func() { managedDoltSQLCommandTimeout.set(oldTimeout) }()
 
 	_, err := runManagedDoltSQL("127.0.0.1", "3311", "root", "-q", "SELECT 1")
 	if err == nil {

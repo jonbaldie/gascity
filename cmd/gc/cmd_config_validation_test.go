@@ -47,13 +47,15 @@ title = "Work"
 assignee = "worker"
 `)
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Agents:    []config.Agent{{Name: "worker"}},
-		FormulaLayers: config.FormulaLayers{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulasDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	errs := validateLegacyFormulaConfigRoutes(cfg)
 	if len(errs) != 1 {
@@ -83,16 +85,18 @@ title = "Review"
 assignee = "reviewer"
 `)
 
-	cfg := &config.City{
-		Workspace: config.Workspace{Name: "test-city"},
-		Agents:    []config.Agent{{Name: "worker"}},
-		NamedSessions: []config.NamedSession{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{Name: "test-city"}
+		cfg.Agents = []config.Agent{{Name: "worker"}}
+		cfg.NamedSessions = []config.NamedSession{
 			{Name: "reviewer", Template: "worker"},
-		},
-		FormulaLayers: config.FormulaLayers{
+		}
+		cfg.FormulaLayers = config.FormulaLayers{
 			City: []string{formulasDir},
-		},
-	}
+		}
+		return cfg
+	}()
 
 	if errs := validateLegacyFormulaConfigRoutes(cfg); len(errs) != 0 {
 		t.Fatalf("errs = %v, want none", errs)
@@ -100,13 +104,15 @@ assignee = "reviewer"
 }
 
 func TestConfigForDisplayUsesResolvedWorkspaceIdentityWhenRawFieldsBlank(t *testing.T) {
-	cfg := &config.City{
-		Workspace: config.Workspace{
+	cfg := func() *config.City {
+		cfg := &config.City{}
+		cfg.Workspace = config.Workspace{
 			Provider: "claude",
-		},
-		ResolvedWorkspaceName:   "bright-lights",
-		ResolvedWorkspacePrefix: "bl",
-	}
+		}
+		cfg.ResolvedWorkspaceName = "bright-lights"
+		cfg.ResolvedWorkspacePrefix = "bl"
+		return cfg
+	}()
 
 	display := configForDisplay(cfg)
 	if display == nil {

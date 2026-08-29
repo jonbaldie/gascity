@@ -30,9 +30,9 @@ func TestTemplateParamsToConfigArgModeAppendsPromptAsBareArg(t *testing.T) {
 		Command: "opencode",
 		Prompt:  "You are an agent. Do work.",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "opencode",
-			Command:    "opencode",
-			PromptMode: "arg",
+			Command:                   "opencode",
+			PromptMode:                "arg",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
 		},
 	}
 
@@ -64,10 +64,10 @@ func TestTemplateParamsToConfigFlagModePrependsFlag(t *testing.T) {
 		Command: "myprovider",
 		Prompt:  "You are an agent.",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "myprovider",
-			Command:    "myprovider",
-			PromptMode: "flag",
-			PromptFlag: "--prompt",
+			Command:                   "myprovider",
+			PromptMode:                "flag",
+			PromptFlag:                "--prompt",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "myprovider"},
 		},
 	}
 
@@ -95,9 +95,9 @@ func TestTemplateParamsToConfigFlagModeMissingFlagDoesNotMarkPromptDelivered(t *
 		Command: "myprovider",
 		Prompt:  "You are an agent.",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "myprovider",
-			Command:    "myprovider",
-			PromptMode: "flag",
+			Command:                   "myprovider",
+			PromptMode:                "flag",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "myprovider"},
 		},
 	}
 
@@ -122,9 +122,9 @@ func TestTemplateParamsToConfigNoneModeUsesNudge(t *testing.T) {
 		Command: "opencode",
 		Prompt:  "You are an agent. Do work.",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "opencode",
-			Command:    "opencode",
-			PromptMode: "none",
+			Command:                   "opencode",
+			PromptMode:                "none",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
 		},
 	}
 
@@ -147,10 +147,10 @@ func TestTemplateParamsToConfigNoneModeWithHooksStillUsesStartupNudge(t *testing
 		},
 		HookEnabled: true,
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:          "opencode",
-			Command:       "opencode",
-			PromptMode:    "none",
-			SupportsHooks: true,
+			Command:                   "opencode",
+			PromptMode:                "none",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
+			ResolvedProviderState:     config.ResolvedProviderState{SupportsHooks: true},
 		},
 	}
 
@@ -185,11 +185,11 @@ func TestTemplateParamsToConfigHookEnabledProviderStillUsesLaunchPrompt(t *testi
 				},
 				HookEnabled: true,
 				ResolvedProvider: &config.ResolvedProvider{
-					Name:          "claude",
-					Command:       "claude",
-					PromptMode:    tt.promptMode,
-					PromptFlag:    tt.promptFlag,
-					SupportsHooks: true,
+					Command:                   "claude",
+					PromptMode:                tt.promptMode,
+					PromptFlag:                tt.promptFlag,
+					ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
+					ResolvedProviderState:     config.ResolvedProviderState{SupportsHooks: true},
 				},
 			}
 
@@ -220,9 +220,9 @@ func TestTemplateParamsToConfigNoneModePreservesExistingNudge(t *testing.T) {
 			Nudge: "existing nudge",
 		},
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "opencode",
-			Command:    "opencode",
-			PromptMode: "none",
+			Command:                   "opencode",
+			PromptMode:                "none",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
 		},
 	}
 
@@ -244,10 +244,10 @@ func TestTemplateParamsToConfigFlagModeEmptyPrompt(t *testing.T) {
 		Command: "myprovider",
 		Prompt:  "",
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "myprovider",
-			Command:    "myprovider",
-			PromptMode: "flag",
-			PromptFlag: "--prompt",
+			Command:                   "myprovider",
+			PromptMode:                "flag",
+			PromptFlag:                "--prompt",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "myprovider"},
 		},
 	}
 
@@ -269,10 +269,10 @@ func TestTemplateParamsToConfigFlagModeNoFlagInSuffix(t *testing.T) {
 		Command: "myprovider",
 		Prompt:  longPrompt,
 		ResolvedProvider: &config.ResolvedProvider{
-			Name:       "myprovider",
-			Command:    "myprovider",
-			PromptMode: "flag",
-			PromptFlag: "--prompt",
+			Command:                   "myprovider",
+			PromptMode:                "flag",
+			PromptFlag:                "--prompt",
+			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "myprovider"},
 		},
 	}
 

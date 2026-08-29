@@ -577,11 +577,11 @@ func TestResolveDefaultMailTargetsForCommand_StorelessProviderUsesFirstCandidate
 	t.Setenv("GC_ALIAS", "codeprobe-worker-1")
 	t.Setenv("GC_SESSION_ID", "codeprobe-worker-gc-1941")
 	t.Setenv("GC_AGENT", "codeprobe-worker")
-	prev := openMailTargetStore
-	openMailTargetStore = func() (beads.Store, error) {
+	prev := openMailTargetStore.v
+	openMailTargetStore.set(func() (beads.Store, error) {
 		return nil, fmt.Errorf("not in a city directory")
-	}
-	t.Cleanup(func() { openMailTargetStore = prev })
+	})
+	t.Cleanup(func() { openMailTargetStore.set(prev) })
 
 	var stderr bytes.Buffer
 	target, ok := resolveDefaultMailTargetsForCommand(&stderr, "gc mail inbox")
@@ -661,11 +661,11 @@ func TestDefaultMailIdentityFallsBackToHumanWithoutAliasSessionOrAgent(t *testin
 
 func TestResolveMailAddressForCommand_AllowsStorelessMailProvider(t *testing.T) {
 	t.Setenv("GC_MAIL", "fake")
-	prev := openMailTargetStore
-	openMailTargetStore = func() (beads.Store, error) {
+	prev := openMailTargetStore.v
+	openMailTargetStore.set(func() (beads.Store, error) {
 		return nil, fmt.Errorf("not in a city directory")
-	}
-	t.Cleanup(func() { openMailTargetStore = prev })
+	})
+	t.Cleanup(func() { openMailTargetStore.set(prev) })
 
 	var stderr bytes.Buffer
 	address, ok := resolveMailAddressForCommand("robot", &stderr, "gc mail inbox")
@@ -783,12 +783,12 @@ func TestResolveMailTargetsForCommand_FakeProviderDoesNotResolveHistoricalAlias(
 func TestResolveMailTargetsForCommand_FailsWhenStoreBackedResolutionErrors(t *testing.T) {
 	t.Setenv("GC_MAIL", "fake")
 
-	prev := openMailTargetStore
-	openMailTargetStore = func() (beads.Store, error) {
+	prev := openMailTargetStore.v
+	openMailTargetStore.set(func() (beads.Store, error) {
 		return failingListByLabelStore{Store: beads.NewMemStore(), err: fmt.Errorf("boom")}, nil
-	}
+	})
 	t.Cleanup(func() {
-		openMailTargetStore = prev
+		openMailTargetStore.set(prev)
 	})
 
 	var stderr bytes.Buffer
@@ -804,12 +804,12 @@ func TestResolveMailTargetsForCommand_FailsWhenStoreBackedResolutionErrors(t *te
 func TestResolveMailTargetsForCommand_FailsWhenStoreOpenErrors(t *testing.T) {
 	t.Setenv("GC_MAIL", "fake")
 
-	prev := openMailTargetStore
-	openMailTargetStore = func() (beads.Store, error) {
+	prev := openMailTargetStore.v
+	openMailTargetStore.set(func() (beads.Store, error) {
 		return nil, fmt.Errorf("boom")
-	}
+	})
 	t.Cleanup(func() {
-		openMailTargetStore = prev
+		openMailTargetStore.set(prev)
 	})
 
 	var stderr bytes.Buffer

@@ -44,7 +44,7 @@ type slingResponse struct {
 	Warnings       []string `json:"warnings,omitempty"`
 }
 
-var apiSlingStderr = func() io.Writer { return os.Stderr }
+var apiSlingStderr = newHook(func() io.Writer { return os.Stderr })
 
 // execSling calls the intent-based Sling API directly. The Huma handler
 // humaHandleSling performs all validation before calling this.
@@ -111,7 +111,7 @@ func (s *Server) newSling(store beads.Store, storeRef string) (*sling.Sling, err
 		Resolver: apiAgentResolver{},
 		Branches: apiBranchResolver{cityPath: s.state.CityPath()},
 		Notify:   &apiNotifier{state: s.state},
-		Stderr:   apiSlingStderr(),
+		Stderr:   apiSlingStderr.v(),
 	}
 	return sling.New(deps)
 }
@@ -192,7 +192,7 @@ func slingErrorResponse(err error) (int, string, string, *sourceworkflow.Conflic
 	}
 	var lookupErr *sling.BeadLookupError
 	if errors.As(err, &lookupErr) {
-		fmt.Fprintf(apiSlingStderr(), "gc api sling: %v\n", lookupErr) //nolint:errcheck
+		fmt.Fprintf(apiSlingStderr.v(), "gc api sling: %v\n", lookupErr) //nolint:errcheck
 		return http.StatusInternalServerError, "internal", "sling bead lookup failed", nil
 	}
 	var missingBeadErr *sling.MissingBeadError

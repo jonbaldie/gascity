@@ -3487,9 +3487,9 @@ func TestDoltVersionCheck_FreshManagedCityStillChecksLocalBinary(t *testing.T) {
 }
 
 func TestDoltVersionCheck_Timeout(t *testing.T) {
-	oldTimeout := doltVersionCommandTimeout
-	doltVersionCommandTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { doltVersionCommandTimeout = oldTimeout })
+	oldTimeout := doltVersionCommandTimeout.v
+	doltVersionCommandTimeout.set(50 * time.Millisecond)
+	t.Cleanup(func() { doltVersionCommandTimeout.set(oldTimeout) })
 
 	binDir := t.TempDir()
 	doltPath := filepath.Join(binDir, "dolt")

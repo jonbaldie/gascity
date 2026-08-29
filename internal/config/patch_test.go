@@ -37,12 +37,26 @@ func TestApplyPatches_AgentSuspend(t *testing.T) {
 func TestApplyPatches_AgentPool(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "polecat", Dir: "hw", MinActiveSessions: ptrInt(0), MaxActiveSessions: ptrInt(3), ScaleCheck: "echo 1"},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "polecat"
+				agent.Dir = "hw"
+				agent.MinActiveSessions = ptrInt(0)
+				agent.MaxActiveSessions = ptrInt(3)
+				agent.ScaleCheck = "echo 1"
+				return agent
+			}(),
 		},
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{
-			{Dir: "hw", Name: "polecat", Pool: &PoolOverride{Max: ptrInt(10)}},
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Dir = "hw"
+				v.Name = "polecat"
+				v.Pool = &PoolOverride{Max: ptrInt(10)}
+				return v
+			}(),
 		},
 	})
 	if err != nil {
@@ -68,7 +82,13 @@ func TestApplyPatches_AgentPoolCreate(t *testing.T) {
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{
-			{Dir: "hw", Name: "worker", Pool: &PoolOverride{Min: ptrInt(1), Max: ptrInt(5)}},
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Dir = "hw"
+				v.Name = "worker"
+				v.Pool = &PoolOverride{Min: ptrInt(1), Max: ptrInt(5)}
+				return v
+			}(),
 		},
 	})
 	if err != nil {
@@ -86,7 +106,12 @@ func TestApplyPatches_AgentPoolCreate(t *testing.T) {
 func TestApplyPatches_AgentEnv(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "worker", Env: map[string]string{"A": "1", "B": "2"}},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Env = map[string]string{"A": "1", "B": "2"}
+				return agent
+			}(),
 		},
 	}
 	err := ApplyPatches(cfg, Patches{
@@ -115,12 +140,22 @@ func TestApplyPatches_AgentEnv(t *testing.T) {
 func TestApplyPatches_AgentEnvRemove(t *testing.T) {
 	cfg := &City{
 		Agents: []Agent{
-			{Name: "worker", Env: map[string]string{"A": "1", "B": "2", "C": "3"}},
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.Env = map[string]string{"A": "1", "B": "2", "C": "3"}
+				return agent
+			}(),
 		},
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{
-			{Name: "worker", EnvRemove: []string{"B", "C"}},
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.EnvRemove = []string{"B", "C"}
+				return v
+			}(),
 		},
 	})
 	if err != nil {
@@ -146,12 +181,14 @@ func TestApplyPatches_AgentScalars(t *testing.T) {
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{
-			{
-				Name:           "worker",
-				PromptTemplate: ptrStr("new.md"),
-				Provider:       ptrStr("gemini"),
-				PreStart:       []string{"echo setup"},
-			},
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PromptTemplate = ptrStr("new.md")
+				v.Provider = ptrStr("gemini")
+				v.PreStart = []string{"echo setup"}
+				return v
+			}(),
 		},
 	})
 	if err != nil {
@@ -475,16 +512,24 @@ func TestPatchesIsEmpty(t *testing.T) {
 
 func TestApplyPatches_AgentSessionSetup(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:         "worker",
-			SessionSetup: []string{"tmux set status old"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.SessionSetup = []string{"tmux set status old"}
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:         "worker",
-			SessionSetup: []string{"tmux set status new", "tmux set mouse on"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.SessionSetup = []string{"tmux set status new", "tmux set mouse on"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -497,16 +542,24 @@ func TestApplyPatches_AgentSessionSetup(t *testing.T) {
 
 func TestApplyPatches_AgentSessionSetupScript(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:               "worker",
-			SessionSetupScript: "old-script.sh",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.SessionSetupScript = "old-script.sh"
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:               "worker",
-			SessionSetupScript: ptrStr("new-script.sh"),
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.SessionSetupScript = ptrStr("new-script.sh")
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -518,16 +571,24 @@ func TestApplyPatches_AgentSessionSetupScript(t *testing.T) {
 
 func TestApplyPatches_AgentSessionSetupScriptClear(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:               "worker",
-			SessionSetupScript: "old-script.sh",
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.SessionSetupScript = "old-script.sh"
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:               "worker",
-			SessionSetupScript: ptrStr(""),
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.SessionSetupScript = ptrStr("")
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -539,13 +600,24 @@ func TestApplyPatches_AgentSessionSetupScriptClear(t *testing.T) {
 
 func TestApplyPatches_AgentOverlayDir(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{Name: "worker", OverlayDir: "old/overlay"}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.OverlayDir = "old/overlay"
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:       "worker",
-			OverlayDir: ptrStr("new/overlay"),
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.OverlayDir = ptrStr("new/overlay")
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -557,13 +629,24 @@ func TestApplyPatches_AgentOverlayDir(t *testing.T) {
 
 func TestApplyPatches_AgentOverlayDirClear(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{Name: "worker", OverlayDir: "old/overlay"}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.OverlayDir = "old/overlay"
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:       "worker",
-			OverlayDir: ptrStr(""),
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.OverlayDir = ptrStr("")
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -576,13 +659,24 @@ func TestApplyPatches_AgentOverlayDirClear(t *testing.T) {
 func TestApplyPatches_AgentInstallAgentHooks(t *testing.T) {
 	cfg := &City{
 		Workspace: Workspace{Name: "test"},
-		Agents:    []Agent{{Name: "polecat", InstallAgentHooks: []string{"claude"}}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "polecat"
+				agent.InstallAgentHooks = []string{"claude"}
+				return agent
+			}(),
+		},
 	}
 	patches := Patches{
-		Agents: []AgentPatch{{
-			Name:              "polecat",
-			InstallAgentHooks: []string{"gemini", "copilot"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "polecat"
+				v.InstallAgentHooks = []string{"gemini", "copilot"}
+				return v
+			}(),
+		},
 	}
 	if err := ApplyPatches(cfg, patches); err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -595,22 +689,30 @@ func TestApplyPatches_AgentInstallAgentHooks(t *testing.T) {
 
 func TestApplyPatches_AppendAlone(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:              "worker",
-			PreStart:          []string{"base-setup.sh"},
-			SessionSetup:      []string{"tmux set status"},
-			InstallAgentHooks: []string{"claude"},
-			InjectFragments:   []string{"tdd"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.PreStart = []string{"base-setup.sh"}
+				agent.SessionSetup = []string{"tmux set status"}
+				agent.InstallAgentHooks = []string{"claude"}
+				agent.InjectFragments = []string{"tdd"}
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:                    "worker",
-			PreStartAppend:          []string{"extra-setup.sh"},
-			SessionSetupAppend:      []string{"tmux set mouse on"},
-			InstallAgentHooksAppend: []string{"gemini"},
-			InjectFragmentsAppend:   []string{"safety"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PreStartAppend = []string{"extra-setup.sh"}
+				v.SessionSetupAppend = []string{"tmux set mouse on"}
+				v.InstallAgentHooksAppend = []string{"gemini"}
+				v.InjectFragmentsAppend = []string{"safety"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -636,17 +738,25 @@ func TestApplyPatches_AppendAlone(t *testing.T) {
 
 func TestApplyPatches_ReplacePlusAppend(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:     "worker",
-			PreStart: []string{"old-a.sh", "old-b.sh"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.PreStart = []string{"old-a.sh", "old-b.sh"}
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:           "worker",
-			PreStart:       []string{"new-base.sh"},
-			PreStartAppend: []string{"extra.sh"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PreStart = []string{"new-base.sh"}
+				v.PreStartAppend = []string{"extra.sh"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -662,11 +772,15 @@ func TestApplyPatches_AppendToEmptyBase(t *testing.T) {
 		Agents: []Agent{{Name: "worker"}},
 	}
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:               "worker",
-			PreStartAppend:     []string{"setup.sh"},
-			SessionSetupAppend: []string{"tmux set mouse on"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PreStartAppend = []string{"setup.sh"}
+				v.SessionSetupAppend = []string{"tmux set mouse on"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("ApplyPatches: %v", err)
@@ -682,10 +796,14 @@ func TestApplyPatches_AppendToEmptyBase(t *testing.T) {
 
 func TestApplyPatches_EmptyAppendIsNoop(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:     "worker",
-			PreStart: []string{"base.sh"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.PreStart = []string{"base.sh"}
+				return agent
+			}(),
+		},
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{{
@@ -703,27 +821,39 @@ func TestApplyPatches_EmptyAppendIsNoop(t *testing.T) {
 
 func TestApplyPatches_MultipleAppendStack(t *testing.T) {
 	cfg := &City{
-		Agents: []Agent{{
-			Name:     "worker",
-			PreStart: []string{"base.sh"},
-		}},
+		Agents: []Agent{
+			func() Agent {
+				agent := Agent{}
+				agent.Name = "worker"
+				agent.PreStart = []string{"base.sh"}
+				return agent
+			}(),
+		},
 	}
 	// Apply first patch.
 	err := ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:           "worker",
-			PreStartAppend: []string{"layer1.sh"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PreStartAppend = []string{"layer1.sh"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("first ApplyPatches: %v", err)
 	}
 	// Apply second patch.
 	err = ApplyPatches(cfg, Patches{
-		Agents: []AgentPatch{{
-			Name:           "worker",
-			PreStartAppend: []string{"layer2.sh"},
-		}},
+		Agents: []AgentPatch{
+			func() AgentPatch {
+				v := AgentPatch{}
+				v.Name = "worker"
+				v.PreStartAppend = []string{"layer2.sh"}
+				return v
+			}(),
+		},
 	})
 	if err != nil {
 		t.Fatalf("second ApplyPatches: %v", err)

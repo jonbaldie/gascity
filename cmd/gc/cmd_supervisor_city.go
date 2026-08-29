@@ -18,17 +18,17 @@ import (
 )
 
 var (
-	supervisorCityReadyTimeout = 180 * time.Second
-	supervisorCityPollInterval = 100 * time.Millisecond
+	supervisorCityReadyTimeout = newHook(180 * time.Second)
+	supervisorCityPollInterval = newHook(100 * time.Millisecond)
 )
 
-// registerCityWithSupervisorTestHook lets tests intercept registration after
+// registerCityWithSupervisorTestHook.v lets tests intercept registration after
 // the registry entry is written but before any real supervisor lifecycle runs.
 // It is nil in production.
 var (
-	registerCityWithSupervisorTestHook func(cityPath, commandName string, stdout, stderr io.Writer) (bool, int)
-	supervisorCityErrorHook            = supervisorCityError
-	reloadSupervisorNoWaitHook         = reloadSupervisorNoWait
+	registerCityWithSupervisorTestHook = newHook[func(cityPath, commandName string, stdout, stderr io.Writer) (bool, int)](nil)
+	supervisorCityErrorHook            = newHook(supervisorCityError)
+	reloadSupervisorNoWaitHook         = newHook(reloadSupervisorNoWait)
 )
 
 type supervisorRegistry interface {
@@ -37,12 +37,12 @@ type supervisorRegistry interface {
 	Unregister(_ string) error
 }
 
-var newSupervisorRegistry = func() supervisorRegistry {
+var newSupervisorRegistry = newHook(func() supervisorRegistry {
 	return supervisor.NewRegistry(supervisor.RegistryPath())
-}
+})
 
 func supervisorCityStartTimeout(cityPath string) time.Duration {
-	timeout := supervisorCityReadyTimeout
+	timeout := supervisorCityReadyTimeout.v
 	cfg, err := loadCityConfig(cityPath, io.Discard)
 	if err != nil {
 		return timeout
@@ -54,7 +54,7 @@ func supervisorCityStartTimeout(cityPath string) time.Duration {
 }
 
 func supervisorCityStopTimeout(cityPath string) time.Duration {
-	timeout := supervisorCityReadyTimeout
+	timeout := supervisorCityReadyTimeout.v
 	cfg, err := loadCityConfig(cityPath, io.Discard)
 	if err != nil {
 		return timeout
@@ -158,7 +158,7 @@ func registerCityWithSupervisor(cityPath string, stdout, stderr io.Writer, comma
 }
 
 func supervisorAlreadyManagesCity(cityPath string) bool {
-	running, _, known := supervisorCityRunningHook(cityPath)
+	running, _, known := supervisorCityRunningHook.v(cityPath)
 	return known && running
 }
 
@@ -171,8 +171,8 @@ func registerCityWithSupervisorNamed(cityPath, nameOverride string, stdout, stde
 
 	// Test hook: intercept before writing to the real registry so tests
 	// don't pollute the production cities.toml.
-	if registerCityWithSupervisorTestHook != nil {
-		if handled, code := registerCityWithSupervisorTestHook(cityPath, commandName, stdout, stderr); handled {
+	if registerCityWithSupervisorTestHook.v != nil {
+		if handled, code := registerCityWithSupervisorTestHook.v(cityPath, commandName, stdout, stderr); handled {
 			return code
 		}
 	}
@@ -184,7 +184,7 @@ func registerCityWithSupervisorNamed(cityPath, nameOverride string, stdout, stde
 	}
 	fmt.Fprintf(stdout, "Registered city '%s' (%s)\n", entry.EffectiveName(), entry.Path) //nolint:errcheck // best-effort stdout
 
-	if ensureSupervisorRunningHook(stdout, stderr) != 0 {
+	if ensureSupervisorRunningHook.v(stdout, stderr) != 0 {
 		keepRegisteredCity(entry, stderr, commandName, "supervisor did not start")
 		return 1
 	}
@@ -231,19 +231,19 @@ func registerSupervisorCityEntry(cityPath, name string) (supervisor.CityEntry, e
 }
 
 func reloadRegisteredSupervisorCity(entry supervisor.CityEntry, stdout, stderr io.Writer, commandName string) int {
-	if reloadSupervisorHook(io.Discard, io.Discard) == 0 {
+	if reloadSupervisorHook.v(io.Discard, io.Discard) == 0 {
 		return 0
 	}
 	// The supervisor may be a zombie. Wait for it to exit, then retry once.
 	deadline := time.Now().Add(10 * time.Second)
-	for supervisorAliveHook() != 0 && time.Now().Before(deadline) {
+	for supervisorAliveHook.v() != 0 && time.Now().Before(deadline) {
 		time.Sleep(250 * time.Millisecond)
 	}
-	if ensureSupervisorRunningHook(stdout, stderr) != 0 {
+	if ensureSupervisorRunningHook.v(stdout, stderr) != 0 {
 		keepRegisteredCity(entry, stderr, commandName, "supervisor did not start after retry")
 		return 1
 	}
-	if reloadSupervisorHook(stdout, stderr) != 0 {
+	if reloadSupervisorHook.v(stdout, stderr) != 0 {
 		keepRegisteredCity(entry, stderr, commandName, "reconcile failed")
 		return 1
 	}
@@ -251,7 +251,7 @@ func reloadRegisteredSupervisorCity(entry supervisor.CityEntry, stdout, stderr i
 }
 
 func waitForRegisteredSupervisorCity(cityPath string, entry supervisor.CityEntry, showProgress bool, stdout, stderr io.Writer, commandName string) int {
-	if supervisorAliveHook() == 0 {
+	if supervisorAliveHook.v() == 0 {
 		return 0
 	}
 	if showProgress {
@@ -285,7 +285,7 @@ func registerCityForAPI(cityPath, nameOverride string) error {
 	if err != nil {
 		return err
 	}
-	reg := newSupervisorRegistry()
+	reg := newSupervisorRegistry.v()
 	if err := reg.Register(cityPath, name); err != nil {
 		return err
 	}
@@ -314,13 +314,13 @@ func retrySupervisorCityStartAfterControllerLock(cityPath string, stdout, stderr
 	if startErr == nil || !strings.Contains(startErr.Error(), "city failed to start: controller lock: controller already running") {
 		return false, startErr
 	}
-	if err := waitForSupervisorControllerStopHook(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
+	if err := waitForSupervisorControllerStopHook.v(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
 		return true, errors.Join(startErr, fmt.Errorf("previous controller did not finish stopping: %w", err))
 	}
 	if err := bumpSupervisorCityConfigModTime(cityPath); err != nil {
 		return true, errors.Join(startErr, fmt.Errorf("retry trigger failed: %w", err))
 	}
-	if reloadSupervisorHook(stdout, stderr) != 0 {
+	if reloadSupervisorHook.v(stdout, stderr) != 0 {
 		return true, fmt.Errorf("%w; reconcile retry failed", startErr)
 	}
 	if err := waitForSupervisorCity(cityPath, true, supervisorCityStartTimeout(cityPath), stdout); err != nil {
@@ -390,12 +390,12 @@ func waitForSupervisorCity(cityPath string, wantRunning bool, timeout time.Durat
 			}
 			return fmt.Errorf("city did not stop under supervisor")
 		}
-		time.Sleep(supervisorCityPollInterval)
+		time.Sleep(supervisorCityPollInterval.v)
 	}
 }
 
 func supervisorCityWaitState(cityPath string, wantRunning bool) (string, bool, error) {
-	running, status, known := supervisorCityRunningHook(cityPath)
+	running, status, known := supervisorCityRunningHook.v(cityPath)
 	if known {
 		return supervisorCityKnownWaitState(cityPath, wantRunning, running, status)
 	}
@@ -411,7 +411,7 @@ func supervisorCityKnownWaitState(cityPath string, wantRunning, running bool, st
 	}
 	if status == "init_failed" {
 		// Surface an init failure immediately instead of polling until timeout.
-		if errMsg := supervisorCityErrorHook(cityPath); errMsg != "" {
+		if errMsg := supervisorCityErrorHook.v(cityPath); errMsg != "" {
 			return status, true, fmt.Errorf("city failed to start: %s", errMsg)
 		}
 		return status, true, fmt.Errorf("city failed to start under supervisor")
@@ -423,7 +423,7 @@ func supervisorCityUnknownWaitState(wantRunning bool, status string) (string, bo
 	if !wantRunning {
 		return status, true, nil
 	}
-	if supervisorAliveHook() == 0 {
+	if supervisorAliveHook.v() == 0 {
 		return status, true, fmt.Errorf("supervisor stopped before city became ready")
 	}
 	return status, false, nil
@@ -499,27 +499,27 @@ func unregisterCityFromSupervisor(cityPath string, stdout, stderr io.Writer, com
 		return unregisterMissingCity(stdout, stderr)
 	}
 
-	if supervisorAliveHook() != 0 {
+	if supervisorAliveHook.v() != 0 {
 		return waitForUnregisteredCity(cityPath, entry, reg, stdout, stderr, commandName)
 	}
 	return true, 0
 }
 
 func unregisterMissingCity(stdout, stderr io.Writer) (bool, int) {
-	if supervisorAliveHook() != 0 && reloadSupervisorHook(stdout, stderr) != 0 {
+	if supervisorAliveHook.v() != 0 && reloadSupervisorHook.v(stdout, stderr) != 0 {
 		return true, 1
 	}
 	return true, 0
 }
 
 func waitForUnregisteredCity(cityPath string, entry supervisor.CityEntry, reg supervisorRegistry, stdout, stderr io.Writer, commandName string) (bool, int) {
-	if reloadSupervisorHook(stdout, stderr) != 0 {
+	if reloadSupervisorHook.v(stdout, stderr) != 0 {
 		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, nil, true)
 	}
-	if err := waitForSupervisorCity(cityPath, false, supervisorCityReadyTimeout, nil); err != nil {
+	if err := waitForSupervisorCity(cityPath, false, supervisorCityReadyTimeout.v, nil); err != nil {
 		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, err, false)
 	}
-	if err := waitForSupervisorControllerStopHook(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
+	if err := waitForSupervisorControllerStopHook.v(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
 		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, err, false)
 	}
 	return true, 0
@@ -543,7 +543,7 @@ func restoreUnregisteredCity(reg supervisorRegistry, entry supervisor.CityEntry,
 	return 1
 }
 
-var waitForSupervisorControllerStopHook = waitForStandaloneControllerStop
+var waitForSupervisorControllerStopHook = newHook(waitForStandaloneControllerStop)
 
 func supervisorAPIBaseURL() (string, error) {
 	cfg, err := supervisor.LoadConfig(supervisor.ConfigPath())
@@ -560,14 +560,14 @@ func supervisorAPIBaseURL() (string, error) {
 	return fmt.Sprintf("http://%s", net.JoinHostPort(bind, strconv.Itoa(cfg.Supervisor.PortOrDefault()))), nil
 }
 
-var supervisorCityRunningHook = supervisorCityRunning
+var supervisorCityRunningHook = newHook(supervisorCityRunning)
 
 func supervisorCityAPIClient(cityPath string) *api.Client {
 	entry, registered, err := registeredCityEntry(cityPath)
-	if err != nil || !registered || supervisorAliveHook() == 0 {
+	if err != nil || !registered || supervisorAliveHook.v() == 0 {
 		return nil
 	}
-	if running, _, known := supervisorCityRunningHook(cityPath); !known || !running {
+	if running, _, known := supervisorCityRunningHook.v(cityPath); !known || !running {
 		return nil
 	}
 	baseURL, err := supervisorAPIBaseURL()
@@ -578,7 +578,7 @@ func supervisorCityAPIClient(cityPath string) *api.Client {
 }
 
 func supervisorCityRunning(cityPath string) (running bool, status string, known bool) {
-	if supervisorAliveHook() == 0 {
+	if supervisorAliveHook.v() == 0 {
 		return false, "", false
 	}
 	baseURL, err := supervisorAPIBaseURL()
