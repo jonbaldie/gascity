@@ -553,34 +553,21 @@ func TestSlingPoolTarget(t *testing.T) {
 	}
 }
 
-func TestSlingConflictReturns409ForExistingLiveWorkflow(t *testing.T) {
-	// The Huma migration moved sling to /v0/city/{cityName}/sling and
-	// replaced the old plain-JSON `{code, message, source_bead_id, ...}`
-	// error body with RFC 9457 Problem Details. The source-workflow
-	// conflict response now rides in the Problem Details `errors[]`
-	// extensions (keyed by location so consumers can look them up
-	// without format drift) instead of at the top level.
-	//
-	// FormulaV2 flag flow:
-	//   1. newSlingTestServer → New() → syncFeatureFlags(state.cfg) sets the
-	//      package-global `formula.IsFormulaV2Enabled` flag based on config,
-	//      which is default-false out of newFakeMutatorState.
-	//   2. We then set state.cfg.Daemon.FormulaV2 = true for reads that go
-	//      through config (handler-level checks).
-	//   3. The global flag is what formula compile calls, so we call
-	//      formula.SetFormulaV2Enabled(true) AFTER newSlingTestServer so
-	//      New()'s syncFeatureFlags doesn't stomp it back to false.
+func enableSlingGraphV2(t *testing.T, state *fakeMutatorState) {
+	t.Helper()
 	prevFormulaV2 := formula.IsFormulaV2Enabled()
 	prevGraphApply := molecule.IsGraphApplyEnabled()
 	t.Cleanup(func() {
 		formula.SetFormulaV2Enabled(prevFormulaV2)
 		molecule.SetGraphApplyEnabled(prevGraphApply)
 	})
-
-	srv, state := newSlingTestServer(t)
 	state.cfg.Daemon.FormulaV2 = true
 	formula.SetFormulaV2Enabled(true)
 	molecule.SetGraphApplyEnabled(true)
+}
+
+func setupSlingConflictWorkflow(t *testing.T, state *fakeMutatorState) (source, root beads.Bead) {
+	t.Helper()
 	formulaDir := t.TempDir()
 	state.cfg.FormulaLayers.City = []string{formulaDir}
 	state.cfg.Agents = append(state.cfg.Agents,
@@ -599,11 +586,12 @@ title = "Do work"
 		t.Fatal(err)
 	}
 	store := state.stores["myrig"]
-	source, err := store.Create(beads.Bead{ID: "BL-42", Title: "test task", Type: "task"})
+	var err error
+	source, err = store.Create(beads.Bead{ID: "BL-42", Title: "test task", Type: "task"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := store.Create(beads.Bead{
+	root, err = store.Create(beads.Bead{
 		Title:  "existing workflow",
 		Type:   "task",
 		Status: "in_progress",
@@ -616,6 +604,13 @@ title = "Do work"
 	if err != nil {
 		t.Fatal(err)
 	}
+	return source, root
+}
+
+func TestSlingConflictReturns409ForExistingLiveWorkflow(t *testing.T) {
+	srv, state := newSlingTestServer(t)
+	enableSlingGraphV2(t, state)
+	source, root := setupSlingConflictWorkflow(t, state)
 
 	body := `{"target":"myrig/worker","formula":"graph-work","attached_bead_id":"` + source.ID + `"}`
 	rec := httptest.NewRecorder()

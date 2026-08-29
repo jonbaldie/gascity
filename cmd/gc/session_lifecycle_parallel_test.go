@@ -648,8 +648,8 @@ func TestPrepareStartCandidate_UsesSessionIDForTaskWorkDir(t *testing.T) {
 	}
 }
 
-func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testing.T) {
-	skipSlowCmdGCTest(t, "waits through stale session-key detection; run make test-cmd-gc-process for full coverage")
+func freshWakeAfterDrainFixtures(t *testing.T) (*runtime.Fake, beads.Store, *clock.Fake, *config.City, TemplateParams, beads.Bead) {
+	t.Helper()
 	sp := runtime.NewFake()
 	store := beads.NewMemStore()
 	clk := &clock.Fake{Time: time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)}
@@ -699,6 +699,12 @@ func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testin
 	if err != nil {
 		t.Fatalf("Create(session): %v", err)
 	}
+	return sp, store, clk, cfg, tp, session
+}
+
+func TestExecutePlannedStarts_FreshWakeAfterDrainRetainsStartupContext(t *testing.T) {
+	skipSlowCmdGCTest(t, "waits through stale session-key detection; run make test-cmd-gc-process for full coverage")
+	sp, store, clk, cfg, tp, session := freshWakeAfterDrainFixtures(t)
 
 	woken := executePlannedStartsTest(context.Background(), []startCandidate{{session: &session, tp: tp, order: 0}}, cfg, map[string]TemplateParams{"mayor": tp}, plannedStartExecution{
 		environment: plannedStartEnvironment{sp: sp, store: store, cityName: ""},

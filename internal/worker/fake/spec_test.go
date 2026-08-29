@@ -266,12 +266,8 @@ steps:
 	}
 }
 
-func TestRunnerRunEmitsInteractionAndToolTranscriptEvents(t *testing.T) {
-	dir := t.TempDir()
-	transcriptPath := filepath.Join(dir, "transcript.jsonl")
-	statePath := filepath.Join(dir, "state.txt")
-
-	cfg := HelperConfig{
+func interactionAndToolTranscriptConfig(transcriptPath, statePath string) HelperConfig {
+	return HelperConfig{
 		Profile: &Profile{
 			Name:     "phase2",
 			Provider: "claude",
@@ -321,6 +317,13 @@ func TestRunnerRunEmitsInteractionAndToolTranscriptEvents(t *testing.T) {
 			StatePath:      statePath,
 		},
 	}
+}
+
+func TestRunnerRunEmitsInteractionAndToolTranscriptEvents(t *testing.T) {
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "transcript.jsonl")
+	statePath := filepath.Join(dir, "state.txt")
+	cfg := interactionAndToolTranscriptConfig(transcriptPath, statePath)
 
 	var stdout bytes.Buffer
 	now := time.Date(2026, 4, 4, 12, 0, 0, 0, time.UTC)
@@ -383,15 +386,8 @@ func TestRunnerRunEmitsInteractionAndToolTranscriptEvents(t *testing.T) {
 	}
 }
 
-func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
-	dir := t.TempDir()
-	inputPath := filepath.Join(dir, "input.txt")
-	receiptPath := filepath.Join(dir, "receipt.txt")
-	echoPath := filepath.Join(dir, "echo.txt")
-	eventPath := filepath.Join(dir, "events.jsonl")
-	statePath := filepath.Join(dir, "state.txt")
-
-	cfg := HelperConfig{
+func inputReceiptEvidenceConfig(inputPath, receiptPath, echoPath, eventPath, statePath string) HelperConfig {
+	return HelperConfig{
 		Profile: &Profile{
 			Name:     "phase2-input",
 			Provider: "codex",
@@ -419,6 +415,16 @@ func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
 			StatePath:    statePath,
 		},
 	}
+}
+
+func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
+	dir := t.TempDir()
+	inputPath := filepath.Join(dir, "input.txt")
+	receiptPath := filepath.Join(dir, "receipt.txt")
+	echoPath := filepath.Join(dir, "echo.txt")
+	eventPath := filepath.Join(dir, "events.jsonl")
+	statePath := filepath.Join(dir, "state.txt")
+	cfg := inputReceiptEvidenceConfig(inputPath, receiptPath, echoPath, eventPath, statePath)
 
 	var stdout bytes.Buffer
 	runner := Runner{Now: func() time.Time {
@@ -450,6 +456,11 @@ func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
 		t.Fatal("timed out waiting for fake worker to finish")
 	}
 
+	assertInputReceiptEvidence(t, receiptPath, echoPath, statePath, eventPath)
+}
+
+func assertInputReceiptEvidence(t *testing.T, receiptPath, echoPath, statePath, eventPath string) {
+	t.Helper()
 	if data, err := os.ReadFile(receiptPath); err != nil {
 		t.Fatalf("ReadFile(receipt): %v", err)
 	} else if got := strings.TrimSpace(string(data)); got != "deliver this" {
@@ -465,7 +476,6 @@ func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
 	} else if got := strings.TrimSpace(string(data)); got != "received" {
 		t.Fatalf("state = %q, want received", got)
 	}
-
 	events := readEvents(t, eventPath)
 	if len(events) != 3 {
 		t.Fatalf("event count = %d, want 3", len(events))

@@ -305,8 +305,8 @@ func TestSessionNewRequest_IncludesCwdAndMcpServers(t *testing.T) {
 	}
 }
 
-func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
-	msg, _ := newSessionNewRequest("/home/user/project", []runtime.MCPServerConfig{
+func sessionNewMCPServerConfigs() []runtime.MCPServerConfig {
+	return []runtime.MCPServerConfig{
 		{
 			Name:      "filesystem",
 			Transport: runtime.MCPTransportStdio,
@@ -333,28 +333,14 @@ func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
 				"X-Test": "1",
 			},
 		},
-	})
-	data, err := json.Marshal(msg)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
 	}
+}
 
-	var decoded JSONRPCMessage
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
+func assertSessionNewMCPServersSerialized(t *testing.T, servers []json.RawMessage) {
+	t.Helper()
+	if len(servers) != 3 {
+		t.Fatalf("mcpServers len = %d, want 3", len(servers))
 	}
-
-	var params struct {
-		Cwd        string            `json:"cwd"`
-		McpServers []json.RawMessage `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(decoded.Params, &params); err != nil {
-		t.Fatalf("Unmarshal params: %v", err)
-	}
-	if len(params.McpServers) != 3 {
-		t.Fatalf("mcpServers len = %d, want 3", len(params.McpServers))
-	}
-
 	var stdio struct {
 		Type    string                `json:"type"`
 		Name    string                `json:"name"`
@@ -362,7 +348,7 @@ func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
 		Args    []string              `json:"args"`
 		Env     []runtime.MCPKeyValue `json:"env"`
 	}
-	if err := json.Unmarshal(params.McpServers[0], &stdio); err != nil {
+	if err := json.Unmarshal(servers[0], &stdio); err != nil {
 		t.Fatalf("Unmarshal stdio server: %v", err)
 	}
 	if stdio.Type != "" {
@@ -374,14 +360,13 @@ func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
 	if len(stdio.Env) != 2 || stdio.Env[0].Name != "HOME" || stdio.Env[1].Name != "TOKEN" {
 		t.Fatalf("stdio env = %#v, want sorted HOME/TOKEN", stdio.Env)
 	}
-
 	var http struct {
 		Type    string                `json:"type"`
 		Name    string                `json:"name"`
 		URL     string                `json:"url"`
 		Headers []runtime.MCPKeyValue `json:"headers"`
 	}
-	if err := json.Unmarshal(params.McpServers[1], &http); err != nil {
+	if err := json.Unmarshal(servers[1], &http); err != nil {
 		t.Fatalf("Unmarshal http server: %v", err)
 	}
 	if http.Type != "http" {
@@ -393,14 +378,13 @@ func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
 	if len(http.Headers) != 1 || http.Headers[0].Name != "Authorization" {
 		t.Fatalf("http headers = %#v, want Authorization", http.Headers)
 	}
-
 	var sse struct {
 		Type    string                `json:"type"`
 		Name    string                `json:"name"`
 		URL     string                `json:"url"`
 		Headers []runtime.MCPKeyValue `json:"headers"`
 	}
-	if err := json.Unmarshal(params.McpServers[2], &sse); err != nil {
+	if err := json.Unmarshal(servers[2], &sse); err != nil {
 		t.Fatalf("Unmarshal sse server: %v", err)
 	}
 	if sse.Type != "sse" {
@@ -412,6 +396,26 @@ func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
 	if len(sse.Headers) != 1 || sse.Headers[0].Name != "X-Test" {
 		t.Fatalf("sse headers = %#v, want X-Test", sse.Headers)
 	}
+}
+
+func TestSessionNewRequest_SerializesMCPServersByTransport(t *testing.T) {
+	msg, _ := newSessionNewRequest("/home/user/project", sessionNewMCPServerConfigs())
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var decoded JSONRPCMessage
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	var params struct {
+		Cwd        string            `json:"cwd"`
+		McpServers []json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(decoded.Params, &params); err != nil {
+		t.Fatalf("Unmarshal params: %v", err)
+	}
+	assertSessionNewMCPServersSerialized(t, params.McpServers)
 }
 
 func TestSessionPromptRequest_UsesPromptFieldNotMessages(t *testing.T) {

@@ -274,111 +274,111 @@ func TestExtractTailMetaIgnoresPartialLeadingTailLine(t *testing.T) {
 	}
 }
 
-func TestInferActivity(t *testing.T) {
-	tests := []struct {
-		name    string
-		typ     string
-		subtype string
-		message string
-		wantAct string
-	}{
-		{
-			name:    "system turn_duration → idle",
-			typ:     "system",
-			subtype: "turn_duration",
-			wantAct: "idle",
-		},
-		{
-			name:    "system compact_boundary → unknown",
-			typ:     "system",
-			subtype: "compact_boundary",
-			wantAct: "",
-		},
-		{
-			name:    "assistant end_turn → idle",
-			typ:     "assistant",
-			message: `{"role":"assistant","stop_reason":"end_turn","content":"done"}`,
-			wantAct: "idle",
-		},
-		{
-			name:    "assistant tool_use → in-turn",
-			typ:     "assistant",
-			message: `{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use"}]}`,
-			wantAct: "in-turn",
-		},
-		{
-			name:    "assistant no stop_reason → unknown",
-			typ:     "assistant",
-			message: `{"role":"assistant","content":"partial"}`,
-			wantAct: "",
-		},
-		{
-			name:    "assistant empty message → unknown",
-			typ:     "assistant",
-			wantAct: "",
-		},
-		{
-			name:    "user with message → in-turn",
-			typ:     "user",
-			message: `{"role":"user","content":"hello"}`,
-			wantAct: "in-turn",
-		},
-		{
-			name:    "user empty message → unknown",
-			typ:     "user",
-			wantAct: "",
-		},
-		{
-			name:    "tool_result → unknown",
-			typ:     "tool_result",
-			message: `{"role":"tool","content":"result"}`,
-			wantAct: "",
-		},
-		{
-			name:    "assistant end_turn string-wrapped → idle",
-			typ:     "assistant",
-			message: `"{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":\"done\"}"`,
-			wantAct: "idle",
-		},
-		{
-			name:    "assistant tool_use string-wrapped → in-turn",
-			typ:     "assistant",
-			message: `"{\"role\":\"assistant\",\"stop_reason\":\"tool_use\"}"`,
-			wantAct: "in-turn",
-		},
-		{
-			name:    "assistant stop_sequence → idle",
-			typ:     "assistant",
-			message: `{"role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error: 401"}]}`,
-			wantAct: "idle",
-		},
-		{
-			name:    "assistant max_tokens → idle",
-			typ:     "assistant",
-			message: `{"role":"assistant","stop_reason":"max_tokens","content":[{"type":"text","text":"..."}]}`,
-			wantAct: "idle",
-		},
-		{
-			name:    "user interrupt array content → idle",
-			typ:     "user",
-			message: `{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}`,
-			wantAct: "idle",
-		},
-		{
-			name:    "user interrupt string content → idle",
-			typ:     "user",
-			message: `{"role":"user","content":"[Request interrupted by user]"}`,
-			wantAct: "idle",
-		},
-		{
-			name:    "user normal message → in-turn",
-			typ:     "user",
-			message: `{"role":"user","content":[{"type":"text","text":"Please fix the bug"}]}`,
-			wantAct: "in-turn",
-		},
-	}
+var inferActivityCases = []struct {
+	name    string
+	typ     string
+	subtype string
+	message string
+	wantAct string
+}{
+	{
+		name:    "system turn_duration → idle",
+		typ:     "system",
+		subtype: "turn_duration",
+		wantAct: "idle",
+	},
+	{
+		name:    "system compact_boundary → unknown",
+		typ:     "system",
+		subtype: "compact_boundary",
+		wantAct: "",
+	},
+	{
+		name:    "assistant end_turn → idle",
+		typ:     "assistant",
+		message: `{"role":"assistant","stop_reason":"end_turn","content":"done"}`,
+		wantAct: "idle",
+	},
+	{
+		name:    "assistant tool_use → in-turn",
+		typ:     "assistant",
+		message: `{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use"}]}`,
+		wantAct: "in-turn",
+	},
+	{
+		name:    "assistant no stop_reason → unknown",
+		typ:     "assistant",
+		message: `{"role":"assistant","content":"partial"}`,
+		wantAct: "",
+	},
+	{
+		name:    "assistant empty message → unknown",
+		typ:     "assistant",
+		wantAct: "",
+	},
+	{
+		name:    "user with message → in-turn",
+		typ:     "user",
+		message: `{"role":"user","content":"hello"}`,
+		wantAct: "in-turn",
+	},
+	{
+		name:    "user empty message → unknown",
+		typ:     "user",
+		wantAct: "",
+	},
+	{
+		name:    "tool_result → unknown",
+		typ:     "tool_result",
+		message: `{"role":"tool","content":"result"}`,
+		wantAct: "",
+	},
+	{
+		name:    "assistant end_turn string-wrapped → idle",
+		typ:     "assistant",
+		message: `"{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":\"done\"}"`,
+		wantAct: "idle",
+	},
+	{
+		name:    "assistant tool_use string-wrapped → in-turn",
+		typ:     "assistant",
+		message: `"{\"role\":\"assistant\",\"stop_reason\":\"tool_use\"}"`,
+		wantAct: "in-turn",
+	},
+	{
+		name:    "assistant stop_sequence → idle",
+		typ:     "assistant",
+		message: `{"role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error: 401"}]}`,
+		wantAct: "idle",
+	},
+	{
+		name:    "assistant max_tokens → idle",
+		typ:     "assistant",
+		message: `{"role":"assistant","stop_reason":"max_tokens","content":[{"type":"text","text":"..."}]}`,
+		wantAct: "idle",
+	},
+	{
+		name:    "user interrupt array content → idle",
+		typ:     "user",
+		message: `{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}`,
+		wantAct: "idle",
+	},
+	{
+		name:    "user interrupt string content → idle",
+		typ:     "user",
+		message: `{"role":"user","content":"[Request interrupted by user]"}`,
+		wantAct: "idle",
+	},
+	{
+		name:    "user normal message → in-turn",
+		typ:     "user",
+		message: `{"role":"user","content":[{"type":"text","text":"Please fix the bug"}]}`,
+		wantAct: "in-turn",
+	},
+}
 
-	for _, tt := range tests {
+func TestInferActivity(t *testing.T) {
+	for _, tt := range inferActivityCases {
 		t.Run(tt.name, func(t *testing.T) {
 			var msg json.RawMessage
 			if tt.message != "" {

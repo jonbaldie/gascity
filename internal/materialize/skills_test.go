@@ -479,63 +479,48 @@ func TestMaterializeAgentIdempotent(t *testing.T) {
 
 // TestMaterializeAgentDecisionMatrix exercises the seven-row safety
 // matrix from engdocs/proposals/skill-materialization.md.
-func TestMaterializeAgentDecisionMatrix(t *testing.T) {
-	t.Parallel()
-	src := t.TempDir()
+func setupMaterializeAgentDecisionMatrix(t *testing.T) (src, external, sink string, desired []SkillEntry) {
+	t.Helper()
+	src = t.TempDir()
 	mkSkill(t, src, "keep")
 	mkSkill(t, src, "drift-to")
 	mkSkill(t, src, "drift-from")
 	mkSkill(t, src, "external-name")
 	mkSkill(t, src, "user-file-name")
 	mkSkill(t, src, "user-dir-name")
-
-	external := t.TempDir()
+	external = t.TempDir()
 	mkSkill(t, external, "external-target")
-
-	sink := filepath.Join(t.TempDir(), "skills")
+	sink = filepath.Join(t.TempDir(), "skills")
 	if err := os.MkdirAll(sink, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	// Pre-existing entries representing each row of the matrix.
-
-	// Row 1: symlink, gc-managed, desired, target matches → Keep.
 	mustSymlink(t, filepath.Join(src, "keep"), filepath.Join(sink, "keep"))
-
-	// Row 2: symlink, gc-managed, desired, target drifted → atomic replace.
 	mustSymlink(t, filepath.Join(src, "drift-from"), filepath.Join(sink, "drift"))
-
-	// Row 3: symlink, gc-managed, NOT desired → delete.
 	mustSymlink(t, filepath.Join(src, "drift-from"), filepath.Join(sink, "orphan"))
-
-	// Row 4: symlink, gc-managed, dangling → delete. Use a path that
-	// IS under the owned root but does not exist on disk.
 	mustSymlink(t, filepath.Join(src, "this-skill-was-removed"), filepath.Join(sink, "dangling"))
-
-	// Row 5: symlink, target external → leave alone.
 	mustSymlink(t, filepath.Join(external, "external-target"), filepath.Join(sink, "external-name"))
-
-	// Row 6: regular file → leave alone (also blocks any matching desired entry).
 	if err := os.WriteFile(filepath.Join(sink, "user-file-name"), []byte("user content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	// Row 7: regular directory → leave alone.
 	if err := os.MkdirAll(filepath.Join(sink, "user-dir-name"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(sink, "user-dir-name", "note.md"), []byte("user"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	desired := []SkillEntry{
+	desired = []SkillEntry{
 		{Name: "keep", Source: filepath.Join(src, "keep"), Origin: "city"},
 		{Name: "drift", Source: filepath.Join(src, "drift-to"), Origin: "city"},
 		{Name: "external-name", Source: filepath.Join(src, "external-name"), Origin: "city"},
 		{Name: "user-file-name", Source: filepath.Join(src, "user-file-name"), Origin: "city"},
 		{Name: "user-dir-name", Source: filepath.Join(src, "user-dir-name"), Origin: "city"},
-		// Note: 'orphan' and 'dangling' are intentionally NOT desired.
 	}
+	return src, external, sink, desired
+}
+
+func TestMaterializeAgentDecisionMatrix(t *testing.T) {
+	t.Parallel()
+	src, external, sink, desired := setupMaterializeAgentDecisionMatrix(t)
 
 	res, err := Run(Request{
 		SinkDir:    sink,
@@ -545,24 +530,19 @@ func TestMaterializeAgentDecisionMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertMaterializeAgentDecisionMatrix(t, src, external, sink, res)
+}
 
-	// Row 1: keep present, untouched.
+func assertMaterializeAgentDecisionMatrix(t *testing.T, src, external, sink string, res Result) {
+	t.Helper()
 	checkSymlink(t, filepath.Join(sink, "keep"), filepath.Join(src, "keep"))
-
-	// Row 2: drift atomically replaced.
 	checkSymlink(t, filepath.Join(sink, "drift"), filepath.Join(src, "drift-to"))
-
-	// Row 3: orphan deleted.
 	if _, err := os.Lstat(filepath.Join(sink, "orphan")); !os.IsNotExist(err) {
 		t.Errorf("orphan symlink still present (err=%v)", err)
 	}
-
-	// Row 4: dangling deleted.
 	if _, err := os.Lstat(filepath.Join(sink, "dangling")); !os.IsNotExist(err) {
 		t.Errorf("dangling symlink still present (err=%v)", err)
 	}
-
-	// Row 5: external-target symlink preserved.
 	tgt, err := os.Readlink(filepath.Join(sink, "external-name"))
 	if err != nil {
 		t.Errorf("external symlink read: %v", err)
@@ -570,22 +550,14 @@ func TestMaterializeAgentDecisionMatrix(t *testing.T) {
 	if tgt != filepath.Join(external, "external-target") {
 		t.Errorf("external symlink overwritten: target=%q", tgt)
 	}
-
-	// Row 6: regular file preserved, desired entry recorded as Skipped.
 	body, err := os.ReadFile(filepath.Join(sink, "user-file-name"))
 	if err != nil || string(body) != "user content" {
 		t.Errorf("user file modified: body=%q err=%v", string(body), err)
 	}
-
-	// Row 7: regular dir preserved.
 	body, err = os.ReadFile(filepath.Join(sink, "user-dir-name", "note.md"))
 	if err != nil || string(body) != "user" {
 		t.Errorf("user dir modified: body=%q err=%v", string(body), err)
 	}
-
-	// Sanity: results contain exactly the right names. Materialized
-	// includes keep + drift; external-name was preserved as a
-	// user-owned symlink and is therefore Skipped.
 	wantMaterialized := []string{"drift", "keep"}
 	if !reflect.DeepEqual(res.Materialized, wantMaterialized) {
 		t.Errorf("materialized = %v, want %v", res.Materialized, wantMaterialized)

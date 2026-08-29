@@ -1316,18 +1316,18 @@ func TestCityRuntimeBeadReconcileTick_SweepRespectsLiveAssignedWork(t *testing.T
 	}
 }
 
-func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
-	skipSlowCmdGCTest(t, "runs a full runtime tick/reconcile path; run make test-cmd-gc-process for full coverage")
-	cityPath := t.TempDir()
+func setupManualSessionOverlayTick(t *testing.T) (cityPath string, store beads.Store, manual beads.Bead, cfg *config.City) {
+	t.Helper()
+	cityPath = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityPath, "prompts"), 0o755); err != nil {
 		t.Fatalf("mkdir prompts: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(cityPath, "prompts", "worker.md"), []byte("# worker\n"), 0o644); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
-
-	store := beads.NewMemStore()
-	manual, err := store.Create(beads.Bead{
+	store = beads.NewMemStore()
+	var err error
+	manual, err = store.Create(beads.Bead{
 		Title:  "hal",
 		Type:   sessionBeadType,
 		Status: "open",
@@ -1343,8 +1343,7 @@ func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create manual session bead: %v", err)
 	}
-
-	cfg := &config.City{
+	cfg = &config.City{
 		Workspace: config.Workspace{
 			Name:     "my-city",
 			Provider: "claude",
@@ -1360,9 +1359,15 @@ func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
 			PromptTemplate:    "prompts/worker.md",
 			MinActiveSessions: intPtr(0),
 			MaxActiveSessions: intPtr(3),
-			ScaleCheck:        "printf 0",
 		}},
 	}
+	cfg.Agents[0].ScaleCheck = "printf 0"
+	return cityPath, store, manual, cfg
+}
+
+func TestCityRuntimeTick_RefreshesManualSessionOverlayAfterSync(t *testing.T) {
+	skipSlowCmdGCTest(t, "runs a full runtime tick/reconcile path; run make test-cmd-gc-process for full coverage")
+	cityPath, store, manual, cfg := setupManualSessionOverlayTick(t)
 
 	sp := runtime.NewFake()
 	var stderr bytes.Buffer

@@ -387,73 +387,18 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 `)
 
 	sockPath := filepath.Join(cityDir, ".gc", "controller.sock")
-	lis, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("Listen(%q): %v", sockPath, err)
-	}
-	defer lis.Close() //nolint:errcheck
-
-	commands := make(chan string, 3)
-	errCh := make(chan error, 1)
-	go func() {
-		defer close(commands)
-		for i := 0; i < 3; i++ {
-			conn, err := lis.Accept()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			buf := make([]byte, 64)
-			n, err := conn.Read(buf)
-			if err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			cmd := string(buf[:n])
-			commands <- cmd
-			reply := "ok\n"
-			if cmd == "ping\n" {
-				reply = "123\n"
-			}
-			if _, err := conn.Write([]byte(reply)); err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			conn.Close() //nolint:errcheck
-		}
-	}()
+	commands, errCh := startFakeControllerSocket(t, sockPath, 3)
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdSessionNew([]string{"demo/ant"}, "", "", "", true, &stdout, &stderr); code != 0 {
 		t.Fatalf("cmdSessionNew(acp) = %d, want 0; stderr=%s", code, stderr.String())
 	}
+	waitFakeControllerCommandCount(t, commands, errCh, 3)
+	assertACPSessionMCPMetadata(t, cityDir, "demo/ant")
+}
 
-	gotCommands := make([]string, 0, 3)
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(gotCommands) >= 3 {
-			break
-		}
-		select {
-		case err := <-errCh:
-			if err != nil {
-				t.Fatalf("controller socket: %v", err)
-			}
-		case cmd, ok := <-commands:
-			if !ok {
-				if len(gotCommands) != 3 {
-					t.Fatalf("controller commands = %v, want ping plus 2 pokes", gotCommands)
-				}
-				break
-			}
-			gotCommands = append(gotCommands, cmd)
-		case <-deadline:
-			t.Fatalf("timed out waiting for controller pokes, got %v", gotCommands)
-		}
-	}
-
+func assertACPSessionMCPMetadata(t *testing.T, cityDir, templateName string) {
+	t.Helper()
 	bead := onlySessionBead(t, cityDir)
 	if got := bead.Metadata[session.MCPIdentityMetadataKey]; got == "" {
 		t.Fatal("mcp_identity metadata = empty, want persisted identity")
@@ -464,7 +409,6 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 	if got := bead.Metadata[session.MCPServersSnapshotMetadataKey]; got == "" {
 		t.Fatal("mcp_servers_snapshot metadata = empty, want persisted snapshot")
 	}
-
 	servers, err := session.DecodeMCPServersSnapshot(bead.Metadata[session.MCPServersSnapshotMetadataKey])
 	if err != nil {
 		t.Fatalf("DecodeMCPServersSnapshot: %v", err)
@@ -478,7 +422,7 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 	if got, want := servers[0].Args[1], bead.Metadata["work_dir"]; got != want {
 		t.Fatalf("snapshot Args[1] = %q, want %q", got, want)
 	}
-	if got, want := servers[0].Args[2], "demo/ant"; got != want {
+	if got, want := servers[0].Args[2], templateName; got != want {
 		t.Fatalf("snapshot Args[2] = %q, want %q", got, want)
 	}
 }

@@ -75,6 +75,30 @@ func startFakeControllerSocket(t *testing.T, sockPath string, n int) (<-chan str
 	return commands, errCh
 }
 
+func waitFakeControllerCommandCount(t *testing.T, commands <-chan string, errCh <-chan error, n int) {
+	t.Helper()
+	got := make([]string, 0, n)
+	deadline := time.After(2 * time.Second)
+	for {
+		if len(got) >= n {
+			return
+		}
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("controller socket: %v", err)
+			}
+		case cmd, ok := <-commands:
+			if !ok {
+				t.Fatalf("controller commands = %v, want %d", got, n)
+			}
+			got = append(got, cmd)
+		case <-deadline:
+			t.Fatalf("timed out waiting for controller commands, got %v", got)
+		}
+	}
+}
+
 func waitFakeControllerCommands(t *testing.T, commands <-chan string, errCh <-chan error, want []string) {
 	t.Helper()
 	got := make([]string, 0, len(want))
