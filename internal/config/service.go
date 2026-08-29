@@ -49,7 +49,7 @@ type ServicePublicationConfig struct {
 }
 
 // KindOrDefault returns the normalized service kind.
-func (s Service) KindOrDefault() string {
+func KindOrDefault(s Service) string {
 	if s.Kind == "" {
 		return "workflow"
 	}
@@ -57,12 +57,12 @@ func (s Service) KindOrDefault() string {
 }
 
 // MountPathOrDefault returns the service mount path.
-func (s Service) MountPathOrDefault() string {
+func MountPathOrDefault(s Service) string {
 	return "/svc/" + s.Name
 }
 
 // PublishModeOrDefault returns the normalized publish mode.
-func (s Service) PublishModeOrDefault() string {
+func PublishModeOrDefault(s Service) string {
 	if s.PublishMode == "" {
 		return "private"
 	}
@@ -72,11 +72,11 @@ func (s Service) PublishModeOrDefault() string {
 // PublicationVisibilityOrDefault returns the normalized publication visibility.
 // Legacy publish_mode=direct maps to public publication intent for backward
 // compatibility with pre-supervisor workspace services.
-func (s Service) PublicationVisibilityOrDefault() string {
+func PublicationVisibilityOrDefault(s Service) string {
 	if v := strings.TrimSpace(strings.ToLower(s.Publication.Visibility)); v != "" {
 		return v
 	}
-	if s.PublishModeOrDefault() == "direct" {
+	if PublishModeOrDefault(s) == "direct" {
 		return "public"
 	}
 	return "private"
@@ -84,7 +84,7 @@ func (s Service) PublicationVisibilityOrDefault() string {
 
 // PublicationHostnameOrDefault returns the hostname label used for published
 // service URLs.
-func (s Service) PublicationHostnameOrDefault() string {
+func PublicationHostnameOrDefault(s Service) string {
 	if v := strings.TrimSpace(strings.ToLower(s.Publication.Hostname)); v != "" {
 		return v
 	}
@@ -92,7 +92,7 @@ func (s Service) PublicationHostnameOrDefault() string {
 }
 
 // StateRootOrDefault returns the managed runtime root for the service.
-func (s Service) StateRootOrDefault() string {
+func StateRootOrDefault(s Service) string {
 	if s.StateRoot != "" {
 		return filepath.Clean(s.StateRoot)
 	}
@@ -105,23 +105,7 @@ func NormalizePublicationLabel(value, fallback string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, ch := range value {
-		switch {
-		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
-			b.WriteRune(ch)
-			prevDash = false
-		case ch == '-' || ch == '_':
-			if b.Len() == 0 || prevDash {
-				continue
-			}
-			b.WriteByte('-')
-			prevDash = true
-		default:
-			if b.Len() == 0 || prevDash {
-				continue
-			}
-			b.WriteByte('-')
-			prevDash = true
-		}
+		appendPublicationLabelRune(&b, &prevDash, ch)
 		if b.Len() >= 63 {
 			break
 		}
@@ -137,6 +121,26 @@ func NormalizePublicationLabel(value, fallback string) string {
 		return fallback
 	}
 	return out
+}
+
+func appendPublicationLabelRune(b *strings.Builder, prevDash *bool, ch rune) {
+	switch {
+	case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+		b.WriteRune(ch)
+		*prevDash = false
+	case ch == '-' || ch == '_':
+		appendPublicationLabelDash(b, prevDash)
+	default:
+		appendPublicationLabelDash(b, prevDash)
+	}
+}
+
+func appendPublicationLabelDash(b *strings.Builder, prevDash *bool) {
+	if b.Len() == 0 || *prevDash {
+		return
+	}
+	b.WriteByte('-')
+	*prevDash = true
 }
 
 // ServiceWorkflowConfig configures controller-owned workflow services.
@@ -161,75 +165,142 @@ func ValidateServices(services []Service) error {
 	seen := make(map[string]bool, len(services))
 	seenRoots := make(map[string]Service, len(services))
 	for i, svc := range services {
-		if svc.Name == "" {
-			return fmt.Errorf("service[%d]: name is required", i)
+		if err := validateServiceIdentity(svc, i, seen); err != nil {
+			return err
 		}
-		if !validServiceName.MatchString(svc.Name) {
-			return fmt.Errorf("service %q: name must match [a-zA-Z0-9][a-zA-Z0-9_-]*", svc.Name)
+		if err := validateServiceModes(svc); err != nil {
+			return err
 		}
-		if seen[svc.Name] {
-			if svc.SourceDir != "" {
-				return fmt.Errorf("service %q: duplicate name (from %q)", svc.Name, svc.SourceDir)
-			}
-			return fmt.Errorf("service %q: duplicate name", svc.Name)
+		root, err := validateServiceStateRoot(svc)
+		if err != nil {
+			return err
 		}
-		seen[svc.Name] = true
+		if err := recordServiceStateRoot(svc, root, seenRoots); err != nil {
+			return err
+		}
+		if err := validateServiceKindConfig(svc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-		switch svc.KindOrDefault() {
-		case "workflow", "proxy_process":
-		default:
-			return fmt.Errorf("service %q: kind must be \"workflow\" or \"proxy_process\", got %q", svc.Name, svc.Kind)
+func validateServiceIdentity(svc Service, index int, seen map[string]bool) error {
+	if svc.Name == "" {
+		return fmt.Errorf("service[%d]: name is required", index)
+	}
+	if !validServiceName.MatchString(svc.Name) {
+		return fmt.Errorf("service %q: name must match [a-zA-Z0-9][a-zA-Z0-9_-]*", svc.Name)
+	}
+	if seen[svc.Name] {
+		if svc.SourceDir != "" {
+			return fmt.Errorf("service %q: duplicate name (from %q)", svc.Name, svc.SourceDir)
 		}
-		switch svc.PublishModeOrDefault() {
-		case "private", "direct":
-		default:
-			return fmt.Errorf("service %q: publish_mode must be \"private\" or \"direct\", got %q", svc.Name, svc.PublishMode)
-		}
-		switch svc.PublicationVisibilityOrDefault() {
-		case "private", "public", "tenant":
-		default:
-			return fmt.Errorf("service %q: publication.visibility must be \"private\", \"public\", or \"tenant\", got %q", svc.Name, svc.Publication.Visibility)
-		}
-		if svc.PublishMode == "direct" && svc.Publication.Visibility != "" && svc.PublicationVisibilityOrDefault() != "public" {
-			return fmt.Errorf("service %q: publish_mode=direct requires publication.visibility to be omitted or \"public\"", svc.Name)
-		}
-		if hostname := strings.TrimSpace(strings.ToLower(svc.Publication.Hostname)); hostname != "" && !validPublicationLabel.MatchString(hostname) {
-			return fmt.Errorf("service %q: publication.hostname must be a single DNS label, got %q", svc.Name, svc.Publication.Hostname)
-		}
+		return fmt.Errorf("service %q: duplicate name", svc.Name)
+	}
+	seen[svc.Name] = true
+	return nil
+}
 
-		root := filepath.ToSlash(filepath.Clean(svc.StateRootOrDefault()))
-		prefix := filepath.ToSlash(citylayout.RuntimeServicesRoot) + "/"
-		if !strings.HasPrefix(root, prefix) {
-			return fmt.Errorf("service %q: state_root must stay under %s/, got %q", svc.Name, filepath.ToSlash(citylayout.RuntimeServicesRoot), svc.StateRootOrDefault())
-		}
-		if strings.Contains(root, "../") || strings.HasSuffix(root, "/..") {
-			return fmt.Errorf("service %q: state_root may not traverse upward, got %q", svc.Name, svc.StateRootOrDefault())
-		}
-		if existing, ok := seenRoots[root]; ok {
-			// Shared state roots are allowed only when both services come from the
-			// same pack source. This preserves the intended multi-service pack use
-			// case without letting one pack or a manual service collide with another.
-			if existing.SourceDir == "" || svc.SourceDir == "" || existing.SourceDir != svc.SourceDir {
-				return fmt.Errorf(
-					"service %q: state_root %q already used by service %q; shared state_root is only allowed within the same pack source",
-					svc.Name,
-					svc.StateRootOrDefault(),
-					existing.Name,
-				)
-			}
-		} else {
-			seenRoots[root] = svc
-		}
+func validateServiceModes(svc Service) error {
+	if err := validateServiceKind(svc); err != nil {
+		return err
+	}
+	if err := validateServicePublishMode(svc); err != nil {
+		return err
+	}
+	if err := validateServiceVisibility(svc); err != nil {
+		return err
+	}
+	if err := validateDirectPublication(svc); err != nil {
+		return err
+	}
+	return validateServiceHostname(svc)
+}
 
-		switch svc.KindOrDefault() {
-		case "workflow":
-			if svc.Workflow.Contract == "" {
-				return fmt.Errorf("service %q: workflow.contract is required for workflow services", svc.Name)
-			}
-		case "proxy_process":
-			if len(svc.Process.Command) == 0 || strings.TrimSpace(svc.Process.Command[0]) == "" {
-				return fmt.Errorf("service %q: process.command is required for proxy_process services", svc.Name)
-			}
+func validateServiceKind(svc Service) error {
+	switch KindOrDefault(svc) {
+	case "workflow", "proxy_process":
+		return nil
+	default:
+		return fmt.Errorf("service %q: kind must be \"workflow\" or \"proxy_process\", got %q", svc.Name, svc.Kind)
+	}
+}
+
+func validateServicePublishMode(svc Service) error {
+	switch PublishModeOrDefault(svc) {
+	case "private", "direct":
+		return nil
+	default:
+		return fmt.Errorf("service %q: publish_mode must be \"private\" or \"direct\", got %q", svc.Name, svc.PublishMode)
+	}
+}
+
+func validateServiceVisibility(svc Service) error {
+	switch PublicationVisibilityOrDefault(svc) {
+	case "private", "public", "tenant":
+		return nil
+	default:
+		return fmt.Errorf("service %q: publication.visibility must be \"private\", \"public\", or \"tenant\", got %q", svc.Name, svc.Publication.Visibility)
+	}
+}
+
+func validateDirectPublication(svc Service) error {
+	if svc.PublishMode == "direct" && svc.Publication.Visibility != "" && PublicationVisibilityOrDefault(svc) != "public" {
+		return fmt.Errorf("service %q: publish_mode=direct requires publication.visibility to be omitted or \"public\"", svc.Name)
+	}
+	return nil
+}
+
+func validateServiceHostname(svc Service) error {
+	hostname := strings.TrimSpace(strings.ToLower(svc.Publication.Hostname))
+	if hostname != "" && !validPublicationLabel.MatchString(hostname) {
+		return fmt.Errorf("service %q: publication.hostname must be a single DNS label, got %q", svc.Name, svc.Publication.Hostname)
+	}
+	return nil
+}
+
+func validateServiceStateRoot(svc Service) (string, error) {
+	root := filepath.ToSlash(filepath.Clean(StateRootOrDefault(svc)))
+	prefix := filepath.ToSlash(citylayout.RuntimeServicesRoot) + "/"
+	if !strings.HasPrefix(root, prefix) {
+		return "", fmt.Errorf("service %q: state_root must stay under %s/, got %q", svc.Name, filepath.ToSlash(citylayout.RuntimeServicesRoot), StateRootOrDefault(svc))
+	}
+	if strings.Contains(root, "../") || strings.HasSuffix(root, "/..") {
+		return "", fmt.Errorf("service %q: state_root may not traverse upward, got %q", svc.Name, StateRootOrDefault(svc))
+	}
+	return root, nil
+}
+
+func recordServiceStateRoot(svc Service, root string, seenRoots map[string]Service) error {
+	existing, ok := seenRoots[root]
+	if !ok {
+		seenRoots[root] = svc
+		return nil
+	}
+	// Shared state roots are allowed only when both services come from the
+	// same pack source. This preserves the intended multi-service pack use
+	// case without letting one pack or a manual service collide with another.
+	if existing.SourceDir == "" || svc.SourceDir == "" || existing.SourceDir != svc.SourceDir {
+		return fmt.Errorf(
+			"service %q: state_root %q already used by service %q; shared state_root is only allowed within the same pack source",
+			svc.Name,
+			StateRootOrDefault(svc),
+			existing.Name,
+		)
+	}
+	return nil
+}
+
+func validateServiceKindConfig(svc Service) error {
+	switch KindOrDefault(svc) {
+	case "workflow":
+		if svc.Workflow.Contract == "" {
+			return fmt.Errorf("service %q: workflow.contract is required for workflow services", svc.Name)
+		}
+	case "proxy_process":
+		if len(svc.Process.Command) == 0 || strings.TrimSpace(svc.Process.Command[0]) == "" {
+			return fmt.Errorf("service %q: process.command is required for proxy_process services", svc.Name)
 		}
 	}
 	return nil

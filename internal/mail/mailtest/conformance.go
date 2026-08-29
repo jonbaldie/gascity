@@ -15,9 +15,44 @@ import (
 // newProvider returns a fresh, empty provider per test.
 func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
 	t.Helper()
+	runMailSendReturnsMatchingFields(t, newProvider)
+	runMailSendAssignsUniqueIDs(t, newProvider)
+	runMailSendSetsRecentCreatedAt(t, newProvider)
+	runMailInboxEmptyReturnsNil(t, newProvider)
+	runMailInboxReturnsMessagesSentToRecipient(t, newProvider)
+	runMailInboxFiltersByRecipient(t, newProvider)
+	runMailInboxExcludesReadMessages(t, newProvider)
+	runMailCheckReturnsUnreadMessages(t, newProvider)
+	runMailCheckDoesNotMarkAsRead(t, newProvider)
+	runMailReadReturnsCorrectMessage(t, newProvider)
+	runMailReadMarksAsRead(t, newProvider)
+	runMailReadMessageStillAccessible(t, newProvider)
+	runMailReadUnknownIDReturnsError(t, newProvider)
+	runMailGetReturnsMessage(t, newProvider)
+	runMailGetDoesNotMarkRead(t, newProvider)
+	runMailGetUnknownIDErrors(t, newProvider)
+	runMailMarkReadFiltersFromInbox(t, newProvider)
+	runMailMarkUnreadRestoresToInbox(t, newProvider)
+	runMailReplyInheritsThreadID(t, newProvider)
+	runMailReplySetsReplyTo(t, newProvider)
+	runMailReplyGoesToOriginalSender(t, newProvider)
+	runMailThreadReturnsAllInThread(t, newProvider)
+	runMailThreadEmpty(t, newProvider)
+	runMailCountTotalAndUnread(t, newProvider)
+	runMailCountEmptyInbox(t, newProvider)
+	runMailDeleteRemovesFromAll(t, newProvider)
+	runMailArchiveRemovesFromInbox(t, newProvider)
+	runMailArchiveAlreadyArchivedReturnsError(t, newProvider)
+	runMailArchiveUnknownIDReturnsError(t, newProvider)
+	runMailLifecycleSendInboxReadInboxEmpty(t, newProvider)
+	runMailLifecycleSendCheckArchiveInboxEmpty(t, newProvider)
+	runMailLifecycleMarkReadUnreadToggle(t, newProvider)
+}
 
-	// --- Group 1: Send ---
+// --- Group 1: Send ---
 
+func runMailSendReturnsMatchingFields(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Send_ReturnsMatchingFields", func(t *testing.T) {
 		p := newProvider(t)
 		m, err := p.Send("alice", "bob", "Greetings", "hello")
@@ -40,7 +75,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Body = %q, want %q", m.Body, "hello")
 		}
 	})
+}
 
+func runMailSendAssignsUniqueIDs(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Send_AssignsUniqueIDs", func(t *testing.T) {
 		p := newProvider(t)
 		m1, err := p.Send("alice", "bob", "", "first")
@@ -55,7 +93,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("two sends produced same ID %q", m1.ID)
 		}
 	})
+}
 
+func runMailSendSetsRecentCreatedAt(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Send_SetsRecentCreatedAt", func(t *testing.T) {
 		p := newProvider(t)
 		before := time.Now().Add(-time.Minute)
@@ -68,9 +109,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("CreatedAt = %v, want within ±1 minute of now", m.CreatedAt)
 		}
 	})
+}
 
-	// --- Group 2: Inbox ---
+// --- Group 2: Inbox ---
 
+func runMailInboxEmptyReturnsNil(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Inbox_EmptyReturnsNil", func(t *testing.T) {
 		p := newProvider(t)
 		msgs, err := p.Inbox("bob")
@@ -81,7 +125,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox on empty provider = %v, want nil", msgs)
 		}
 	})
+}
 
+func runMailInboxReturnsMessagesSentToRecipient(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Inbox_ReturnsMessagesSentToRecipient", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "for bob")
@@ -99,7 +146,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox msg ID = %q, want %q", msgs[0].ID, sent.ID)
 		}
 	})
+}
 
+func runMailInboxFiltersByRecipient(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Inbox_FiltersByRecipient", func(t *testing.T) {
 		p := newProvider(t)
 		if _, err := p.Send("alice", "bob", "", "for bob"); err != nil {
@@ -119,7 +169,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox msg To = %q, want %q", msgs[0].To, "bob")
 		}
 	})
+}
 
+func runMailInboxExcludesReadMessages(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Inbox_ExcludesReadMessages", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "will be read")
@@ -137,9 +190,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Read = %d messages, want 0", len(msgs))
 		}
 	})
+}
 
-	// --- Group 3: Check ---
+// --- Group 3: Check ---
 
+func runMailCheckReturnsUnreadMessages(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Check_ReturnsUnreadMessages", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "check me")
@@ -157,7 +213,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Check msg ID = %q, want %q", msgs[0].ID, sent.ID)
 		}
 	})
+}
 
+func runMailCheckDoesNotMarkAsRead(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Check_DoesNotMarkAsRead", func(t *testing.T) {
 		p := newProvider(t)
 		if _, err := p.Send("alice", "bob", "", "peek"); err != nil {
@@ -175,9 +234,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Check = %d messages, want 1", len(msgs))
 		}
 	})
+}
 
-	// --- Group 4: Read ---
+// --- Group 4: Read ---
 
+func runMailReadReturnsCorrectMessage(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Read_ReturnsCorrectMessage", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Sub", "read me")
@@ -201,7 +263,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Body = %q, want %q", m.Body, "read me")
 		}
 	})
+}
 
+func runMailReadMarksAsRead(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Read_MarksAsRead", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "once")
@@ -219,7 +284,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Read = %d messages, want 0", len(msgs))
 		}
 	})
+}
 
+func runMailReadMessageStillAccessible(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Read_MessageStillAccessible", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "still here")
@@ -238,7 +306,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Body = %q, want %q", m.Body, "still here")
 		}
 	})
+}
 
+func runMailReadUnknownIDReturnsError(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Read_UnknownIDReturnsError", func(t *testing.T) {
 		p := newProvider(t)
 		_, err := p.Read("nonexistent")
@@ -246,9 +317,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Error("Read(nonexistent) should return error")
 		}
 	})
+}
 
-	// --- Group 5: Get ---
+// --- Group 5: Get ---
 
+func runMailGetReturnsMessage(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Get_ReturnsMessage", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Hi", "body")
@@ -266,7 +340,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Body = %q, want %q", m.Body, "body")
 		}
 	})
+}
 
+func runMailGetDoesNotMarkRead(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Get_DoesNotMarkRead", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "peek")
@@ -285,7 +362,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Get = %d, want 1 (Get must not mark read)", len(msgs))
 		}
 	})
+}
 
+func runMailGetUnknownIDErrors(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Get_UnknownIDErrors", func(t *testing.T) {
 		p := newProvider(t)
 		_, err := p.Get("nonexistent")
@@ -293,9 +373,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Error("Get(nonexistent) should return error")
 		}
 	})
+}
 
-	// --- Group 6: MarkRead / MarkUnread ---
+// --- Group 6: MarkRead / MarkUnread ---
 
+func runMailMarkReadFiltersFromInbox(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("MarkRead_FiltersFromInbox", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "mark me")
@@ -313,7 +396,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after MarkRead = %d, want 0", len(msgs))
 		}
 	})
+}
 
+func runMailMarkUnreadRestoresToInbox(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("MarkUnread_RestoresToInbox", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "toggle")
@@ -334,9 +420,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after MarkUnread = %d, want 1", len(msgs))
 		}
 	})
+}
 
-	// --- Group 7: Reply ---
+// --- Group 7: Reply ---
 
+func runMailReplyInheritsThreadID(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Reply_InheritsThreadID", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Hello", "first")
@@ -351,7 +440,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Reply ThreadID = %q, want %q", reply.ThreadID, sent.ThreadID)
 		}
 	})
+}
 
+func runMailReplySetsReplyTo(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Reply_SetsReplyTo", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Hello", "first")
@@ -366,7 +458,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Reply ReplyTo = %q, want %q", reply.ReplyTo, sent.ID)
 		}
 	})
+}
 
+func runMailReplyGoesToOriginalSender(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Reply_GoesToOriginalSender", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Hello", "first")
@@ -384,9 +479,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Reply From = %q, want %q", reply.From, "bob")
 		}
 	})
+}
 
-	// --- Group 8: Thread ---
+// --- Group 8: Thread ---
 
+func runMailThreadReturnsAllInThread(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Thread_ReturnsAllInThread", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "Hello", "first")
@@ -404,7 +502,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Fatalf("Thread = %d messages, want 2", len(msgs))
 		}
 	})
+}
 
+func runMailThreadEmpty(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Thread_Empty", func(t *testing.T) {
 		p := newProvider(t)
 		msgs, err := p.Thread("nonexistent-thread")
@@ -415,9 +516,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Thread(nonexistent) = %d messages, want 0", len(msgs))
 		}
 	})
+}
 
-	// --- Group 9: Count ---
+// --- Group 9: Count ---
 
+func runMailCountTotalAndUnread(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Count_TotalAndUnread", func(t *testing.T) {
 		p := newProvider(t)
 		if _, err := p.Send("alice", "bob", "", "msg1"); err != nil {
@@ -441,7 +545,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("unread = %d, want 1", unread)
 		}
 	})
+}
 
+func runMailCountEmptyInbox(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Count_EmptyInbox", func(t *testing.T) {
 		p := newProvider(t)
 		total, unread, err := p.Count("nobody")
@@ -452,9 +559,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Count = (%d, %d), want (0, 0)", total, unread)
 		}
 	})
+}
 
-	// --- Group 10: Delete ---
+// --- Group 10: Delete ---
 
+func runMailDeleteRemovesFromAll(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Delete_RemovesFromAll", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "delete me")
@@ -472,9 +582,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Delete = %d, want 0", len(msgs))
 		}
 	})
+}
 
-	// --- Group 11: Archive ---
+// --- Group 11: Archive ---
 
+func runMailArchiveRemovesFromInbox(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Archive_RemovesFromInbox", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "archive me")
@@ -492,7 +605,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Archive = %d messages, want 0", len(msgs))
 		}
 	})
+}
 
+func runMailArchiveAlreadyArchivedReturnsError(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Archive_AlreadyArchivedReturnsError", func(t *testing.T) {
 		p := newProvider(t)
 		sent, err := p.Send("alice", "bob", "", "double archive")
@@ -507,7 +623,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("second Archive = %v, want ErrAlreadyArchived", err)
 		}
 	})
+}
 
+func runMailArchiveUnknownIDReturnsError(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Archive_UnknownIDReturnsError", func(t *testing.T) {
 		p := newProvider(t)
 		err := p.Archive("nonexistent")
@@ -515,55 +634,79 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Error("Archive(nonexistent) should return error")
 		}
 	})
+}
 
-	// --- Group 12: Lifecycle ---
+// --- Group 12: Lifecycle ---
 
+func runMailLifecycleSendInboxReadInboxEmpty(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Lifecycle_SendInboxReadInboxEmpty", func(t *testing.T) {
 		p := newProvider(t)
-
-		// Send.
-		sent, err := p.Send("alice", "bob", "", "lifecycle")
-		if err != nil {
-			t.Fatalf("Send: %v", err)
-		}
-
-		// Inbox shows it.
-		msgs, err := p.Inbox("bob")
-		if err != nil {
-			t.Fatalf("Inbox: %v", err)
-		}
-		if len(msgs) != 1 {
-			t.Fatalf("Inbox = %d messages, want 1", len(msgs))
-		}
-
-		// Read it.
-		m, err := p.Read(sent.ID)
-		if err != nil {
-			t.Fatalf("Read: %v", err)
-		}
-		if m.Body != "lifecycle" {
-			t.Errorf("Body = %q, want %q", m.Body, "lifecycle")
-		}
-
-		// Inbox now empty (read messages filtered out).
-		msgs, err = p.Inbox("bob")
-		if err != nil {
-			t.Fatalf("Inbox after Read: %v", err)
-		}
-		if len(msgs) != 0 {
-			t.Errorf("Inbox after Read = %d messages, want 0", len(msgs))
-		}
-
-		// But message is still accessible via Get.
-		m, err = p.Get(sent.ID)
-		if err != nil {
-			t.Fatalf("Get after Read: %v", err)
-		}
-		if m.Body != "lifecycle" {
-			t.Errorf("Body = %q, want %q", m.Body, "lifecycle")
-		}
+		mailLifecycleSendInboxReadInboxEmpty(t, p)
 	})
+}
 
+func mailLifecycleSendInboxReadInboxEmpty(t *testing.T, p mail.Provider) {
+	t.Helper()
+	sent := mailLifecycleSendAndCheckInbox(t, p)
+	mailLifecycleReadAndCheckInbox(t, p, sent)
+	mailLifecycleGetAfterRead(t, p, sent)
+}
+
+func mailLifecycleSendAndCheckInbox(t *testing.T, p mail.Provider) mail.Message {
+	t.Helper()
+	// Send.
+	sent, err := p.Send("alice", "bob", "", "lifecycle")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	// Inbox shows it.
+	msgs, err := p.Inbox("bob")
+	if err != nil {
+		t.Fatalf("Inbox: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("Inbox = %d messages, want 1", len(msgs))
+	}
+	return sent
+}
+
+func mailLifecycleReadAndCheckInbox(t *testing.T, p mail.Provider, sent mail.Message) {
+	t.Helper()
+	// Read it.
+	m, err := p.Read(sent.ID)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if m.Body != "lifecycle" {
+		t.Errorf("Body = %q, want %q", m.Body, "lifecycle")
+	}
+
+	// Inbox now empty (read messages filtered out).
+	msgs, err := p.Inbox("bob")
+	if err != nil {
+		t.Fatalf("Inbox after Read: %v", err)
+	}
+	if len(msgs) != 0 {
+		t.Errorf("Inbox after Read = %d messages, want 0", len(msgs))
+	}
+}
+
+func mailLifecycleGetAfterRead(t *testing.T, p mail.Provider, sent mail.Message) {
+	t.Helper()
+	// But message is still accessible via Get.
+	m, err := p.Get(sent.ID)
+	if err != nil {
+		t.Fatalf("Get after Read: %v", err)
+	}
+	if m.Body != "lifecycle" {
+		t.Errorf("Body = %q, want %q", m.Body, "lifecycle")
+	}
+}
+
+func runMailLifecycleSendCheckArchiveInboxEmpty(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Lifecycle_SendCheckArchiveInboxEmpty", func(t *testing.T) {
 		p := newProvider(t)
 
@@ -596,7 +739,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) mail.Provider
 			t.Errorf("Inbox after Archive = %d messages, want 0", len(msgs))
 		}
 	})
+}
 
+func runMailLifecycleMarkReadUnreadToggle(t *testing.T, newProvider func(t *testing.T) mail.Provider) {
+	t.Helper()
 	t.Run("Lifecycle_MarkReadUnreadToggle", func(t *testing.T) {
 		p := newProvider(t)
 

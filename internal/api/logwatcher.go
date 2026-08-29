@@ -61,42 +61,52 @@ func (lw *logFileWatcher) switchToPolling(reason string) {
 func (lw *logFileWatcher) watchPath(path string, reset bool) {
 	path = strings.TrimSpace(path)
 	lw.logPath = path
-	if lw.watcher != nil {
-		lw.watcher.Close() //nolint:errcheck
-		lw.watcher = nil
-	}
-	if lw.fallbackPoll != nil {
-		lw.fallbackPoll.Stop()
-		lw.fallbackPoll = nil
-	}
+	lw.closeWatcher()
+	lw.stopFallbackPoll()
 	if path == "" {
-		if reset && lw.onReset != nil {
-			lw.onReset()
-		}
+		lw.resetIfRequested(reset)
 		return
 	}
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		lw.fallbackPoll = time.NewTicker(outputStreamPollInterval)
-		log.Printf("session stream: fsnotify unavailable for %s, falling back to polling", path)
-		if reset && lw.onReset != nil {
-			lw.onReset()
-		}
+		lw.fallbackForPath(path, "fsnotify unavailable", reset)
 		return
 	}
 	if addErr := watcher.Add(path); addErr != nil {
 		_ = watcher.Close()
-		lw.fallbackPoll = time.NewTicker(outputStreamPollInterval)
-		log.Printf("session stream: fsnotify watch failed for %s, falling back to polling", path)
-		if reset && lw.onReset != nil {
-			lw.onReset()
-		}
+		lw.fallbackForPath(path, "fsnotify watch failed", reset)
 		return
 	}
 	lw.watcher = watcher
+	lw.resetIfRequested(reset)
+}
+
+func (lw *logFileWatcher) closeWatcher() {
+	if lw.watcher == nil {
+		return
+	}
+	lw.watcher.Close() //nolint:errcheck
+	lw.watcher = nil
+}
+
+func (lw *logFileWatcher) stopFallbackPoll() {
+	if lw.fallbackPoll == nil {
+		return
+	}
+	lw.fallbackPoll.Stop()
+	lw.fallbackPoll = nil
+}
+
+func (lw *logFileWatcher) resetIfRequested(reset bool) {
 	if reset && lw.onReset != nil {
 		lw.onReset()
 	}
+}
+
+func (lw *logFileWatcher) fallbackForPath(path, reason string, reset bool) {
+	lw.fallbackPoll = time.NewTicker(outputStreamPollInterval)
+	log.Printf("session stream: %s for %s, falling back to polling", reason, path)
+	lw.resetIfRequested(reset)
 }
 
 // UpdatePath retargets the watcher to a new transcript path when providers
@@ -126,110 +136,162 @@ type RunOpts struct {
 // Run executes the main event loop. It calls readAndEmit on file changes
 // and writeKeepalive on keepalive ticks. Blocks until ctx is canceled.
 func (lw *logFileWatcher) Run(ctx context.Context, readAndEmit func() bool, writeKeepalive func(), opts ...RunOpts) {
-	keepalive := time.NewTicker(sseKeepalive)
-	defer keepalive.Stop()
-	watcherPoll := time.NewTicker(outputStreamPollInterval)
-	defer watcherPoll.Stop()
+	run := newLogWatcherRun(lw, ctx, readAndEmit, writeKeepalive, opts)
+	defer run.close()
+	run.initialRead()
+	for {
+		if lw.watcher != nil {
+			if runWatcherSelect(run) {
+				return
+			}
+			continue
+		}
+		if runPollingSelect(run) {
+			return
+		}
+	}
+}
 
-	// Stall detection: fires when no data arrives for stallTimeout,
-	// then repeats every stallTimeout until data resumes.
+type logWatcherRun struct {
+	lw             *logFileWatcher
+	ctx            context.Context
+	readAndEmit    func() bool
+	writeKeepalive func()
+	keepalive      *time.Ticker
+	watcherPoll    *time.Ticker
+	stallTicker    *time.Ticker
+	stallTimeout   time.Duration
+	onStall        func()
+	stallC         <-chan time.Time
+	wake           <-chan struct{}
+}
+
+func newLogWatcherRun(lw *logFileWatcher, ctx context.Context, readAndEmit func() bool, writeKeepalive func(), opts []RunOpts) *logWatcherRun {
+	stallTimeout, onStall, wake := logWatcherRunOptions(opts)
+	keepalive := time.NewTicker(sseKeepalive)
+	watcherPoll := time.NewTicker(outputStreamPollInterval)
+	stallTicker := time.NewTicker(stallTimeout)
+	stallTicker.Stop() // start stopped — armed after first data
 	var stallC <-chan time.Time
-	var onStall func()
+	if onStall != nil {
+		stallC = stallTicker.C
+	}
+	return &logWatcherRun{
+		lw:             lw,
+		ctx:            ctx,
+		readAndEmit:    readAndEmit,
+		writeKeepalive: writeKeepalive,
+		keepalive:      keepalive,
+		watcherPoll:    watcherPoll,
+		stallTicker:    stallTicker,
+		stallTimeout:   stallTimeout,
+		onStall:        onStall,
+		stallC:         stallC,
+		wake:           wake,
+	}
+}
+
+func logWatcherRunOptions(opts []RunOpts) (time.Duration, func(), <-chan struct{}) {
 	stallTimeout := 5 * time.Second
+	var onStall func()
 	var wake <-chan struct{}
-	if len(opts) > 0 && opts[0].OnStall != nil {
+	if len(opts) > 0 {
 		onStall = opts[0].OnStall
+		wake = opts[0].Wake
 		if opts[0].StallTimeout > 0 {
 			stallTimeout = opts[0].StallTimeout
 		}
 	}
-	if len(opts) > 0 {
-		wake = opts[0].Wake
-	}
-	stallTicker := time.NewTicker(stallTimeout)
-	stallTicker.Stop() // start stopped — armed after first data
-	defer stallTicker.Stop()
-	if onStall != nil {
-		// Arm after initial emit (below) by letting the first tick start
-		// the stall countdown.
-		stallC = stallTicker.C
-	}
+	return stallTimeout, onStall, wake
+}
 
-	dataArrived := func() {
-		// Reset the stall ticker so next fire is stallTimeout from now.
-		stallTicker.Reset(stallTimeout)
-	}
+func (run *logWatcherRun) close() {
+	run.keepalive.Stop()
+	run.watcherPoll.Stop()
+	run.stallTicker.Stop()
+}
 
+func (run *logWatcherRun) initialRead() {
 	// Emit initial state immediately.
-	_ = readAndEmit()
-	if onStall != nil {
-		stallTicker.Reset(stallTimeout)
-		stallC = stallTicker.C
+	_ = run.readAndEmit()
+	if run.onStall != nil {
+		run.stallTicker.Reset(run.stallTimeout)
 	}
+}
 
-	for {
-		if lw.watcher != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case ev, ok := <-lw.watcher.Events:
-				if !ok {
-					return
-				}
-				if ev.Has(fsnotify.Write) {
-					if readAndEmit() {
-						dataArrived()
-					}
-				}
-				if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-					lw.switchToPolling("file removed/renamed")
-					if readAndEmit() {
-						dataArrived()
-					}
-				}
-			case err, ok := <-lw.watcher.Errors:
-				if !ok {
-					return
-				}
-				lw.switchToPolling("watcher error: " + err.Error())
-			case _, ok := <-wake:
-				if !ok {
-					wake = nil
-					continue
-				}
-				if readAndEmit() {
-					dataArrived()
-				}
-			case <-watcherPoll.C:
-				if readAndEmit() {
-					dataArrived()
-				}
-			case <-keepalive.C:
-				writeKeepalive()
-			case <-stallC:
-				onStall()
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return
-			case <-lw.fallbackPoll.C:
-				if readAndEmit() {
-					dataArrived()
-				}
-			case _, ok := <-wake:
-				if !ok {
-					wake = nil
-					continue
-				}
-				if readAndEmit() {
-					dataArrived()
-				}
-			case <-keepalive.C:
-				writeKeepalive()
-			case <-stallC:
-				onStall()
-			}
-		}
+func (run *logWatcherRun) readAndTrack() {
+	if run.readAndEmit() {
+		// Reset the stall ticker so next fire is stallTimeout from now.
+		run.stallTicker.Reset(run.stallTimeout)
 	}
+}
+
+func runWatcherSelect(run *logWatcherRun) bool {
+	select {
+	case <-run.ctx.Done():
+		return true
+	case ev, ok := <-run.lw.watcher.Events:
+		return readWatcherEvent(run, ev, ok)
+	case err, ok := <-run.lw.watcher.Errors:
+		return readWatcherError(run, err, ok)
+	case _, ok := <-run.wake:
+		consumeWatcherWake(run, ok)
+	case <-run.watcherPoll.C:
+		run.readAndTrack()
+	case <-run.keepalive.C:
+		run.writeKeepalive()
+	case <-run.stallC:
+		run.onStall()
+	}
+	return false
+}
+
+func readWatcherEvent(run *logWatcherRun, ev fsnotify.Event, ok bool) bool {
+	if !ok {
+		return true
+	}
+	handleWatcherEvent(run, ev)
+	return false
+}
+
+func readWatcherError(run *logWatcherRun, err error, ok bool) bool {
+	if !ok {
+		return true
+	}
+	run.lw.switchToPolling("watcher error: " + err.Error())
+	return false
+}
+
+func handleWatcherEvent(run *logWatcherRun, ev fsnotify.Event) {
+	if ev.Has(fsnotify.Write) {
+		run.readAndTrack()
+	}
+	if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
+		run.lw.switchToPolling("file removed/renamed")
+		run.readAndTrack()
+	}
+}
+
+func consumeWatcherWake(run *logWatcherRun, ok bool) {
+	if !ok {
+		run.wake = nil
+		return
+	}
+	run.readAndTrack()
+}
+
+func runPollingSelect(run *logWatcherRun) bool {
+	select {
+	case <-run.ctx.Done():
+		return true
+	case <-run.lw.fallbackPoll.C:
+		run.readAndTrack()
+	case _, ok := <-run.wake:
+		consumeWatcherWake(run, ok)
+	case <-run.keepalive.C:
+		run.writeKeepalive()
+	case <-run.stallC:
+		run.onStall()
+	}
+	return false
 }

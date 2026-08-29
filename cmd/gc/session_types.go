@@ -61,6 +61,20 @@ type drainState struct {
 	followUp   bool   // true when the controller should trigger one more immediate tick
 }
 
+func (ds *drainState) clone() *drainState {
+	if ds == nil {
+		return nil
+	}
+	return &drainState{
+		startedAt:  ds.startedAt,
+		deadline:   ds.deadline,
+		reason:     ds.reason,
+		generation: ds.generation,
+		ackSet:     ds.ackSet,
+		followUp:   ds.followUp,
+	}
+}
+
 // idleProbeState tracks an async WaitForIdle probe for interactive idle sleep.
 // It stays in-memory only and is consumed on a later reconciler tick.
 type idleProbeState struct {
@@ -74,7 +88,7 @@ type drainTracker struct {
 	mu              sync.Mutex
 	drains          map[string]*drainState     // session bead ID -> drain state
 	idleProbes      map[string]*idleProbeState // session bead ID -> async idle probe
-	idleProbeCursor int
+	IdleProbeCursor int
 }
 
 func newDrainTracker() *drainTracker {
@@ -90,10 +104,20 @@ func (dt *drainTracker) get(beadID string) *drainState {
 	return dt.drains[beadID]
 }
 
+// Get returns the tracked drain state for a session bead.
+func (dt *drainTracker) Get(beadID string) *drainState {
+	return dt.get(beadID)
+}
+
 func (dt *drainTracker) set(beadID string, ds *drainState) {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 	dt.drains[beadID] = ds
+}
+
+// Set records the drain state for a session bead.
+func (dt *drainTracker) Set(beadID string, ds *drainState) {
+	dt.set(beadID, ds)
 }
 
 func (dt *drainTracker) remove(beadID string) {
@@ -102,14 +126,24 @@ func (dt *drainTracker) remove(beadID string) {
 	delete(dt.drains, beadID)
 }
 
+// Remove clears the drain state for a session bead.
+func (dt *drainTracker) Remove(beadID string) {
+	dt.remove(beadID)
+}
+
 func (dt *drainTracker) all() map[string]*drainState {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 	cp := make(map[string]*drainState, len(dt.drains))
 	for k, v := range dt.drains {
-		cp[k] = v
+		cp[k] = v.clone()
 	}
 	return cp
+}
+
+// All returns a copy of the tracked drain states.
+func (dt *drainTracker) All() map[string]*drainState {
+	return dt.all()
 }
 
 func (dt *drainTracker) consumeFollowUpTick() bool {
@@ -130,6 +164,11 @@ func (dt *drainTracker) consumeFollowUpTick() bool {
 	return needed
 }
 
+// ConsumeFollowUpTick consumes the request for one immediate follow-up tick.
+func (dt *drainTracker) ConsumeFollowUpTick() bool {
+	return dt.consumeFollowUpTick()
+}
+
 func (dt *drainTracker) idleProbe(beadID string) (idleProbeState, bool) {
 	if dt == nil {
 		return idleProbeState{}, false
@@ -141,6 +180,11 @@ func (dt *drainTracker) idleProbe(beadID string) (idleProbeState, bool) {
 		return idleProbeState{}, false
 	}
 	return *probe, true
+}
+
+// IdleProbe returns the completed idle probe for a session bead.
+func (dt *drainTracker) IdleProbe(beadID string) (idleProbeState, bool) {
+	return dt.idleProbe(beadID)
 }
 
 func (dt *drainTracker) startIdleProbe(beadID string) *idleProbeState {
@@ -155,6 +199,11 @@ func (dt *drainTracker) startIdleProbe(beadID string) *idleProbeState {
 	probe := &idleProbeState{}
 	dt.idleProbes[beadID] = probe
 	return probe
+}
+
+// StartIdleProbe starts an asynchronous idle probe for a session bead.
+func (dt *drainTracker) StartIdleProbe(beadID string) *idleProbeState {
+	return dt.startIdleProbe(beadID)
 }
 
 func (dt *drainTracker) finishIdleProbe(beadID string, probe *idleProbeState, success bool, completedAt time.Time) {
@@ -172,6 +221,11 @@ func (dt *drainTracker) finishIdleProbe(beadID string, probe *idleProbeState, su
 	current.completedAt = completedAt
 }
 
+// FinishIdleProbe records the result of an asynchronous idle probe.
+func (dt *drainTracker) FinishIdleProbe(beadID string, probe *idleProbeState, success bool, completedAt time.Time) {
+	dt.finishIdleProbe(beadID, probe, success, completedAt)
+}
+
 func (dt *drainTracker) clearIdleProbe(beadID string) {
 	if dt == nil {
 		return
@@ -179,6 +233,11 @@ func (dt *drainTracker) clearIdleProbe(beadID string) {
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 	delete(dt.idleProbes, beadID)
+}
+
+// ClearIdleProbe removes the idle probe for a session bead.
+func (dt *drainTracker) ClearIdleProbe(beadID string) {
+	dt.clearIdleProbe(beadID)
 }
 
 // Reconciler tuning defaults.

@@ -89,51 +89,59 @@ type AwakeDecision struct {
 // Dependency ordering is NOT enforced here — the reconciler's
 // executePlannedStarts handles it via wave-based starts.
 func ComputeAwakeSet(input AwakeInput) map[string]AwakeDecision {
-	agentsByName := make(map[string]AwakeAgent, len(input.Agents))
-	for _, a := range input.Agents {
+	agentsByName := awakeAgentsByName(input.Agents)
+	desired := desiredAwakeSessions(input, agentsByName)
+	return awakeDecisions(input, agentsByName, desired)
+}
+
+func awakeAgentsByName(agents []AwakeAgent) map[string]AwakeAgent {
+	agentsByName := make(map[string]AwakeAgent, len(agents))
+	for _, a := range agents {
 		agentsByName[a.QualifiedName] = a
 	}
+	return agentsByName
+}
 
-	// Step 1: Build desired set.
-	// Drained beads are excluded from generic template demand, but explicit
-	// compatible wake causes (pending create, named-always, assigned work) may
-	// still reuse the same bead.
-	desired := make(map[string]string) // sessionName → reason
+func desiredAwakeSessions(input AwakeInput, agentsByName map[string]AwakeAgent) map[string]string {
+	desired := make(map[string]string)
+	addPendingCreateDemand(desired, input.SessionBeads)
+	addNamedSessionDemand(desired, input, agentsByName)
+	addScaledDemand(desired, input, agentsByName)
+	addWorkQueryDemand(desired, input, agentsByName)
+	addManualDemand(desired, input, agentsByName)
+	addAssignedWorkDemand(desired, input, agentsByName)
+	return desired
+}
 
-	// Newly created beads that still carry a controller create claim must be
-	// launched at least once, even if the work signal that materialized them
-	// is no longer visible on the very next tick.
-	for _, bead := range input.SessionBeads {
-		if !bead.PendingCreate {
-			continue
+func addPendingCreateDemand(desired map[string]string, beads []AwakeSessionBead) {
+	for _, bead := range beads {
+		if bead.PendingCreate {
+			desired[bead.SessionName] = "pending-create"
 		}
-		desired[bead.SessionName] = "pending-create"
 	}
+}
 
-	// Named sessions
+func addNamedSessionDemand(desired map[string]string, input AwakeInput, agentsByName map[string]AwakeAgent) {
 	for _, ns := range input.NamedSessions {
 		if agent, ok := agentsByName[ns.Identity]; ok && agent.Suspended {
 			continue
 		}
-		switch ns.Mode {
-		case "always":
-			if sn := findNamedSessionName(input.SessionBeads, ns.Identity); sn != "" {
-				bead := findBeadBySessionName(input.SessionBeads, sn)
-				if bead != nil && !bead.DependencyOnly {
-					desired[sn] = "named-always"
-				}
-			} else {
-				desired[ns.Identity] = "named-always"
-			}
-		case "on_demand":
-			// On-demand named sessions materialize from direct targeting,
-			// direct concrete ownership, dependencies, binding continuity,
-			// and pinning. Generic scale_check demand belongs to ephemeral
-			// capacity, not named identity materialization.
+		if ns.Mode != "always" {
+			continue
+		}
+		sn := findNamedSessionName(input.SessionBeads, ns.Identity)
+		if sn == "" {
+			desired[ns.Identity] = "named-always"
+			continue
+		}
+		bead := findBeadBySessionName(input.SessionBeads, sn)
+		if bead != nil && !bead.DependencyOnly {
+			desired[sn] = "named-always"
 		}
 	}
+}
 
-	// Agent templates (scaled)
+func addScaledDemand(desired map[string]string, input AwakeInput, agentsByName map[string]AwakeAgent) {
 	for template, count := range input.ScaleCheckCounts {
 		if count <= 0 {
 			continue
@@ -159,26 +167,17 @@ func ComputeAwakeSet(input AwakeInput) map[string]AwakeDecision {
 			filled++
 		}
 	}
+}
 
-	// WorkSet: defense-in-depth wake signal from work_query.
-	// When work_query sees pending work but ScaleCheckCounts hasn't caught up
-	// (count is 0 or absent), wake exactly one session to handle it. This
-	// avoids thundering herd — scale_check will catch up on the next tick.
+func addWorkQueryDemand(desired map[string]string, input AwakeInput, agentsByName map[string]AwakeAgent) {
 	for template, hasWork := range input.WorkSet {
-		if !hasWork {
+		if !hasWork || input.ScaleCheckCounts[template] > 0 {
 			continue
-		}
-		if input.ScaleCheckCounts[template] > 0 {
-			continue // ScaleCheck already covers this template
 		}
 		agent, ok := agentsByName[template]
-		if !ok || agent.Suspended {
+		if !ok || agent.Suspended || isNamedSessionTemplate(input.NamedSessions, template) {
 			continue
 		}
-		if isNamedSessionTemplate(input.NamedSessions, template) {
-			continue // named sessions are handled in the named-session pass
-		}
-		// collectActiveBeads already excludes DependencyOnly and Drained
 		if active := collectActiveBeads(input.SessionBeads, template); len(active) > 0 {
 			desired[active[0].SessionName] = "work-query"
 			continue
@@ -187,8 +186,9 @@ func ComputeAwakeSet(input AwakeInput) map[string]AwakeDecision {
 			desired[creating[0].SessionName] = "work-query"
 		}
 	}
+}
 
-	// Manual sessions
+func addManualDemand(desired map[string]string, input AwakeInput, agentsByName map[string]AwakeAgent) {
 	for _, bead := range input.SessionBeads {
 		if !bead.ManualSession || bead.State == "closed" || bead.Drained {
 			continue
@@ -197,11 +197,9 @@ func ComputeAwakeSet(input AwakeInput) map[string]AwakeDecision {
 			desired[bead.SessionName] = "manual"
 		}
 	}
+}
 
-	// Sessions with assigned work — a session that has open or in_progress
-	// work assigned to it must stay awake. Compatibility-only readers still
-	// accept current session_name and exact configured named identity tokens,
-	// but normal targeting surfaces write the concrete bead ID.
+func addAssignedWorkDemand(desired map[string]string, input AwakeInput, agentsByName map[string]AwakeAgent) {
 	for _, bead := range input.SessionBeads {
 		if bead.State == "closed" {
 			continue
@@ -212,122 +210,136 @@ func ComputeAwakeSet(input AwakeInput) map[string]AwakeDecision {
 		if agent, ok := agentsByName[bead.Template]; ok && agent.Suspended {
 			continue
 		}
-		for _, wb := range input.WorkBeads {
-			assignee := strings.TrimSpace(wb.Assignee)
-			if assignee == "" || (wb.Status != "open" && wb.Status != "in_progress") {
-				continue
-			}
-			if assignee == bead.ID || assignee == bead.SessionName || (bead.NamedIdentity != "" && assignee == bead.NamedIdentity) {
-				desired[bead.SessionName] = "assigned-work"
-				break
-			}
+		if workAssignedToBead(input.WorkBeads, bead) {
+			desired[bead.SessionName] = "assigned-work"
 		}
 	}
+}
 
-	// Step 2-3: Decide awake
+func workAssignedToBead(workBeads []AwakeWorkBead, bead AwakeSessionBead) bool {
+	for _, wb := range workBeads {
+		assignee := strings.TrimSpace(wb.Assignee)
+		if assignee == "" || (wb.Status != "open" && wb.Status != "in_progress") {
+			continue
+		}
+		if assignee == bead.ID || assignee == bead.SessionName || (bead.NamedIdentity != "" && assignee == bead.NamedIdentity) {
+			return true
+		}
+	}
+	return false
+}
+
+func awakeDecisions(input AwakeInput, agentsByName map[string]AwakeAgent, desired map[string]string) map[string]AwakeDecision {
 	result := make(map[string]AwakeDecision)
-
 	for _, bead := range input.SessionBeads {
-		name := bead.SessionName
-		decision := AwakeDecision{}
-
-		// Desired set (demand-driven wake). wait_hold suppresses normal
-		// demand-driven wake so a session intentionally parked on human
-		// input stays asleep until either its durable wait becomes ready
-		// or it still needs its initial launch.
-		if reason, inDesired := desired[name]; inDesired {
-			if !bead.WaitHold || bead.PendingCreate {
-				decision.ShouldWake = true
-				decision.Reason = reason
-			}
-		}
-
-		// Attached override — even drained beads wake if user is attached
-		if input.AttachedSessions[name] && !bead.WaitHold {
-			decision.ShouldWake = true
-			decision.Reason = "attached"
-		}
-
-		// Pending interaction override — even drained beads wake
-		if input.PendingSessions[name] && !bead.WaitHold {
-			decision.ShouldWake = true
-			decision.Reason = "pending"
-		}
-
-		// Ready wait — durable wait deadline passed, resume session
-		if input.ReadyWaitSet[bead.ID] {
-			decision.ShouldWake = true
-			decision.Reason = "wait-ready"
-		}
-
-		// On-demand running override — on-demand sessions that are
-		// currently running stay awake even when demand drops to zero.
-		// They drain via idle_timeout, not demand absence. This
-		// supports message-driven wake: a message starts the session,
-		// it stays alive handling it, then idles until timeout.
-		// Drain-ack agents are unaffected — they manage their own
-		// lifecycle by calling drain-ack before this check matters.
-		if !decision.ShouldWake && !bead.Drained && !bead.WaitHold &&
-			bead.SleepReason != "idle-timeout" {
-			if input.RunningSessions[name] && isOnDemandSession(input.NamedSessions, bead) {
-				decision.ShouldWake = true
-				decision.Reason = "on-demand:running"
-			}
-		}
-
-		// Durable pin override — wakes and keeps the session awake while
-		// still respecting hard blockers applied below.
-		pinBlockedByState := bead.State == "suspended" || bead.State == "closed" || bead.Drained
-		if !decision.ShouldWake && bead.Pinned && !pinBlockedByState && !bead.DependencyOnly && !bead.WaitHold {
-			if agent, ok := agentsByName[bead.Template]; ok && !agent.Suspended {
-				decision.ShouldWake = true
-				decision.Reason = "pin"
-			}
-		}
-
-		// Idle sleep: desired sessions idle too long should sleep.
-		// Attached, pinned, and mode=always named sessions are exempt.
-		if decision.ShouldWake && !input.AttachedSessions[name] && !input.PendingSessions[name] && !bead.Pinned && !bead.IdleSince.IsZero() &&
-			!isAlwaysNamedSession(input.NamedSessions, bead) {
-			agent, hasAgent := agentsByName[bead.Template]
-			var idleTimeout time.Duration
-			switch {
-			case bead.ManualSession && input.ChatIdleTimeout > 0:
-				idleTimeout = input.ChatIdleTimeout
-			case hasAgent && agent.SleepAfterIdle > 0:
-				idleTimeout = agent.SleepAfterIdle
-			case isOnDemandSession(input.NamedSessions, bead):
-				idleTimeout = defaultOnDemandIdleTimeout
-			}
-			if idleTimeout > 0 && input.Now.Sub(bead.IdleSince) >= idleTimeout {
-				decision.ShouldWake = false
-				decision.Reason = "idle-sleep"
-			}
-		}
-
-		// Hold suppression — overrides everything
-		if !bead.HeldUntil.IsZero() && input.Now.Before(bead.HeldUntil) {
-			decision.ShouldWake = false
-			decision.Reason = "held"
-		}
-
-		// Quarantine suppression — overrides everything
-		if !bead.QuarantinedUntil.IsZero() && input.Now.Before(bead.QuarantinedUntil) {
-			decision.ShouldWake = false
-			decision.Reason = "quarantined"
-		}
-
-		// NOTE: Dependency ordering is NOT enforced here. The reconciler's
-		// executePlannedStarts handles dependency-aware wave ordering via
-		// allDependenciesAliveForTemplate at wave boundaries. Applying
-		// the gate here would prevent candidates from reaching the start
-		// list, breaking wave-based starts (where dep starts in wave 0
-		// and dependent starts in wave 1).
-
-		result[name] = decision
+		result[bead.SessionName] = awakeDecisionForBead(input, agentsByName, desired, bead)
 	}
-
 	return result
+}
+
+func awakeDecisionForBead(input AwakeInput, agentsByName map[string]AwakeAgent, desired map[string]string, bead AwakeSessionBead) AwakeDecision {
+	decision := AwakeDecision{}
+	applyDesiredWake(&decision, desired, bead)
+	applyAttachedWake(&decision, input.AttachedSessions, bead)
+	applyPendingWake(&decision, input.PendingSessions, bead)
+	applyReadyWaitWake(&decision, input.ReadyWaitSet, bead)
+	applyRunningOnDemandWake(&decision, input, bead)
+	applyPinnedWake(&decision, agentsByName, bead)
+	applyIdleSleep(&decision, input, agentsByName, bead)
+	applyHoldSuppression(&decision, input.Now, bead)
+	applyQuarantineSuppression(&decision, input.Now, bead)
+	return decision
+}
+
+func applyDesiredWake(decision *AwakeDecision, desired map[string]string, bead AwakeSessionBead) {
+	if reason, ok := desired[bead.SessionName]; ok && (!bead.WaitHold || bead.PendingCreate) {
+		decision.ShouldWake = true
+		decision.Reason = reason
+	}
+}
+
+func applyAttachedWake(decision *AwakeDecision, attached map[string]bool, bead AwakeSessionBead) {
+	if attached[bead.SessionName] && !bead.WaitHold {
+		decision.ShouldWake = true
+		decision.Reason = "attached"
+	}
+}
+
+func applyPendingWake(decision *AwakeDecision, pending map[string]bool, bead AwakeSessionBead) {
+	if pending[bead.SessionName] && !bead.WaitHold {
+		decision.ShouldWake = true
+		decision.Reason = "pending"
+	}
+}
+
+func applyReadyWaitWake(decision *AwakeDecision, readyWaitSet map[string]bool, bead AwakeSessionBead) {
+	if readyWaitSet[bead.ID] {
+		decision.ShouldWake = true
+		decision.Reason = "wait-ready"
+	}
+}
+
+func applyRunningOnDemandWake(decision *AwakeDecision, input AwakeInput, bead AwakeSessionBead) {
+	if decision.ShouldWake || bead.Drained || bead.WaitHold || bead.SleepReason == "idle-timeout" {
+		return
+	}
+	if input.RunningSessions[bead.SessionName] && isOnDemandSession(input.NamedSessions, bead) {
+		decision.ShouldWake = true
+		decision.Reason = "on-demand:running"
+	}
+}
+
+func applyPinnedWake(decision *AwakeDecision, agentsByName map[string]AwakeAgent, bead AwakeSessionBead) {
+	if decision.ShouldWake || !bead.Pinned || pinWakeBlocked(bead) {
+		return
+	}
+	if agent, ok := agentsByName[bead.Template]; ok && !agent.Suspended {
+		decision.ShouldWake = true
+		decision.Reason = "pin"
+	}
+}
+
+func pinWakeBlocked(bead AwakeSessionBead) bool {
+	return bead.State == "suspended" || bead.State == "closed" || bead.Drained || bead.DependencyOnly || bead.WaitHold
+}
+
+func applyIdleSleep(decision *AwakeDecision, input AwakeInput, agentsByName map[string]AwakeAgent, bead AwakeSessionBead) {
+	if !decision.ShouldWake || input.AttachedSessions[bead.SessionName] || input.PendingSessions[bead.SessionName] || bead.Pinned || bead.IdleSince.IsZero() || isAlwaysNamedSession(input.NamedSessions, bead) {
+		return
+	}
+	idleTimeout := awakeIdleTimeout(input, agentsByName, bead)
+	if idleTimeout > 0 && input.Now.Sub(bead.IdleSince) >= idleTimeout {
+		decision.ShouldWake = false
+		decision.Reason = "idle-sleep"
+	}
+}
+
+func awakeIdleTimeout(input AwakeInput, agentsByName map[string]AwakeAgent, bead AwakeSessionBead) time.Duration {
+	agent, hasAgent := agentsByName[bead.Template]
+	switch {
+	case bead.ManualSession && input.ChatIdleTimeout > 0:
+		return input.ChatIdleTimeout
+	case hasAgent && agent.SleepAfterIdle > 0:
+		return agent.SleepAfterIdle
+	case isOnDemandSession(input.NamedSessions, bead):
+		return defaultOnDemandIdleTimeout
+	default:
+		return 0
+	}
+}
+
+func applyHoldSuppression(decision *AwakeDecision, now time.Time, bead AwakeSessionBead) {
+	if !bead.HeldUntil.IsZero() && now.Before(bead.HeldUntil) {
+		decision.ShouldWake = false
+		decision.Reason = "held"
+	}
+}
+
+func applyQuarantineSuppression(decision *AwakeDecision, now time.Time, bead AwakeSessionBead) {
+	if !bead.QuarantinedUntil.IsZero() && now.Before(bead.QuarantinedUntil) {
+		decision.ShouldWake = false
+		decision.Reason = "quarantined"
+	}
 }
 
 func findNamedSessionName(beads []AwakeSessionBead, identity string) string {

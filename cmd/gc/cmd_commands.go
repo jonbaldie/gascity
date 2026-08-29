@@ -100,7 +100,7 @@ func addDiscoveredLeaf(root *cobra.Command, entry config.DiscoveredCommand, city
 			}
 			code := runDiscoveredCommand(entry, cityPath, cityName, args, stdin(), stdout, stderr)
 			if code != 0 {
-				os.Exit(code)
+				return exitForCode(code)
 			}
 			return nil
 		},
@@ -172,48 +172,64 @@ func runDiscoveredCommand(entry config.DiscoveredCommand, cityPath, cityName str
 	return 0
 }
 
-func tryDiscoveredCommandFallback(args []string, cfg *config.City, cityPath string, stdout, stderr io.Writer) bool {
+func tryDiscoveredCommandFallback(args []string, cfg *config.City, cityPath string, stdout, stderr io.Writer) (bool, error) {
 	if len(args) == 0 {
-		return false
+		return false, nil
 	}
 
 	binding := args[0]
+	matching := discoveredCommandsForBinding(cfg.PackCommands, binding)
+	if len(matching) == 0 {
+		return false, nil
+	}
+
+	if len(args) == 1 {
+		printDiscoveredCommandList(stdout, binding, matching)
+		return true, nil
+	}
+
+	cityName := loadedCityName(cfg, cityPath)
+	return runDiscoveredCommandFallback(matching, args[1:], cityPath, cityName, stdout, stderr)
+}
+
+// discoveredCommandsForBinding returns commands registered under one binding.
+func discoveredCommandsForBinding(entries []config.DiscoveredCommand, binding string) []config.DiscoveredCommand {
 	var matching []config.DiscoveredCommand
-	for _, entry := range cfg.PackCommands {
+	for _, entry := range entries {
 		if entry.BindingName == binding {
 			matching = append(matching, entry)
 		}
 	}
-	if len(matching) == 0 {
-		return false
-	}
+	return matching
+}
 
-	if len(args) == 1 {
-		fmt.Fprintf(stdout, "Available commands for %s:\n", binding) //nolint:errcheck
-		for _, entry := range matching {
-			fmt.Fprintf(stdout, "  %-20s %s\n", strings.Join(entry.Command, " "), entry.Description) //nolint:errcheck
-		}
-		return true
+// printDiscoveredCommandList prints the commands available under a binding.
+func printDiscoveredCommandList(stdout io.Writer, binding string, entries []config.DiscoveredCommand) {
+	fmt.Fprintf(stdout, "Available commands for %s:\n", binding) //nolint:errcheck
+	for _, entry := range entries {
+		fmt.Fprintf(stdout, "  %-20s %s\n", strings.Join(entry.Command, " "), entry.Description) //nolint:errcheck
 	}
+}
 
-	cityName := loadedCityName(cfg, cityPath)
+// runDiscoveredCommandFallback finds and runs the longest matching command.
+func runDiscoveredCommandFallback(matching []config.DiscoveredCommand, args []string, cityPath, cityName string, stdout, stderr io.Writer) (bool, error) {
 	sort.SliceStable(matching, func(i, j int) bool {
 		return len(matching[i].Command) > len(matching[j].Command)
 	})
 	for _, entry := range matching {
-		if len(args)-1 < len(entry.Command) {
+		if len(args) < len(entry.Command) {
 			continue
 		}
-		if slices.Equal(args[1:1+len(entry.Command)], entry.Command) {
-			code := runDiscoveredCommand(entry, cityPath, cityName, args[1+len(entry.Command):], stdin(), stdout, stderr)
+		if slices.Equal(args[:len(entry.Command)], entry.Command) {
+			code := runDiscoveredCommand(entry, cityPath, cityName, args[len(entry.Command):], stdin(), stdout, stderr)
 			if code != 0 {
-				os.Exit(code)
+				return true, exitForCode(code)
 			}
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 func sortCommandsForTree(entries []config.DiscoveredCommand) []config.DiscoveredCommand {

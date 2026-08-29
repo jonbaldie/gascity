@@ -19,20 +19,56 @@ import (
 // once at startup and maintained on state transitions via SetMetadata.
 // No mutex is needed — single-writer event loop.
 type convergenceStoreAdapter struct {
+	convergenceStoreState
+	convergenceStoreIndex
+	convergenceStorePersistence
+	convergenceStoreWispPour
+	convergenceStoreWispActivation
+	convergenceStoreLookup
+}
+
+type convergenceStoreState struct {
 	store              beads.Store
 	formulaSearchPaths []string          // search paths for formula compilation in PourWisp
 	activeIndex        map[string]string // bead ID → target agent; nil until populateIndex
 }
 
+type convergenceStoreIndex struct{ *convergenceStoreState }
+
+type convergenceStorePersistence struct{ *convergenceStoreState }
+
+type convergenceStoreWispPour struct{ *convergenceStoreLookup }
+
+type convergenceStoreWispActivation struct{ *convergenceStoreState }
+
+type convergenceStoreLookup struct{ *convergenceStoreState }
+
+var (
+	_ = (*convergenceStoreAdapter).populateIndex
+	_ = (*convergenceStoreAdapter).activeBeadIDs
+)
+
 var _ convergence.Store = (*convergenceStoreAdapter)(nil)
 
 func newConvergenceStoreAdapter(store beads.Store, formulaSearchPaths []string) *convergenceStoreAdapter {
-	return &convergenceStoreAdapter{store: store, formulaSearchPaths: formulaSearchPaths}
+	a := &convergenceStoreAdapter{
+		convergenceStoreState: convergenceStoreState{
+			store:              store,
+			formulaSearchPaths: formulaSearchPaths,
+		},
+	}
+	state := &a.convergenceStoreState
+	a.convergenceStoreIndex = convergenceStoreIndex{convergenceStoreState: state}
+	a.convergenceStorePersistence = convergenceStorePersistence{convergenceStoreState: state}
+	a.convergenceStoreLookup = convergenceStoreLookup{convergenceStoreState: state}
+	a.convergenceStoreWispPour = convergenceStoreWispPour{convergenceStoreLookup: &a.convergenceStoreLookup}
+	a.convergenceStoreWispActivation = convergenceStoreWispActivation{convergenceStoreState: state}
+	return a
 }
 
 // populateIndex performs a one-time scan of all beads to build the
 // active index. Called after startup reconciliation completes.
-func (a *convergenceStoreAdapter) populateIndex() error {
+func (a *convergenceStoreIndex) populateIndex() error {
 	all, err := a.store.List(beads.ListQuery{Type: "convergence"})
 	if err != nil {
 		return err
@@ -52,7 +88,7 @@ func (a *convergenceStoreAdapter) populateIndex() error {
 }
 
 // activeBeadIDs returns the bead IDs currently in the active index.
-func (a *convergenceStoreAdapter) activeBeadIDs() []string {
+func (a *convergenceStoreIndex) activeBeadIDs() []string {
 	if a.activeIndex == nil {
 		return nil
 	}
@@ -63,7 +99,7 @@ func (a *convergenceStoreAdapter) activeBeadIDs() []string {
 	return ids
 }
 
-func (a *convergenceStoreAdapter) GetBead(id string) (convergence.BeadInfo, error) {
+func (a *convergenceStorePersistence) GetBead(id string) (convergence.BeadInfo, error) {
 	b, err := a.store.Get(id)
 	if err != nil {
 		return convergence.BeadInfo{}, err
@@ -71,7 +107,7 @@ func (a *convergenceStoreAdapter) GetBead(id string) (convergence.BeadInfo, erro
 	return beadToInfo(b), nil
 }
 
-func (a *convergenceStoreAdapter) GetMetadata(id string) (map[string]string, error) {
+func (a *convergenceStorePersistence) GetMetadata(id string) (map[string]string, error) {
 	b, err := a.store.Get(id)
 	if err != nil {
 		return nil, err
@@ -87,7 +123,7 @@ func (a *convergenceStoreAdapter) GetMetadata(id string) (map[string]string, err
 	return cp, nil
 }
 
-func (a *convergenceStoreAdapter) SetMetadata(id, key, value string) error {
+func (a *convergenceStoreIndex) SetMetadata(id, key, value string) error {
 	if err := a.store.SetMetadata(id, key, value); err != nil {
 		return err
 	}
@@ -112,7 +148,7 @@ func (a *convergenceStoreAdapter) SetMetadata(id, key, value string) error {
 	return nil
 }
 
-func (a *convergenceStoreAdapter) CloseBead(id string) error {
+func (a *convergenceStoreIndex) CloseBead(id string) error {
 	if err := a.store.Close(id); err != nil {
 		return err
 	}
@@ -122,7 +158,7 @@ func (a *convergenceStoreAdapter) CloseBead(id string) error {
 	return nil
 }
 
-func (a *convergenceStoreAdapter) DeleteBead(id string) error {
+func (a *convergenceStoreIndex) DeleteBead(id string) error {
 	if err := a.store.Delete(id); err != nil {
 		return err
 	}
@@ -132,7 +168,7 @@ func (a *convergenceStoreAdapter) DeleteBead(id string) error {
 	return nil
 }
 
-func (a *convergenceStoreAdapter) Children(parentID string) ([]convergence.BeadInfo, error) {
+func (a *convergenceStorePersistence) Children(parentID string) ([]convergence.BeadInfo, error) {
 	children, err := a.store.List(beads.ListQuery{
 		ParentID: parentID,
 		Sort:     beads.SortCreatedAsc,
@@ -147,15 +183,15 @@ func (a *convergenceStoreAdapter) Children(parentID string) ([]convergence.BeadI
 	return result, nil
 }
 
-func (a *convergenceStoreAdapter) PourWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error) {
+func (a *convergenceStoreWispPour) PourWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error) {
 	return a.pourWisp(parentID, formula, idempotencyKey, vars, evaluatePrompt, false)
 }
 
-func (a *convergenceStoreAdapter) PourSpeculativeWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error) {
+func (a *convergenceStoreWispPour) PourSpeculativeWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error) {
 	return a.pourWisp(parentID, formula, idempotencyKey, vars, evaluatePrompt, true)
 }
 
-func (a *convergenceStoreAdapter) pourWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string, deferAssignees bool) (string, error) {
+func (a *convergenceStoreWispPour) pourWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string, deferAssignees bool) (string, error) {
 	// Idempotency: check if a wisp with this key already exists (crash-retry safety).
 	// Fail closed on lookup errors to prevent duplicate wisps.
 	existing, found, err := a.FindByIdempotencyKey(idempotencyKey)
@@ -186,36 +222,17 @@ func (a *convergenceStoreAdapter) pourWisp(parentID, formula, idempotencyKey str
 	return result.RootID, nil
 }
 
-func (a *convergenceStoreAdapter) ActivateWisp(id string) error {
+func (a *convergenceStoreWispActivation) ActivateWisp(id string) error {
 	return a.activateDeferredAssignees(id)
 }
 
-func (a *convergenceStoreAdapter) activateDeferredAssignees(id string) error {
+func (a *convergenceStoreWispActivation) activateDeferredAssignees(id string) error {
 	b, err := a.store.Get(id)
 	if err != nil {
 		return err
 	}
-	update := beads.UpdateOpts{}
-	if assignee := b.Metadata[molecule.DeferredAssigneeMetadataKey]; assignee != "" && b.Assignee != assignee {
-		update.Assignee = &assignee
-	}
-	metadata := map[string]string{}
-	if routedTo := b.Metadata[molecule.DeferredRoutedToMetadataKey]; routedTo != "" && b.Metadata["gc.routed_to"] != routedTo {
-		metadata["gc.routed_to"] = routedTo
-	}
-	if executionRoutedTo := b.Metadata[molecule.DeferredExecutionRoutedToMetadataKey]; executionRoutedTo != "" && b.Metadata["gc.execution_routed_to"] != executionRoutedTo {
-		metadata["gc.execution_routed_to"] = executionRoutedTo
-	}
-	if typ := b.Metadata[molecule.DeferredTypeMetadataKey]; typ != "" && b.Type != typ {
-		update.Type = &typ
-	}
-	if len(metadata) > 0 {
-		update.Metadata = metadata
-	}
-	if update.Assignee != nil || update.Type != nil || len(update.Metadata) > 0 {
-		if err := a.store.Update(id, update); err != nil {
-			return fmt.Errorf("assigning deferred bead %q: %w", id, err)
-		}
+	if err := a.applyDeferredBeadUpdate(id, b); err != nil {
+		return err
 	}
 
 	children, err := a.store.Children(id, beads.IncludeClosed)
@@ -230,7 +247,60 @@ func (a *convergenceStoreAdapter) activateDeferredAssignees(id string) error {
 	return nil
 }
 
-func (a *convergenceStoreAdapter) FindByIdempotencyKey(key string) (string, bool, error) {
+func (a *convergenceStoreWispActivation) applyDeferredBeadUpdate(id string, b beads.Bead) error {
+	update := deferredBeadUpdate(b)
+	if !hasDeferredBeadUpdate(update) {
+		return nil
+	}
+	if err := a.store.Update(id, update); err != nil {
+		return fmt.Errorf("assigning deferred bead %q: %w", id, err)
+	}
+	return nil
+}
+
+func deferredBeadUpdate(b beads.Bead) beads.UpdateOpts {
+	return beads.UpdateOpts{
+		Assignee: deferredAssignee(b),
+		Type:     deferredType(b),
+		Metadata: deferredRoutingMetadata(b),
+	}
+}
+
+func deferredAssignee(b beads.Bead) *string {
+	assignee := b.Metadata[molecule.DeferredAssigneeMetadataKey]
+	if assignee == "" || b.Assignee == assignee {
+		return nil
+	}
+	return &assignee
+}
+
+func deferredType(b beads.Bead) *string {
+	typ := b.Metadata[molecule.DeferredTypeMetadataKey]
+	if typ == "" || b.Type == typ {
+		return nil
+	}
+	return &typ
+}
+
+func deferredRoutingMetadata(b beads.Bead) map[string]string {
+	metadata := map[string]string{}
+	if routedTo := b.Metadata[molecule.DeferredRoutedToMetadataKey]; routedTo != "" && b.Metadata["gc.routed_to"] != routedTo {
+		metadata["gc.routed_to"] = routedTo
+	}
+	if executionRoutedTo := b.Metadata[molecule.DeferredExecutionRoutedToMetadataKey]; executionRoutedTo != "" && b.Metadata["gc.execution_routed_to"] != executionRoutedTo {
+		metadata["gc.execution_routed_to"] = executionRoutedTo
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func hasDeferredBeadUpdate(update beads.UpdateOpts) bool {
+	return update.Assignee != nil || update.Type != nil || len(update.Metadata) > 0
+}
+
+func (a *convergenceStoreLookup) FindByIdempotencyKey(key string) (string, bool, error) {
 	// Extract parent bead ID from key format "converge:<bead-id>:iter:<N>".
 	parentID := extractParentIDFromKey(key)
 	if parentID == "" {
@@ -254,7 +324,7 @@ func (a *convergenceStoreAdapter) FindByIdempotencyKey(key string) (string, bool
 	return "", false, nil
 }
 
-func (a *convergenceStoreAdapter) findByKeyScan(key string) (string, bool, error) {
+func (a *convergenceStoreLookup) findByKeyScan(key string) (string, bool, error) {
 	all, err := a.store.List(beads.ListQuery{
 		Metadata: map[string]string{"idempotency_key": key},
 	})
@@ -269,37 +339,49 @@ func (a *convergenceStoreAdapter) findByKeyScan(key string) (string, bool, error
 	return "", false, nil
 }
 
-func (a *convergenceStoreAdapter) CountActiveConvergenceLoops(targetAgent string) (int, error) {
+func (a *convergenceStoreIndex) CountActiveConvergenceLoops(targetAgent string) (int, error) {
 	// Use the in-memory index if populated.
 	if a.activeIndex != nil {
-		count := 0
-		for _, target := range a.activeIndex {
-			if target == targetAgent {
-				count++
-			}
-		}
-		return count, nil
+		return countIndexedConvergenceLoops(a.activeIndex, targetAgent), nil
 	}
 	// Fallback: full scan (before index is populated at startup).
 	all, err := a.store.List(beads.ListQuery{Type: "convergence"})
 	if err != nil {
 		return 0, err
 	}
+	return countStoredConvergenceLoops(all, targetAgent), nil
+}
+
+func countIndexedConvergenceLoops(activeIndex map[string]string, targetAgent string) int {
 	count := 0
-	for _, b := range all {
-		if b.Metadata == nil {
-			continue
-		}
-		state := b.Metadata[convergence.FieldState]
-		target := b.Metadata[convergence.FieldTarget]
-		if (state == convergence.StateActive || state == convergence.StateWaitingManual) && target == targetAgent {
+	for _, target := range activeIndex {
+		if target == targetAgent {
 			count++
 		}
 	}
-	return count, nil
+	return count
 }
 
-func (a *convergenceStoreAdapter) CreateConvergenceBead(title string) (string, error) {
+func countStoredConvergenceLoops(all []beads.Bead, targetAgent string) int {
+	count := 0
+	for _, b := range all {
+		if activeConvergenceBeadForTarget(b, targetAgent) {
+			count++
+		}
+	}
+	return count
+}
+
+func activeConvergenceBeadForTarget(b beads.Bead, targetAgent string) bool {
+	if b.Metadata == nil {
+		return false
+	}
+	state := b.Metadata[convergence.FieldState]
+	target := b.Metadata[convergence.FieldTarget]
+	return (state == convergence.StateActive || state == convergence.StateWaitingManual) && target == targetAgent
+}
+
+func (a *convergenceStorePersistence) CreateConvergenceBead(title string) (string, error) {
 	b, err := a.store.Create(beads.Bead{
 		Title:  title,
 		Type:   "convergence",

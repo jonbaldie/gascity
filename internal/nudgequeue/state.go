@@ -21,6 +21,13 @@ type Reference struct {
 	ID   string `json:"id"`
 }
 
+// ItemSchedule contains the timestamps that control queue scheduling.
+type ItemSchedule struct {
+	CreatedAt    time.Time `json:"created_at"`
+	DeliverAfter time.Time `json:"deliver_after"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
 // Item is a persisted deferred nudge.
 type Item struct {
 	ID                string     `json:"id"`
@@ -31,15 +38,13 @@ type Item struct {
 	Source            string     `json:"source"`
 	Message           string     `json:"message"`
 	Reference         *Reference `json:"reference,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	DeliverAfter      time.Time  `json:"deliver_after"`
-	ExpiresAt         time.Time  `json:"expires_at"`
-	Attempts          int        `json:"attempts,omitempty"`
-	LastAttemptAt     time.Time  `json:"last_attempt_at,omitempty"`
-	LastError         string     `json:"last_error,omitempty"`
-	ClaimedAt         time.Time  `json:"claimed_at,omitempty"`
-	LeaseUntil        time.Time  `json:"lease_until,omitempty"`
-	DeadAt            time.Time  `json:"dead_at,omitempty"`
+	ItemSchedule
+	Attempts      int       `json:"attempts,omitempty"`
+	LastAttemptAt time.Time `json:"last_attempt_at,omitempty"`
+	LastError     string    `json:"last_error,omitempty"`
+	ClaimedAt     time.Time `json:"claimed_at,omitempty"`
+	LeaseUntil    time.Time `json:"lease_until,omitempty"`
+	DeadAt        time.Time `json:"dead_at,omitempty"`
 }
 
 // State is the persisted nudge queue snapshot.

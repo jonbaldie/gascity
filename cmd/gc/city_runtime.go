@@ -11,82 +11,18 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/config"
-	"github.com/gastownhall/gascity/internal/convergence"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/runtime"
 	sessionauto "github.com/gastownhall/gascity/internal/runtime/auto"
-	"github.com/gastownhall/gascity/internal/supervisor"
 	"github.com/gastownhall/gascity/internal/telemetry"
 	"github.com/gastownhall/gascity/internal/workspacesvc"
 )
-
-// CityRuntime holds all running state for a single city's reconciliation
-// loop. It encapsulates the per-city lifecycle that was previously spread
-// across runController and controllerLoop. A machine-wide supervisor can
-// instantiate multiple CityRuntimes — one per registered city.
-type CityRuntime struct {
-	cityPath     string
-	cityName     string
-	configName   string
-	tomlPath     string
-	watchTargets []config.WatchTarget
-	configRev    string
-	configDirty  *atomic.Bool
-	watchMu      sync.Mutex
-	watchCleanup func()
-
-	serviceStateMu          sync.RWMutex
-	cfg                     *config.City
-	sp                      runtime.Provider
-	publication             supervisor.PublicationConfig
-	buildFn                 func(*config.City, runtime.Provider, beads.Store) DesiredStateResult
-	buildFnWithSessionBeads func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult
-
-	dops  drainOps
-	ct    crashTracker
-	it    idleTracker
-	wg    wispGC
-	od    orderDispatcher
-	trace *sessionReconcilerTraceManager
-
-	rec events.Recorder
-	cs  *controllerState // nil when controller-managed bead stores are unavailable
-	svc *workspacesvc.Manager
-
-	poolSessions      map[string]time.Duration
-	poolDeathHandlers map[string]poolDeathInfo
-	suspendedNames    map[string]bool
-
-	standaloneCityStore beads.Store // non-nil when API disabled; for chat auto-suspend
-	standaloneRigStores map[string]beads.Store
-
-	// Bead-driven reconciler state (Phase 2f).
-	sessionDrains     *drainTracker // in-memory drain tracker; nil when bead reconciler disabled
-	asyncStartLimiter chan struct{}
-	asyncStarts       asyncStartTracker
-	demandSnapshot    *runtimeDemandSnapshot
-
-	convHandler         *convergence.Handler     // nil until bead store available
-	convStoreAdapter    *convergenceStoreAdapter // typed reference; avoids type assertions in tick/reconcile
-	convergenceReqCh    chan convergenceRequest  // receives CLI commands from controller.sock
-	reloadReqCh         chan reloadRequest       // receives structured reload requests from controller.sock
-	pokeCh              chan struct{}            // non-blocking signal to trigger immediate reconciler tick
-	controlDispatcherCh chan struct{}            // non-blocking signal for control-dispatcher-only reconcile
-	activeReload        *reloadRequest
-	onStarted           func()
-	onStatus            func(string)
-
-	shutdownOnce   sync.Once
-	logPrefix      string // "gc start" or "gc supervisor"
-	stdout, stderr io.Writer
-}
 
 const runtimeDemandSnapshotMaxAge = 30 * time.Second
 
@@ -94,40 +30,6 @@ type runtimeDemandSnapshot struct {
 	createdAt          time.Time
 	sessionFingerprint string
 	result             DesiredStateResult
-}
-
-// CityRuntimeParams holds the caller-provided parameters for creating a
-// CityRuntime. Internal components (crashTracker, etc.) are built by the
-// constructor from these inputs.
-type CityRuntimeParams struct {
-	CityPath     string
-	CityName     string
-	TomlPath     string
-	WatchTargets []config.WatchTarget
-	ConfigRev    string
-	ConfigDirty  *atomic.Bool
-
-	Cfg                     *config.City
-	SP                      runtime.Provider
-	Publication             supervisor.PublicationConfig
-	BuildFn                 func(*config.City, runtime.Provider, beads.Store) DesiredStateResult
-	BuildFnWithSessionBeads func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult
-	Dops                    drainOps
-
-	Rec events.Recorder
-
-	PoolSessions      map[string]time.Duration
-	PoolDeathHandlers map[string]poolDeathInfo
-
-	ConvergenceReqCh    chan convergenceRequest // may be nil
-	ReloadReqCh         chan reloadRequest      // may be nil; receives structured reload commands
-	PokeCh              chan struct{}           // may be nil; triggers immediate tick
-	ControlDispatcherCh chan struct{}           // may be nil; triggers control-dispatcher-only reconcile
-	OnStarted           func()                  // called after initial reconciliation succeeds
-	OnStatus            func(string)            // called when init status changes
-
-	LogPrefix      string // "gc start" or "gc supervisor"; defaults to "gc start"
-	Stdout, Stderr io.Writer
 }
 
 var (
@@ -144,36 +46,11 @@ func newCityRuntime(p CityRuntimeParams) *CityRuntime {
 	configName := lockedConfigName(p.Cfg, p.CityPath)
 	applyRuntimeCityIdentity(p.Cfg, p.CityName)
 
-	var ct crashTracker
-	if maxR := p.Cfg.Daemon.MaxRestartsOrDefault(); maxR > 0 {
-		ct = newCrashTracker(maxR, p.Cfg.Daemon.RestartWindowDuration())
-	}
-	configDirty := p.ConfigDirty
-	if configDirty == nil {
-		configDirty = &atomic.Bool{}
-	}
-
+	ct := cityRuntimeCrashTracker(p.Cfg)
+	configDirty := cityRuntimeConfigDirty(p.ConfigDirty)
 	it := buildIdleTracker(p.Cfg, p.CityName, p.CityPath, p.SP)
-
-	var wg wispGC
-	if p.Cfg.Daemon.WispGCEnabled() {
-		wg = newWispGC(p.Cfg.Daemon.WispGCIntervalDuration(),
-			p.Cfg.Daemon.WispTTLDuration())
-	}
-
-	// Sweep orphaned order-tracking beads on startup only (not config reload).
-	// A previous controller instance may have left tracking beads open
-	// (goroutines killed on restart, or silent Close failures).
-	// Retry with backoff as defense-in-depth against transient store
-	// errors immediately after ensureBeadsProvider returns (#753).
-	if sweepStore, err := openStoreAtForCity(p.CityPath, p.CityPath); err != nil {
-		fmt.Fprintf(p.Stderr, "gc start: order tracking sweep: %v\n", err) //nolint:errcheck // best-effort stderr
-	} else if n, err := sweepOrphanedOrderTrackingRetry(sweepStore, 3, time.Second); err != nil {
-		fmt.Fprintf(p.Stderr, "gc start: order tracking sweep (closed %d): %v\n", n, err) //nolint:errcheck // best-effort stderr
-	} else if n > 0 {
-		fmt.Fprintf(p.Stderr, "gc start: closed %d orphaned order-tracking beads\n", n) //nolint:errcheck // best-effort stderr
-	}
-
+	wg := cityRuntimeWispGC(p.Cfg)
+	sweepCityRuntimeOrderTracking(p.CityPath, p.Stderr)
 	od := buildOrderDispatcher(p.CityPath, p.Cfg, p.Rec, p.Stderr)
 
 	suspendedNames := computeSuspendedNames(p.Cfg, p.CityName, p.CityPath)
@@ -183,60 +60,103 @@ func newCityRuntime(p CityRuntimeParams) *CityRuntime {
 		logPrefix = "gc start"
 	}
 
-	cr := &CityRuntime{
-		cityPath:                p.CityPath,
-		cityName:                p.CityName,
-		configName:              configName,
-		tomlPath:                p.TomlPath,
-		watchTargets:            p.WatchTargets,
-		configRev:               p.ConfigRev,
-		configDirty:             configDirty,
-		cfg:                     p.Cfg,
-		sp:                      p.SP,
-		publication:             p.Publication,
-		buildFn:                 p.BuildFn,
-		buildFnWithSessionBeads: p.BuildFnWithSessionBeads,
-		dops:                    p.Dops,
-		ct:                      ct,
-		it:                      it,
-		wg:                      wg,
-		od:                      od,
-		trace:                   newSessionReconcilerTraceManager(p.CityPath, p.CityName, p.Stderr),
-		rec:                     p.Rec,
-		poolSessions:            p.PoolSessions,
-		poolDeathHandlers:       p.PoolDeathHandlers,
-		suspendedNames:          suspendedNames,
-		asyncStartLimiter:       make(chan struct{}, defaultMaxParallelStartsPerWave),
-		convergenceReqCh:        p.ConvergenceReqCh,
-		reloadReqCh: func() chan reloadRequest {
-			if p.ReloadReqCh != nil {
-				return p.ReloadReqCh
-			}
-			return make(chan reloadRequest)
-		}(),
-		pokeCh: func() chan struct{} {
-			if p.PokeCh != nil {
-				return p.PokeCh
-			}
-			return make(chan struct{}, 1)
-		}(),
-		controlDispatcherCh: func() chan struct{} {
-			if p.ControlDispatcherCh != nil {
-				return p.ControlDispatcherCh
-			}
-			return make(chan struct{}, 1)
-		}(),
-		onStarted: p.OnStarted,
-		onStatus:  p.OnStatus,
-		logPrefix: logPrefix,
-		stdout:    p.Stdout,
-		stderr:    p.Stderr,
-	}
+	cr := &CityRuntime{}
+	cr.cityPath = p.CityPath
+	cr.cityName = p.CityName
+	cr.configName = configName
+	cr.tomlPath = p.TomlPath
+	cr.watchTargets = p.WatchTargets
+	cr.configRev = p.ConfigRev
+	cr.configDirty = configDirty
+	cr.cfg = p.Cfg
+	cr.sp = p.SP
+	cr.publication = p.Publication
+	cr.buildFn = p.BuildFn
+	cr.buildFnWithSessionBeads = p.BuildFnWithSessionBeads
+	cr.dops = p.Dops
+	cr.ct = ct
+	cr.it = it
+	cr.wg = wg
+	cr.od = od
+	cr.trace = newSessionReconcilerTraceManager(p.CityPath, p.CityName, p.Stderr)
+	cr.rec = p.Rec
+	cr.poolSessions = p.PoolSessions
+	cr.poolDeathHandlers = p.PoolDeathHandlers
+	cr.suspendedNames = suspendedNames
+	cr.asyncStartLimiter = make(chan struct{}, defaultMaxParallelStartsPerWave)
+	cr.convergenceReqCh = p.ConvergenceReqCh
+	cr.reloadReqCh = cityRuntimeReloadChannel(p.ReloadReqCh)
+	cr.pokeCh = cityRuntimePokeChannel(p.PokeCh)
+	cr.controlDispatcherCh = cityRuntimeControlChannel(p.ControlDispatcherCh)
+	cr.onStarted = p.OnStarted
+	cr.onStatus = p.OnStatus
+	cr.logPrefix = logPrefix
+	cr.stdout = p.Stdout
+	cr.stderr = p.Stderr
 	cr.svc = workspacesvc.NewManager(&serviceRuntime{cr: cr})
 	if err := cr.svc.Reload(); err != nil {
 		fmt.Fprintf(cr.stderr, "%s: service init: %v\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
 	}
 	return cr
+}
+
+func cityRuntimeCrashTracker(cfg *config.City) crashTracker {
+	maxRestarts := cfg.Daemon.MaxRestartsOrDefault()
+	if maxRestarts <= 0 {
+		return nil
+	}
+	return newCrashTracker(maxRestarts, cfg.Daemon.RestartWindowDuration())
+}
+
+func cityRuntimeConfigDirty(dirty *atomic.Bool) *atomic.Bool {
+	if dirty != nil {
+		return dirty
+	}
+	return &atomic.Bool{}
+}
+
+func cityRuntimeWispGC(cfg *config.City) wispGC {
+	if !cfg.Daemon.WispGCEnabled() {
+		return nil
+	}
+	return newWispGC(cfg.Daemon.WispGCIntervalDuration(), cfg.Daemon.WispTTLDuration())
+}
+
+func sweepCityRuntimeOrderTracking(cityPath string, stderr io.Writer) {
+	sweepStore, err := openStoreAtForCity(cityPath, cityPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc start: order tracking sweep: %v\n", err) //nolint:errcheck // best-effort stderr
+		return
+	}
+	closed, err := sweepOrphanedOrderTrackingRetry(sweepStore, 3, time.Second)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc start: order tracking sweep (closed %d): %v\n", closed, err) //nolint:errcheck // best-effort stderr
+		return
+	}
+	if closed > 0 {
+		fmt.Fprintf(stderr, "gc start: closed %d orphaned order-tracking beads\n", closed) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func cityRuntimeReloadChannel(ch chan reloadRequest) chan reloadRequest {
+	if ch != nil {
+		return ch
+	}
+	return make(chan reloadRequest)
+}
+
+func cityRuntimePokeChannel(ch chan struct{}) chan struct{} {
+	if ch != nil {
+		return ch
+	}
+	return make(chan struct{}, 1)
+}
+
+func cityRuntimeControlChannel(ch chan struct{}) chan struct{} {
+	if ch != nil {
+		return ch
+	}
+	return make(chan struct{}, 1)
 }
 
 // setControllerState sets the API state for this city. The controller
@@ -257,221 +177,148 @@ func (cr *CityRuntime) crashTrack() crashTracker {
 func (cr *CityRuntime) run(ctx context.Context) {
 	defer cr.shutdown()
 
-	dirty := cr.configDirty
-	if dirty == nil {
-		dirty = &atomic.Bool{}
-		cr.configDirty = dirty
+	state := cr.prepareRunState()
+	if state.stopWatcher != nil {
+		defer state.stopWatcher()
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	if !cr.runStartup(ctx, state) {
+		return
+	}
+	cr.runRuntimeLoop(ctx, state)
+}
 
+type runtimeRunState struct {
+	dirty            *atomic.Bool
+	lastProviderName string
+	cityRoot         string
+	stopWatcher      func()
+}
+
+func (cr *CityRuntime) prepareRunState() *runtimeRunState {
+	dirty := cityRuntimeConfigDirty(cr.configDirty)
+	cr.configDirty = dirty
+	state := &runtimeRunState{
+		dirty:            dirty,
+		lastProviderName: cr.cfg.Session.Provider,
+		cityRoot:         cr.cityPath,
+	}
+	if provider := os.Getenv("GC_SESSION"); provider != "" {
+		state.lastProviderName = provider
+	}
+	if state.cityRoot == "" && cr.tomlPath != "" {
+		state.cityRoot = filepath.Dir(cr.tomlPath)
+	}
 	if cr.tomlPath != "" {
 		cr.restartConfigWatcher()
-		defer cr.stopConfigWatcher()
+		state.stopWatcher = cr.stopConfigWatcher
 	}
-
-	// Track effective provider name for hot-reload detection.
-	lastProviderName := cr.cfg.Session.Provider
-	if v := os.Getenv("GC_SESSION"); v != "" {
-		lastProviderName = v
-	}
-
-	cityRoot := cr.cityPath
-	if cityRoot == "" && cr.tomlPath != "" {
-		cityRoot = filepath.Dir(cr.tomlPath)
-	}
-
-	// Enforce restrictive permissions on .gc/ and its subdirectories.
 	enforceGCPermissions(cr.cityPath, cr.stderr)
-
-	// Open standalone city bead store when controllerState is unavailable.
-	// When controllerState is present, it manages the cached city store.
-	if cr.cs == nil && cityRoot != "" {
-		if store, err := openCityStoreAt(cityRoot); err != nil {
-			fmt.Fprintf(cr.stderr, "%s: city bead store: %v (auto-suspend disabled)\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
-		} else {
-			cr.standaloneCityStore = store
-		}
-		cr.standaloneRigStores = buildStandaloneRigStores(cr.cfg, cr.cityPath, cr.stderr)
-	}
-
-	// Record bead store health metric.
+	cr.openStandaloneRunStores(state.cityRoot)
 	telemetry.RecordBeadStoreHealth(context.Background(), cr.cityName, cr.cityBeadStore() != nil)
-
-	// Initialize bead-driven drain tracker when bead store is available.
 	if cr.cityBeadStore() != nil && cr.tomlPath != "" {
 		cr.sessionDrains = newDrainTracker()
 	}
-	if ctx.Err() != nil {
+	return state
+}
+
+func (cr *CityRuntime) openStandaloneRunStores(cityRoot string) {
+	if cr.cs != nil || cityRoot == "" {
 		return
 	}
+	store, err := openCityStoreAt(cityRoot)
+	if err != nil {
+		fmt.Fprintf(cr.stderr, "%s: city bead store: %v (auto-suspend disabled)\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
+	} else {
+		cr.standaloneCityStore = store
+	}
+	cr.standaloneRigStores = buildStandaloneRigStores(cr.cfg, cr.cityPath, cr.stderr)
+}
 
-	retryDelay := cr.cfg.Daemon.PatrolIntervalDuration()
-	startupRetryLimit := cr.cfg.Daemon.MaxRestartsOrDefault()
-	waitForRetry := func() bool {
-		timer := time.NewTimer(retryDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
+type startupRetryConfig struct {
+	delay time.Duration
+	limit int
+}
+
+type startupStep struct {
+	trigger  string
+	complete func() bool
+	run      func()
+}
+
+func (cr *CityRuntime) retryStartupStep(ctx context.Context, cfg startupRetryConfig, step startupStep) bool {
+	for attempt := 1; !step.complete(); attempt++ {
+		panicked := cr.safeTick(step.run, step.trigger)
+		if ctx.Err() != nil {
+			return false
+		}
+		if step.complete() {
 			return true
-		case <-ctx.Done():
+		}
+		if !panicked {
+			fmt.Fprintf(cr.stderr, "%s: %s did not complete without panic; stopping city runtime\n", //nolint:errcheck
+				cr.logPrefix, step.trigger)
+			return false
+		}
+		if cfg.limit > 0 && attempt >= cfg.limit {
+			fmt.Fprintf(cr.stderr, "%s: %s did not complete after %d attempt(s); stopping city runtime\n", //nolint:errcheck
+				cr.logPrefix, step.trigger, attempt)
+			return false
+		}
+		if !waitForStartupRetry(ctx, cfg.delay) {
 			return false
 		}
 	}
-	retryStartupStep := func(trigger string, complete func() bool, run func()) bool {
-		for attempt := 1; !complete(); attempt++ {
-			panicked := cr.safeTick(run, trigger)
-			if ctx.Err() != nil {
-				return false
-			}
-			if complete() {
-				return true
-			}
-			if !panicked {
-				fmt.Fprintf(cr.stderr, "%s: %s did not complete without panic; stopping city runtime\n", //nolint:errcheck
-					cr.logPrefix, trigger)
-				return false
-			}
-			if startupRetryLimit > 0 && attempt >= startupRetryLimit {
-				fmt.Fprintf(cr.stderr, "%s: %s did not complete after %d attempt(s); stopping city runtime\n", //nolint:errcheck
-					cr.logPrefix, trigger, attempt)
-				return false
-			}
-			if !waitForRetry() {
-				return false
-			}
-		}
+	return true
+}
+
+func waitForStartupRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
 		return true
+	case <-ctx.Done():
+		return false
 	}
+}
 
-	// Adoption barrier: ensure every running session has a bead.
-	// Runs on every startup (rerunnable, crash-safe).
-	adoptionComplete := false
-	if !retryStartupStep("adoption-barrier", func() bool { return adoptionComplete }, func() {
-		if cr.onStatus != nil {
-			cr.onStatus("adopting_sessions")
-		}
-		if cr.cityBeadStore() != nil {
-			result, passed := runAdoptionBarrier(cr.cityBeadStore(), cr.sp, cr.cfg, cr.cityName, clock.Real{}, cr.stderr, false)
-			if result.Adopted > 0 {
-				fmt.Fprintf(cr.stdout, "Adopted %d running session(s) into bead store.\n", result.Adopted) //nolint:errcheck
-			}
-			if !passed {
-				// Sessions that fail adoption AND have no matching agent are
-				// invisible to the bead reconciler (which only processes beaded
-				// sessions). They will be cleaned up when they naturally exit.
-				// Sessions with matching agents get beads via syncSessionBeads
-				// on the next tick.
-				fmt.Fprintf(cr.stderr, "%s: adoption barrier: %d session(s) failed bead creation\n", cr.logPrefix, result.Skipped) //nolint:errcheck
-			}
-		}
-		adoptionComplete = true
-	}) {
-		return
+func (cr *CityRuntime) runStartup(ctx context.Context, state *runtimeRunState) bool {
+	retry := startupRetryConfig{
+		delay: cr.cfg.Daemon.PatrolIntervalDuration(),
+		limit: cr.cfg.Daemon.MaxRestartsOrDefault(),
 	}
-	if ctx.Err() != nil {
-		return
+	if !startupContinue(ctx, cr.runAdoptionStartup(ctx, retry)) {
+		return false
 	}
-
-	// Initialize convergence handler (requires bead store).
 	cr.initConvergenceHandler()
-	if ctx.Err() != nil {
-		return
+	if !startupContextOK(ctx) {
+		return false
 	}
-
-	cr.applyStartupConfigReload(ctx, dirty, &lastProviderName, cityRoot)
-	if ctx.Err() != nil {
-		return
+	cr.applyStartupConfigReload(ctx, state.dirty, &state.lastProviderName, state.cityRoot)
+	if !startupContextOK(ctx) {
+		return false
 	}
-
-	// Session bead sync BEFORE reconciliation: ensures beads exist for
-	// the reconciler to read/write hashes. Uses ListByLabel (indexed,
-	// fast even before CachingStore is primed).
-	//
-	// Wrapped in safeTick so a panic during startup reconciliation (e.g.
-	// a transient bead-store failure triggering a downstream nil deref)
-	// does not propagate to the supervisor's panic recovery and cascade
-	// into cityRuntime.shutdown(). See issue #663. The trace cycle is
-	// ended inside the closure via defer so it's closed out on panic,
-	// ctx cancellation, or normal completion alike.
-	startupComplete := false
-	if !retryStartupStep("startup", func() bool { return startupComplete }, func() {
-		sessionBeads := cr.loadSessionBeadSnapshot()
-		startupTrace := cr.beginTraceCycle("startup", "initial_reconcile", sessionBeads)
-		completion := TraceCompletionAborted
-		defer func() {
-			if startupTrace != nil {
-				startupTrace.end(completion, traceRecordPayload{"phase": "startup"})
-			}
-		}()
-
-		// Reap stale session beads from a previous run before building desired
-		// state, so desired state does not reference already-closed beads (#742).
-		if reapStaleSessionBeads(cr.cityBeadStore(), cr.sp, cr.sessionDrains, clock.Real{}, cr.stderr) > 0 {
-			sessionBeads = cr.loadSessionBeadSnapshot()
-		}
-		result := cr.buildDesiredState(sessionBeads, startupTrace)
-		sessionBeads = cr.loadSessionBeadSnapshot()
-		result = refreshDesiredStateWithSessionBeads(
-			result,
-			cr.cityName,
-			cr.cityPath,
-			cr.cfg,
-			cr.sp,
-			cr.cityBeadStore(),
-			sessionBeads,
-			cr.stderr,
-		)
-		sessionBeads = cr.syncBeadsAndUpdateIndex(result.State, sessionBeads)
-		result = refreshDesiredStateWithSessionBeads(
-			result,
-			cr.cityName,
-			cr.cityPath,
-			cr.cfg,
-			cr.sp,
-			cr.cityBeadStore(),
-			sessionBeads,
-			cr.stderr,
-		)
-		if ctx.Err() != nil {
-			return
-		}
-
-		if cr.sessionDrains != nil {
-			cr.beadReconcileTick(ctx, result, sessionBeads, startupTrace)
-		}
-		completion = TraceCompletionCompleted
-		startupComplete = true
-	}) {
-		return
+	if !startupContinue(ctx, cr.runInitialStartup(ctx, retry)) {
+		return false
 	}
-	if ctx.Err() != nil {
-		return
+	if !startupContinue(ctx, cr.runConvergenceStartup(ctx, retry)) {
+		return false
 	}
+	return cr.markRuntimeStarted(ctx)
+}
 
-	// Convergence startup reconciliation: recover in-progress convergence
-	// beads that were interrupted by a controller crash. Runs after "City
-	// started" so it doesn't block readiness. List() waits for the full
-	// CachingStore prime, then serves from memory.
-	//
-	// Wrapped in safeTick so a panic during convergence recovery (same
-	// class of transient store failure as #663) doesn't cascade to
-	// cityRuntime.shutdown(). Startup does not advance until the active
-	// convergence index is populated, so later patrols can drain pending
-	// convergence beads.
-	convergenceStartupDone := convergenceStartupComplete(cr)
-	if !retryStartupStep("convergence-startup", func() bool { return convergenceStartupDone }, func() {
-		cr.convergenceStartupReconcile(ctx)
-		convergenceStartupDone = true
-	}) {
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
+func startupContinue(ctx context.Context, completed bool) bool {
+	return completed && startupContextOK(ctx)
+}
 
-	// Mark city as started only after all retry-critical startup work has
-	// completed. Publishing readiness before bead reconciliation or
-	// convergence index population would let API callers observe a started
-	// city whose one-shot startup state is still incomplete.
+func startupContextOK(ctx context.Context) bool {
+	return ctx.Err() == nil
+}
+
+func (cr *CityRuntime) markRuntimeStarted(ctx context.Context) bool {
 	if cr.onStatus != nil {
 		cr.onStatus("starting_agents")
 	}
@@ -479,60 +326,150 @@ func (cr *CityRuntime) run(ctx context.Context) {
 		cr.onStarted()
 	}
 	fmt.Fprintln(cr.stdout, "City started.") //nolint:errcheck // best-effort stdout
-	if ctx.Err() != nil {
-		return
-	}
-	// Track pool instance liveness for death detection.
+	return ctx.Err() == nil
+}
+
+func (cr *CityRuntime) runAdoptionStartup(ctx context.Context, retry startupRetryConfig) bool {
+	complete := false
+	return cr.retryStartupStep(ctx, retry, startupStep{
+		trigger:  "adoption-barrier",
+		complete: func() bool { return complete },
+		run: func() {
+			if cr.onStatus != nil {
+				cr.onStatus("adopting_sessions")
+			}
+			if cr.cityBeadStore() != nil {
+				result, passed := runAdoptionBarrier(cr.cityBeadStore(), cr.sp, cr.cfg, cr.cityName, clock.Real{}, cr.stderr, false)
+				if result.Adopted > 0 {
+					fmt.Fprintf(cr.stdout, "Adopted %d running session(s) into bead store.\n", result.Adopted) //nolint:errcheck
+				}
+				if !passed {
+					fmt.Fprintf(cr.stderr, "%s: adoption barrier: %d session(s) failed bead creation\n", cr.logPrefix, result.Skipped) //nolint:errcheck
+				}
+			}
+			complete = true
+		},
+	})
+}
+
+func (cr *CityRuntime) runInitialStartup(ctx context.Context, retry startupRetryConfig) bool {
+	complete := false
+	return cr.retryStartupStep(ctx, retry, startupStep{
+		trigger:  "startup",
+		complete: func() bool { return complete },
+		run: func() {
+			sessionBeads := cr.loadSessionBeadSnapshot()
+			startupTrace := cr.beginTraceCycle("startup", "initial_reconcile", sessionBeads)
+			completion := TraceCompletionAborted
+			defer func() {
+				if startupTrace != nil {
+					startupTrace.end(completion, traceRecordPayload{"phase": "startup"})
+				}
+			}()
+			if reapStaleSessionBeads(cr.cityBeadStore(), cr.sp, cr.sessionDrains, clock.Real{}, cr.stderr) > 0 {
+				sessionBeads = cr.loadSessionBeadSnapshot()
+			}
+			result := cr.buildDesiredState(sessionBeads, startupTrace)
+			sessionBeads = cr.loadSessionBeadSnapshot()
+			result = cr.refreshStartupDesiredState(result, sessionBeads)
+			sessionBeads = cr.syncBeadsAndUpdateIndex(result.State, sessionBeads)
+			result = cr.refreshStartupDesiredState(result, sessionBeads)
+			if ctx.Err() != nil {
+				return
+			}
+			if cr.sessionDrains != nil {
+				cr.beadReconcileTick(ctx, result, sessionBeads, startupTrace)
+			}
+			completion = TraceCompletionCompleted
+			complete = true
+		},
+	})
+}
+
+func (cr *CityRuntime) refreshStartupDesiredState(result DesiredStateResult, sessionBeads *sessionBeadSnapshot) DesiredStateResult {
+	return refreshDesiredStateWithSessionBeads(
+		result,
+		cr.cityName,
+		cr.cityPath,
+		cr.cfg,
+		cr.sp,
+		cr.cityBeadStore(),
+		sessionBeads,
+		cr.stderr,
+	)
+}
+
+func (cr *CityRuntime) runConvergenceStartup(ctx context.Context, retry startupRetryConfig) bool {
+	complete := convergenceStartupComplete(cr)
+	return cr.retryStartupStep(ctx, retry, startupStep{
+		trigger:  "convergence-startup",
+		complete: func() bool { return complete },
+		run: func() {
+			cr.convergenceStartupReconcile(ctx)
+			complete = true
+		},
+	})
+}
+
+func (cr *CityRuntime) runRuntimeLoop(ctx context.Context, state *runtimeRunState) {
 	var prevPoolRunning map[string]bool
 	runTick := func(trigger string) {
 		cr.safeTick(func() {
-			cr.tick(ctx, dirty, &lastProviderName, cityRoot, &prevPoolRunning, trigger)
+			cr.tick(ctx, state.dirty, &state.lastProviderName, state.cityRoot, &prevPoolRunning, trigger)
 		}, trigger)
 	}
-	if dirty.Load() {
+	if state.dirty.Load() {
 		runTick("startup-poke")
 		if ctx.Err() != nil {
 			return
 		}
 	}
 
-	interval := cr.cfg.Daemon.PatrolIntervalDuration()
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(cr.cfg.Daemon.PatrolIntervalDuration())
 	defer ticker.Stop()
-
 	for {
-		select {
-		case <-ticker.C:
-			runTick("patrol")
-		case <-cr.pokeCh:
-			// Event-driven wake path: sling or API assigned work to a sleeping
-			// session. Trigger an immediate tick so the reconciler sees the new
-			// work via workSet/poolDesired and wakes the target promptly.
-			runTick("poke")
-		case <-cr.controlDispatcherCh:
-			cr.safeTick(func() {
-				cr.controlDispatcherTick(ctx)
-			}, "control-dispatcher")
-		case req := <-cr.reloadReqCh:
-			cr.safeTick(func() {
-				cr.handleReloadRequest(&req)
-			}, "reload-request")
-		case req := <-cr.convergenceReqCh:
-			// Low-latency path: process convergence commands between ticks.
-			// processConvergenceRequests() in tick() drains any that arrived
-			// during tick processing. Both paths are safe — channel receives
-			// are atomic, so each request is processed exactly once.
-			// Note: ordering relative to convergenceTick is non-deterministic
-			// via this path, but handlers are idempotent so interleaving is safe.
-			cr.safeTick(func() {
-				reply := cr.safeHandleConvergenceRequest(ctx, req)
-				req.replyCh <- reply
-			}, "convergence-request")
-		case <-ctx.Done():
-			cr.failActiveReload("Reload canceled because the controller is shutting down.")
+		if !cr.waitRuntimeEvent(ctx, ticker, runTick) {
 			return
 		}
 	}
+}
+
+func (cr *CityRuntime) waitRuntimeEvent(ctx context.Context, ticker *time.Ticker, runTick func(string)) bool {
+	select {
+	case <-ticker.C:
+		runTick("patrol")
+	case <-cr.pokeCh:
+		runTick("poke")
+	case <-cr.controlDispatcherCh:
+		cr.runControlDispatcherTick(ctx)
+	case req := <-cr.reloadReqCh:
+		cr.runReloadRequestTick(&req)
+	case req := <-cr.convergenceReqCh:
+		cr.runConvergenceRequestTick(ctx, req)
+	case <-ctx.Done():
+		cr.failActiveReload("Reload canceled because the controller is shutting down.")
+		return false
+	}
+	return true
+}
+
+func (cr *CityRuntime) runControlDispatcherTick(ctx context.Context) {
+	cr.safeTick(func() {
+		cr.controlDispatcherTick(ctx)
+	}, "control-dispatcher")
+}
+
+func (cr *CityRuntime) runReloadRequestTick(req *reloadRequest) {
+	cr.safeTick(func() {
+		cr.handleReloadRequest(req)
+	}, "reload-request")
+}
+
+func (cr *CityRuntime) runConvergenceRequestTick(ctx context.Context, req convergenceRequest) {
+	cr.safeTick(func() {
+		reply := cr.safeHandleConvergenceRequest(ctx, req)
+		req.replyCh <- reply
+	}, "convergence-request")
 }
 
 // safeTick runs fn with panic recovery. A panic inside fn is logged to
@@ -592,176 +529,206 @@ func (cr *CityRuntime) tick(
 	trigger string,
 ) {
 	sessionBeads := cr.loadSessionBeadSnapshot()
-	traceTrigger := trigger
-	traceDetail := "controller_tick"
-	if cr.activeReload != nil {
-		traceDetail = "manual_reload"
-	}
-	trace := cr.beginTraceCycle(traceTrigger, traceDetail, sessionBeads)
+	trace := cr.beginTraceCycle(trigger, tickTraceDetail(cr.activeReload), sessionBeads)
 	// End the trace via defer so a panic recovered by safeTick still
 	// closes the cycle (aborted). completion flips to Completed at the
 	// normal end of the tick body below.
 	completion := TraceCompletionAborted
 	defer func() {
 		if trace != nil {
-			trace.end(completion, traceRecordPayload{"phase": "tick", "trigger": traceTrigger})
+			trace.end(completion, traceRecordPayload{"phase": "tick", "trigger": trigger})
 		}
 	}()
-	// Detect pool instance deaths since last tick.
-	if len(cr.poolDeathHandlers) > 0 {
-		currentRunning, listErr := cr.sp.ListRunning("")
-		if listErr != nil {
-			if runtime.IsPartialListError(listErr) {
-				fmt.Fprintf(cr.stderr, "%s: pool death check skipped due to partial session listing: %v\n", cr.logPrefix, listErr) //nolint:errcheck // best-effort stderr
-			} else {
-				fmt.Fprintf(cr.stderr, "%s: pool death check skipped while listing sessions: %v\n", cr.logPrefix, listErr) //nolint:errcheck // best-effort stderr
-			}
-		} else {
-			currentSet := make(map[string]bool, len(currentRunning))
-			for _, name := range currentRunning {
-				currentSet[name] = true
-			}
-			if *prevPoolRunning != nil {
-				for sn, info := range cr.poolDeathHandlers {
-					if (*prevPoolRunning)[sn] && !currentSet[sn] {
-						if _, err := shellRunHook(info.Command, info.Dir, info.Env); err != nil {
-							fmt.Fprintf(cr.stderr, "on_death %s: %v\n", sn, err) //nolint:errcheck // best-effort stderr
-						}
-					}
-				}
-			}
-			*prevPoolRunning = make(map[string]bool)
-			for sn := range cr.poolDeathHandlers {
-				if currentSet[sn] {
-					(*prevPoolRunning)[sn] = true
-				}
-			}
-		}
-	}
+	cr.detectPoolDeaths(prevPoolRunning)
 
-	var manualReload *reloadRequest
-	var manualReply reloadControlReply
-	manualReloadCompleted := false
-	manualReloadReplied := false
-	dirtyCleared := false
-	tickCompleted := false
-	defer func() {
-		if dirtyCleared && !tickCompleted && manualReload == nil {
-			dirty.Store(true)
-		}
-		if manualReload == nil || manualReloadReplied {
-			return
-		}
-		reply := reloadControlReply{
-			Outcome: reloadOutcomeFailed,
-			Error:   fmt.Sprintf("Reload failed because reconciliation tick %q panicked before completion.", trigger),
-		}
-		if manualReloadCompleted {
-			reply = manualReply
-		}
-		cr.sendReloadReply(manualReload.doneCh, reply)
-		cr.activeReload = nil
-	}()
-	configChanged := dirty.Swap(false)
-	if configChanged {
-		dirtyCleared = true
-		source := reloadSourceWatch
-		if cr.activeReload != nil {
-			source = reloadSourceManual
-			manualReload = cr.activeReload
-		}
-		manualReply = cr.reloadConfigTraced(ctx, lastProviderName, cityRoot, trace, source)
-		if manualReload != nil {
-			manualReloadCompleted = true
-		}
-	}
+	configChanged, reloadState := cr.beginTickReload(dirty, ctx, lastProviderName, cityRoot, trace)
+	defer cr.finishTickReload(reloadState, dirty, trigger)
 
 	// Order dispatch is intentionally before the expensive session reconcile
 	// phases so due formulas are not starved by slow startup/config drift work.
 	cr.dispatchOrders(ctx, cityRoot)
 
-	// Session bead sync BEFORE reconciliation (one-tick state lag; see run()).
-	// Post-reconcile sync was intentionally removed: the daemon's next tick
-	// corrects bead state, and the pre-reconcile sync is sufficient for
-	// the reconciler to read/write hashes during reconciliation.
-	// Reap open session beads whose tmux session is dead before loading demand
-	// so stale names cannot block desired-state computation (#742).
+	cr.reconcileTickSessions(ctx, sessionBeads, trace, trigger, configChanged)
+
+	cr.runTickMaintenance(ctx)
+	cr.completeTickReload(reloadState)
+	completion = TraceCompletionCompleted
+	reloadState.tickCompleted = true
+}
+
+func tickTraceDetail(req *reloadRequest) string {
+	if req != nil {
+		return "manual_reload"
+	}
+	return "controller_tick"
+}
+
+func (cr *CityRuntime) detectPoolDeaths(prevPoolRunning *map[string]bool) {
+	if len(cr.poolDeathHandlers) == 0 {
+		return
+	}
+	currentRunning, listErr := cr.sp.ListRunning("")
+	if listErr != nil {
+		cr.logPoolDeathListError(listErr)
+		return
+	}
+	currentSet := make(map[string]bool, len(currentRunning))
+	for _, name := range currentRunning {
+		currentSet[name] = true
+	}
+	cr.runPoolDeathHooks(prevPoolRunning, currentSet)
+	*prevPoolRunning = poolRunningSet(cr.poolDeathHandlers, currentSet)
+}
+
+func (cr *CityRuntime) logPoolDeathListError(err error) {
+	message := "pool death check skipped while listing sessions"
+	if runtime.IsPartialListError(err) {
+		message = "pool death check skipped due to partial session listing"
+	}
+	fmt.Fprintf(cr.stderr, "%s: %s: %v\n", cr.logPrefix, message, err) //nolint:errcheck
+}
+
+func (cr *CityRuntime) runPoolDeathHooks(previous *map[string]bool, current map[string]bool) {
+	if *previous == nil {
+		return
+	}
+	for sessionName, info := range cr.poolDeathHandlers {
+		if !(*previous)[sessionName] || current[sessionName] {
+			continue
+		}
+		if _, err := shellRunHook(info.Command, info.Dir, info.Env); err != nil {
+			fmt.Fprintf(cr.stderr, "on_death %s: %v\n", sessionName, err) //nolint:errcheck
+		}
+	}
+}
+
+func poolRunningSet(handlers map[string]poolDeathInfo, current map[string]bool) map[string]bool {
+	running := make(map[string]bool)
+	for sessionName := range handlers {
+		if current[sessionName] {
+			running[sessionName] = true
+		}
+	}
+	return running
+}
+
+type tickReloadState struct {
+	manualReload          *reloadRequest
+	manualReply           reloadControlReply
+	manualReloadCompleted bool
+	manualReloadReplied   bool
+	dirtyCleared          bool
+	tickCompleted         bool
+}
+
+func (cr *CityRuntime) beginTickReload(dirty *atomic.Bool, ctx context.Context, lastProviderName *string, cityRoot string, trace *sessionReconcilerTraceCycle) (bool, *tickReloadState) {
+	state := &tickReloadState{}
+	configChanged := dirty.Swap(false)
+	if !configChanged {
+		return false, state
+	}
+	state.dirtyCleared = true
+	source := reloadSourceWatch
+	if cr.activeReload != nil {
+		source = reloadSourceManual
+		state.manualReload = cr.activeReload
+	}
+	state.manualReply = cr.reloadConfigTraced(ctx, lastProviderName, cityRoot, trace, source)
+	state.manualReloadCompleted = state.manualReload != nil
+	return true, state
+}
+
+func (cr *CityRuntime) finishTickReload(state *tickReloadState, dirty *atomic.Bool, trigger string) {
+	if state == nil {
+		return
+	}
+	if state.dirtyCleared && !state.tickCompleted && state.manualReload == nil {
+		dirty.Store(true)
+	}
+	if state.manualReload == nil || state.manualReloadReplied {
+		return
+	}
+	reply := reloadControlReply{
+		Outcome: reloadOutcomeFailed,
+		Error:   fmt.Sprintf("Reload failed because reconciliation tick %q panicked before completion.", trigger),
+	}
+	if state.manualReloadCompleted {
+		reply = state.manualReply
+	}
+	cr.sendReloadReply(state.manualReload.doneCh, reply)
+	cr.activeReload = nil
+}
+
+func (cr *CityRuntime) completeTickReload(state *tickReloadState) {
+	if state == nil || state.manualReload == nil {
+		return
+	}
+	cr.sendReloadReply(state.manualReload.doneCh, state.manualReply)
+	state.manualReloadReplied = true
+	cr.activeReload = nil
+}
+
+func (cr *CityRuntime) reconcileTickSessions(ctx context.Context, sessionBeads *sessionBeadSnapshot, trace *sessionReconcilerTraceCycle, trigger string, configChanged bool) {
 	if reapStaleSessionBeads(cr.cityBeadStore(), cr.sp, cr.sessionDrains, clock.Real{}, cr.stderr) > 0 {
 		sessionBeads = cr.loadSessionBeadSnapshot()
 	}
 	demand := cr.loadDemandSnapshot(sessionBeads, trace, trigger, configChanged)
 	result := demand.result
 	sessionBeads = cr.loadSessionBeadSnapshot()
-	result = refreshDesiredStateWithSessionBeads(
-		result,
-		cr.cityName,
-		cr.cityPath,
-		cr.cfg,
-		cr.sp,
-		cr.cityBeadStore(),
-		sessionBeads,
-		cr.stderr,
-	)
+	result = cr.refreshTickDesiredState(result, sessionBeads)
 	_ = cr.syncBeadsAndUpdateIndex(result.State, sessionBeads)
-	// Reload snapshot after sync so the reconciler sees metadata written
-	// by syncBeadsAndUpdateIndex (e.g., configured_named_session/mode
-	// stamped on adopted beads). The CachingStore has the updated data
-	// from SetMetadataBatch write-through.
+	// Reload after sync so the reconciler sees metadata written by the index
+	// update, including configured named-session fields on adopted beads.
 	sessionBeads = cr.loadSessionBeadSnapshot()
-	result = refreshDesiredStateWithSessionBeads(
-		result,
-		cr.cityName,
-		cr.cityPath,
-		cr.cfg,
-		cr.sp,
-		cr.cityBeadStore(),
-		sessionBeads,
-		cr.stderr,
-	)
-
-	// Bead-driven reconciliation (requires bead store / drain tracker).
+	result = cr.refreshTickDesiredState(result, sessionBeads)
 	if cr.sessionDrains != nil {
 		cr.beadReconcileTick(ctx, result, sessionBeads, trace)
 	}
+}
 
-	// Wisp GC: purge expired closed molecules.
-	if store := cr.cityBeadStore(); cr.wg != nil && store != nil && cr.wg.shouldRun(time.Now()) {
-		purged, gcErr := cr.wg.runGC(store, time.Now())
-		if gcErr != nil {
-			for _, line := range strings.Split(gcErr.Error(), "\n") {
-				if line == "" {
-					continue
-				}
-				fmt.Fprintf(cr.stderr, "%s: wisp gc: %s\n", cr.logPrefix, line) //nolint:errcheck // best-effort stderr
-			}
-		}
-		if purged > 0 {
-			fmt.Fprintf(cr.stdout, "Bead GC: purged %d expired bead(s)\n", purged) //nolint:errcheck // best-effort stdout
-		}
-	}
+func (cr *CityRuntime) refreshTickDesiredState(result DesiredStateResult, sessionBeads *sessionBeadSnapshot) DesiredStateResult {
+	return refreshDesiredStateWithSessionBeads(
+		result,
+		cr.cityName,
+		cr.cityPath,
+		cr.cfg,
+		cr.sp,
+		cr.cityBeadStore(),
+		sessionBeads,
+		cr.stderr,
+	)
+}
 
+func (cr *CityRuntime) runTickMaintenance(ctx context.Context) {
+	cr.runWispGC()
 	if cr.svc != nil {
 		cr.svc.Tick(ctx, time.Now())
 	}
-
-	// Chat session auto-suspend: suspend detached idle sessions.
 	if idleTimeout := cr.cfg.ChatSessions.IdleTimeoutDuration(); idleTimeout > 0 {
 		autoSuspendChatSessions(cr.cityBeadStore(), cr.sp, idleTimeout, clock.Real{}, cr.stdout, cr.stderr)
 	}
-
-	// Drain queued convergence requests (CLI commands) BEFORE tick so
-	// user commands (e.g. stop) take precedence over automated progression.
+	// Drain queued convergence requests before automated progression so user
+	// commands such as stop take precedence.
 	cr.processConvergenceRequests(ctx)
-
-	// Convergence tick: process active convergence loops.
 	cr.convergenceTick(ctx)
-	if manualReload != nil {
-		cr.sendReloadReply(manualReload.doneCh, manualReply)
-		manualReloadReplied = true
-		cr.activeReload = nil
+}
+
+func (cr *CityRuntime) runWispGC() {
+	store := cr.cityBeadStore()
+	if cr.wg == nil || store == nil || !cr.wg.shouldRun(time.Now()) {
+		return
 	}
-	completion = TraceCompletionCompleted
-	tickCompleted = true
+	purged, gcErr := cr.wg.runGC(store, time.Now())
+	if gcErr != nil {
+		for _, line := range strings.Split(gcErr.Error(), "\n") {
+			if line != "" {
+				fmt.Fprintf(cr.stderr, "%s: wisp gc: %s\n", cr.logPrefix, line) //nolint:errcheck
+			}
+		}
+	}
+	if purged > 0 {
+		fmt.Fprintf(cr.stdout, "Bead GC: purged %d expired bead(s)\n", purged) //nolint:errcheck
+	}
 }
 
 func (cr *CityRuntime) dispatchOrders(ctx context.Context, cityRoot string) {
@@ -855,52 +822,12 @@ func (cr *CityRuntime) reloadConfigTraced(
 	trace *sessionReconcilerTraceCycle,
 	source reloadSource,
 ) reloadControlReply {
-	var warnings []string
-	appendWarning := func(message string) {
-		warnings = append(warnings, message)
-		fmt.Fprintf(cr.stderr, "%s: warning: %s\n", cr.logPrefix, message) //nolint:errcheck // best-effort stderr
-	}
-
-	configName := cr.configName
-	if configName == "" {
-		configName = cr.cityName
-	}
-	result, err := tryReloadConfig(cr.tomlPath, configName, cityRoot)
+	result, warnings, err := cr.loadReloadResult(cityRoot)
 	if err != nil {
-		if result != nil {
-			for _, warning := range result.Warnings {
-				appendWarning(warning)
-			}
-		} else {
-			for _, warning := range reloadWarningsFromError(err) {
-				appendWarning(warning)
-			}
-		}
-		fmt.Fprintf(cr.stderr, "%s: config reload: %v (keeping old config)\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
-		telemetry.RecordConfigReload(ctx, "", string(source), string(reloadOutcomeFailed), len(warnings), err)
-		if trace != nil {
-			trace.RecordConfigReload("", "", TraceOutcomeFailed, source, nil, nil, false, warnings, err)
-		}
-		return reloadControlReply{
-			Outcome:  reloadOutcomeFailed,
-			Error:    err.Error(),
-			Warnings: warnings,
-		}
-	}
-	for _, warning := range result.Warnings {
-		appendWarning(warning)
+		return cr.reloadFailure(ctx, source, trace, "", "", warnings, fmt.Errorf("config reload: %w", err))
 	}
 	if cr.configRev != "" && result.Revision == cr.configRev {
-		if trace != nil {
-			trace.RecordConfigReload(cr.configRev, result.Revision, TraceOutcomeNoChange, source, nil, nil, false, warnings, nil)
-		}
-		telemetry.RecordConfigReload(ctx, result.Revision, string(source), string(reloadOutcomeNoChange), len(warnings), nil)
-		return reloadControlReply{
-			Outcome:  reloadOutcomeNoChange,
-			Message:  "No config changes detected.",
-			Revision: result.Revision,
-			Warnings: warnings,
-		}
+		return cr.reloadNoChange(ctx, source, trace, result.Revision, warnings)
 	}
 
 	oldAgentCount := len(cr.cfg.Agents)
@@ -908,136 +835,267 @@ func (cr *CityRuntime) reloadConfigTraced(
 	oldRevision := cr.configRev
 	nextCfg := result.Cfg
 	applyRuntimeCityIdentity(nextCfg, cr.cityName)
+	nextSp, nextDops, providerChanged, pendingProviderName := cr.prepareReloadProvider(nextCfg, lastProviderName, &warnings)
+
+	if err := cr.prepareReloadConfig(cityRoot, nextCfg, &warnings); err != nil {
+		return cr.reloadFailure(ctx, source, trace, oldRevision, result.Revision, warnings, err)
+	}
+	if err := cr.swapReloadProviderIfChanged(providerChanged, nextCfg, lastProviderName, pendingProviderName); err != nil {
+		return cr.reloadFailure(ctx, source, trace, oldRevision, result.Revision, warnings, err)
+	}
+
+	cr.applyReloadRuntime(nextCfg, nextSp, nextDops, cityRoot, &warnings)
+	return cr.finishReloadApplied(ctx, source, trace, reloadAppliedState{
+		result:          result,
+		cityRoot:        cityRoot,
+		oldRevision:     oldRevision,
+		oldAgentCount:   oldAgentCount,
+		oldRigCount:     oldRigCount,
+		providerChanged: providerChanged,
+		warnings:        warnings,
+		nextCfg:         nextCfg,
+	})
+}
+
+func (cr *CityRuntime) loadReloadResult(cityRoot string) (*reloadResult, []string, error) {
+	configName := cr.configName
+	if configName == "" {
+		configName = cr.cityName
+	}
+	result, err := tryReloadConfig(cr.tomlPath, configName, cityRoot)
+	var warnings []string
+	if err != nil {
+		cr.collectReloadWarnings(result, err, &warnings)
+		return result, warnings, err
+	}
+	for _, warning := range result.Warnings {
+		cr.appendReloadWarning(&warnings, warning)
+	}
+	return result, warnings, nil
+}
+
+func (cr *CityRuntime) swapReloadProviderIfChanged(changed bool, nextCfg *config.City, lastProviderName *string, pendingProviderName string) error {
+	if !changed {
+		return nil
+	}
+	return cr.swapReloadProvider(nextCfg, lastProviderName, pendingProviderName)
+}
+
+type reloadAppliedState struct {
+	result          *reloadResult
+	cityRoot        string
+	oldRevision     string
+	oldAgentCount   int
+	oldRigCount     int
+	providerChanged bool
+	warnings        []string
+	nextCfg         *config.City
+}
+
+func (cr *CityRuntime) finishReloadApplied(ctx context.Context, source reloadSource, trace *sessionReconcilerTraceCycle, state reloadAppliedState) reloadControlReply {
+	cr.configRev = state.result.Revision
+	cr.watchTargets = config.WatchTargets(state.result.Prov, state.nextCfg, state.cityRoot)
+	cr.restartConfigWatcher()
+	if trace != nil {
+		trace.configRevision = state.result.Revision
+		trace.syncArms(time.Now().UTC(), state.nextCfg)
+	}
+	message := fmt.Sprintf("Config reloaded: %s (rev %s)",
+		configReloadSummary(state.oldAgentCount, state.oldRigCount, len(state.nextCfg.Agents), len(state.nextCfg.Rigs)),
+		shortRev(state.result.Revision))
+	fmt.Fprintln(cr.stdout, message) //nolint:errcheck // best-effort stdout
+	telemetry.RecordConfigReload(ctx, state.result.Revision, string(source), string(reloadOutcomeApplied), len(state.warnings), nil)
+	if trace != nil {
+		trace.RecordConfigReload(state.oldRevision, state.result.Revision, TraceOutcomeApplied, source, nil, nil, state.providerChanged, state.warnings, nil)
+	}
+	return reloadControlReply{Outcome: reloadOutcomeApplied, Message: message, Revision: state.result.Revision, Warnings: state.warnings}
+}
+
+func (cr *CityRuntime) appendReloadWarning(warnings *[]string, message string) {
+	*warnings = append(*warnings, message)
+	fmt.Fprintf(cr.stderr, "%s: warning: %s\n", cr.logPrefix, message) //nolint:errcheck
+}
+
+func (cr *CityRuntime) collectReloadWarnings(result *reloadResult, err error, warnings *[]string) {
+	if result != nil {
+		for _, warning := range result.Warnings {
+			cr.appendReloadWarning(warnings, warning)
+		}
+		return
+	}
+	for _, warning := range reloadWarningsFromError(err) {
+		cr.appendReloadWarning(warnings, warning)
+	}
+}
+
+func (cr *CityRuntime) reloadFailure(
+	ctx context.Context,
+	source reloadSource,
+	trace *sessionReconcilerTraceCycle,
+	oldRevision, newRevision string,
+	warnings []string,
+	err error,
+) reloadControlReply {
+	fmt.Fprintf(cr.stderr, "%s: %v (keeping old config)\n", cr.logPrefix, err) //nolint:errcheck
+	telemetry.RecordConfigReload(ctx, "", string(source), string(reloadOutcomeFailed), len(warnings), err)
+	if trace != nil {
+		trace.RecordConfigReload(oldRevision, newRevision, TraceOutcomeFailed, source, nil, nil, false, warnings, err)
+	}
+	return reloadControlReply{Outcome: reloadOutcomeFailed, Error: err.Error(), Warnings: warnings}
+}
+
+func (cr *CityRuntime) reloadNoChange(ctx context.Context, source reloadSource, trace *sessionReconcilerTraceCycle, revision string, warnings []string) reloadControlReply {
+	if trace != nil {
+		trace.RecordConfigReload(cr.configRev, revision, TraceOutcomeNoChange, source, nil, nil, false, warnings, nil)
+	}
+	telemetry.RecordConfigReload(ctx, revision, string(source), string(reloadOutcomeNoChange), len(warnings), nil)
+	return reloadControlReply{
+		Outcome:  reloadOutcomeNoChange,
+		Message:  "No config changes detected.",
+		Revision: revision,
+		Warnings: warnings,
+	}
+}
+
+func (cr *CityRuntime) prepareReloadProvider(nextCfg *config.City, lastProviderName *string, warnings *[]string) (runtime.Provider, drainOps, bool, string) {
 	nextSp := cr.sp
 	nextDops := cr.dops
-	providerChanged := false
-
-	// Detect session provider change.
-	newProviderName := nextCfg.Session.Provider
 	pendingProviderName := *lastProviderName
-	if v := os.Getenv("GC_SESSION"); v != "" {
-		newProviderName = v
+	newProviderName := nextCfg.Session.Provider
+	if value := os.Getenv("GC_SESSION"); value != "" {
+		newProviderName = value
 	}
-	if newProviderName != *lastProviderName {
-		newSp, spErr := newSessionProviderByName(newProviderName, nextCfg.Session, cr.cityName, cr.cityPath)
-		if spErr != nil {
-			appendWarning(fmt.Sprintf("new session provider %q: %v (keeping old provider)", newProviderName, spErr))
-		} else {
-			providerChanged = true
-			nextSp = newSp
-			nextDops = newDrainOps(nextSp)
-			pendingProviderName = newProviderName
-		}
+	if newProviderName == *lastProviderName {
+		return nextSp, nextDops, false, pendingProviderName
 	}
+	newSp, err := newSessionProviderByName(newProviderName, nextCfg.Session, cr.cityName, cr.cityPath)
+	if err != nil {
+		cr.appendReloadWarning(warnings, fmt.Sprintf("new session provider %q: %v (keeping old provider)", newProviderName, err))
+		return nextSp, nextDops, false, pendingProviderName
+	}
+	return newSp, newDrainOps(newSp), true, newProviderName
+}
 
-	// System formulas/orders now arrive via the core bootstrap pack.
-	// gc-beads-bd ships inside the bd pack's assets/scripts/ and is
-	// materialized alongside the rest of the pack content.
+func (cr *CityRuntime) prepareReloadConfig(cityRoot string, nextCfg *config.City, warnings *[]string) error {
 	if err := MaterializeBuiltinPacks(cityRoot); err != nil {
-		appendWarning(fmt.Sprintf("config reload: materializing builtin packs: %v", err))
+		cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: materializing builtin packs: %v", err))
 	}
 	if err := config.ValidateRigs(nextCfg.Rigs, config.EffectiveHQPrefix(nextCfg)); err != nil {
-		appendWarning(fmt.Sprintf("config reload: %v", err))
+		cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: %v", err))
 	}
 	resolveRigPaths(cityRoot, nextCfg.Rigs)
+	if err := cr.retryReloadLifecycle(cityRoot, nextCfg, warnings); err != nil {
+		return fmt.Errorf("config reload: %w", err)
+	}
+	cr.resolveReloadFormulas(cityRoot, nextCfg, warnings)
+	pruneLegacyConfiguredScripts(cityRoot, nextCfg, func(scope string, err error) {
+		cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: pruning legacy %s scripts: %v", scope, err))
+	})
+	return nil
+}
+
+func (cr *CityRuntime) retryReloadLifecycle(cityRoot string, nextCfg *config.City, warnings *[]string) error {
 	var lifecycleErr error
 	for attempt := 1; attempt <= cityRuntimeReloadLifecycleRetryLimit; attempt++ {
 		lifecycleErr = cityRuntimeStartBeadsLifecycle(cityRoot, cr.cityName, nextCfg, cr.stderr)
-		if lifecycleErr == nil {
+		if lifecycleErr == nil || attempt == cityRuntimeReloadLifecycleRetryLimit || !isRetryableManagedDoltLifecycleError(lifecycleErr) {
 			break
 		}
-		if attempt == cityRuntimeReloadLifecycleRetryLimit || !isRetryableManagedDoltLifecycleError(lifecycleErr) {
-			break
-		}
-		appendWarning(fmt.Sprintf("config reload: transient bead lifecycle failure: %v; retrying", lifecycleErr))
+		cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: transient bead lifecycle failure: %v; retrying", lifecycleErr))
 		if cityRuntimeReloadLifecycleRetryDelay > 0 {
 			time.Sleep(cityRuntimeReloadLifecycleRetryDelay)
 		}
 	}
-	if lifecycleErr != nil {
-		err := fmt.Errorf("config reload: %w", lifecycleErr)
-		fmt.Fprintf(cr.stderr, "%s: %v (keeping old config)\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
-		telemetry.RecordConfigReload(ctx, "", string(source), string(reloadOutcomeFailed), len(warnings), err)
-		if trace != nil {
-			trace.RecordConfigReload(oldRevision, result.Revision, TraceOutcomeFailed, source, nil, nil, false, warnings, err)
-		}
-		return reloadControlReply{
-			Outcome:  reloadOutcomeFailed,
-			Error:    err.Error(),
-			Warnings: warnings,
-		}
-	}
+	return lifecycleErr
+}
+
+func (cr *CityRuntime) resolveReloadFormulas(cityRoot string, nextCfg *config.City, warnings *[]string) {
 	if len(nextCfg.FormulaLayers.City) > 0 {
 		if err := ResolveFormulas(cityRoot, nextCfg.FormulaLayers.City); err != nil {
-			appendWarning(fmt.Sprintf("config reload: city formulas: %v", err))
+			cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: city formulas: %v", err))
 		}
 	}
-	for _, r := range nextCfg.Rigs {
-		layers, ok := nextCfg.FormulaLayers.Rigs[r.Name]
+	for _, rig := range nextCfg.Rigs {
+		layers, ok := nextCfg.FormulaLayers.Rigs[rig.Name]
 		if !ok || len(layers) == 0 {
 			layers = nextCfg.FormulaLayers.City
 		}
-		if len(layers) > 0 {
-			if err := ResolveFormulas(r.Path, layers); err != nil {
-				appendWarning(fmt.Sprintf("config reload: rig %q formulas: %v", r.Name, err))
-			}
+		if len(layers) == 0 {
+			continue
+		}
+		if err := ResolveFormulas(rig.Path, layers); err != nil {
+			cr.appendReloadWarning(warnings, fmt.Sprintf("config reload: rig %q formulas: %v", rig.Name, err))
 		}
 	}
+}
 
-	// Prune legacy top-level scripts/ symlinks from older runtime shims.
-	pruneLegacyConfiguredScripts(cityRoot, nextCfg, func(scope string, err error) {
-		appendWarning(fmt.Sprintf("config reload: pruning legacy %s scripts: %v", scope, err))
+func (cr *CityRuntime) swapReloadProvider(nextCfg *config.City, lastProviderName *string, pendingProviderName string) error {
+	running, err := cr.sp.ListRunning("")
+	if err != nil {
+		message := "config reload: listing sessions failed during provider swap"
+		if runtime.IsPartialListError(err) {
+			message = "config reload: listing sessions partially failed during provider swap"
+		}
+		return fmt.Errorf("%s: %w", message, err)
+	}
+	if len(running) > 0 {
+		fmt.Fprintf(cr.stdout, "Provider changed (%s → %s), stopping %d agent(s)...\n", //nolint:errcheck
+			displayProviderName(*lastProviderName), displayProviderName(pendingProviderName), len(running))
+		gracefulStopAll(running, cr.sp, nextCfg.Daemon.ShutdownTimeoutDuration(), cr.rec, cr.cfg, cr.cityBeadStore(), cr.stdout, cr.stderr)
+	}
+	cr.rec.Record(events.Event{
+		Type:    events.ProviderSwapped,
+		Actor:   "gc",
+		Message: fmt.Sprintf("%s → %s", displayProviderName(*lastProviderName), displayProviderName(pendingProviderName)),
 	})
+	fmt.Fprintf(cr.stdout, "Session provider swapped to %s.\n", displayProviderName(pendingProviderName)) //nolint:errcheck
+	*lastProviderName = pendingProviderName
+	return nil
+}
 
-	if providerChanged {
-		running, lErr := cr.sp.ListRunning("")
-		if lErr != nil {
-			err := fmt.Errorf("config reload: listing sessions failed during provider swap: %w", lErr)
-			if runtime.IsPartialListError(lErr) {
-				err = fmt.Errorf("config reload: listing sessions partially failed during provider swap: %w", lErr)
-			}
-			fmt.Fprintf(cr.stderr, "%s: %v (keeping old config)\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
-			telemetry.RecordConfigReload(ctx, "", string(source), string(reloadOutcomeFailed), len(warnings), err)
-			if trace != nil {
-				trace.RecordConfigReload(oldRevision, result.Revision, TraceOutcomeFailed, source, nil, nil, false, warnings, err)
-			}
-			return reloadControlReply{
-				Outcome:  reloadOutcomeFailed,
-				Error:    err.Error(),
-				Warnings: warnings,
-			}
-		}
-		if len(running) > 0 {
-			fmt.Fprintf(cr.stdout, "Provider changed (%s → %s), stopping %d agent(s)...\n", //nolint:errcheck
-				displayProviderName(*lastProviderName), displayProviderName(pendingProviderName), len(running))
-			gracefulStopAll(running, cr.sp, nextCfg.Daemon.ShutdownTimeoutDuration(), cr.rec, cr.cfg, cr.cityBeadStore(), cr.stdout, cr.stderr)
-		}
-		cr.rec.Record(events.Event{
-			Type:    events.ProviderSwapped,
-			Actor:   "gc",
-			Message: fmt.Sprintf("%s → %s", displayProviderName(*lastProviderName), displayProviderName(pendingProviderName)),
-		})
-		fmt.Fprintf(cr.stdout, "Session provider swapped to %s.\n", displayProviderName(pendingProviderName)) //nolint:errcheck
-		*lastProviderName = pendingProviderName
-	}
-
+func (cr *CityRuntime) applyReloadRuntime(nextCfg *config.City, nextSp runtime.Provider, nextDops drainOps, cityRoot string, warnings *[]string) {
 	cr.poolSessions = computePoolSessions(nextCfg, cr.cityName, cr.cityPath, nextSp)
 	cr.poolDeathHandlers = computePoolDeathHandlers(nextCfg, cr.cityName, cityRoot, nextSp, cr.stderr)
 	cr.suspendedNames = computeSuspendedNames(nextCfg, cr.cityName, cr.cityPath)
+	cr.rebuildReloadCrashTracker(nextCfg)
+	cr.it = buildIdleTracker(nextCfg, cr.cityName, cr.cityPath, nextSp)
+	if nextCfg.Daemon.WispGCEnabled() {
+		cr.wg = newWispGC(nextCfg.Daemon.WispGCIntervalDuration(), nextCfg.Daemon.WispTTLDuration())
+	} else {
+		cr.wg = nil
+	}
+	cr.od = buildOrderDispatcher(cityRoot, nextCfg, cr.rec, cr.stderr)
+	cr.serviceStateMu.Lock()
+	cr.cfg = nextCfg
+	cr.sp = nextSp
+	cr.dops = nextDops
+	cr.serviceStateMu.Unlock()
+	if cr.cs != nil {
+		cr.cs.updateFromRuntime(nextCfg, nextSp)
+	}
+	if cr.svc != nil {
+		if err := cr.svc.Reload(); err != nil {
+			cr.appendReloadWarning(warnings, fmt.Sprintf("service reload: %v", err))
+		}
+	}
+	cr.refreshReloadStandaloneStore(cityRoot, nextCfg, warnings)
+	if cr.cityBeadStore() != nil && cr.tomlPath != "" && cr.sessionDrains == nil {
+		cr.sessionDrains = newDrainTracker()
+	}
+}
 
-	// Rebuild crash tracker if config values changed, otherwise clear all
-	// crash history so that a fixed config automatically unquarantines agents.
-	newMaxR := nextCfg.Daemon.MaxRestartsOrDefault()
-	newWindow := nextCfg.Daemon.RestartWindowDuration()
+func (cr *CityRuntime) rebuildReloadCrashTracker(nextCfg *config.City) {
+	maxRestarts := nextCfg.Daemon.MaxRestartsOrDefault()
+	window := nextCfg.Daemon.RestartWindowDuration()
 	switch {
-	case newMaxR <= 0:
+	case maxRestarts <= 0:
 		cr.ct = nil
 	case cr.ct == nil:
-		cr.ct = newCrashTracker(newMaxR, newWindow)
+		cr.ct = newCrashTracker(maxRestarts, window)
 	default:
-		oldMaxR, oldWindow := cr.ct.limits()
-		if newMaxR != oldMaxR || newWindow != oldWindow {
-			cr.ct = newCrashTracker(newMaxR, newWindow)
+		oldMax, oldWindow := cr.ct.limits()
+		if maxRestarts != oldMax || window != oldWindow {
+			cr.ct = newCrashTracker(maxRestarts, window)
 		} else {
 			cr.ct.clearAll()
 		}
@@ -1047,72 +1105,20 @@ func (cr *CityRuntime) reloadConfigTraced(
 		cr.cs.ct = cr.ct
 		cr.cs.mu.Unlock()
 	}
+}
 
-	cr.it = buildIdleTracker(nextCfg, cr.cityName, cr.cityPath, nextSp)
-
-	if nextCfg.Daemon.WispGCEnabled() {
-		cr.wg = newWispGC(nextCfg.Daemon.WispGCIntervalDuration(),
-			nextCfg.Daemon.WispTTLDuration())
-	} else {
-		cr.wg = nil
-	}
-
-	cr.od = buildOrderDispatcher(cityRoot, nextCfg, cr.rec, cr.stderr)
-
-	cr.serviceStateMu.Lock()
-	cr.cfg = nextCfg
-	cr.sp = nextSp
-	cr.dops = nextDops
-	cr.serviceStateMu.Unlock()
-
+func (cr *CityRuntime) refreshReloadStandaloneStore(cityRoot string, nextCfg *config.City, warnings *[]string) {
 	if cr.cs != nil {
-		cr.cs.updateFromRuntime(nextCfg, nextSp)
+		return
 	}
-	if cr.svc != nil {
-		if err := cr.svc.Reload(); err != nil {
-			appendWarning(fmt.Sprintf("service reload: %v", err))
+	if store, err := openCityStoreAt(cityRoot); err != nil {
+		if cr.standaloneCityStore != nil {
+			cr.appendReloadWarning(warnings, fmt.Sprintf("city bead store reload: %v", err))
 		}
+	} else {
+		cr.standaloneCityStore = store
 	}
-
-	if cr.cs == nil {
-		// Refresh standalone city store for auto-suspend.
-		// Also recovers from nil → non-nil when bd becomes available after startup.
-		if s, err := openCityStoreAt(cityRoot); err != nil {
-			if cr.standaloneCityStore != nil {
-				appendWarning(fmt.Sprintf("city bead store reload: %v", err))
-			}
-		} else {
-			cr.standaloneCityStore = s
-		}
-		cr.standaloneRigStores = buildStandaloneRigStores(nextCfg, cr.cityPath, cr.stderr)
-	}
-
-	// Ensure drain tracker is initialized when bead store becomes available.
-	if cr.cityBeadStore() != nil && cr.tomlPath != "" && cr.sessionDrains == nil {
-		cr.sessionDrains = newDrainTracker()
-	}
-	cr.configRev = result.Revision
-	cr.watchTargets = config.WatchTargets(result.Prov, nextCfg, cityRoot)
-	cr.restartConfigWatcher()
-	if trace != nil {
-		trace.configRevision = result.Revision
-		trace.syncArms(time.Now().UTC(), nextCfg)
-	}
-
-	message := fmt.Sprintf("Config reloaded: %s (rev %s)",
-		configReloadSummary(oldAgentCount, oldRigCount, len(nextCfg.Agents), len(nextCfg.Rigs)),
-		shortRev(result.Revision))
-	fmt.Fprintln(cr.stdout, message) //nolint:errcheck // best-effort stdout
-	telemetry.RecordConfigReload(ctx, result.Revision, string(source), string(reloadOutcomeApplied), len(warnings), nil)
-	if trace != nil {
-		trace.RecordConfigReload(oldRevision, result.Revision, TraceOutcomeApplied, source, nil, nil, providerChanged, warnings, nil)
-	}
-	return reloadControlReply{
-		Outcome:  reloadOutcomeApplied,
-		Message:  message,
-		Revision: result.Revision,
-		Warnings: warnings,
-	}
+	cr.standaloneRigStores = buildStandaloneRigStores(nextCfg, cr.cityPath, cr.stderr)
 }
 
 func lockedConfigName(cfg *config.City, cityPath string) string {
@@ -1173,218 +1179,308 @@ func (cr *CityRuntime) stopConfigWatcher() {
 // reconciler. It loads session beads from the store, uses the provided
 // desired state, and delegates to reconcileSessionBeads.
 func (cr *CityRuntime) beadReconcileTick(ctx context.Context, result DesiredStateResult, sessionBeads *sessionBeadSnapshot, trace *sessionReconcilerTraceCycle) {
-	desiredState := result.State
-	store := cr.cityBeadStore()
-	if store == nil {
+	inputs, ok := cr.prepareBeadReconcileInputs(result, sessionBeads, trace)
+	if !ok {
 		return
 	}
+	recordBeadReconcileTrace(cr, inputs, result, trace)
+	runBeadSessionReconciler(ctx, cr, inputs, trace)
+	cr.requestDeferredDrainFollowUpTick()
+	recordBeadReconcileResults(cr, inputs.open, trace)
+	dispatchBeadWaitNudges(cr, inputs.store)
+}
 
+type beadReconcileInputs struct {
+	desiredState      map[string]TemplateParams
+	store             beads.Store
+	rigStores         map[string]beads.Store
+	assignedWorkBeads []beads.Bead
+	poolDesired       map[string]int
+	open              []beads.Bead
+	configuredNames   map[string]bool
+	readyWaitSet      map[string]bool
+	workSet           map[string]bool
+	storeQueryPartial bool
+	cityName          string
+}
+
+func (cr *CityRuntime) prepareBeadReconcileInputs(result DesiredStateResult, sessionBeads *sessionBeadSnapshot, trace *sessionReconcilerTraceCycle) (beadReconcileInputs, bool) {
+	inputs := beadReconcileInputs{
+		desiredState:      result.State,
+		store:             cr.cityBeadStore(),
+		rigStores:         cr.rigBeadStores(),
+		assignedWorkBeads: result.AssignedWorkBeads,
+		storeQueryPartial: result.StoreQueryPartial,
+		cityName:          cr.cityName,
+	}
+	if inputs.store == nil {
+		return inputs, false
+	}
 	if sessionBeads == nil {
 		sessionBeads = cr.loadSessionBeadSnapshot()
 	}
-	rigStores := cr.rigBeadStores()
-	assignedWorkBeads := result.AssignedWorkBeads
-	if released := releaseOrphanedPoolAssignments(store, cr.cfg, sessionBeads.Open(), assignedWorkBeads, result.AssignedWorkStores, rigStores); len(released) > 0 {
-		for _, r := range released {
-			fmt.Fprintf(cr.stderr, "released orphaned pool work: %s\n", r.ID) //nolint:errcheck
-		}
-		assignedWorkBeads = filterReleasedAssignedWorkBeads(assignedWorkBeads, released)
+	inputs.assignedWorkBeads = cr.releaseOrphanedReconcileWork(
+		inputs.store, result, sessionBeads, inputs.assignedWorkBeads, inputs.rigStores,
+	)
+	inputs.poolDesired = cr.poolDesiredForReconcile(result, inputs.assignedWorkBeads, sessionBeads, trace)
+	if sweepUndesiredPoolSessionBeads(
+		inputs.store,
+		inputs.rigStores,
+		sessionBeads,
+		inputs.desiredState,
+		cr.cfg,
+		cr.sp,
+		inputs.storeQueryPartial,
+	) > 0 {
+		sessionBeads = cr.loadSessionBeadSnapshot()
 	}
-	// poolDesired determines how many sessions should be AWAKE. Uses the
-	// same scale_check counts that buildDesiredState already computed (no
-	// duplicate shell-outs). Resume tier from cross-referenced assigned
-	// work beads + new tier from scale_check + min fill.
+	inputs.open = sessionBeads.Open()
+	inputs.configuredNames = configuredSessionNamesWithSnapshot(cr.cfg, cr.cityName, sessionBeads)
+	inputs.readyWaitSet = cr.readyWaitSetForReconcile(inputs.store, sessionBeads)
+	inputs.workSet = cr.workSetForReconcile(inputs.store, sessionBeads, result.WorkSet)
+	return inputs, true
+}
+
+func (cr *CityRuntime) releaseOrphanedReconcileWork(store beads.Store, result DesiredStateResult, sessionBeads *sessionBeadSnapshot, assigned []beads.Bead, rigStores map[string]beads.Store) []beads.Bead {
+	released := releaseOrphanedPoolAssignments(
+		store, cr.cfg, sessionBeads.Open(), assigned, result.AssignedWorkStores, rigStores,
+	)
+	for _, assignment := range released {
+		fmt.Fprintf(cr.stderr, "released orphaned pool work: %s\n", assignment.ID) //nolint:errcheck
+	}
+	if len(released) == 0 {
+		return assigned
+	}
+	return filterReleasedAssignedWorkBeads(assigned, released)
+}
+
+func (cr *CityRuntime) poolDesiredForReconcile(result DesiredStateResult, assigned []beads.Bead, sessionBeads *sessionBeadSnapshot, trace *sessionReconcilerTraceCycle) map[string]int {
 	poolDesired := result.PoolDesiredCounts
 	if poolDesired == nil {
 		poolDesired = PoolDesiredCounts(ComputePoolDesiredStatesTraced(
-			cr.cfg, assignedWorkBeads, sessionBeads.Open(), result.ScaleCheckCounts, trace))
+			cr.cfg, assigned, sessionBeads.Open(), result.ScaleCheckCounts, trace,
+		))
 	}
-	// Merge named-session assignee demand so on-demand named sessions with
-	// direct work (Assignee match, no gc.routed_to) stay config-eligible.
 	if poolDesired == nil {
 		poolDesired = make(map[string]int)
 	}
 	mergeNamedSessionDemand(poolDesired, result.NamedSessionDemand, cr.cfg)
-	for tmpl, count := range poolDesired {
+	logPoolDesired(cr.stderr, poolDesired, result.ScaleCheckCounts)
+	return poolDesired
+}
+
+func logPoolDesired(stderr io.Writer, poolDesired, scaleChecks map[string]int) {
+	for template, count := range poolDesired {
 		if count > 0 {
-			fmt.Fprintf(cr.stderr, "poolDesired: %s = %d\n", tmpl, count) //nolint:errcheck
+			fmt.Fprintf(stderr, "poolDesired: %s = %d\n", template, count) //nolint:errcheck
 		}
 	}
-	for tmpl, count := range result.ScaleCheckCounts {
+	for template, count := range scaleChecks {
 		if count > 0 {
-			fmt.Fprintf(cr.stderr, "scaleCheck: %s = %d\n", tmpl, count) //nolint:errcheck
+			fmt.Fprintf(stderr, "scaleCheck: %s = %d\n", template, count) //nolint:errcheck
 		}
 	}
-	if sweepUndesiredPoolSessionBeads(
-		store,
-		rigStores,
-		sessionBeads,
-		desiredState,
-		cr.cfg,
-		cr.sp,
-		result.StoreQueryPartial,
-	) > 0 {
-		sessionBeads = cr.loadSessionBeadSnapshot()
-	}
-	open := sessionBeads.Open()
+}
 
-	// Use cr.cityName consistently — it's the authoritative runtime name.
-	cityName := cr.cityName
-
-	cfgNames := configuredSessionNamesWithSnapshot(cr.cfg, cityName, sessionBeads)
-
+func (cr *CityRuntime) readyWaitSetForReconcile(store beads.Store, sessionBeads *sessionBeadSnapshot) map[string]bool {
 	readyWaitSet, err := prepareWaitWakeStateForCityWithSnapshot(cr.cityPath, store, time.Now(), sessionBeads)
 	if err != nil {
 		fmt.Fprintf(cr.stderr, "%s: preparing waits: %v\n", cr.logPrefix, err) //nolint:errcheck
-		readyWaitSet = nil
+		return nil
 	}
+	return readyWaitSet
+}
 
-	// workSet: defense-in-depth wake signal from work_query. When work_query
-	// detects pending work but scale_check hasn't caught up yet, workSet
-	// ensures at least one session wakes without waiting for the next tick.
-	workSet := result.WorkSet
-	if workSet == nil {
-		workSet = computeWorkSet(cr.cfg, shellScaleCheck, cityName, cr.cityPath, store, sessionBeads, cr.stderr)
+func (cr *CityRuntime) workSetForReconcile(store beads.Store, sessionBeads *sessionBeadSnapshot, workSet map[string]bool) map[string]bool {
+	if workSet != nil {
+		return workSet
 	}
-	if trace != nil {
-		templateNames := make(map[string]struct{})
-		openCounts := make(map[string]int)
-		desiredCounts := make(map[string]int)
-		for _, bead := range open {
-			template := normalizedSessionTemplate(bead, cr.cfg)
-			if template == "" {
-				continue
-			}
-			templateNames[template] = struct{}{}
-			openCounts[template]++
-			trace.RecordSessionBaseline(template, bead.Metadata["session_name"], map[string]any{
-				"state":        bead.Metadata["state"],
-				"sleep_reason": bead.Metadata["sleep_reason"],
-			})
+	return computeWorkSet(cr.cfg, shellScaleCheck, cr.cityName, cr.cityPath, store, sessionBeads, cr.stderr)
+}
+
+func recordBeadReconcileTrace(cr *CityRuntime, inputs beadReconcileInputs, result DesiredStateResult, trace *sessionReconcilerTraceCycle) {
+	if trace == nil {
+		return
+	}
+	templateNames, openCounts := recordBeadSessionTrace(cr.cfg, inputs.open, trace)
+	desiredCounts := recordBeadDesiredTrace(inputs.desiredState, templateNames)
+	for template := range inputs.poolDesired {
+		templateNames[template] = struct{}{}
+	}
+	for template := range inputs.workSet {
+		templateNames[template] = struct{}{}
+	}
+	recordBeadTemplateSummaries(templateNames, openCounts, desiredCounts, inputs, trace)
+	trace.RecordCycleInputSnapshot(map[string]any{
+		"desired_session_count": len(inputs.desiredState),
+		"open_session_count":    len(inputs.open),
+		"scale_check_counts":    result.ScaleCheckCounts,
+		"pool_desired":          inputs.poolDesired,
+		"ready_wait_count":      len(inputs.readyWaitSet),
+		"work_set_count":        len(inputs.workSet),
+		"store_query_partial":   inputs.storeQueryPartial,
+	})
+	recordBeadConfigTrace(cr, trace)
+}
+
+func recordBeadSessionTrace(cfg *config.City, open []beads.Bead, trace *sessionReconcilerTraceCycle) (map[string]struct{}, map[string]int) {
+	templateNames := make(map[string]struct{})
+	openCounts := make(map[string]int)
+	for _, bead := range open {
+		template := normalizedSessionTemplate(bead, cfg)
+		if template == "" {
+			continue
 		}
-		for _, tp := range desiredState {
-			if tp.TemplateName == "" {
-				continue
-			}
-			templateNames[tp.TemplateName] = struct{}{}
-			desiredCounts[tp.TemplateName]++
-		}
-		for template := range poolDesired {
-			templateNames[template] = struct{}{}
-		}
-		for template := range workSet {
-			templateNames[template] = struct{}{}
-		}
-		for _, template := range traceSetStrings(templateNames) {
-			status := TraceEvaluationEligible
-			reason := TraceReasonRetained
-			if desiredCounts[template] == 0 && poolDesired[template] == 0 && openCounts[template] == 0 {
-				status = TraceEvaluationSkipped
-				reason = TraceReasonNoDemand
-			}
-			trace.RecordTemplateSummary(template, "", status, reason, map[string]any{
-				"desired_count":  desiredCounts[template],
-				"open_count":     openCounts[template],
-				"pool_desired":   poolDesired[template],
-				"work_requested": workSet[template],
-			})
-		}
-		trace.RecordCycleInputSnapshot(map[string]any{
-			"desired_session_count": len(desiredState),
-			"open_session_count":    len(open),
-			"scale_check_counts":    result.ScaleCheckCounts,
-			"pool_desired":          poolDesired,
-			"ready_wait_count":      len(readyWaitSet),
-			"work_set_count":        len(workSet),
-			"store_query_partial":   result.StoreQueryPartial,
+		templateNames[template] = struct{}{}
+		openCounts[template]++
+		trace.RecordSessionBaseline(template, bead.Metadata["session_name"], map[string]any{
+			"state":        bead.Metadata["state"],
+			"sleep_reason": bead.Metadata["sleep_reason"],
 		})
-		for _, agent := range cr.cfg.Agents {
-			template := agent.QualifiedName()
-			if !trace.detailEnabled(template) {
-				continue
-			}
-			trace.RecordTemplateConfigSnapshot(template, map[string]any{
-				"provider":            firstNonEmpty(agent.Provider, cr.cfg.Session.Provider),
-				"session":             agent.Session,
-				"work_dir":            agent.WorkDir,
-				"dir":                 agent.Dir,
-				"suspended":           agent.Suspended,
-				"start_command":       agent.StartCommand,
-				"args":                append([]string(nil), agent.Args...),
-				"prompt_mode":         agent.PromptMode,
-				"prompt_flag":         agent.PromptFlag,
-				"depends_on":          append([]string(nil), agent.DependsOn...),
-				"min_active_sessions": agent.MinActiveSessions,
-				"max_active_sessions": agent.MaxActiveSessions,
-				"scale_check":         agent.ScaleCheck,
-				"work_query":          agent.WorkQuery,
-				"sling_query":         agent.SlingQuery,
-			})
-		}
 	}
+	return templateNames, openCounts
+}
 
-	reconcileSessionBeadsTraced(
-		ctx, cr.cityPath, open, desiredState, cfgNames, cr.cfg, cr.sp, store,
-		cr.dops,
-		assignedWorkBeads, rigStores, readyWaitSet, cr.sessionDrains, poolDesired,
-		result.StoreQueryPartial,
-		workSet, cityName,
-		cr.it, clock.Real{}, cr.rec, cr.cfg.Session.StartupTimeoutDuration(),
-		cr.cfg.Daemon.DriftDrainTimeoutDuration(),
-		cr.stdout, cr.stderr, trace,
-		withAsyncStartExecution(),
-		withAsyncStartFollowUp(cr.requestAsyncStartFollowUpTick),
-		withAsyncStartLimiter(cr.ensureAsyncStartLimiter()),
-		withAsyncStartTracker(&cr.asyncStarts),
-	)
-	cr.requestDeferredDrainFollowUpTick()
-	if trace != nil {
-		for _, bead := range open {
-			template := normalizedSessionTemplate(bead, cr.cfg)
-			if template == "" {
-				continue
-			}
-			trace.RecordSessionResult(template, bead.Metadata["session_name"], TraceOutcomeComplete, TraceCompletenessComplete, map[string]any{
-				"state":        bead.Metadata["state"],
-				"sleep_reason": bead.Metadata["sleep_reason"],
-			})
+func recordBeadDesiredTrace(desired map[string]TemplateParams, templateNames map[string]struct{}) map[string]int {
+	desiredCounts := make(map[string]int)
+	for _, params := range desired {
+		if params.TemplateName == "" {
+			continue
 		}
+		templateNames[params.TemplateName] = struct{}{}
+		desiredCounts[params.TemplateName]++
 	}
+	return desiredCounts
+}
+
+func recordBeadTemplateSummaries(templateNames map[string]struct{}, openCounts, desiredCounts map[string]int, inputs beadReconcileInputs, trace *sessionReconcilerTraceCycle) {
+	for _, template := range traceSetStrings(templateNames) {
+		status := TraceEvaluationEligible
+		reason := TraceReasonRetained
+		if desiredCounts[template] == 0 && inputs.poolDesired[template] == 0 && openCounts[template] == 0 {
+			status = TraceEvaluationSkipped
+			reason = TraceReasonNoDemand
+		}
+		trace.RecordTemplateSummary(template, "", status, reason, map[string]any{
+			"desired_count":  desiredCounts[template],
+			"open_count":     openCounts[template],
+			"pool_desired":   inputs.poolDesired[template],
+			"work_requested": inputs.workSet[template],
+		})
+	}
+}
+
+func recordBeadConfigTrace(cr *CityRuntime, trace *sessionReconcilerTraceCycle) {
+	for _, agent := range cr.cfg.Agents {
+		template := agent.QualifiedName()
+		if !trace.detailEnabled(template) {
+			continue
+		}
+		trace.RecordTemplateConfigSnapshot(template, map[string]any{
+			"provider":            firstNonEmpty(agent.Provider, cr.cfg.Session.Provider),
+			"session":             agent.Session,
+			"work_dir":            agent.WorkDir,
+			"dir":                 agent.Dir,
+			"suspended":           agent.Suspended,
+			"start_command":       agent.StartCommand,
+			"args":                append([]string(nil), agent.Args...),
+			"prompt_mode":         agent.PromptMode,
+			"prompt_flag":         agent.PromptFlag,
+			"depends_on":          append([]string(nil), agent.DependsOn...),
+			"min_active_sessions": agent.MinActiveSessions,
+			"max_active_sessions": agent.MaxActiveSessions,
+			"scale_check":         agent.ScaleCheck,
+			"work_query":          agent.WorkQuery,
+			"sling_query":         agent.SlingQuery,
+		})
+	}
+}
+
+func runBeadSessionReconciler(ctx context.Context, cr *CityRuntime, inputs beadReconcileInputs, trace *sessionReconcilerTraceCycle) {
+	runSessionReconciler(reconcileSessionRequest{
+		inputs: reconcileSessionInputs{
+			ctx: ctx, cityPath: cr.cityPath, sessions: inputs.open, desiredState: inputs.desiredState,
+			configuredNames: inputs.configuredNames, assignedWorkBeads: inputs.assignedWorkBeads,
+			rigStores: inputs.rigStores, readyWaitSet: inputs.readyWaitSet, poolDesired: inputs.poolDesired,
+			storeQueryPartial: inputs.storeQueryPartial, workSet: inputs.workSet, cityName: inputs.cityName,
+		},
+		services: reconcileSessionServices{
+			cfg: cr.cfg, sp: cr.sp, store: inputs.store, dops: cr.dops, dt: cr.sessionDrains,
+			it: cr.it, clk: clock.Real{}, rec: cr.rec,
+		},
+		output: reconcileSessionOutput{
+			startupTimeout:    cr.cfg.Session.StartupTimeoutDuration(),
+			driftDrainTimeout: cr.cfg.Daemon.DriftDrainTimeoutDuration(),
+			stdout:            cr.stdout, stderr: cr.stderr,
+		},
+		trace: trace,
+		startOptions: []startExecutionOption{
+			withAsyncStartExecution(),
+			withAsyncStartFollowUp(cr.requestAsyncStartFollowUpTick),
+			withAsyncStartLimiter(cr.ensureAsyncStartLimiter()),
+			withAsyncStartTracker(&cr.asyncStarts),
+		},
+	})
+}
+
+func recordBeadReconcileResults(cr *CityRuntime, open []beads.Bead, trace *sessionReconcilerTraceCycle) {
+	if trace == nil {
+		return
+	}
+	for _, bead := range open {
+		template := normalizedSessionTemplate(bead, cr.cfg)
+		if template == "" {
+			continue
+		}
+		trace.RecordSessionResult(template, bead.Metadata["session_name"], TraceOutcomeComplete, TraceCompletenessComplete, map[string]any{
+			"state":        bead.Metadata["state"],
+			"sleep_reason": bead.Metadata["sleep_reason"],
+		})
+	}
+}
+
+func dispatchBeadWaitNudges(cr *CityRuntime, store beads.Store) {
 	dispatchSessionBeads, err := loadSessionBeadSnapshot(store)
 	if err != nil {
 		fmt.Fprintf(cr.stderr, "%s: dispatching wait nudges: %v\n", cr.logPrefix, err) //nolint:errcheck
-	} else if err := dispatchReadyWaitNudgesWithSnapshot(cr.cityPath, store, time.Now(), dispatchSessionBeads); err != nil {
+		return
+	}
+	if err := dispatchReadyWaitNudgesWithSnapshot(cr.cityPath, store, time.Now(), dispatchSessionBeads); err != nil {
 		fmt.Fprintf(cr.stderr, "%s: dispatching wait nudges: %v\n", cr.logPrefix, err) //nolint:errcheck
 	}
-
-	// Idle recovery: detect pool sessions stuck at the prompt after
 }
 
 func filterReleasedAssignedWorkBeads(assignedWorkBeads []beads.Bead, released []releasedPoolAssignment) []beads.Bead {
 	if len(assignedWorkBeads) == 0 || len(released) == 0 {
 		return assignedWorkBeads
 	}
-	releasedIndexes := make(map[int]struct{}, len(released))
-	for _, r := range released {
-		if r.Index >= 0 && r.Index < len(assignedWorkBeads) {
-			if assignedWorkBeads[r.Index].ID != r.ID {
-				log.Printf("filterReleasedAssignedWorkBeads: released index %d points at bead %q, want %q", r.Index, assignedWorkBeads[r.Index].ID, r.ID)
-				continue
-			}
-			releasedIndexes[r.Index] = struct{}{}
-		}
-	}
+	releasedIndexes := releasedAssignedWorkIndexes(assignedWorkBeads, released)
 	if len(releasedIndexes) == 0 {
 		return assignedWorkBeads
 	}
 	filtered := make([]beads.Bead, 0, len(assignedWorkBeads)-len(releasedIndexes))
-	for i, wb := range assignedWorkBeads {
+	for i, workBead := range assignedWorkBeads {
 		if _, ok := releasedIndexes[i]; ok {
 			continue
 		}
-		filtered = append(filtered, wb)
+		filtered = append(filtered, workBead)
 	}
 	return filtered
+}
+
+// releasedAssignedWorkIndexes returns verified indexes from released assignments.
+func releasedAssignedWorkIndexes(assignedWorkBeads []beads.Bead, released []releasedPoolAssignment) map[int]struct{} {
+	releasedIndexes := make(map[int]struct{}, len(released))
+	for _, releasedAssignment := range released {
+		if releasedAssignment.Index >= 0 && releasedAssignment.Index < len(assignedWorkBeads) {
+			if assignedWorkBeads[releasedAssignment.Index].ID != releasedAssignment.ID {
+				log.Printf("filterReleasedAssignedWorkBeads: released index %d points at bead %q, want %q", releasedAssignment.Index, assignedWorkBeads[releasedAssignment.Index].ID, releasedAssignment.ID)
+				continue
+			}
+			releasedIndexes[releasedAssignment.Index] = struct{}{}
+		}
+	}
+	return releasedIndexes
 }
 
 func (cr *CityRuntime) requestDeferredDrainFollowUpTick() {
@@ -1430,7 +1526,7 @@ func (cr *CityRuntime) waitForAsyncStarts() {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	if !cr.asyncStarts.wait(timeout) && cr.stderr != nil {
+	if !cr.asyncStarts.Wait(timeout) && cr.stderr != nil {
 		fmt.Fprintf(cr.stderr, "%s: async session starts still running after %s; continuing shutdown\n", cr.logPrefix, timeout) //nolint:errcheck // best-effort stderr
 	}
 }
@@ -1447,98 +1543,87 @@ func sweepUndesiredPoolSessionBeads(
 	if store == nil || sessionBeads == nil || cfg == nil || storeQueryPartial {
 		return 0
 	}
-	var candidates []beads.Bead
-	for _, bead := range sessionBeads.Open() {
-		if bead.Status == "closed" {
-			continue
-		}
-		if _, desired := desiredState[bead.Metadata["session_name"]]; desired {
-			continue
-		}
-		if isManualSessionBead(bead) || isNamedSessionBead(bead) {
-			continue
-		}
-		if running, err := workerSessionTargetRunningWithConfig("", store, sp, cfg, bead.ID); err == nil && running {
-			continue
-		}
-		// Don't sweep beads that the reconciler still considers "start
-		// requested" — their work assignment window hasn't opened. Mirrors
-		// sessionStartRequested (session_reconcile.go) exactly so the two
-		// loops agree about ownership:
-		//   - pending_create_claim=true: in-flight create claim, protected
-		//     regardless of age until the lifecycle clears it.
-		//   - state=creating: protected until staleCreatingState would
-		//     return true (i.e., until staleCreatingStateTimeout has
-		//     elapsed; zero CreatedAt is treated as stale, matching
-		//     staleCreatingState in session_reconcile.go).
-		// Without this, a pool's freshly-created session bead gets swept
-		// on the same tick it's created (no work assigned →
-		// GCSweepSessionBeads closes it), spinning the pool in a rapid
-		// create→sweep→recreate loop.
-		if strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" {
-			continue
-		}
-		if strings.TrimSpace(bead.Metadata["state"]) == "creating" && !isStaleCreating(bead.CreatedAt) {
-			continue
-		}
-		// Age grace period for the post-creating, pre-wake window. After
-		// session_lifecycle_parallel flips state from "creating" to
-		// "active" + state_reason=creation_complete, there's still a gap
-		// before the wake pipeline records last_woke_at. Sweeping that
-		// window produces the same spin as sweeping during creation —
-		// we observed pool sessions with state=active, last_woke=empty
-		// getting closed before wake ever landed.
-		//
-		// The guard matches both "active" and "awake" because the
-		// reconciler's healStatePatch (session_reconcile.go) rewrites a
-		// live bead from "active" to "awake" whenever the runtime is
-		// alive, and the reconciler treats both values as equivalent
-		// live states. Limiting the guard to "active" alone would leave
-		// the same spin-loop open on the "awake" alias path.
-		//
-		// The guard must only match the post-create window, not crash/
-		// churn/start-failure paths that ALSO clear last_woke_at
-		// (checkStability, checkChurn, and the start-failure branch in
-		// session_lifecycle_parallel.go all clear last_woke_at on beads
-		// that may already be state=active). We distinguish by the
-		// per-start marker creation_complete_at, written atomically with
-		// the state transition by CommitStartedPatch / ConfirmStartedPatch
-		// and restamped by recoverRunningPendingCreate on heal. A bead
-		// is protected while creation_complete_at is recent (within
-		// staleCreatingStateTimeout) AND last_woke_at is still empty —
-		// crash/churn paths do not touch creation_complete_at, so a
-		// post-crash bead whose last successful start was longer than
-		// the timeout ago is sweepable even when wake_attempts or
-		// churn_count are non-zero. The age bound mirrors
-		// staleCreatingState: a missing or zero creation_complete_at is
-		// treated as stale (sweepable) so beads without the per-start
-		// marker (older builds, manually repaired) stay recoverable.
-		//
-		// Upgrade contract: older binaries did not write
-		// creation_complete_at, so any bead persisted before upgrade
-		// fails the age check and becomes sweepable. That matches the
-		// semantics a crashed bead would get under the current binary
-		// and is the intended behavior — a bead that survived a binary
-		// restart without completing its wake is not in the protected
-		// "mid-start" window. The atomicity requirement therefore only
-		// binds within a single binary (writers and sweep are the same
-		// process); the rollout needs no cross-version coordination.
-		if state := strings.TrimSpace(bead.Metadata["state"]); (state == "active" || state == "awake") &&
-			strings.TrimSpace(bead.Metadata["last_woke_at"]) == "" &&
-			strings.TrimSpace(bead.Metadata["state_reason"]) == "creation_complete" {
-			if creationCompleteAt, ok := parseRFC3339Metadata(bead.Metadata["creation_complete_at"]); ok &&
-				time.Since(creationCompleteAt) < staleCreatingStateTimeout {
-				continue
-			}
-		}
-		template := normalizedSessionTemplate(bead, cfg)
-		agentCfg := findAgentByTemplate(cfg, template)
-		if agentCfg == nil || !isEphemeralSessionBead(bead) {
-			continue
-		}
-		candidates = append(candidates, bead)
-	}
+	candidates := undesiredPoolSessionCandidates(sessionBeads.Open(), desiredState, cfg, sp, store)
 	return len(GCSweepSessionBeads(store, rigStores, candidates))
+}
+
+func undesiredPoolSessionCandidates(
+	openBeads []beads.Bead,
+	desiredState map[string]TemplateParams,
+	cfg *config.City,
+	sp runtime.Provider,
+	store beads.Store,
+) []beads.Bead {
+	var candidates []beads.Bead
+	for _, bead := range openBeads {
+		if shouldSweepUndesiredPoolSessionBead(bead, desiredState, cfg, sp, store) {
+			candidates = append(candidates, bead)
+		}
+	}
+	return candidates
+}
+
+func shouldSweepUndesiredPoolSessionBead(
+	bead beads.Bead,
+	desiredState map[string]TemplateParams,
+	cfg *config.City,
+	sp runtime.Provider,
+	store beads.Store,
+) bool {
+	if poolSessionClosedOrDesired(bead, desiredState) {
+		return false
+	}
+	if isManualSessionBead(bead) || isNamedSessionBead(bead) {
+		return false
+	}
+	if poolSessionRunning(bead, cfg, sp, store) {
+		return false
+	}
+	// Keep beads protected while the reconciler still owns their start
+	// request. This prevents a create, sweep, and recreate loop.
+	if poolSessionStartPending(bead) {
+		return false
+	}
+	if recentPoolSessionCreation(bead) {
+		return false
+	}
+	return hasEphemeralPoolTemplate(bead, cfg)
+}
+
+func poolSessionClosedOrDesired(bead beads.Bead, desiredState map[string]TemplateParams) bool {
+	if bead.Status == "closed" {
+		return true
+	}
+	_, desired := desiredState[bead.Metadata["session_name"]]
+	return desired
+}
+
+func poolSessionRunning(bead beads.Bead, cfg *config.City, sp runtime.Provider, store beads.Store) bool {
+	running, err := workerSessionTargetRunningWithConfig("", store, sp, cfg, bead.ID)
+	return err == nil && running
+}
+
+func poolSessionStartPending(bead beads.Bead) bool {
+	if strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" {
+		return true
+	}
+	return strings.TrimSpace(bead.Metadata["state"]) == "creating" && !isStaleCreating(bead.CreatedAt)
+}
+
+func hasEphemeralPoolTemplate(bead beads.Bead, cfg *config.City) bool {
+	template := normalizedSessionTemplate(bead, cfg)
+	agentCfg := findAgentByTemplate(cfg, template)
+	return agentCfg != nil && isEphemeralSessionBead(bead)
+}
+
+func recentPoolSessionCreation(bead beads.Bead) bool {
+	state := strings.TrimSpace(bead.Metadata["state"])
+	if (state != "active" && state != "awake") || strings.TrimSpace(bead.Metadata["last_woke_at"]) != "" ||
+		strings.TrimSpace(bead.Metadata["state_reason"]) != "creation_complete" {
+		return false
+	}
+	creationCompleteAt, ok := parseRFC3339Metadata(bead.Metadata["creation_complete_at"])
+	return ok && time.Since(creationCompleteAt) < staleCreatingStateTimeout
 }
 
 // isStaleCreating mirrors staleCreatingState in session_reconcile.go without
@@ -1582,33 +1667,19 @@ func (cr *CityRuntime) controlDispatcherTick(ctx context.Context) {
 	}
 
 	sessionBeads := cr.loadSessionBeadSnapshot()
-	wfcResult := buildDesiredStateWithSessionBeads(
-		cr.cityName,
-		cr.cityPath,
-		time.Now(),
-		filteredCfg,
-		cr.sp,
-		store,
-		cr.rigBeadStores(),
-		sessionBeads,
-		nil,
-		cr.stderr,
-	)
+	wfcResult := buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+		cityName: cr.cityName, cityPath: cr.cityPath, beaconTime: time.Now(),
+		cfg: filteredCfg, sp: cr.sp, store: store, rigStores: cr.rigBeadStores(),
+		sessionBeads: sessionBeads, stderr: cr.stderr,
+	})
 	desiredState := wfcResult.State
 	cfgNames := configuredSessionNamesWithSnapshot(filteredCfg, cr.cityName, sessionBeads)
-	_, updated := syncSessionBeadsWithSnapshotAndRigStores(
-		cr.cityPath,
-		store,
-		cr.rigBeadStores(),
-		desiredState,
-		cr.sp,
-		cfgNames,
-		filteredCfg,
-		clock.Real{},
-		cr.stderr,
-		true,
-		sessionBeads,
-	)
+	_, updated := syncSessionBeadsWithSnapshotAndRigStores(sessionBeadSyncRequest{
+		cityPath: cr.cityPath, store: store, rigStores: cr.rigBeadStores(),
+		desiredState: desiredState, sp: cr.sp, configuredNames: cfgNames,
+		cfg: filteredCfg, clk: clock.Real{}, stderr: cr.stderr,
+		skipClose: true, sessionBeads: sessionBeads,
+	})
 	open := filterSessionBeadsByName(updated, cfgNames)
 	poolDesired := PoolDesiredCounts(ComputePoolDesiredStates(
 		filteredCfg, wfcResult.AssignedWorkBeads, open, wfcResult.ScaleCheckCounts))
@@ -1616,32 +1687,23 @@ func (cr *CityRuntime) controlDispatcherTick(ctx context.Context) {
 		poolDesired = make(map[string]int)
 	}
 	mergeNamedSessionDemand(poolDesired, wfcResult.NamedSessionDemand, filteredCfg)
-	reconcileSessionBeadsAtPath(
-		ctx,
-		cr.cityPath,
-		open,
-		desiredState,
-		cfgNames,
-		filteredCfg,
-		cr.sp,
-		store,
-		cr.dops,
-		nil,
-		cr.rigBeadStores(),
-		nil, // control-dispatcher ticks only need ownership continuity, not main-tick assigned/ready snapshots
-		cr.sessionDrains,
-		poolDesired,
-		false, // storeQueryPartial: config-change path doesn't query work beads
-		nil,   // workSet: not computed for config-change reconcile
-		cr.cityName,
-		cr.it,
-		clock.Real{},
-		cr.rec,
-		cr.cfg.Session.StartupTimeoutDuration(),
-		cr.cfg.Daemon.DriftDrainTimeoutDuration(),
-		cr.stdout,
-		cr.stderr,
-	)
+	runSessionReconciler(reconcileSessionRequest{
+		inputs: reconcileSessionInputs{
+			ctx: ctx, cityPath: cr.cityPath, sessions: open, desiredState: desiredState,
+			configuredNames: cfgNames, assignedWorkBeads: nil, rigStores: cr.rigBeadStores(),
+			readyWaitSet: nil, poolDesired: poolDesired, storeQueryPartial: false,
+			workSet: nil, cityName: cr.cityName,
+		},
+		services: reconcileSessionServices{
+			cfg: filteredCfg, sp: cr.sp, store: store, dops: cr.dops, dt: cr.sessionDrains,
+			it: cr.it, clk: clock.Real{}, rec: cr.rec,
+		},
+		output: reconcileSessionOutput{
+			startupTimeout:    cr.cfg.Session.StartupTimeoutDuration(),
+			driftDrainTimeout: cr.cfg.Daemon.DriftDrainTimeoutDuration(),
+			stdout:            cr.stdout, stderr: cr.stderr,
+		},
+	})
 	cr.requestDeferredDrainFollowUpTick()
 }
 
@@ -1649,9 +1711,12 @@ func (cr *CityRuntime) controlDispatcherTick(ctx context.Context) {
 func (cr *CityRuntime) syncBeadsAndUpdateIndex(desiredState map[string]TemplateParams, sessionBeads *sessionBeadSnapshot) *sessionBeadSnapshot {
 	store := cr.cityBeadStore()
 	cfgNames := configuredSessionNamesWithSnapshot(cr.cfg, cr.cityName, sessionBeads)
-	_, updated := syncSessionBeadsWithSnapshotAndRigStores(
-		cr.cityPath, store, cr.rigBeadStores(), desiredState, cr.sp, cfgNames, cr.cfg, clock.Real{}, cr.stderr, cr.sessionDrains != nil, sessionBeads,
-	)
+	_, updated := syncSessionBeadsWithSnapshotAndRigStores(sessionBeadSyncRequest{
+		cityPath: cr.cityPath, store: store, rigStores: cr.rigBeadStores(),
+		desiredState: desiredState, sp: cr.sp, configuredNames: cfgNames,
+		cfg: cr.cfg, clk: clock.Real{}, stderr: cr.stderr,
+		skipClose: cr.sessionDrains != nil, sessionBeads: sessionBeads,
+	})
 	return updated
 }
 
@@ -1853,12 +1918,10 @@ func (cr *CityRuntime) beginTraceCycle(trigger, detail string, sessionBeads *ses
 	if cr.trace == nil {
 		return nil
 	}
-	info := sessionReconcilerTraceCycleInfo{
-		TickTrigger:    trigger,
-		TriggerDetail:  detail,
-		CityPath:       cr.cityPath,
-		ConfigRevision: cr.configRev,
-	}
+	info := sessionReconcilerTraceCycleInfo{}
+	info.TickTrigger = trigger
+	info.TriggerDetail = detail
+	info.ConfigRevision = cr.configRev
 	return cr.trace.beginCycle(info, cr.cfg, sessionBeads)
 }
 

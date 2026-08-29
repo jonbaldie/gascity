@@ -31,307 +31,393 @@ func (s *Server) humaHandleSessionCreate(ctx context.Context, input *SessionCrea
 	}
 
 	body := input.Body
+	if err := validateSessionCreateBody(body); err != nil {
+		return nil, err
+	}
+	if body.Kind == "provider" {
+		return s.humaCreateProviderSession(ctx, store, body, body.Name)
+	}
+	return s.humaCreateAgentSession(ctx, store, body)
+}
+
+func validateSessionCreateBody(body sessionCreateBody) error {
 	if body.LegacySessionName != nil {
-		return nil, huma.Error400BadRequest("session_name is no longer accepted; use alias")
+		return huma.Error400BadRequest("session_name is no longer accepted; use alias")
 	}
+	if body.Name == "" {
+		return huma.Error400BadRequest("name is required")
+	}
+	if body.Kind != "agent" && body.Kind != "provider" {
+		return huma.Error400BadRequest("kind must be 'agent' or 'provider'")
+	}
+	return nil
+}
 
-	kind := body.Kind
-	name := body.Name
-	if name == "" {
-		return nil, huma.Error400BadRequest("name is required")
-	}
-	if kind != "agent" && kind != "provider" {
-		return nil, huma.Error400BadRequest("kind must be 'agent' or 'provider'")
-	}
-
-	if kind == "provider" {
-		return s.humaCreateProviderSession(ctx, store, body, name)
-	}
-
-	// Agent track.
-	resolved, workDir, transport, template, err := s.resolveSessionTemplateWithBareNameFallback(name)
+func (s *Server) humaCreateAgentSession(ctx context.Context, store beads.Store, body sessionCreateBody) (*SessionCreateOutput, error) {
+	plan, err := s.prepareAgentSession(body)
 	if err != nil {
-		if errors.Is(err, errSessionTemplateNotFound) {
-			return nil, huma.Error404NotFound("agent '" + name + "' not found")
-		}
-		return nil, huma.Error500InternalServerError(err.Error())
+		return nil, err
 	}
-	transport, err = validateSessionTransport(resolved, transport, s.state.SessionProvider())
-	if err != nil {
-		return nil, huma.Error503ServiceUnavailable(err.Error())
-	}
-
-	if len(body.Options) > 0 {
-		if len(resolved.OptionsSchema) == 0 {
-			return nil, huma.Error400BadRequest("agent '" + name + "' does not accept options")
-		}
-		if _, optErr := config.ResolveExplicitOptions(resolved.OptionsSchema, body.Options); optErr != nil {
-			if errors.Is(optErr, config.ErrUnknownOption) {
-				return nil, huma.Error400BadRequest(optErr.Error())
-			}
-			return nil, huma.Error400BadRequest(optErr.Error())
-		}
-	}
-
-	title := body.Title
-	if title == "" {
-		title = template
-	}
-
-	alias, err := session.ValidateAlias(body.Alias)
-	if err != nil {
-		return nil, humaSessionManagerError(err)
-	}
-	cfg := s.state.Config()
-	if cfg == nil {
-		return nil, huma.Error500InternalServerError("no city config loaded")
-	}
-	createCtx, err := s.resolveAgentCreateContext(template, alias)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	agentCfg := createCtx.Agent
-	alias = createCtx.Alias
-	explicitName := createCtx.ExplicitName
-	workDirQualifiedName := createCtx.Identity
-	workDir = createCtx.WorkDir
-
-	launchCommand, err := config.BuildProviderLaunchCommandWithoutOptions(s.state.CityPath(), resolved, transport)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	command := launchCommand.Command
-	extraMeta := sessionTemplateOverridesMetadata(body.Options, body.Message)
-	mcpServers, err := s.sessionMCPServers(template, resolved.Name, workDirQualifiedName, workDir, transport, kind)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-
-	var info session.Info
-	reservationIDs := []string{alias, explicitName}
-	reserveConcreteIdentity := agentCfg.SupportsMultipleSessions() && strings.TrimSpace(workDirQualifiedName) != ""
-	if reserveConcreteIdentity {
-		reservationIDs = append(reservationIDs, workDirQualifiedName)
-	}
-	err = session.WithCitySessionIdentifierLocks(s.state.CityPath(), reservationIDs, func() error {
-		if aliasErr := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), alias, ""); aliasErr != nil {
-			return aliasErr
-		}
-		if reserveConcreteIdentity && workDirQualifiedName != alias {
-			if aliasErr := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), workDirQualifiedName, ""); aliasErr != nil {
-				return aliasErr
-			}
-		}
-		if nameErr := session.EnsureSessionNameAvailableWithConfig(store, s.state.Config(), explicitName, ""); nameErr != nil {
-			return nameErr
-		}
-		if extraMeta == nil {
-			extraMeta = make(map[string]string)
-		}
-		extraMeta["agent_name"] = workDirQualifiedName
-		extraMeta["session_origin"] = "manual"
-		if transport == "acp" {
-			var mcpMetaErr error
-			extraMeta, mcpMetaErr = session.WithStoredMCPMetadata(extraMeta, workDirQualifiedName, mcpServers)
-			if mcpMetaErr != nil {
-				return mcpMetaErr
-			}
-		}
-		resolvedCfg, cfgErr := resolvedSessionConfigForProvider(
-			alias,
-			explicitName,
-			template,
-			title,
-			transport,
-			extraMeta,
-			resolved,
-			command,
-			workDir,
-			mcpServers,
-		)
-		if cfgErr != nil {
-			return cfgErr
-		}
-		handle, handleErr := s.newResolvedWorkerSessionHandle(store, resolvedCfg)
-		if handleErr != nil {
-			return handleErr
-		}
-		var createErr error
-		info, createErr = handle.Create(ctx, worker.CreateModeDeferred)
-		return createErr
-	})
+	info, err := s.createAgentSession(ctx, store, plan)
 	if err != nil {
 		return nil, humaSessionManagerError(err)
 	}
 
 	s.persistSessionMeta(store, info.ID, "agent", body.ProjectID, nil)
 	s.state.Poke()
+	MaybeGenerateTitleAsync(store, info.ID, body.Title, body.Message, s.resolveTitleProvider(), info.WorkDir, sessionTitleLogger(info.ID))
+	return s.agentSessionCreateResponse(store, info)
+}
 
-	titleProvider := s.resolveTitleProvider()
-	MaybeGenerateTitleAsync(store, info.ID, body.Title, body.Message, titleProvider, info.WorkDir, func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "session %s: "+format+"\n", append([]any{info.ID}, args...)...)
+type agentSessionPlan struct {
+	resolved                *config.ResolvedProvider
+	template, title         string
+	alias, explicitName     string
+	identity, workDir       string
+	transport, command      string
+	mcpServers              []runtime.MCPServerConfig
+	extraMeta               map[string]string
+	reservationIDs          []string
+	reserveConcreteIdentity bool
+}
+
+func (s *Server) prepareAgentSession(body sessionCreateBody) (agentSessionPlan, error) {
+	resolved, transport, template, _, err := s.resolveAgentSessionProvider(body.Name, body.Options)
+	if err != nil {
+		return agentSessionPlan{}, err
+	}
+	alias, err := session.ValidateAlias(body.Alias)
+	if err != nil {
+		return agentSessionPlan{}, humaSessionManagerError(err)
+	}
+	createCtx, err := s.resolveAgentSessionIdentity(template, alias)
+	if err != nil {
+		return agentSessionPlan{}, err
+	}
+	launchCommand, err := config.BuildProviderLaunchCommandWithoutOptions(s.state.CityPath(), resolved, transport)
+	if err != nil {
+		return agentSessionPlan{}, huma.Error500InternalServerError(err.Error())
+	}
+	mcpServers, err := s.sessionMCPServers(template, resolved.Name, createCtx.Identity, createCtx.WorkDir, transport, "agent")
+	if err != nil {
+		return agentSessionPlan{}, huma.Error500InternalServerError(err.Error())
+	}
+	reservationIDs := []string{createCtx.Alias, createCtx.ExplicitName}
+	reserveConcrete := createCtx.Agent.SupportsMultipleSessions() && strings.TrimSpace(createCtx.Identity) != ""
+	if reserveConcrete {
+		reservationIDs = append(reservationIDs, createCtx.Identity)
+	}
+	return agentSessionPlan{
+		resolved: resolved, template: template, title: providerSessionTitle(body.Title, template),
+		alias: createCtx.Alias, explicitName: createCtx.ExplicitName, identity: createCtx.Identity,
+		workDir: createCtx.WorkDir, transport: transport, command: launchCommand.Command,
+		mcpServers: mcpServers, extraMeta: sessionTemplateOverridesMetadata(body.Options, body.Message),
+		reservationIDs: reservationIDs, reserveConcreteIdentity: reserveConcrete,
+	}, nil
+}
+
+func (s *Server) resolveAgentSessionProvider(name string, options map[string]string) (*config.ResolvedProvider, string, string, string, error) {
+	resolved, workDir, transport, template, err := s.resolveSessionTemplateWithBareNameFallback(name)
+	if err != nil {
+		if errors.Is(err, errSessionTemplateNotFound) {
+			return nil, "", "", "", huma.Error404NotFound("agent '" + name + "' not found")
+		}
+		return nil, "", "", "", huma.Error500InternalServerError(err.Error())
+	}
+	transport, err = validateSessionTransport(resolved, transport, s.state.SessionProvider())
+	if err != nil {
+		return nil, "", "", "", huma.Error503ServiceUnavailable(err.Error())
+	}
+	if err := validateAgentSessionOptions(resolved, name, options); err != nil {
+		return nil, "", "", "", err
+	}
+	return resolved, transport, template, workDir, nil
+}
+
+func (s *Server) resolveAgentSessionIdentity(template, alias string) (agentCreateContext, error) {
+	if s.state.Config() == nil {
+		return agentCreateContext{}, huma.Error500InternalServerError("no city config loaded")
+	}
+	createCtx, err := s.resolveAgentCreateContext(template, alias)
+	if err != nil {
+		return agentCreateContext{}, huma.Error500InternalServerError(err.Error())
+	}
+	return createCtx, nil
+}
+
+func validateAgentSessionOptions(resolved *config.ResolvedProvider, name string, options map[string]string) error {
+	if len(options) == 0 {
+		return nil
+	}
+	if len(resolved.OptionsSchema) == 0 {
+		return huma.Error400BadRequest("agent '" + name + "' does not accept options")
+	}
+	if _, err := config.ResolveExplicitOptions(resolved.OptionsSchema, options); err != nil {
+		return huma.Error400BadRequest(err.Error())
+	}
+	return nil
+}
+
+func (s *Server) createAgentSession(ctx context.Context, store beads.Store, plan agentSessionPlan) (session.Info, error) {
+	var info session.Info
+	err := session.WithCitySessionIdentifierLocks(s.state.CityPath(), plan.reservationIDs, func() error {
+		return s.createAgentSessionLocked(ctx, store, &plan, &info)
 	})
+	return info, err
+}
 
+func (s *Server) createAgentSessionLocked(ctx context.Context, store beads.Store, plan *agentSessionPlan, info *session.Info) error {
+	if err := checkAgentSessionAvailability(store, s.state.Config(), plan); err != nil {
+		return err
+	}
+	if err := prepareAgentSessionMetadata(plan); err != nil {
+		return err
+	}
+	resolvedCfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{Alias: plan.alias, ExplicitName: plan.explicitName, Template: plan.template, Title: plan.title, Transport: plan.transport, Metadata: plan.extraMeta, Resolved: plan.resolved, Command: plan.command, WorkDir: plan.workDir, MCPServers: plan.mcpServers})
+	if err != nil {
+		return err
+	}
+	handle, err := s.newResolvedWorkerSessionHandle(store, resolvedCfg)
+	if err != nil {
+		return err
+	}
+	created, err := handle.Create(ctx, worker.CreateModeDeferred)
+	*info = created
+	return err
+}
+
+func checkAgentSessionAvailability(store beads.Store, cfg *config.City, plan *agentSessionPlan) error {
+	if err := session.EnsureAliasAvailableWithConfig(store, cfg, plan.alias, ""); err != nil {
+		return err
+	}
+	if plan.reserveConcreteIdentity && plan.identity != plan.alias {
+		if err := session.EnsureAliasAvailableWithConfig(store, cfg, plan.identity, ""); err != nil {
+			return err
+		}
+	}
+	return session.EnsureSessionNameAvailableWithConfig(store, cfg, plan.explicitName, "")
+}
+
+func prepareAgentSessionMetadata(plan *agentSessionPlan) error {
+	if plan.extraMeta == nil {
+		plan.extraMeta = make(map[string]string)
+	}
+	plan.extraMeta["agent_name"] = plan.identity
+	plan.extraMeta["session_origin"] = "manual"
+	if plan.transport != "acp" {
+		return nil
+	}
+	metadata, err := session.WithStoredMCPMetadata(plan.extraMeta, plan.identity, plan.mcpServers)
+	plan.extraMeta = metadata
+	return err
+}
+
+func (s *Server) agentSessionCreateResponse(store beads.Store, info session.Info) (*SessionCreateOutput, error) {
 	resp := sessionToResponse(info, s.state.Config())
 	resp.Kind = "agent"
-	if caps, capErr := s.sessionManager(store).SubmissionCapabilities(info.ID); capErr == nil {
+	if caps, err := s.sessionManager(store).SubmissionCapabilities(info.ID); err == nil {
 		resp.SubmissionCapabilities = caps
 	}
 	s.enrichSessionResponse(&resp, info, s.state.Config(), s.state.SessionProvider(), false, true, true)
-
-	out := &SessionCreateOutput{Status: http.StatusAccepted}
-	out.Body = resp
-	return out, nil
+	return &SessionCreateOutput{Status: http.StatusAccepted, Body: resp}, nil
 }
 
 // humaCreateProviderSession handles the "provider" kind session creation.
 
 func (s *Server) humaCreateProviderSession(ctx context.Context, store beads.Store, body sessionCreateBody, providerName string) (*SessionCreateOutput, error) {
-	cfg := s.state.Config()
-	if cfg == nil {
-		return nil, huma.Error503ServiceUnavailable("city config not loaded yet")
-	}
-	resolved, err := config.ResolveProvider(
-		&config.Agent{Provider: providerName},
-		&cfg.Workspace,
-		cfg.Providers,
-		exec.LookPath,
-	)
+	plan, err := s.prepareProviderSession(body, providerName)
 	if err != nil {
-		if errors.Is(err, config.ErrProviderNotInPATH) {
-			return nil, huma.Error503ServiceUnavailable(err.Error())
-		}
-		if errors.Is(err, config.ErrProviderNotFound) {
-			return nil, huma.Error404NotFound("provider '" + providerName + "' not found")
-		}
-		return nil, huma.Error500InternalServerError(err.Error())
+		return nil, err
 	}
-
-	var optMeta map[string]string
-	if len(body.Options) > 0 && len(resolved.OptionsSchema) == 0 {
-		return nil, huma.Error400BadRequest("provider '" + providerName + "' does not accept options")
-	}
-	if len(resolved.OptionsSchema) > 0 {
-		var optErr error
-		_, optMeta, optErr = config.ResolveOptions(resolved.OptionsSchema, body.Options, resolved.EffectiveDefaults)
-		if optErr != nil {
-			if errors.Is(optErr, config.ErrUnknownOption) {
-				return nil, huma.Error400BadRequest(optErr.Error())
-			}
-			return nil, huma.Error400BadRequest(optErr.Error())
-		}
-	}
-
-	template := providerName
-	title := body.Title
-	if title == "" {
-		title = resolved.Name
-	}
-	if body.Async && strings.TrimSpace(body.Message) != "" {
-		return nil, huma.Error400BadRequest("message is not supported with async session creation; create the session, then POST /v0/session/{id}/messages")
-	}
-	if body.Async {
-		return nil, huma.Error400BadRequest("async session creation is only supported for configured agent templates")
-	}
-
-	workDir := s.state.CityPath()
-
-	resume := session.ProviderResume{
-		ResumeFlag:    resolved.ResumeFlag,
-		ResumeStyle:   resolved.ResumeStyle,
-		ResumeCommand: resolved.ResumeCommand,
-		SessionIDFlag: resolved.SessionIDFlag,
-	}
-	alias, err := session.ValidateAlias(body.Alias)
+	info, err := s.createProviderSessionFromPlan(ctx, store, plan)
 	if err != nil {
 		return nil, humaSessionManagerError(err)
+	}
+
+	s.persistSessionMeta(store, info.ID, "provider", body.ProjectID, plan.optMeta)
+	MaybeGenerateTitleAsync(store, info.ID, body.Title, body.Message, s.resolveTitleProvider(), info.WorkDir, sessionTitleLogger(info.ID))
+	if err := s.deliverProviderInitialMessage(ctx, store, info.ID, body.Message); err != nil {
+		return nil, err
+	}
+	return s.providerSessionCreateResponse(store, info)
+}
+
+type providerSessionPlan struct {
+	resolved    *config.ResolvedProvider
+	template    string
+	title       string
+	workDir     string
+	alias       string
+	mcpIdentity string
+	transport   string
+	command     string
+	mcpServers  []runtime.MCPServerConfig
+	resume      session.ProviderResume
+	extraMeta   map[string]string
+	optMeta     map[string]string
+	hints       runtime.Config
+}
+
+func (s *Server) prepareProviderSession(body sessionCreateBody, providerName string) (providerSessionPlan, error) {
+	cfg := s.state.Config()
+	if cfg == nil {
+		return providerSessionPlan{}, huma.Error503ServiceUnavailable("city config not loaded yet")
+	}
+	resolved, optMeta, err := prepareProviderSessionDefinition(cfg, body, providerName)
+	if err != nil {
+		return providerSessionPlan{}, err
+	}
+
+	alias, err := session.ValidateAlias(body.Alias)
+	if err != nil {
+		return providerSessionPlan{}, humaSessionManagerError(err)
+	}
+	transport, err := providerSessionTransport(resolved, s.state.SessionProvider())
+	if err != nil {
+		return providerSessionPlan{}, huma.Error503ServiceUnavailable(err.Error())
 	}
 	mcpIdentity, err := providerSessionMCPIdentity(resolved.Name, alias)
 	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
+		return providerSessionPlan{}, huma.Error500InternalServerError(err.Error())
 	}
-
-	transport, err := providerSessionTransport(resolved, s.state.SessionProvider())
+	command, mcpServers, extraMeta, err := s.prepareProviderSessionRuntime(body, resolved, mcpIdentity, transport)
 	if err != nil {
+		return providerSessionPlan{}, err
+	}
+	return providerSessionPlan{
+		resolved: resolved, template: providerName, title: providerSessionTitle(body.Title, resolved.Name),
+		workDir: s.state.CityPath(), alias: alias, mcpIdentity: mcpIdentity, transport: transport,
+		command: command, mcpServers: mcpServers,
+		resume:    session.ProviderResume{ResumeFlag: resolved.ResumeFlag, ResumeStyle: resolved.ResumeStyle, ResumeCommand: resolved.ResumeCommand, SessionIDFlag: resolved.SessionIDFlag},
+		extraMeta: extraMeta, optMeta: optMeta, hints: sessionCreateHints(resolved, mcpServers),
+	}, nil
+}
+
+func prepareProviderSessionDefinition(cfg *config.City, body sessionCreateBody, providerName string) (*config.ResolvedProvider, map[string]string, error) {
+	resolved, err := resolveProviderSessionConfig(cfg, providerName)
+	if err != nil {
+		return nil, nil, err
+	}
+	optMeta, err := resolveProviderSessionOptions(resolved, body.Options, providerName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateProviderSessionAsync(body); err != nil {
+		return nil, nil, err
+	}
+	return resolved, optMeta, nil
+}
+
+func (s *Server) prepareProviderSessionRuntime(body sessionCreateBody, resolved *config.ResolvedProvider, identity, transport string) (string, []runtime.MCPServerConfig, map[string]string, error) {
+	launchCommand, err := config.BuildProviderLaunchCommand(s.state.CityPath(), resolved, body.Options, transport)
+	if err != nil {
+		return "", nil, nil, huma.Error400BadRequest(err.Error())
+	}
+	mcpServers, err := s.providerSessionMCPServers(resolved.Name, identity, s.state.CityPath(), transport)
+	if err != nil {
+		return "", nil, nil, huma.Error500InternalServerError(err.Error())
+	}
+	extraMeta := map[string]string{"session_origin": "manual"}
+	if transport != "acp" {
+		return launchCommand.Command, mcpServers, extraMeta, nil
+	}
+	extraMeta, err = session.WithStoredMCPMetadata(extraMeta, identity, mcpServers)
+	if err != nil {
+		return "", nil, nil, huma.Error500InternalServerError(err.Error())
+	}
+	return launchCommand.Command, mcpServers, extraMeta, nil
+}
+
+func resolveProviderSessionConfig(cfg *config.City, providerName string) (*config.ResolvedProvider, error) {
+	resolved, err := config.ResolveProvider(&config.Agent{Provider: providerName}, &cfg.Workspace, cfg.Providers, exec.LookPath)
+	if err == nil {
+		return resolved, nil
+	}
+	if errors.Is(err, config.ErrProviderNotInPATH) {
 		return nil, huma.Error503ServiceUnavailable(err.Error())
 	}
-	launchCommand, err := config.BuildProviderLaunchCommand(s.state.CityPath(), resolved, body.Options, transport)
+	if errors.Is(err, config.ErrProviderNotFound) {
+		return nil, huma.Error404NotFound("provider '" + providerName + "' not found")
+	}
+	return nil, huma.Error500InternalServerError(err.Error())
+}
+
+func resolveProviderSessionOptions(resolved *config.ResolvedProvider, options map[string]string, providerName string) (map[string]string, error) {
+	if len(options) > 0 && len(resolved.OptionsSchema) == 0 {
+		return nil, huma.Error400BadRequest("provider '" + providerName + "' does not accept options")
+	}
+	if len(resolved.OptionsSchema) == 0 {
+		return nil, nil
+	}
+	_, metadata, err := config.ResolveOptions(resolved.OptionsSchema, options, resolved.EffectiveDefaults)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	command := launchCommand.Command
-	mcpServers, err := s.providerSessionMCPServers(resolved.Name, mcpIdentity, workDir, transport)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	extraMeta := map[string]string{
-		"session_origin": "manual",
-	}
-	if transport == "acp" {
-		extraMeta, err = session.WithStoredMCPMetadata(extraMeta, mcpIdentity, mcpServers)
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-	}
+	return metadata, nil
+}
 
-	mgr := s.sessionManager(store)
-	hints := sessionCreateHints(resolved, mcpServers)
+func validateProviderSessionAsync(body sessionCreateBody) error {
+	if body.Async && strings.TrimSpace(body.Message) != "" {
+		return huma.Error400BadRequest("message is not supported with async session creation; create the session, then POST /v0/session/{id}/messages")
+	}
+	if body.Async {
+		return huma.Error400BadRequest("async session creation is only supported for configured agent templates")
+	}
+	return nil
+}
+
+func providerSessionTitle(title, providerName string) string {
+	if title != "" {
+		return title
+	}
+	return providerName
+}
+
+func (s *Server) createProviderSessionFromPlan(ctx context.Context, store beads.Store, plan providerSessionPlan) (session.Info, error) {
 	var info session.Info
-	err = session.WithCitySessionAliasLock(s.state.CityPath(), alias, func() error {
-		if aliasErr := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), alias, ""); aliasErr != nil {
+	err := session.WithCitySessionAliasLock(s.state.CityPath(), plan.alias, func() error {
+		if aliasErr := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), plan.alias, ""); aliasErr != nil {
 			return aliasErr
 		}
 		var createErr error
-		info, createErr = mgr.CreateAliasedNamedWithTransportAndMetadata(
-			ctx,
-			alias,
-			"",
-			template,
-			title,
-			command,
-			workDir,
-			resolved.Name,
-			transport,
-			resolved.Env,
-			resume,
-			hints,
-			extraMeta,
-		)
+		info, createErr = s.sessionManager(store).CreateAliasedNamedWithTransportAndMetadata(ctx, session.CreateRequest{
+			Alias: plan.alias, Template: plan.template, Title: plan.title, Command: plan.command,
+			WorkDir: plan.workDir, Provider: plan.resolved.Name, Transport: plan.transport,
+			Env: plan.resolved.Env, Resume: plan.resume, Hints: plan.hints, ExtraMeta: plan.extraMeta,
+		})
 		return createErr
 	})
-	if err != nil {
-		return nil, humaSessionManagerError(err)
+	return info, err
+}
+
+func sessionTitleLogger(id string) func(string, ...any) {
+	return func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "session %s: "+format+"\n", append([]any{id}, args...)...)
 	}
+}
 
-	s.persistSessionMeta(store, info.ID, "provider", body.ProjectID, optMeta)
-
-	titleProvider := s.resolveTitleProvider()
-	MaybeGenerateTitleAsync(store, info.ID, body.Title, body.Message, titleProvider, info.WorkDir, func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "session %s: "+format+"\n", append([]any{info.ID}, args...)...)
-	})
-
-	if msg := strings.TrimSpace(body.Message); msg != "" {
-		if _, sendErr := s.submitMessageToSession(ctx, store, info.ID, msg, session.SubmitIntentDefault); sendErr != nil {
-			log.Printf("session %s: initial message delivery failed: %v", info.ID, sendErr)
-			if rollbackErr := s.rollbackCreatedSession(store, info.ID); rollbackErr != nil {
-				return nil, huma.Error500InternalServerError(
-					fmt.Sprintf("initial message delivery failed: %v (rollback failed: %v)", sendErr, rollbackErr))
-			}
-			return nil, huma.Error500InternalServerError(
-				fmt.Sprintf("initial message delivery failed: %v", sendErr))
+func (s *Server) deliverProviderInitialMessage(ctx context.Context, store beads.Store, id, message string) error {
+	if strings.TrimSpace(message) == "" {
+		return nil
+	}
+	if _, err := s.submitMessageToSession(ctx, store, id, strings.TrimSpace(message), session.SubmitIntentDefault); err != nil {
+		log.Printf("session %s: initial message delivery failed: %v", id, err)
+		if rollbackErr := s.rollbackCreatedSession(store, id); rollbackErr != nil {
+			return huma.Error500InternalServerError(fmt.Sprintf("initial message delivery failed: %v (rollback failed: %v)", err, rollbackErr))
 		}
+		return huma.Error500InternalServerError(fmt.Sprintf("initial message delivery failed: %v", err))
 	}
+	return nil
+}
 
+func (s *Server) providerSessionCreateResponse(store beads.Store, info session.Info) (*SessionCreateOutput, error) {
 	resp := sessionToResponse(info, s.state.Config())
 	resp.Kind = "provider"
-	if caps, capErr := s.sessionManager(store).SubmissionCapabilities(info.ID); capErr == nil {
+	if caps, err := s.sessionManager(store).SubmissionCapabilities(info.ID); err == nil {
 		resp.SubmissionCapabilities = caps
 	}
 	s.enrichSessionResponse(&resp, info, s.state.Config(), s.state.SessionProvider(), false, true, true)
-
-	out := &SessionCreateOutput{Status: http.StatusCreated}
-	out.Body = resp
-	return out, nil
+	return &SessionCreateOutput{Status: http.StatusCreated, Body: resp}, nil
 }
 
 // --- Session Transcript ---
@@ -360,49 +446,17 @@ func (s *Server) humaHandleSessionPatch(_ context.Context, input *SessionPatchIn
 		return nil, huma.Error503ServiceUnavailable("no bead store configured")
 	}
 
-	id, err := s.resolveSessionIDWithConfig(store, input.ID)
+	id, b, err := s.loadSessionPatch(store, input)
 	if err != nil {
-		return nil, humaResolveError(err)
-	}
-
-	// Huma has already validated:
-	//  - `additionalProperties: false` → unknown fields (e.g. "template") are 422
-	//  - `minLength:"1"` on Title → non-empty when provided
-	// The handler only needs to enforce "at least one field" and the
-	// alias-controller-managed rule below.
-	titlePtr := input.Body.Title
-	aliasPtr := input.Body.Alias
-
-	if titlePtr == nil && aliasPtr == nil {
-		return nil, huma.Error422UnprocessableEntity("at least one of 'title' or 'alias' is required")
-	}
-
-	b, err := store.Get(id)
-	if err != nil {
-		return nil, humaStoreError(err)
-	}
-	if !session.IsSessionBeadOrRepairable(b) {
-		return nil, huma.Error400BadRequest(id + " is not a session")
+		return nil, err
 	}
 	session.RepairEmptyType(store, &b)
 
 	mgr := s.sessionManager(store)
-	updateFn := func() error {
-		return mgr.UpdatePresentation(id, titlePtr, aliasPtr)
-	}
-	if aliasPtr != nil {
-		if strings.TrimSpace(b.Metadata["agent_name"]) != "" {
+	if err := s.updateSessionPresentation(store, mgr, id, b, input.Body.Title, input.Body.Alias); err != nil {
+		if errors.Is(err, errControllerManagedAlias) {
 			return nil, huma.Error403Forbidden("forbidden: alias is controller-managed for this session")
 		}
-		if lockErr := session.WithCitySessionAliasLock(s.state.CityPath(), *aliasPtr, func() error {
-			if avErr := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), *aliasPtr, id); avErr != nil {
-				return avErr
-			}
-			return updateFn()
-		}); lockErr != nil {
-			return nil, humaSessionManagerError(lockErr)
-		}
-	} else if err := updateFn(); err != nil {
 		return nil, humaSessionManagerError(err)
 	}
 
@@ -416,6 +470,42 @@ func (s *Server) humaHandleSessionPatch(_ context.Context, input *SessionPatchIn
 		Index: s.latestIndex(),
 		Body:  presp,
 	}, nil
+}
+
+func (s *Server) loadSessionPatch(store beads.Store, input *SessionPatchInput) (string, beads.Bead, error) {
+	id, err := s.resolveSessionIDWithConfig(store, input.ID)
+	if err != nil {
+		return "", beads.Bead{}, humaResolveError(err)
+	}
+	if input.Body.Title == nil && input.Body.Alias == nil {
+		return "", beads.Bead{}, huma.Error422UnprocessableEntity("at least one of 'title' or 'alias' is required")
+	}
+	bead, err := store.Get(id)
+	if err != nil {
+		return "", beads.Bead{}, humaStoreError(err)
+	}
+	if !session.IsSessionBeadOrRepairable(bead) {
+		return "", beads.Bead{}, huma.Error400BadRequest(id + " is not a session")
+	}
+	return id, bead, nil
+}
+
+var errControllerManagedAlias = errors.New("controller-managed alias")
+
+func (s *Server) updateSessionPresentation(store beads.Store, mgr *session.Manager, id string, bead beads.Bead, title, alias *string) error {
+	update := func() error { return mgr.UpdatePresentation(id, title, alias) }
+	if alias == nil {
+		return update()
+	}
+	if strings.TrimSpace(bead.Metadata["agent_name"]) != "" {
+		return errControllerManagedAlias
+	}
+	return session.WithCitySessionAliasLock(s.state.CityPath(), *alias, func() error {
+		if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), *alias, id); err != nil {
+			return err
+		}
+		return update()
+	})
 }
 
 // --- Session Submit ---
@@ -600,10 +690,7 @@ func (s *Server) humaHandleSessionClose(_ context.Context, input *SessionCloseIn
 		return nil, humaResolveError(err)
 	}
 
-	if b, getErr := store.Get(id); getErr == nil &&
-		strings.TrimSpace(b.Metadata[apiNamedSessionMetadataKey]) == "true" &&
-		strings.TrimSpace(b.Metadata[apiNamedSessionModeKey]) == "always" &&
-		strings.Contains(strings.TrimSpace(b.Metadata[apiNamedSessionIdentityKey]), "/") {
+	if s.isAlwaysOnNamedSession(store, id) {
 		return nil, huma.Error409Conflict("configured always-on named sessions cannot be closed while config-managed")
 	}
 	nudgeIDs, err := session.WaitNudgeIDs(store, id)
@@ -618,16 +705,34 @@ func (s *Server) humaHandleSessionClose(_ context.Context, input *SessionCloseIn
 	}
 
 	// Optional: permanently delete the bead after closing.
-	if input.Delete {
-		if err := store.Delete(id); err != nil {
-			log.Printf("gc api: deleting bead after close %s: %v", id, err)
-			return nil, huma.Error500InternalServerError("closed but delete failed: " + err.Error())
-		}
+	if err := deleteClosedSession(store, id, input.Delete); err != nil {
+		return nil, err
 	}
 
 	out := &OKResponse{}
 	out.Body.Status = "ok"
 	return out, nil
+}
+
+func (s *Server) isAlwaysOnNamedSession(store beads.Store, id string) bool {
+	bead, err := store.Get(id)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(bead.Metadata[apiNamedSessionMetadataKey]) == "true" &&
+		strings.TrimSpace(bead.Metadata[apiNamedSessionModeKey]) == "always" &&
+		strings.Contains(strings.TrimSpace(bead.Metadata[apiNamedSessionIdentityKey]), "/")
+}
+
+func deleteClosedSession(store beads.Store, id string, deleteBead bool) error {
+	if !deleteBead {
+		return nil
+	}
+	if err := store.Delete(id); err != nil {
+		log.Printf("gc api: deleting bead after close %s: %v", id, err)
+		return huma.Error500InternalServerError("closed but delete failed: " + err.Error())
+	}
+	return nil
 }
 
 // --- Session Wake ---
@@ -645,16 +750,9 @@ func (s *Server) humaHandleSessionWake(ctx context.Context, input *SessionIDInpu
 		return nil, humaResolveError(err)
 	}
 
-	b, err := store.Get(id)
+	b, err := wakeSessionBead(store, id)
 	if err != nil {
-		return nil, humaStoreError(err)
-	}
-	if !session.IsSessionBeadOrRepairable(b) {
-		return nil, huma.Error400BadRequest(id + " is not a session")
-	}
-	session.RepairEmptyType(store, &b)
-	if b.Status == "closed" {
-		return nil, huma.Error409Conflict("session " + id + " is closed")
+		return nil, err
 	}
 
 	nudgeIDs, err := session.WakeSession(store, b, time.Now().UTC())
@@ -673,6 +771,21 @@ func (s *Server) humaHandleSessionWake(ctx context.Context, input *SessionIDInpu
 	out.Body.Status = "ok"
 	out.Body.ID = id
 	return out, nil
+}
+
+func wakeSessionBead(store beads.Store, id string) (beads.Bead, error) {
+	bead, err := store.Get(id)
+	if err != nil {
+		return beads.Bead{}, humaStoreError(err)
+	}
+	if !session.IsSessionBeadOrRepairable(bead) {
+		return beads.Bead{}, huma.Error400BadRequest(id + " is not a session")
+	}
+	session.RepairEmptyType(store, &bead)
+	if bead.Status == "closed" {
+		return beads.Bead{}, huma.Error409Conflict("session " + id + " is closed")
+	}
+	return bead, nil
 }
 
 // --- Session Rename ---

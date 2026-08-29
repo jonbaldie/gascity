@@ -66,6 +66,8 @@ type operationEvent struct {
 	suppressed bool
 }
 
+var _ = (*operationEvent).finish
+
 type operationEventsSuppressedKey struct{}
 
 // WithoutOperationEvents returns a context that suppresses worker operation
@@ -125,27 +127,28 @@ func (h *SessionHandle) populateOperationEventIdentity(payload *operationEventPa
 		payload.SessionID = h.currentSessionID()
 	}
 	if info, ok := h.currentOperationSessionInfo(); ok {
-		payload.SessionID = info.ID
-		fallback := h.operationEventFallbackSessionName()
-		if payload.SessionName == "" || payload.SessionName == fallback {
-			payload.SessionName = info.SessionName
-		}
-		if strings.TrimSpace(payload.Provider) == "" {
-			payload.Provider = info.Provider
-		}
-		if strings.TrimSpace(payload.Template) == "" {
-			payload.Template = strings.TrimSpace(info.Template)
-		}
+		h.applyOperationSessionInfo(payload, info)
 	}
+	h.applyOperationSessionDefaults(payload)
+}
+
+func (h *SessionHandle) applyOperationSessionInfo(payload *operationEventPayload, info sessionpkg.Info) {
+	payload.SessionID = info.ID
+	fallback := h.operationEventFallbackSessionName()
+	if payload.SessionName == "" || payload.SessionName == fallback {
+		payload.SessionName = info.SessionName
+	}
+	if strings.TrimSpace(payload.Provider) == "" {
+		payload.Provider = info.Provider
+	}
+	if strings.TrimSpace(payload.Template) == "" {
+		payload.Template = strings.TrimSpace(info.Template)
+	}
+}
+
+func (h *SessionHandle) applyOperationSessionDefaults(payload *operationEventPayload) {
 	if payload.SessionName == "" {
-		switch {
-		case strings.TrimSpace(h.session.ExplicitName) != "":
-			payload.SessionName = strings.TrimSpace(h.session.ExplicitName)
-		case strings.TrimSpace(h.session.Title) != "":
-			payload.SessionName = strings.TrimSpace(h.session.Title)
-		default:
-			payload.SessionName = strings.TrimSpace(h.session.Template)
-		}
+		payload.SessionName = h.operationEventFallbackSessionName()
 	}
 	if strings.TrimSpace(payload.Provider) == "" {
 		payload.Provider = h.providerLabel()

@@ -74,6 +74,16 @@ func TestCityStatusSnapshotNilConfigUsesCityPathName(t *testing.T) {
 	}
 }
 
+func TestCollectCitySessionCountsNilStore(t *testing.T) {
+	summary, err := collectCitySessionCounts("", nil, runtime.NewFake(), nil)
+	if err != nil {
+		t.Fatalf("collectCitySessionCounts: %v", err)
+	}
+	if summary.ActiveSessions != 0 || summary.SuspendedSessions != 0 {
+		t.Errorf("summary = %#v, want empty summary", summary)
+	}
+}
+
 func TestCityStatusJSONPreservesNilAgentsWhenEmpty(t *testing.T) {
 	status := cityStatusJSONFromSnapshot(cityStatusSnapshot{CityName: "city"}, StatusSummaryJSON{})
 	if status.Agents != nil {

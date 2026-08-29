@@ -26,13 +26,13 @@ import (
 
 // BeadQuerier can retrieve a single bead by ID.
 type BeadQuerier interface {
-	Get(id string) (beads.Bead, error)
+	Get(_ string) (beads.Bead, error)
 }
 
 // BeadChildQuerier extends BeadQuerier with the ability to query child beads.
 type BeadChildQuerier interface {
 	BeadQuerier
-	List(query beads.ListQuery) ([]beads.Bead, error)
+	List(_ beads.ListQuery) ([]beads.Bead, error)
 }
 
 // SlingOpts captures the user's intent for a sling operation.
@@ -42,7 +42,6 @@ type SlingOpts struct {
 	IsFormula     bool
 	OnFormula     string
 	NoFormula     bool
-	SkipPoke      bool
 	Title         string
 	Vars          []string
 	Merge         string // "", "direct", "mr", "local"
@@ -51,6 +50,12 @@ type SlingOpts struct {
 	Nudge         bool
 	Force         bool
 	DryRun        bool
+	SlingRouteContext
+}
+
+// SlingRouteContext contains optional routing context for a sling operation.
+type SlingRouteContext struct {
+	SkipPoke bool
 	// InlineText is set only by the CLI path for ad-hoc task text. API
 	// callers always provide explicit bead or formula references.
 	InlineText bool
@@ -60,25 +65,25 @@ type SlingOpts struct {
 
 // AgentResolver resolves an agent name to a config.Agent.
 type AgentResolver interface {
-	ResolveAgent(cfg *config.City, name, rigContext string) (config.Agent, bool)
+	ResolveAgent(_ *config.City, _ string, _ string) (config.Agent, bool)
 }
 
 // BranchResolver resolves the default branch for a directory.
 type BranchResolver interface {
-	DefaultBranch(dir string) string
+	DefaultBranch(_ string) string
 }
 
 // Notifier sends wake notifications to the controller and control
 // dispatcher. Methods are best-effort.
 type Notifier interface {
-	PokeController(cityPath string)
-	PokeControlDispatch(cityPath string)
+	PokeController(_ string)
+	PokeControlDispatch(_ string)
 }
 
 // BeadRouter routes a bead to an agent using typed structured data.
 // Replaces the shell-string SlingRunner for callers using the intent API.
 type BeadRouter interface {
-	Route(ctx context.Context, req RouteRequest) error
+	Route(_ context.Context, _ RouteRequest) error
 }
 
 // SourceWorkflowStore is one entry from the list of bead stores the sling
@@ -139,13 +144,23 @@ type SlingResult struct {
 	DryRun      bool   // true if this was a dry-run (no mutations)
 
 	// Structured warnings (callers decide how to display).
+	SlingWarnings
+
+	// Batch fields (populated by DoSlingBatch).
+	SlingBatchResult
+}
+
+// SlingWarnings contains non-fatal warnings from a sling operation.
+type SlingWarnings struct {
 	AgentSuspended bool     // target agent is suspended
 	PoolEmpty      bool     // pool max=0
 	AutoBurned     []string // IDs of auto-burned stale molecules
 	MetadataErrors []string // non-fatal metadata write failures
 	BeadWarnings   []string // pre-flight bead state warnings
+}
 
-	// Batch fields (populated by DoSlingBatch).
+// SlingBatchResult contains the aggregate and child results for batch sling.
+type SlingBatchResult struct {
 	ContainerType string // "convoy", "epic", etc. (batch only)
 	Routed        int
 	Failed        int
@@ -221,9 +236,11 @@ func (s *Sling) RouteBead(_ context.Context, beadID string, target config.Agent,
 		Owned:         opts.Owned,
 		Nudge:         opts.Nudge,
 		Force:         opts.Force,
-		SkipPoke:      opts.SkipPoke,
 		DryRun:        opts.DryRun,
-		InlineText:    opts.InlineText,
+		SlingRouteContext: SlingRouteContext{
+			SkipPoke:   opts.SkipPoke,
+			InlineText: opts.InlineText,
+		},
 	}, s.deps, s.deps.Store)
 }
 
@@ -238,10 +255,12 @@ func (s *Sling) LaunchFormula(_ context.Context, formulaName string, target conf
 		Merge:         opts.Merge,
 		Nudge:         opts.Nudge,
 		Force:         opts.Force,
-		SkipPoke:      opts.SkipPoke,
 		DryRun:        opts.DryRun,
-		ScopeKind:     opts.ScopeKind,
-		ScopeRef:      opts.ScopeRef,
+		SlingRouteContext: SlingRouteContext{
+			SkipPoke:  opts.SkipPoke,
+			ScopeKind: opts.ScopeKind,
+			ScopeRef:  opts.ScopeRef,
+		},
 	}, s.deps, s.deps.Store)
 }
 
@@ -256,10 +275,12 @@ func (s *Sling) AttachFormula(_ context.Context, formulaName, beadID string, tar
 		Merge:         opts.Merge,
 		Nudge:         opts.Nudge,
 		Force:         opts.Force,
-		SkipPoke:      opts.SkipPoke,
 		DryRun:        opts.DryRun,
-		ScopeKind:     opts.ScopeKind,
-		ScopeRef:      opts.ScopeRef,
+		SlingRouteContext: SlingRouteContext{
+			SkipPoke:  opts.SkipPoke,
+			ScopeKind: opts.ScopeKind,
+			ScopeRef:  opts.ScopeRef,
+		},
 	}, s.deps, s.deps.Store)
 }
 
@@ -273,9 +294,11 @@ func (s *Sling) ExpandConvoy(_ context.Context, convoyID string, target config.A
 		Owned:         opts.Owned,
 		Nudge:         opts.Nudge,
 		Force:         opts.Force,
-		SkipPoke:      opts.SkipPoke,
 		DryRun:        opts.DryRun,
-		InlineText:    opts.InlineText,
+		SlingRouteContext: SlingRouteContext{
+			SkipPoke:   opts.SkipPoke,
+			InlineText: opts.InlineText,
+		},
 	}, s.deps, querier)
 }
 
@@ -509,39 +532,68 @@ func LooksLikeBeadID(s string) bool {
 // heuristic.
 func BeadIDParts(s string) (prefix, baseSuffix string, ok bool) {
 	s = strings.TrimSpace(s)
-	if s == "" || strings.ContainsAny(s, " \t\n") {
+	if !validBeadIDText(s) {
 		return "", "", false
 	}
-	i := strings.Index(s, "-")
-	if i <= 0 || i == len(s)-1 || strings.Count(s, "-") != 1 {
+	prefix, suffix, ok := splitBeadID(s)
+	if !ok || !validBeadIDPrefix(prefix) {
 		return "", "", false
 	}
-	prefix = s[:i]
-	for idx, c := range prefix {
-		if idx == 0 {
-			if ('A' > c || c > 'Z') && ('a' > c || c > 'z') {
-				return "", "", false
-			}
-			continue
-		}
-		if ('0' > c || c > '9') && ('a' > c || c > 'z') && ('A' > c || c > 'Z') {
-			return "", "", false
-		}
-	}
-	suffix := s[i+1:]
 	baseSuffix = suffix
 	if dot := strings.IndexByte(suffix, '.'); dot > 0 {
 		baseSuffix = suffix[:dot]
 	}
-	if baseSuffix == "" {
+	if !validBeadIDSuffix(baseSuffix) {
 		return "", "", false
 	}
-	for _, c := range baseSuffix {
-		if ('0' > c || c > '9') && ('a' > c || c > 'z') && ('A' > c || c > 'Z') {
-			return "", "", false
+	return prefix, baseSuffix, true
+}
+
+func validBeadIDText(s string) bool {
+	return s != "" && !strings.ContainsAny(s, " \t\n")
+}
+
+func splitBeadID(s string) (string, string, bool) {
+	i := strings.Index(s, "-")
+	if i <= 0 || i == len(s)-1 || strings.Count(s, "-") != 1 {
+		return "", "", false
+	}
+	return s[:i], s[i+1:], true
+}
+
+func validBeadIDPrefix(prefix string) bool {
+	for idx, c := range prefix {
+		if idx == 0 {
+			if !isASCIILetter(c) {
+				return false
+			}
+			continue
+		}
+		if !isASCIIAlphaNumeric(c) {
+			return false
 		}
 	}
-	return prefix, baseSuffix, true
+	return true
+}
+
+func validBeadIDSuffix(suffix string) bool {
+	if suffix == "" {
+		return false
+	}
+	for _, c := range suffix {
+		if !isASCIIAlphaNumeric(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIILetter(c rune) bool {
+	return ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')
+}
+
+func isASCIIAlphaNumeric(c rune) bool {
+	return isASCIILetter(c) || ('0' <= c && c <= '9')
 }
 
 // MissingBeadError reports that a requested bead reference did not resolve in
@@ -801,7 +853,20 @@ func InstantiateSlingFormula(ctx context.Context, formulaName string, searchPath
 		return nil, err
 	}
 	SlingTracef("instantiate compiled formula=%s dur=%s steps=%d", formulaName, time.Since(compileStart), len(recipe.Steps))
-	if err := ApplyGraphRouting(recipe, &a, a.QualifiedName(), opts.Vars, sourceBeadID, scopeKind, scopeRef, deps.StoreRef, deps.Store, deps.CityName, deps.Cfg, deps); err != nil {
+	if err := ApplyGraphRouting(GraphRoutingOptions{
+		Recipe:       recipe,
+		Agent:        &a,
+		RoutedTo:     a.QualifiedName(),
+		Vars:         opts.Vars,
+		SourceBeadID: sourceBeadID,
+		ScopeKind:    scopeKind,
+		ScopeRef:     scopeRef,
+		StoreRef:     deps.StoreRef,
+		Store:        deps.Store,
+		CityName:     deps.CityName,
+		Config:       deps.Cfg,
+		Deps:         deps,
+	}); err != nil {
 		SlingTracef("instantiate decorate-error formula=%s err=%v", formulaName, err)
 		return nil, err
 	}

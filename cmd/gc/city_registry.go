@@ -200,7 +200,12 @@ func (r *cityRegistry) Snapshot() *citySnapshot {
 // simply skipped.
 func (r *cityRegistry) TransientCityEventProviders() map[string]events.Provider {
 	snap := r.snap.Load()
-	// Collect non-Running cities known to the runtime registry.
+	paths := transientCityPaths(snap)
+	addSupervisorCityPaths(paths, snap)
+	return transientCityEventProviders(paths)
+}
+
+func transientCityPaths(snap *citySnapshot) map[string]string {
 	paths := make(map[string]string, len(snap.all))
 	for _, v := range snap.all {
 		if v == nil || v.Started {
@@ -212,10 +217,10 @@ func (r *cityRegistry) TransientCityEventProviders() map[string]events.Provider 
 		}
 		paths[name] = v.Path
 	}
-	// Also read cities.toml directly so cities Scaffold just
-	// registered — but the reconciler hasn't processed yet — are
-	// visible. Running cities already covered by the main
-	// multiplexer loop (via ListCities); skip them here.
+	return paths
+}
+
+func addSupervisorCityPaths(paths map[string]string, snap *citySnapshot) {
 	running := make(map[string]struct{}, len(snap.byName))
 	for name, v := range snap.byName {
 		if v != nil && v.Started {
@@ -223,19 +228,23 @@ func (r *cityRegistry) TransientCityEventProviders() map[string]events.Provider 
 		}
 	}
 	reg := supervisor.NewRegistry(supervisor.RegistryPath())
-	if entries, err := reg.List(); err == nil {
-		for _, e := range entries {
-			name := e.EffectiveName()
-			if _, already := running[name]; already {
-				continue
-			}
-			if _, already := paths[name]; already {
-				continue
-			}
-			paths[name] = e.Path
-		}
+	entries, err := reg.List()
+	if err != nil {
+		return
 	}
+	for _, e := range entries {
+		name := e.EffectiveName()
+		if _, already := running[name]; already {
+			continue
+		}
+		if _, already := paths[name]; already {
+			continue
+		}
+		paths[name] = e.Path
+	}
+}
 
+func transientCityEventProviders(paths map[string]string) map[string]events.Provider {
 	out := make(map[string]events.Provider, len(paths))
 	for name, path := range paths {
 		evPath := filepath.Join(path, ".gc", "events.jsonl")

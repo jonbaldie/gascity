@@ -166,29 +166,33 @@ func (p *Parser) ParseTOML(data []byte) (*Formula, error) {
 // Resolve fully resolves a formula, processing extends and expansions.
 // Returns a new formula with all inheritance applied.
 func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
-	// Check for cycles
-	if p.resolvingSet[formula.Formula] {
-		// Build the cycle chain for a clear error message
-		chain := append(slices.Clone(p.resolvingChain), formula.Formula)
-		return nil, fmt.Errorf("circular extends detected: %s", strings.Join(chain, " -> "))
+	if err := p.beginResolve(formula.Formula); err != nil {
+		return nil, err
 	}
-	p.resolvingSet[formula.Formula] = true
-	p.resolvingChain = append(p.resolvingChain, formula.Formula)
 	defer func() {
 		delete(p.resolvingSet, formula.Formula)
 		p.resolvingChain = p.resolvingChain[:len(p.resolvingChain)-1]
 	}()
-
-	// If no extends, just validate and return
 	if len(formula.Extends) == 0 {
 		if err := formula.Validate(); err != nil {
 			return nil, err
 		}
 		return formula, nil
 	}
+	return p.resolveExtendedFormula(formula)
+}
+func (p *Parser) beginResolve(name string) error {
+	if p.resolvingSet[name] {
+		chain := append(slices.Clone(p.resolvingChain), name)
+		return fmt.Errorf("circular extends detected: %s", strings.Join(chain, " -> "))
+	}
+	p.resolvingSet[name] = true
+	p.resolvingChain = append(p.resolvingChain, name)
+	return nil
+}
 
-	// Build merged formula from parents
-	merged := &Formula{
+func newMergedFormula(formula *Formula) *Formula {
+	return &Formula{
 		Formula:     formula.Formula,
 		Description: formula.Description,
 		Version:     formula.Version,
@@ -202,79 +206,67 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 		Template:    nil,
 		Compose:     nil,
 	}
+}
 
-	// Apply each parent in order
-	for _, parentName := range formula.Extends {
+func (p *Parser) resolveExtendedFormula(formula *Formula) (*Formula, error) {
+	merged := newMergedFormula(formula)
+	if err := p.mergeFormulaParents(merged, formula.Extends); err != nil {
+		return nil, err
+	}
+	applyFormulaOverrides(merged, formula)
+	if formula.Description != "" {
+		merged.Description = formula.Description
+	}
+	if err := merged.Validate(); err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+func (p *Parser) mergeFormulaParents(merged *Formula, parentNames []string) error {
+	for _, parentName := range parentNames {
 		parent, err := p.loadFormula(parentName)
 		if err != nil {
-			return nil, fmt.Errorf("extends %s: %w", parentName, err)
+			return fmt.Errorf("extends %s: %w", parentName, err)
 		}
 
 		// Resolve parent recursively
 		parent, err = p.Resolve(parent)
 		if err != nil {
-			return nil, fmt.Errorf("resolve parent %s: %w", parentName, err)
+			return fmt.Errorf("resolve parent %s: %w", parentName, err)
 		}
-
-		if merged.Contract == "" {
-			merged.Contract = parent.Contract
-		}
-
-		// Phase cascades from the first parent that declares one; child
-		// declaration wins because merged was seeded from the child.
-		if merged.Phase == "" {
-			merged.Phase = parent.Phase
-		}
-
-		// Pour is an opt-in escalation: any parent or the child requesting
-		// pour promotes the merged formula. With a plain bool the zero value
-		// is indistinguishable from "unset", so OR is the simplest coherent
-		// rule that preserves monotonic opt-in; a *bool field would allow
-		// explicit child opt-out but isn't worth the complexity for this flag.
-		if !merged.Pour {
-			merged.Pour = parent.Pour
-		}
-
-		// Merge parent vars (parent vars are inherited, child overrides)
-		for name, varDef := range parent.Vars {
-			if _, exists := merged.Vars[name]; !exists {
-				merged.Vars[name] = varDef
-			}
-		}
-
-		// Merge parent steps (append, child steps come after)
-		merged.Steps = append(merged.Steps, parent.Steps...)
-
-		// Parent templates append in declaration order. Only the child gets
-		// override semantics so parent-parent conflicts still surface later.
-		merged.Template = append(merged.Template, parent.Template...)
-
-		// Merge parent compose rules
-		merged.Compose = mergeComposeRules(merged.Compose, parent.Compose)
+		mergeParentFormula(merged, parent)
 	}
+	return nil
+}
 
-	// Apply child overrides
+func mergeParentFormula(merged, parent *Formula) {
+	if merged.Contract == "" {
+		merged.Contract = parent.Contract
+	}
+	if merged.Phase == "" {
+		merged.Phase = parent.Phase
+	}
+	if !merged.Pour {
+		merged.Pour = parent.Pour
+	}
+	for name, varDef := range parent.Vars {
+		if _, exists := merged.Vars[name]; !exists {
+			merged.Vars[name] = varDef
+		}
+	}
+	merged.Steps = append(merged.Steps, parent.Steps...)
+	merged.Template = append(merged.Template, parent.Template...)
+	merged.Compose = mergeComposeRules(merged.Compose, parent.Compose)
+}
+
+func applyFormulaOverrides(merged, formula *Formula) {
 	for name, varDef := range formula.Vars {
 		merged.Vars[name] = varDef
 	}
-
-	// Merge child steps: override parent steps by ID (preserving position),
-	// append new child steps at the end.
 	merged.Steps = mergeSteps(merged.Steps, formula.Steps)
 	merged.Template = mergeSteps(merged.Template, formula.Template)
-
 	merged.Compose = mergeComposeRules(merged.Compose, formula.Compose)
-
-	// Use child description if set
-	if formula.Description != "" {
-		merged.Description = formula.Description
-	}
-
-	if err := merged.Validate(); err != nil {
-		return nil, err
-	}
-
-	return merged, nil
 }
 
 // loadFormula loads a formula by name from search paths.
@@ -529,54 +521,61 @@ func collectVarValidationErrors(defs map[string]*VarDef, values map[string]strin
 		if def == nil {
 			continue
 		}
-		val, provided := values[name]
-
-		// Check required
-		if requireMissing && def.Required && !provided {
-			errs = append(errs, fmt.Sprintf("variable %q is required", name))
-			missingRequired[name] = true
-			continue
-		}
-
-		// Use default if not provided
-		if !provided && def.Default != nil {
-			val = *def.Default
-		}
-
-		// Skip further validation if no value
-		if val == "" {
-			continue
-		}
-
-		// Check enum constraint
-		if len(def.Enum) > 0 {
-			found := false
-			for _, allowed := range def.Enum {
-				if val == allowed {
-					found = true
-					break
-				}
-			}
-			if !found {
-				errs = append(errs, fmt.Sprintf("variable %q: value %q not in allowed values %v", name, val, def.Enum))
-			}
-		}
-
-		// Check pattern constraint
-		if def.Pattern != "" {
-			re, err := regexp.Compile(def.Pattern)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("variable %q: invalid pattern %q: %v", name, def.Pattern, err))
-			} else if !re.MatchString(val) {
-				errs = append(errs, fmt.Sprintf("variable %q: value %q does not match pattern %q", name, val, def.Pattern))
-			}
-		}
+		errs = append(errs, validateVarValue(name, def, values, requireMissing, missingRequired)...)
 	}
 
 	if len(missingRequired) == 0 {
 		missingRequired = nil
 	}
 	return errs, missingRequired
+}
+
+func validateVarValue(name string, def *VarDef, values map[string]string, requireMissing bool, missingRequired map[string]bool) []string {
+	val, provided := values[name]
+	if requireMissing && def.Required && !provided {
+		missingRequired[name] = true
+		return []string{fmt.Sprintf("variable %q is required", name)}
+	}
+	if !provided && def.Default != nil {
+		val = *def.Default
+	}
+	if val == "" {
+		return nil
+	}
+	var errs []string
+	if enumErr := validateEnumValue(name, val, def.Enum); enumErr != "" {
+		errs = append(errs, enumErr)
+	}
+	if patternErr := validatePatternValue(name, val, def.Pattern); patternErr != "" {
+		errs = append(errs, patternErr)
+	}
+	return errs
+}
+
+func validateEnumValue(name, value string, allowedValues []string) string {
+	if len(allowedValues) == 0 {
+		return ""
+	}
+	for _, allowed := range allowedValues {
+		if value == allowed {
+			return ""
+		}
+	}
+	return fmt.Sprintf("variable %q: value %q not in allowed values %v", name, value, allowedValues)
+}
+
+func validatePatternValue(name, value, pattern string) string {
+	if pattern == "" {
+		return ""
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return fmt.Sprintf("variable %q: invalid pattern %q: %v", name, pattern, err)
+	}
+	if !re.MatchString(value) {
+		return fmt.Sprintf("variable %q: value %q does not match pattern %q", name, value, pattern)
+	}
+	return ""
 }
 
 func formatVarValidationErrors(errs []string) error {

@@ -39,16 +39,8 @@ func autoSuspendChatSessions(store beads.Store, sp runtime.Provider, idleTimeout
 
 	now := clk.Now()
 	for _, s := range sessions {
-		// Skip sessions with attached terminals — human is active.
-		if s.Attached {
+		if !autoSuspendCandidate(s.Attached, s.LastActive, now, idleTimeout) {
 			continue
-		}
-		// Check last activity time.
-		if s.LastActive.IsZero() {
-			continue // no activity data — skip
-		}
-		if now.Sub(s.LastActive) < idleTimeout {
-			continue // not idle long enough
 		}
 
 		handle, err := workerHandleForSessionWithConfig(cityPath, store, sp, cfg, s.ID)
@@ -62,4 +54,8 @@ func autoSuspendChatSessions(store beads.Store, sp runtime.Provider, idleTimeout
 			fmt.Fprintf(stdout, "Session %s auto-suspended (idle %s).\n", s.ID, formatDuration(now.Sub(s.LastActive))) //nolint:errcheck // best-effort stdout
 		}
 	}
+}
+
+func autoSuspendCandidate(attached bool, lastActive, now time.Time, idleTimeout time.Duration) bool {
+	return !attached && !lastActive.IsZero() && now.Sub(lastActive) >= idleTimeout
 }

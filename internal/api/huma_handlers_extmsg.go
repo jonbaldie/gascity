@@ -52,24 +52,24 @@ func (s *Server) humaHandleExtMsgInbound(ctx context.Context, input *ExtMsgInbou
 		EmitEvent: s.extmsgEmitEvent(),
 	}
 
-	// Pre-normalized path.
 	if input.Body.Message != nil {
-		result, handleErr := extmsg.HandleInboundNormalized(ctx, deps, *input.Body.Message)
-		if handleErr != nil {
-			return nil, huma.Error422UnprocessableEntity(handleErr.Error())
-		}
-		go s.extmsgNotifyInboundMembers(s.backgroundCtx(), *input.Body.Message)
-		out := &ExtMsgInboundOutput{}
-		if result != nil {
-			out.Body = *result
-		}
-		return out, nil
+		return s.humaHandleNormalizedInbound(ctx, deps, *input.Body.Message)
 	}
+	return s.humaHandleRawInbound(ctx, deps, input)
+}
 
-	// Raw payload path. Provider and AccountID are only required when
-	// Message is nil (the branch above handles the normalized case), so
-	// the check stays here rather than in the schema — the schema can't
-	// express conditional-on-sibling requiredness cleanly.
+func (s *Server) humaHandleNormalizedInbound(ctx context.Context, deps extmsg.InboundDeps, message extmsg.ExternalInboundMessage) (*ExtMsgInboundOutput, error) {
+	result, err := extmsg.HandleInboundNormalized(ctx, deps, message)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	go s.extmsgNotifyInboundMembers(s.backgroundCtx(), message)
+	return extMsgInboundOutput(result), nil
+}
+
+func (s *Server) humaHandleRawInbound(ctx context.Context, deps extmsg.InboundDeps, input *ExtMsgInboundInput) (*ExtMsgInboundOutput, error) {
+	// Provider and AccountID are only required when Message is nil (the
+	// normalized branch handles the other case), so the check stays here.
 	if input.Body.Provider == "" || input.Body.AccountID == "" {
 		return nil, huma.Error400BadRequest("provider and account_id are required for raw payloads")
 	}
@@ -82,11 +82,15 @@ func (s *Server) humaHandleExtMsgInbound(ctx context.Context, input *ExtMsgInbou
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
+	return extMsgInboundOutput(result), nil
+}
+
+func extMsgInboundOutput(result *extmsg.InboundResult) *ExtMsgInboundOutput {
 	out := &ExtMsgInboundOutput{}
 	if result != nil {
 		out.Body = *result
 	}
-	return out, nil
+	return out
 }
 
 // --- Outbound ---

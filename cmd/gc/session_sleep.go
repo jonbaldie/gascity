@@ -142,14 +142,8 @@ func reconcileDetachedAt(
 	if session == nil || store == nil {
 		return
 	}
-	if policy.Class == config.SessionSleepNonInteractive || !policy.enabled() || sp == nil || !alive || policy.Capability != runtime.SessionSleepCapabilityFull {
-		if session.Metadata["detached_at"] != "" {
-			if err := store.SetMetadata(session.ID, "detached_at", ""); err != nil {
-				log.Printf("session sleep: clearing detached_at for %s: %v", session.ID, err)
-			} else {
-				session.Metadata["detached_at"] = ""
-			}
-		}
+	if !detachedSleepTrackingEnabled(policy, sp, alive) {
+		clearDetachedAt(session, store)
 		return
 	}
 	name := session.Metadata["session_name"]
@@ -158,23 +152,41 @@ func reconcileDetachedAt(
 	}
 	attached, err := workerSessionTargetAttachedWithConfig("", store, sp, nil, session.ID)
 	if err == nil && attached {
-		if session.Metadata["detached_at"] != "" {
-			if err := store.SetMetadata(session.ID, "detached_at", ""); err != nil {
-				log.Printf("session sleep: clearing detached_at for %s: %v", session.ID, err)
-			} else {
-				session.Metadata["detached_at"] = ""
-			}
-		}
+		clearDetachedAt(session, store)
 		return
 	}
+	setDetachedAt(session, store, clk)
+}
+
+func detachedSleepTrackingEnabled(policy resolvedSessionSleepPolicy, sp runtime.Provider, alive bool) bool {
+	return policy.Class != config.SessionSleepNonInteractive &&
+		policy.enabled() &&
+		sp != nil &&
+		alive &&
+		policy.Capability == runtime.SessionSleepCapabilityFull
+}
+
+func clearDetachedAt(session *beads.Bead, store beads.Store) {
 	if session.Metadata["detached_at"] == "" {
-		ts := clk.Now().UTC().Format(time.RFC3339)
-		if err := store.SetMetadata(session.ID, "detached_at", ts); err != nil {
-			log.Printf("session sleep: setting detached_at for %s: %v", session.ID, err)
-		} else {
-			session.Metadata["detached_at"] = ts
-		}
+		return
 	}
+	if err := store.SetMetadata(session.ID, "detached_at", ""); err != nil {
+		log.Printf("session sleep: clearing detached_at for %s: %v", session.ID, err)
+		return
+	}
+	session.Metadata["detached_at"] = ""
+}
+
+func setDetachedAt(session *beads.Bead, store beads.Store, clk clock.Clock) {
+	if session.Metadata["detached_at"] != "" {
+		return
+	}
+	ts := clk.Now().UTC().Format(time.RFC3339)
+	if err := store.SetMetadata(session.ID, "detached_at", ts); err != nil {
+		log.Printf("session sleep: setting detached_at for %s: %v", session.ID, err)
+		return
+	}
+	session.Metadata["detached_at"] = ts
 }
 
 func sessionIdleReference(session beads.Bead, sp runtime.Provider) time.Time {
@@ -254,6 +266,18 @@ func persistSleepPolicyMetadata(
 	if session == nil || store == nil {
 		return
 	}
+	batch := sleepPolicyMetadata(policy, configSuppressed, sleepPolicyFingerprintForPersistence(session, policy))
+	changed := changedSleepPolicyMetadata(session, batch)
+	if len(changed) == 0 {
+		return
+	}
+	if err := store.SetMetadataBatch(session.ID, changed); err != nil {
+		return
+	}
+	applySleepPolicyMetadata(session, changed)
+}
+
+func sleepPolicyFingerprintForPersistence(session *beads.Bead, policy resolvedSessionSleepPolicy) string {
 	fingerprint := policy.Fingerprint
 	if ((session.Metadata["state"] == "asleep" &&
 		session.Metadata["sleep_reason"] == "idle") ||
@@ -265,7 +289,11 @@ func persistSleepPolicyMetadata(
 		// handled by wake evaluation before the drain completes.
 		fingerprint = session.Metadata["sleep_policy_fingerprint"]
 	}
-	batch := map[string]string{
+	return fingerprint
+}
+
+func sleepPolicyMetadata(policy resolvedSessionSleepPolicy, configSuppressed bool, fingerprint string) map[string]string {
+	return map[string]string{
 		"requested_sleep_after_idle":     policy.Requested,
 		"effective_sleep_after_idle":     policy.Effective,
 		"sleep_policy_source":            policy.Source,
@@ -274,18 +302,19 @@ func persistSleepPolicyMetadata(
 		"sleep_policy_fingerprint":       fingerprint,
 		"config_wake_suppressed":         boolMetadata(configSuppressed),
 	}
+}
+
+func changedSleepPolicyMetadata(session *beads.Bead, batch map[string]string) map[string]string {
 	changed := make(map[string]string)
 	for key, value := range batch {
 		if session.Metadata[key] != value {
 			changed[key] = value
 		}
 	}
-	if len(changed) == 0 {
-		return
-	}
-	if err := store.SetMetadataBatch(session.ID, changed); err != nil {
-		return
-	}
+	return changed
+}
+
+func applySleepPolicyMetadata(session *beads.Bead, changed map[string]string) {
 	if session.Metadata == nil {
 		session.Metadata = make(map[string]string, len(changed))
 	}

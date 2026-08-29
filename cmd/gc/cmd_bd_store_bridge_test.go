@@ -5,9 +5,25 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestParseBdStoreBridgeCommandArgs(t *testing.T) {
+	op, opArgs, dir, host, port, user, err := parseBdStoreBridgeCommandArgs([]string{
+		"--dir=/city/.beads", "--host", "db.example.com", "--port=3307", "--user", "gc", "--", "create", "task",
+	})
+	if err != nil {
+		t.Fatalf("parseBdStoreBridgeCommandArgs: %v", err)
+	}
+	if op != "create" || !slices.Equal(opArgs, []string{"task"}) {
+		t.Fatalf("operation = (%q, %#v), want (create, [task])", op, opArgs)
+	}
+	if dir != "/city/.beads" || host != "db.example.com" || port != "3307" || user != "gc" {
+		t.Fatalf("connection = (%q, %q, %q, %q)", dir, host, port, user)
+	}
+}
 
 func withTestStdin(t *testing.T, input string, fn func()) {
 	t.Helper()

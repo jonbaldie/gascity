@@ -14,6 +14,16 @@ import (
 
 const lookPathCacheTTL = 30 * time.Second
 
+// AgentSessionTelemetry contains optional output and model metadata for an
+// agent session.
+type AgentSessionTelemetry struct {
+	LastOutput    string `json:"last_output,omitempty"`
+	Activity      string `json:"activity,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ContextPct    *int   `json:"context_pct,omitempty"`
+	ContextWindow *int   `json:"context_window,omitempty"`
+}
+
 type agentResponse struct {
 	Name        string       `json:"name"`
 	Description string       `json:"description,omitempty"`
@@ -32,14 +42,7 @@ type agentResponse struct {
 	Available         bool   `json:"available"`
 	UnavailableReason string `json:"unavailable_reason,omitempty"`
 
-	LastOutput string `json:"last_output,omitempty"`
-
-	// Activity indicates session turn state: "idle", "in-turn", or omitted.
-	Activity string `json:"activity,omitempty"`
-
-	Model         string `json:"model,omitempty"`
-	ContextPct    *int   `json:"context_pct,omitempty"`
-	ContextWindow *int   `json:"context_window,omitempty"`
+	AgentSessionTelemetry
 }
 
 type sessionInfo struct {
@@ -108,7 +111,7 @@ func expandAgent(a config.Agent, cityName, sessTmpl string, sp sessionLister) []
 
 // sessionLister is the subset of session.Provider needed for pool discovery.
 type sessionLister interface {
-	ListRunning(prefix string) ([]string, error)
+	ListRunning(_ string) ([]string, error)
 }
 
 // discoverUnlimitedPool finds running instances of an unlimited pool by
@@ -159,47 +162,48 @@ func findAgent(cfg *config.City, name string) (config.Agent, bool) {
 		if config.AgentMatchesIdentity(&a, name) {
 			return a, true
 		}
-		// Check multi-session instance members.
-		maxSess := a.EffectiveMaxActiveSessions()
-		isMultiSession := maxSess == nil || *maxSess != 1
-		if isMultiSession && a.Dir == dir {
-			isUnlimited := maxSess == nil || *maxSess < 0
-			if isUnlimited {
-				// Unlimited: match "{name}-{N}" or "{binding.name}-{N}" where N >= 1.
-				// For V2 agents, try binding-qualified prefix first.
-				prefixes := []string{a.Name + "-"}
-				if a.BindingName != "" {
-					prefixes = append([]string{a.BindingName + "." + a.Name + "-"}, prefixes...)
-				}
-				matched := false
-				for _, prefix := range prefixes {
-					if strings.HasPrefix(baseName, prefix) {
-						suffix := baseName[len(prefix):]
-						if n, err := strconv.Atoi(suffix); err == nil && n >= 1 {
-							matched = true
-							break
-						}
-					}
-				}
-				if matched {
-					return a, true
-				}
-				continue
-			}
-			// Bounded: enumerate.
-			poolMax := *maxSess
-			if poolMax <= 0 {
-				poolMax = 1
-			}
-			for i := 1; i <= poolMax; i++ {
-				memberName := poolInstanceNameForAPI(a.Name, i, a)
-				if memberName == baseName {
-					return a, true
-				}
-			}
+		if findAgentPoolMember(a, dir, baseName) {
+			return a, true
 		}
 	}
 	return config.Agent{}, false
+}
+
+func findAgentPoolMember(a config.Agent, dir, baseName string) bool {
+	maxSessions := a.EffectiveMaxActiveSessions()
+	if a.Dir != dir || (maxSessions != nil && *maxSessions == 1) {
+		return false
+	}
+	if maxSessions == nil || *maxSessions < 0 {
+		return matchesUnlimitedAgentMember(a, baseName)
+	}
+	max := *maxSessions
+	if max <= 0 {
+		max = 1
+	}
+	for i := 1; i <= max; i++ {
+		if poolInstanceNameForAPI(a.Name, i, a) == baseName {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesUnlimitedAgentMember(a config.Agent, baseName string) bool {
+	prefixes := []string{a.Name + "-"}
+	if a.BindingName != "" {
+		prefixes = append([]string{a.BindingName + "." + a.Name + "-"}, prefixes...)
+	}
+	for _, prefix := range prefixes {
+		if !strings.HasPrefix(baseName, prefix) {
+			continue
+		}
+		n, err := strconv.Atoi(baseName[len(prefix):])
+		if err == nil && n >= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // findActiveBeadForAssignees returns the ID of the first in_progress bead
@@ -222,17 +226,30 @@ func (s *Server) findLiveActiveBeadForAssignees(rig string, assignees ...string)
 // bead counts are large.
 func (s *Server) findActiveBeadForAssigneesWithFreshness(rig string, live bool, assignees ...string) string {
 	stores := s.state.BeadStores()
-	var rigNames []string
-	if rig != "" {
-		if _, ok := stores[rig]; ok {
-			rigNames = []string{rig}
+	rigNames := activeBeadRigNames(stores, rig)
+	unique := uniqueActiveAssignees(assignees)
+	for _, assignee := range unique {
+		for _, rn := range rigNames {
+			if beadID, ok := findActiveBeadInStore(stores[rn], assignee, live); ok {
+				return beadID
+			}
 		}
 	}
-	if rigNames == nil {
-		rigNames = sortedRigNames(stores)
+	return ""
+}
+
+func activeBeadRigNames(stores map[string]beads.Store, rig string) []string {
+	if rig != "" {
+		if _, ok := stores[rig]; ok {
+			return []string{rig}
+		}
 	}
+	return sortedRigNames(stores)
+}
+
+func uniqueActiveAssignees(assignees []string) []string {
 	seen := make(map[string]bool, len(assignees))
-	var unique []string
+	unique := make([]string, 0, len(assignees))
 	for _, assignee := range assignees {
 		assignee = strings.TrimSpace(assignee)
 		if assignee == "" || seen[assignee] {
@@ -241,36 +258,33 @@ func (s *Server) findActiveBeadForAssigneesWithFreshness(rig string, live bool, 
 		seen[assignee] = true
 		unique = append(unique, assignee)
 	}
-	for _, assignee := range unique {
-		for _, rn := range rigNames {
-			query := beads.ListQuery{
-				Assignee: assignee,
-				Status:   "in_progress",
-				Live:     live,
-				Limit:    1,
-				Sort:     beads.SortCreatedDesc,
-			}
-			if !live {
-				if cached, ok := stores[rn].(cachedListStore); ok {
-					matches, cacheOK := cached.CachedList(query)
-					if cacheOK {
-						if len(matches) > 0 {
-							return matches[0].ID
-						}
-						continue
-					}
+	return unique
+}
+
+func findActiveBeadInStore(store beads.Store, assignee string, live bool) (string, bool) {
+	query := beads.ListQuery{
+		Assignee: assignee,
+		Status:   "in_progress",
+		Live:     live,
+		Limit:    1,
+		Sort:     beads.SortCreatedDesc,
+	}
+	if !live {
+		if cached, ok := store.(cachedListStore); ok {
+			matches, cacheOK := cached.CachedList(query)
+			if cacheOK {
+				if len(matches) == 0 {
+					return "", false
 				}
-			}
-			matches, err := stores[rn].List(query)
-			if err != nil {
-				continue
-			}
-			if len(matches) > 0 {
-				return matches[0].ID
+				return matches[0].ID, true
 			}
 		}
 	}
-	return ""
+	matches, err := store.List(query)
+	if err != nil || len(matches) == 0 {
+		return "", false
+	}
+	return matches[0].ID, true
 }
 
 // providerPathCheck returns the binary name to check for PATH availability.
@@ -289,29 +303,34 @@ func providerPathCheck(providerName string, cfg *config.City) string {
 		// ResolvedProvider.Command is fully inherited; PathCheck is
 		// on the raw spec, so check it first on the raw then fall
 		// through to the resolved Command.
-		if spec, ok := cfg.Providers[providerName]; ok && spec.PathCheck != "" {
-			return spec.PathCheck
+		if spec, ok := cfg.Providers[providerName]; ok {
+			if pathCheck := pathCheckFromSpec(spec); pathCheck != "" {
+				return pathCheck
+			}
 		}
 		if resolved.Command != "" {
 			return resolved.Command
 		}
 	}
 	if spec, ok := cfg.Providers[providerName]; ok {
-		if spec.PathCheck != "" {
-			return spec.PathCheck
-		}
-		if spec.Command != "" {
-			return spec.Command
+		if pathCheck := pathCheckFromSpec(spec); pathCheck != "" {
+			return pathCheck
 		}
 	}
 	builtins := config.BuiltinProviders()
 	if spec, ok := builtins[providerName]; ok {
-		if spec.PathCheck != "" {
-			return spec.PathCheck
+		if pathCheck := pathCheckFromSpec(spec); pathCheck != "" {
+			return pathCheck
 		}
-		return spec.Command
 	}
 	return providerName
+}
+
+func pathCheckFromSpec(spec config.ProviderSpec) string {
+	if spec.PathCheck != "" {
+		return spec.PathCheck
+	}
+	return spec.Command
 }
 
 // resolveProviderInfo resolves the provider name and display name for an agent.
@@ -322,36 +341,57 @@ func providerPathCheck(providerName string, cfg *config.City) string {
 // leaf didn't declare its own. Raw city spec and builtin spec are
 // fallbacks for Phase A configs where the cache may not have an entry.
 func resolveProviderInfo(agentProvider string, cfg *config.City) (provider, displayName string) {
-	provider = agentProvider
-	if provider == "" {
-		provider = cfg.Workspace.Provider
-	}
+	provider = configuredProviderName(agentProvider, cfg)
 	if provider == "" {
 		return "", ""
 	}
 
-	// Prefer the raw spec's DisplayName when explicitly set — leaf
-	// authors expect their city.toml's display_name to win. If the
-	// leaf didn't set one, consult the cache (so inherited names
-	// surface for base-only descendants). Fall through to builtins.
-	if spec, ok := cfg.Providers[provider]; ok && spec.DisplayName != "" {
-		return provider, spec.DisplayName
+	if displayName, ok := configuredProviderDisplayName(provider, cfg); ok {
+		return provider, displayName
 	}
-	// Cached resolution doesn't carry DisplayName today (the field
-	// sits on ProviderSpec, not ResolvedProvider). Use the base
-	// chain's builtin ancestor as a proxy: if the cache reports a
-	// BuiltinAncestor, look up its DisplayName.
-	if resolved, ok := config.ResolvedProviderCached(cfg, provider); ok && resolved.BuiltinAncestor != "" {
-		if bspec, bok := config.BuiltinProviders()[resolved.BuiltinAncestor]; bok && bspec.DisplayName != "" {
-			return provider, bspec.DisplayName
-		}
+	if displayName, ok := inheritedProviderDisplayName(provider, cfg); ok {
+		return provider, displayName
 	}
-	// Fall back to built-in providers.
-	if spec, ok := config.BuiltinProviders()[provider]; ok {
-		return provider, spec.DisplayName
+	if displayName, ok := builtinProviderDisplayName(provider); ok {
+		return provider, displayName
 	}
 	// Unknown provider — title-case the name.
 	return provider, strings.ToUpper(provider[:1]) + provider[1:]
+}
+
+func configuredProviderName(agentProvider string, cfg *config.City) string {
+	if agentProvider != "" {
+		return agentProvider
+	}
+	return cfg.Workspace.Provider
+}
+
+func configuredProviderDisplayName(provider string, cfg *config.City) (string, bool) {
+	spec, ok := cfg.Providers[provider]
+	if !ok || spec.DisplayName == "" {
+		return "", false
+	}
+	return spec.DisplayName, true
+}
+
+func inheritedProviderDisplayName(provider string, cfg *config.City) (string, bool) {
+	resolved, ok := config.ResolvedProviderCached(cfg, provider)
+	if !ok || resolved.BuiltinAncestor == "" {
+		return "", false
+	}
+	bspec, ok := config.BuiltinProviders()[resolved.BuiltinAncestor]
+	if !ok || bspec.DisplayName == "" {
+		return "", false
+	}
+	return bspec.DisplayName, true
+}
+
+func builtinProviderDisplayName(provider string) (string, bool) {
+	spec, ok := config.BuiltinProviders()[provider]
+	if !ok {
+		return "", false
+	}
+	return spec.DisplayName, true
 }
 
 // computeAgentState derives the state enum from existing agent data.

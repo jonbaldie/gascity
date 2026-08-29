@@ -138,15 +138,17 @@ func (s *Server) humaHandleProviderCreate(_ context.Context, input *ProviderCrea
 
 	spec := config.ProviderSpec{
 		DisplayName: input.Body.DisplayName,
-		Base:        input.Body.Base,
 		Command:     input.Body.Command,
-		ACPCommand:  input.Body.ACPCommand,
 		Args:        input.Body.Args,
-		ACPArgs:     input.Body.ACPArgs,
-		ArgsAppend:  input.Body.ArgsAppend,
 		PromptMode:  input.Body.PromptMode,
 		PromptFlag:  input.Body.PromptFlag,
 		Env:         input.Body.Env,
+		ACPCommand:  input.Body.ACPCommand,
+		ACPArgs:     input.Body.ACPArgs,
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+			Base:       input.Body.Base,
+			ArgsAppend: input.Body.ArgsAppend,
+		},
 	}
 	if input.Body.ReadyDelayMs != 0 {
 		spec.ReadyDelayMs = input.Body.ReadyDelayMs

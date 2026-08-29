@@ -22,11 +22,11 @@ func newSourceSpecStep(step *Step) (*Step, error) {
 		Title:       "Step spec for " + step.Title,
 		Type:        "spec",
 		Description: string(specJSON),
-		Metadata: map[string]string{
+		stepAdvanced: stepAdvanced{Metadata: map[string]string{
 			"gc.kind":         sourceSpecKind,
 			"gc.spec_for":     step.ID,
 			"gc.spec_for_ref": step.ID,
-		},
+		}},
 	}, nil
 }
 

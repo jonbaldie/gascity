@@ -19,61 +19,44 @@ func MCPPackSourcesForAgent(cfg *config.City, agent *config.Agent) []MCPDirSourc
 		return nil
 	}
 	sources := make([]MCPDirSource, 0, 16)
-	for _, dir := range cfg.BootstrapImportPackDirs {
-		sources = append(sources, MCPDirSource{
-			Dir:    filepath.Join(dir, "mcp"),
-			Label:  "bootstrap",
-			Origin: mcpOrigin("bootstrap", cfg.BootstrapImportMCPBindings[dir]),
-		})
-	}
-	for _, dir := range cfg.ImplicitImportPackDirs {
-		sources = append(sources, MCPDirSource{
-			Dir:    filepath.Join(dir, "mcp"),
-			Label:  "implicit",
-			Origin: mcpOrigin("implicit", cfg.ImplicitImportMCPBindings[dir]),
-		})
-	}
-	for _, dir := range cfg.ExplicitImportPackDirs {
-		sources = append(sources, MCPDirSource{
-			Dir:    filepath.Join(dir, "mcp"),
-			Label:  "import",
-			Origin: mcpOrigin("import", cfg.ExplicitImportMCPBindings[dir]),
-		})
-	}
-	for _, dir := range cfg.PackGraphOnlyDirs {
-		sources = append(sources, MCPDirSource{
-			Dir:    filepath.Join(dir, "mcp"),
-			Label:  "city",
-			Origin: "city",
-		})
-	}
+	sources = appendMCPImportSources(sources, cfg.BootstrapImportPackDirs, "bootstrap", cfg.BootstrapImportMCPBindings)
+	sources = appendMCPImportSources(sources, cfg.ImplicitImportPackDirs, "implicit", cfg.ImplicitImportMCPBindings)
+	sources = appendMCPImportSources(sources, cfg.ExplicitImportPackDirs, "import", cfg.ExplicitImportMCPBindings)
+	sources = appendMCPGraphSources(sources, cfg.PackGraphOnlyDirs, "city")
 	if cfg.PackMCPDir != "" {
 		sources = append(sources, MCPDirSource{Dir: cfg.PackMCPDir, Label: "city", Origin: "city"})
 	}
-	if agent.Dir != "" {
-		for _, dir := range cfg.RigImportPackDirs[agent.Dir] {
-			origin := "rig-import"
-			if cfg.RigImportMCPBindings != nil {
-				origin = mcpOrigin("rig-import", cfg.RigImportMCPBindings[agent.Dir][dir])
-			}
-			sources = append(sources, MCPDirSource{
-				Dir:    filepath.Join(dir, "mcp"),
-				Label:  "rig-import",
-				Origin: origin,
-			})
-		}
-		for _, dir := range cfg.RigPackGraphOnlyDirs[agent.Dir] {
-			sources = append(sources, MCPDirSource{
-				Dir:    filepath.Join(dir, "mcp"),
-				Label:  "rig",
-				Origin: "rig",
-			})
-		}
-	}
+	sources = appendRigMCPSources(sources, cfg, agent.Dir)
 	if agent.MCPDir != "" {
 		sources = append(sources, MCPDirSource{Dir: agent.MCPDir, Label: "agent", Origin: "agent"})
 	}
 	return dedupeMCPSources(sources)
+}
+
+func appendMCPImportSources(sources []MCPDirSource, dirs []string, label string, bindings map[string]string) []MCPDirSource {
+	for _, dir := range dirs {
+		sources = append(sources, MCPDirSource{
+			Dir:    filepath.Join(dir, "mcp"),
+			Label:  label,
+			Origin: mcpOrigin(label, bindings[dir]),
+		})
+	}
+	return sources
+}
+
+func appendMCPGraphSources(sources []MCPDirSource, dirs []string, label string) []MCPDirSource {
+	for _, dir := range dirs {
+		sources = append(sources, MCPDirSource{Dir: filepath.Join(dir, "mcp"), Label: label, Origin: label})
+	}
+	return sources
+}
+
+func appendRigMCPSources(sources []MCPDirSource, cfg *config.City, rig string) []MCPDirSource {
+	if rig == "" {
+		return sources
+	}
+	sources = appendMCPImportSources(sources, cfg.RigImportPackDirs[rig], "rig-import", cfg.RigImportMCPBindings[rig])
+	return appendMCPGraphSources(sources, cfg.RigPackGraphOnlyDirs[rig], "rig")
 }
 
 // EffectiveMCPForAgent loads, expands, and resolves the effective MCP catalog

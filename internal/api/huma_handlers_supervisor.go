@@ -527,14 +527,7 @@ func (sm *SupervisorMux) precheckGlobalEventStream(ctx context.Context, _ *Super
 // final wiring of Fix 3g — it replaces the raw writeSSEWithStringID loop
 // that previously lived in streamProjectedGlobalEvents.
 func (sm *SupervisorMux) streamGlobalEvents(hctx huma.Context, input *SupervisorEventStreamInput, send StringIDSender) {
-	cursor := strings.TrimSpace(input.LastEventID)
-	if cursor == "" {
-		cursor = strings.TrimSpace(input.AfterCursor)
-	}
-	cursors := events.ParseCursor(cursor)
-	if cursors == nil {
-		cursors = make(map[string]uint64)
-	}
+	cursors := globalEventCursors(input)
 
 	mux := sm.buildMultiplexer()
 	mw, err := mux.Watch(hctx.Context(), cursors)
@@ -547,21 +540,7 @@ func (sm *SupervisorMux) streamGlobalEvents(hctx huma.Context, input *Supervisor
 	keepalive := time.NewTicker(sseKeepalive)
 	defer keepalive.Stop()
 
-	type result struct {
-		event events.TaggedEvent
-		err   error
-	}
-	ch := make(chan result, 1)
-	readNext := func() {
-		go func() {
-			te, err := mw.Next()
-			select {
-			case ch <- result{event: te, err: err}:
-			case <-hctx.Context().Done():
-			}
-		}()
-	}
-	readNext()
+	ch := nextGlobalEvent(hctx.Context(), mw)
 
 	for {
 		select {
@@ -572,38 +551,70 @@ func (sm *SupervisorMux) streamGlobalEvents(hctx huma.Context, input *Supervisor
 				log.Printf("api: supervisor events-stream: multiplex Next failed: %v", r.err)
 				return
 			}
-			cursors[r.event.City] = r.event.Seq
-			var wfp *workflowEventProjection
-			if cs := sm.resolver.CityState(r.event.City); cs != nil {
-				wfp = projectWorkflowEvent(cs, r.event.Event)
-			}
-			envelope, decodeErr := wireTaggedEventFrom(r.event, wfp)
-			if decodeErr != nil {
-				// Strict registry policy (Principle 7): skip
-				// unregistered event types and continue the stream.
-				// CI's registry-coverage test prevents this path from
-				// firing in practice.
-				log.Printf("api: supervisor events-stream skip %s seq=%d city=%s: %v",
-					r.event.Type, r.event.Seq, r.event.City, decodeErr)
-				readNext()
-				continue
-			}
-			if err := send(StringIDMessage{ID: events.FormatCursor(cursors), Data: envelope}); err != nil {
-				// Client disconnected or encoding failed — draining
-				// further events off the multiplexer wastes work and
-				// masks the disconnect. Exit; the per-city stream
-				// endpoints do the same on send failure.
+			if !sm.emitGlobalEvent(send, cursors, r.event) {
 				return
 			}
-			readNext()
+			ch = nextGlobalEvent(hctx.Context(), mw)
 		case t := <-keepalive.C:
-			// Emit a heartbeat frame (no ID so reconnect cursor is preserved).
-			// Idle proxies drop long-lived SSE without traffic; skipping this
-			// makes the stream look healthy to EventSource while the
-			// connection has silently died.
-			if err := send(StringIDMessage{Data: HeartbeatEvent{Timestamp: t.UTC().Format(time.RFC3339)}}); err != nil {
+			if !sendGlobalHeartbeat(send, t) {
 				return
 			}
 		}
 	}
+}
+
+type globalEventResult struct {
+	event events.TaggedEvent
+	err   error
+}
+
+func globalEventCursors(input *SupervisorEventStreamInput) map[string]uint64 {
+	cursor := strings.TrimSpace(input.LastEventID)
+	if cursor == "" {
+		cursor = strings.TrimSpace(input.AfterCursor)
+	}
+	cursors := events.ParseCursor(cursor)
+	if cursors == nil {
+		return make(map[string]uint64)
+	}
+	return cursors
+}
+
+func nextGlobalEvent(ctx context.Context, mw *events.MuxWatcher) <-chan globalEventResult {
+	ch := make(chan globalEventResult, 1)
+	go func() {
+		te, err := mw.Next()
+		select {
+		case ch <- globalEventResult{event: te, err: err}:
+		case <-ctx.Done():
+		}
+	}()
+	return ch
+}
+
+func (sm *SupervisorMux) emitGlobalEvent(send StringIDSender, cursors map[string]uint64, tagged events.TaggedEvent) bool {
+	cursors[tagged.City] = tagged.Seq
+	var projection *workflowEventProjection
+	if cs := sm.resolver.CityState(tagged.City); cs != nil {
+		projection = projectWorkflowEvent(cs, tagged.Event)
+	}
+	envelope, err := wireTaggedEventFrom(tagged, projection)
+	if err != nil {
+		// Strict registry policy (Principle 7): skip unregistered event types
+		// and continue the stream. CI's registry-coverage test prevents this
+		// path from firing in practice.
+		log.Printf("api: supervisor events-stream skip %s seq=%d city=%s: %v",
+			tagged.Type, tagged.Seq, tagged.City, err)
+		return true
+	}
+	if err := send(StringIDMessage{ID: events.FormatCursor(cursors), Data: envelope}); err != nil {
+		// Client disconnected or encoding failed. Stop instead of draining
+		// further events from the multiplexer.
+		return false
+	}
+	return true
+}
+
+func sendGlobalHeartbeat(send StringIDSender, at time.Time) bool {
+	return send(StringIDMessage{Data: HeartbeatEvent{Timestamp: at.UTC().Format(time.RFC3339)}}) == nil
 }

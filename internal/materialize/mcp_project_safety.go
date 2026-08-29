@@ -57,7 +57,7 @@ func ensureNotSymlink(fs fsys.FS, p MCPProjection) error {
 // backup are fatal: silent destructive adoption is exactly the failure
 // mode this function exists to prevent.
 func snapshotExistingIfUnmanaged(fs fsys.FS, p MCPProjection, now func() time.Time, stderr io.Writer) error {
-	if p.isManaged(fs) {
+	if projectionIsManaged(fs, p) {
 		return nil
 	}
 	data, err := fs.ReadFile(p.Target)
@@ -90,16 +90,4 @@ func snapshotExistingIfUnmanaged(fs fsys.FS, p MCPProjection, now func() time.Ti
 		)
 	}
 	return nil
-}
-
-// adoptionStderr returns the stderr sink that Apply should use for adoption
-// warnings. Tests can override via a build-time hook; default is os.Stderr.
-var adoptionStderr io.Writer = os.Stderr
-
-// SetAdoptionStderr overrides the destination for one-time adoption warnings.
-// Tests use this to capture the stderr emission deterministically.
-func SetAdoptionStderr(w io.Writer) (restore func()) {
-	prev := adoptionStderr
-	adoptionStderr = w
-	return func() { adoptionStderr = prev }
 }

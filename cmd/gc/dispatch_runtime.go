@@ -49,19 +49,47 @@ func assignGraphStepRoute(step *formula.RecipeStep, executionBinding sling.Graph
 	sling.AssignGraphStepRoute(step, executionBinding, controlBinding)
 }
 
+type graphRoutingRequest struct {
+	recipe       *formula.Recipe
+	agent        *config.Agent
+	routedTo     string
+	vars         map[string]string
+	sourceBeadID string
+	scopeKind    string
+	scopeRef     string
+	storeRef     string
+	store        beads.Store
+	cityName     string
+	cityPath     string
+	cfg          *config.City
+}
+
 // applyGraphRouting delegates to sling.ApplyGraphRouting with CLI interfaces.
-func applyGraphRouting(recipe *formula.Recipe, a *config.Agent, routedTo string, vars map[string]string, sourceBeadID, scopeKind, scopeRef, storeRef string, store beads.Store, cityName, cityPath string, cfg *config.City) error {
+func applyGraphRouting(request graphRoutingRequest) error {
 	deps := sling.SlingDeps{
-		CityName:              cityName,
-		CityPath:              cityPath,
-		Store:                 store,
-		StoreRef:              storeRef,
-		Cfg:                   cfg,
+		CityName:              request.cityName,
+		CityPath:              request.cityPath,
+		Store:                 request.store,
+		StoreRef:              request.storeRef,
+		Cfg:                   request.cfg,
 		Resolver:              cliAgentResolver{},
 		DirectSessionResolver: cliDirectSessionResolver,
 		Stderr:                os.Stderr,
 	}
-	return sling.ApplyGraphRouting(recipe, a, routedTo, vars, sourceBeadID, scopeKind, scopeRef, storeRef, store, cityName, cfg, deps)
+	return sling.ApplyGraphRouting(sling.GraphRoutingOptions{
+		Recipe:       request.recipe,
+		Agent:        request.agent,
+		RoutedTo:     request.routedTo,
+		Vars:         request.vars,
+		SourceBeadID: request.sourceBeadID,
+		ScopeKind:    request.scopeKind,
+		ScopeRef:     request.scopeRef,
+		StoreRef:     request.storeRef,
+		Store:        request.store,
+		CityName:     request.cityName,
+		Config:       request.cfg,
+		Deps:         deps,
+	})
 }
 
 var (
@@ -166,23 +194,7 @@ func runWorkflowServe(agentName string, follow bool, _ io.Writer, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	if agentName == "" {
-		agentName = os.Getenv("GC_ALIAS")
-	}
-	if agentName == "" {
-		agentName = os.Getenv("GC_AGENT")
-	}
-	if agentName == "" || agentName == strings.TrimSpace(os.Getenv("GC_ALIAS")) || agentName == strings.TrimSpace(os.Getenv("GC_AGENT")) {
-		template := strings.TrimSpace(os.Getenv("GC_TEMPLATE"))
-		hasSessionContext := strings.TrimSpace(os.Getenv("GC_SESSION_NAME")) != "" ||
-			strings.TrimSpace(os.Getenv("GC_SESSION_ID")) != ""
-		if template != "" && hasSessionContext {
-			agentName = template
-		}
-	}
-	if agentName == "" {
-		agentName = config.ControlDispatcherAgentName
-	}
+	agentName = workflowServeAgentName(agentName)
 	agentCfg, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
 	if !ok {
 		return fmt.Errorf("agent %q not found in config", agentName)
@@ -199,6 +211,40 @@ func runWorkflowServe(agentName string, follow bool, _ io.Writer, stderr io.Writ
 		return err
 	}
 	return runWorkflowServeFollow(agentCfg, cityPath, workDir, workQuery, workEnv, stderr)
+}
+
+func workflowServeAgentName(agentName string) string {
+	alias := strings.TrimSpace(os.Getenv("GC_ALIAS"))
+	agent := strings.TrimSpace(os.Getenv("GC_AGENT"))
+	if agentName == "" {
+		agentName = alias
+	}
+	if agentName == "" {
+		agentName = agent
+	}
+	if shouldUseWorkflowTemplate(agentName, alias, agent) {
+		if template := workflowServeTemplateName(); template != "" {
+			agentName = template
+		}
+	}
+	if agentName == "" {
+		return config.ControlDispatcherAgentName
+	}
+	return agentName
+}
+
+func shouldUseWorkflowTemplate(agentName, alias, agent string) bool {
+	return agentName == "" || agentName == alias || agentName == agent
+}
+
+func workflowServeTemplateName() string {
+	template := strings.TrimSpace(os.Getenv("GC_TEMPLATE"))
+	hasSessionContext := strings.TrimSpace(os.Getenv("GC_SESSION_NAME")) != "" ||
+		strings.TrimSpace(os.Getenv("GC_SESSION_ID")) != ""
+	if template == "" || !hasSessionContext {
+		return ""
+	}
+	return template
 }
 
 type workflowServeDrainResult struct {
@@ -220,67 +266,94 @@ func drainWorkflowServeWork(agentCfg config.Agent, cityPath, storePath, workQuer
 			return result, fmt.Errorf("querying control work for %s: %w", agentCfg.QualifiedName(), err)
 		}
 		if len(queue) == 0 {
-			if result.processedAny && idlePolls < workflowServeIdlePollAttempts {
-				idlePolls++
-				workflowTracef("serve idle-retry agent=%s attempt=%d", agentCfg.QualifiedName(), idlePolls)
-				time.Sleep(workflowServeIdlePollInterval)
-				continue
+			var done bool
+			idlePolls, done = workflowServeIdlePoll(agentCfg, result, idlePolls)
+			if done {
+				return result, nil
 			}
-			workflowTracef("serve idle-exit agent=%s", agentCfg.QualifiedName())
-			return result, nil
-		}
-		idlePolls = 0
-		processedThisCycle := false
-		pendingCount := 0
-		legacyOversizedCount := 0
-		for _, candidate := range queue {
-			beadID := candidate.ID
-			kind := strings.TrimSpace(candidate.Metadata["gc.kind"])
-			if !isControlDispatcherKind(kind) {
-				workflowTracef("serve unexpected-kind bead=%s kind=%s", beadID, kind)
-				return result, fmt.Errorf("bead %s has unexpected non-control kind %q", beadID, kind)
-			}
-			workflowTracef("serve process bead=%s kind=%s store=%s", beadID, kind, storePath)
-			// controlDispatcherServe currently returns nil both when it
-			// successfully advanced a control bead AND when ProcessControl
-			// chose to no-op (e.g., status != "open"). The caller cannot
-			// tell those apart without cross-referencing the store, so the
-			// trace line just below was previously identical in both
-			// cases. That masked a 20-minute stall on ga-ttn5z's retry
-			// control ga-fw2fm. The silent no-op now emits a separate
-			// `process-control ... skip reason=bead_not_open` line inside
-			// ProcessControl itself; see runtime.go.
-			if err := controlDispatcherServe(cityPath, storePath, beadID, io.Discard, stderr); err != nil {
-				if errors.Is(err, dispatch.ErrControlPending) {
-					pendingCount++
-					result.pendingAny = true
-					workflowTracef("serve pending bead=%s kind=%s", beadID, kind)
-					continue
-				}
-				workflowTracef("serve process-error bead=%s kind=%s err=%v", beadID, kind, err)
-				if isLegacyOversizedControlEventError(err) {
-					legacyOversizedCount++
-					continue
-				}
-				return result, fmt.Errorf("processing control bead %s: %w", beadID, err)
-			}
-			workflowTracef("serve processed bead=%s kind=%s", beadID, kind)
-			result.processedAny = true
-			processedThisCycle = true
-			break
-		}
-		if processedThisCycle {
 			continue
 		}
-		if pendingCount > 0 {
-			workflowTracef("serve pending-queue agent=%s count=%d", agentCfg.QualifiedName(), pendingCount)
-			return result, nil
+		idlePolls = 0
+		cycle, err := processWorkflowServeQueue(cityPath, storePath, stderr, queue)
+		if err != nil {
+			return result, err
 		}
-		if legacyOversizedCount > 0 {
-			workflowTracef("serve legacy-oversized-queue agent=%s count=%d", agentCfg.QualifiedName(), legacyOversizedCount)
+		markWorkflowServePending(&result, cycle)
+		if cycle.processed {
+			result.processedAny = true
+			continue
+		}
+		if finishWorkflowServeCycle(agentCfg, cycle) {
 			return result, nil
 		}
 	}
+}
+
+func markWorkflowServePending(result *workflowServeDrainResult, cycle workflowServeCycleResult) {
+	if cycle.pendingCount > 0 {
+		result.pendingAny = true
+	}
+}
+
+func finishWorkflowServeCycle(agentCfg config.Agent, cycle workflowServeCycleResult) bool {
+	if cycle.pendingCount > 0 {
+		workflowTracef("serve pending-queue agent=%s count=%d", agentCfg.QualifiedName(), cycle.pendingCount)
+		return true
+	}
+	if cycle.legacyOversizedCount > 0 {
+		workflowTracef("serve legacy-oversized-queue agent=%s count=%d", agentCfg.QualifiedName(), cycle.legacyOversizedCount)
+		return true
+	}
+	return false
+}
+
+func workflowServeIdlePoll(agentCfg config.Agent, result workflowServeDrainResult, idlePolls int) (int, bool) {
+	if result.processedAny && idlePolls < workflowServeIdlePollAttempts {
+		idlePolls++
+		workflowTracef("serve idle-retry agent=%s attempt=%d", agentCfg.QualifiedName(), idlePolls)
+		time.Sleep(workflowServeIdlePollInterval)
+		return idlePolls, false
+	}
+	workflowTracef("serve idle-exit agent=%s", agentCfg.QualifiedName())
+	return idlePolls, true
+}
+
+type workflowServeCycleResult struct {
+	processed            bool
+	pendingCount         int
+	legacyOversizedCount int
+}
+
+func processWorkflowServeQueue(cityPath, storePath string, stderr io.Writer, queue []hookBead) (workflowServeCycleResult, error) {
+	result := workflowServeCycleResult{}
+	for _, candidate := range queue {
+		beadID := candidate.ID
+		kind := strings.TrimSpace(candidate.Metadata["gc.kind"])
+		if !isControlDispatcherKind(kind) {
+			workflowTracef("serve unexpected-kind bead=%s kind=%s", beadID, kind)
+			return result, fmt.Errorf("bead %s has unexpected non-control kind %q", beadID, kind)
+		}
+		workflowTracef("serve process bead=%s kind=%s store=%s", beadID, kind, storePath)
+		// controlDispatcherServe returns nil for both an advanced bead and a
+		// deliberate no-op. ProcessControl emits the no-op trace itself.
+		if err := controlDispatcherServe(cityPath, storePath, beadID, io.Discard, stderr); err != nil {
+			if errors.Is(err, dispatch.ErrControlPending) {
+				result.pendingCount++
+				workflowTracef("serve pending bead=%s kind=%s", beadID, kind)
+				continue
+			}
+			workflowTracef("serve process-error bead=%s kind=%s err=%v", beadID, kind, err)
+			if isLegacyOversizedControlEventError(err) {
+				result.legacyOversizedCount++
+				continue
+			}
+			return result, fmt.Errorf("processing control bead %s: %w", beadID, err)
+		}
+		workflowTracef("serve processed bead=%s kind=%s", beadID, kind)
+		result.processed = true
+		return result, nil
+	}
+	return result, nil
 }
 
 func isLegacyOversizedControlEventError(err error) bool {
@@ -337,13 +410,18 @@ func runWorkflowServeFollow(agentCfg config.Agent, cityPath, storePath, workQuer
 		if err != nil {
 			return err
 		}
-		switch {
-		case eventWake, drainResult.pendingAny:
-			idleSweeps = 0
-		case !drainResult.processedAny:
-			idleSweeps++
-		}
+		idleSweeps = updateWorkflowServeIdleSweeps(idleSweeps, eventWake, drainResult)
 	}
+}
+
+func updateWorkflowServeIdleSweeps(idleSweeps int, eventWake bool, result workflowServeDrainResult) int {
+	if eventWake || result.pendingAny {
+		return 0
+	}
+	if !result.processedAny {
+		return idleSweeps + 1
+	}
+	return idleSweeps
 }
 
 type workflowWatchResult struct {

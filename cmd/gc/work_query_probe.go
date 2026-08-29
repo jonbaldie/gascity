@@ -16,23 +16,14 @@ func controllerQueryRuntimeEnv(cityPath string, cfg *config.City, agentCfg *conf
 	if strings.TrimSpace(cityPath) == "" || cfg == nil || agentCfg == nil {
 		return nil
 	}
+	rigRoot, rigScoped, ok := controllerQueryRuntimeScope(cityPath, cfg, agentCfg)
+	if !ok {
+		return nil
+	}
 	var source map[string]string
-	if rigName := configuredRigName(cityPath, agentCfg, cfg.Rigs); rigName != "" {
-		if rigRoot := rigRootForName(rigName, cfg.Rigs); rigRoot != "" {
-			if !scopeUsesManagedBdStoreContract(cityPath, rigRoot) {
-				return nil
-			}
-			source = bdRuntimeEnvForRig(cityPath, cfg, rigRoot)
-		} else {
-			if !scopeUsesManagedBdStoreContract(cityPath, cityPath) {
-				return nil
-			}
-			source = bdRuntimeEnv(cityPath)
-		}
+	if rigScoped {
+		source = bdRuntimeEnvForRig(cityPath, cfg, rigRoot)
 	} else {
-		if !scopeUsesManagedBdStoreContract(cityPath, cityPath) {
-			return nil
-		}
 		source = bdRuntimeEnv(cityPath)
 	}
 	if len(source) == 0 {
@@ -43,6 +34,18 @@ func controllerQueryRuntimeEnv(cityPath string, cfg *config.City, agentCfg *conf
 		env[key] = value
 	}
 	return env
+}
+
+func controllerQueryRuntimeScope(cityPath string, cfg *config.City, agentCfg *config.Agent) (string, bool, bool) {
+	rigName := configuredRigName(cityPath, agentCfg, cfg.Rigs)
+	if rigName == "" {
+		return cityPath, false, scopeUsesManagedBdStoreContract(cityPath, cityPath)
+	}
+	rigRoot := rigRootForName(rigName, cfg.Rigs)
+	if rigRoot == "" {
+		return cityPath, false, scopeUsesManagedBdStoreContract(cityPath, cityPath)
+	}
+	return rigRoot, true, scopeUsesManagedBdStoreContract(cityPath, rigRoot)
 }
 
 func controllerWorkQueryEnv(cityPath string, cfg *config.City, agentCfg *config.Agent) map[string]string {
@@ -158,33 +161,56 @@ func probeSessionNameForTemplate(
 	if identity == "" {
 		return ""
 	}
-	if cfg != nil {
-		if spec, ok := findNamedSessionSpec(cfg, cityName, identity); ok {
-			if sessionBeads != nil {
-				if bead, ok := findCanonicalNamedSessionBead(sessionBeads, spec); ok {
-					if sn := strings.TrimSpace(bead.Metadata["session_name"]); sn != "" {
-						return sn
-					}
-				}
-			}
-			return spec.SessionName
-		}
+	if sessionName, ok := probeConfiguredNamedSession(cfg, cityName, identity, sessionBeads); ok {
+		return sessionName
 	}
-	if sessionBeads != nil {
-		if sn := sessionBeads.FindSessionNameByTemplate(identity); sn != "" {
-			return sn
-		}
+	if sessionName := probeSessionBeadName(sessionBeads, identity); sessionName != "" {
+		return sessionName
 	}
-	if store != nil {
-		if sn, ok := lookupSessionName(store, identity); ok {
-			return sn
-		}
+	if sessionName := probeStoredSessionName(store, identity); sessionName != "" {
+		return sessionName
 	}
 	sessionTemplate := ""
 	if cfg != nil {
 		sessionTemplate = cfg.Workspace.SessionTemplate
 	}
 	return agent.SessionNameFor(cityName, identity, sessionTemplate)
+}
+
+func probeConfiguredNamedSession(cfg *config.City, cityName, identity string, sessionBeads *sessionBeadSnapshot) (string, bool) {
+	if cfg == nil {
+		return "", false
+	}
+	spec, ok := findNamedSessionSpec(cfg, cityName, identity)
+	if !ok {
+		return "", false
+	}
+	if sessionBeads != nil {
+		if bead, ok := findCanonicalNamedSessionBead(sessionBeads, spec); ok {
+			if sessionName := strings.TrimSpace(bead.Metadata["session_name"]); sessionName != "" {
+				return sessionName, true
+			}
+		}
+	}
+	return spec.SessionName, true
+}
+
+func probeSessionBeadName(sessionBeads *sessionBeadSnapshot, identity string) string {
+	if sessionBeads == nil {
+		return ""
+	}
+	return sessionBeads.FindSessionNameByTemplate(identity)
+}
+
+func probeStoredSessionName(store beads.Store, identity string) string {
+	if store == nil {
+		return ""
+	}
+	sessionName, ok := lookupSessionName(store, identity)
+	if !ok {
+		return ""
+	}
+	return sessionName
 }
 
 func cloneStringMap(source map[string]string) map[string]string {

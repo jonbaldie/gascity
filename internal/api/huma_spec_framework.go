@@ -33,6 +33,16 @@ func registerFrameworkHeaders(api huma.API) {
 	if spec == nil {
 		return
 	}
+	ensureFrameworkHeaderComponents(spec)
+	if spec.Paths == nil {
+		return
+	}
+	for _, item := range spec.Paths {
+		registerFrameworkHeadersForPath(item)
+	}
+}
+
+func ensureFrameworkHeaderComponents(spec *huma.OpenAPI) {
 	if spec.Components == nil {
 		spec.Components = &huma.Components{}
 	}
@@ -48,35 +58,42 @@ func registerFrameworkHeaders(api huma.API) {
 			},
 		}
 	}
-	if spec.Paths == nil {
+}
+
+func registerFrameworkHeadersForPath(item *huma.PathItem) {
+	if item == nil {
 		return
 	}
-	for _, item := range spec.Paths {
-		if item == nil {
-			continue
-		}
-		ops := []*huma.Operation{
-			item.Get, item.Put, item.Post, item.Patch, item.Delete,
-			item.Head, item.Options, item.Trace,
-		}
-		for _, op := range ops {
-			if op == nil || op.Responses == nil {
-				continue
-			}
-			for _, resp := range op.Responses {
-				if resp == nil {
-					continue
-				}
-				if resp.Headers == nil {
-					resp.Headers = map[string]*huma.Param{}
-				}
-				if _, ok := resp.Headers[requestIDHeaderName]; ok {
-					continue
-				}
-				resp.Headers[requestIDHeaderName] = &huma.Param{
-					Ref: requestIDHeaderRef,
-				}
-			}
-		}
+	for _, op := range frameworkPathOperations(item) {
+		registerFrameworkHeadersForOperation(op)
 	}
+}
+
+func frameworkPathOperations(item *huma.PathItem) []*huma.Operation {
+	return []*huma.Operation{
+		item.Get, item.Put, item.Post, item.Patch, item.Delete,
+		item.Head, item.Options, item.Trace,
+	}
+}
+
+func registerFrameworkHeadersForOperation(op *huma.Operation) {
+	if op == nil || op.Responses == nil {
+		return
+	}
+	for _, resp := range op.Responses {
+		registerFrameworkHeaderForResponse(resp)
+	}
+}
+
+func registerFrameworkHeaderForResponse(resp *huma.Response) {
+	if resp == nil {
+		return
+	}
+	if resp.Headers == nil {
+		resp.Headers = map[string]*huma.Param{}
+	}
+	if _, ok := resp.Headers[requestIDHeaderName]; ok {
+		return
+	}
+	resp.Headers[requestIDHeaderName] = &huma.Param{Ref: requestIDHeaderRef}
 }

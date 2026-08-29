@@ -108,72 +108,72 @@ type Provider interface {
 	// The context controls the overall startup deadline — providers should
 	// check ctx.Err() between steps and abort early on cancellation.
 	// Returns an error if a session with that name already exists.
-	Start(ctx context.Context, name string, cfg Config) error
+	Start(_ context.Context, _ string, _ Config) error
 
 	// Stop destroys the named session and cleans up its resources.
 	// Returns nil if the session does not exist (idempotent).
-	Stop(name string) error
+	Stop(_ string) error
 
 	// Interrupt sends a soft interrupt signal (e.g., Ctrl-C / SIGINT) to
 	// the named session. Best-effort: returns nil if the session doesn't
 	// exist. Used for graceful shutdown before Stop.
-	Interrupt(name string) error
+	Interrupt(_ string) error
 
 	// IsRunning reports whether the named session exists and has a
 	// live process.
-	IsRunning(name string) bool
+	IsRunning(_ string) bool
 
 	// IsAttached reports whether a user terminal is currently connected
 	// to the named session. Returns false if the session doesn't exist
 	// or the provider doesn't support attach detection.
-	IsAttached(name string) bool
+	IsAttached(_ string) bool
 
 	// Attach connects the user's terminal to the named session for
 	// interactive use. Blocks until the user detaches.
-	Attach(name string) error
+	Attach(_ string) error
 
 	// ProcessAlive reports whether the named session has a live agent
 	// process matching one of the given names in its process tree.
 	// Returns true if processNames is empty (no check possible).
-	ProcessAlive(name string, processNames []string) bool
+	ProcessAlive(_ string, _ []string) bool
 
 	// Nudge sends structured content to the named session to wake or
 	// redirect the agent. Returns nil if the session does not exist
 	// (best-effort). Use [TextContent] to wrap a plain string.
-	Nudge(name string, content []ContentBlock) error
+	Nudge(_ string, _ []ContentBlock) error
 
 	// SetMeta stores a key-value pair associated with the named session.
 	// Used for drain signaling and config fingerprint storage.
-	SetMeta(name, key, value string) error
+	SetMeta(_ string, _ string, _ string) error
 
 	// GetMeta retrieves a previously stored metadata value.
 	// Returns ("", nil) if the key is not set.
-	GetMeta(name, key string) (string, error)
+	GetMeta(_ string, _ string) (string, error)
 
 	// RemoveMeta removes a metadata key from the named session.
-	RemoveMeta(name, key string) error
+	RemoveMeta(_ string, _ string) error
 
 	// Peek captures the last N lines of output from the named session.
 	// If lines <= 0, captures all available scrollback.
-	Peek(name string, lines int) (string, error)
+	Peek(_ string, _ int) (string, error)
 
 	// ListRunning returns the names of all running sessions whose names
 	// have the given prefix. Used for orphan detection.
-	ListRunning(prefix string) ([]string, error)
+	ListRunning(_ string) ([]string, error)
 
 	// GetLastActivity returns the time of the last I/O activity in the
 	// named session. Returns zero time if unknown or unsupported.
-	GetLastActivity(name string) (time.Time, error)
+	GetLastActivity(_ string) (time.Time, error)
 
 	// ClearScrollback clears the scrollback history of the named session.
 	// Used after agent restart to give a clean slate. Best-effort.
-	ClearScrollback(name string) error
+	ClearScrollback(_ string) error
 
 	// CopyTo copies src (local file/directory) into the named session's
 	// filesystem at relDst (relative to session workDir). Used for ad-hoc
 	// post-Start copies (e.g., controller city-dir deployment).
 	// Best-effort: returns nil if session unknown or src missing.
-	CopyTo(name, src, relDst string) error
+	CopyTo(_ string, _ string, _ string) error
 
 	// SendKeys sends bare keystrokes (e.g., "Enter", "Down", "C-c") to
 	// the named session. Unlike Nudge (which sends text + Enter), SendKeys
@@ -181,12 +181,12 @@ type Provider interface {
 	// dismissal and other non-text input.
 	// Best-effort: returns nil if the session doesn't exist or the
 	// provider doesn't support interactive input.
-	SendKeys(name string, keys ...string) error
+	SendKeys(_ string, _ ...string) error
 
 	// RunLive re-applies session_live commands to a running session.
 	// Called by the reconciler when only session_live config has changed
 	// (no restart needed). Best-effort: warnings on failure.
-	RunLive(name string, cfg Config) error
+	RunLive(_ string, _ Config) error
 
 	// Capabilities reports what this provider can reliably detect.
 	// Used by the reconciler to skip inapplicable wake reasons.
@@ -215,8 +215,8 @@ type InteractionResponse struct {
 // InteractionProvider is an optional extension for providers that can
 // surface and resolve pending session interactions.
 type InteractionProvider interface {
-	Pending(name string) (*PendingInteraction, error)
-	Respond(name string, response InteractionResponse) error
+	Pending(_ string) (*PendingInteraction, error)
+	Respond(_ string, _ InteractionResponse) error
 }
 
 // IdleWaitProvider is an optional extension for runtimes that can wait for a
@@ -226,14 +226,14 @@ type InteractionProvider interface {
 // promptly once it expires. Callers may launch WaitForIdle asynchronously and
 // rely on timeout-bounded completion for cleanup.
 type IdleWaitProvider interface {
-	WaitForIdle(ctx context.Context, name string, timeout time.Duration) error
+	WaitForIdle(_ context.Context, _ string, _ time.Duration) error
 }
 
 // DialogProvider is an optional extension for runtimes that can detect and
 // dismiss known startup-style dialogs (workspace trust, bypass permissions,
 // rate-limit prompts) on an already-running session.
 type DialogProvider interface {
-	DismissKnownDialogs(ctx context.Context, name string, timeout time.Duration) error
+	DismissKnownDialogs(_ context.Context, _ string, _ time.Duration) error
 }
 
 // TransportCapabilityProvider is an optional extension for providers that can
@@ -242,13 +242,13 @@ type DialogProvider interface {
 // Callers use this to fail fast when a requested transport cannot be routed by
 // the active session provider before session creation starts mutating state.
 type TransportCapabilityProvider interface {
-	SupportsTransport(transport string) bool
+	SupportsTransport(_ string) bool
 }
 
 // ImmediateNudgeProvider is an optional extension for runtimes that can inject
 // input immediately without performing their own wait-idle heuristic first.
 type ImmediateNudgeProvider interface {
-	NudgeNow(name string, content []ContentBlock) error
+	NudgeNow(_ string, _ []ContentBlock) error
 }
 
 // InterruptedTurnResetProvider is an optional extension for runtimes that can
@@ -259,7 +259,7 @@ type ImmediateNudgeProvider interface {
 // remove the interrupted user turn, so the next reply can otherwise answer both
 // the canceled request and the replacement request in one combined turn.
 type InterruptedTurnResetProvider interface {
-	ResetInterruptedTurn(ctx context.Context, name string) error
+	ResetInterruptedTurn(_ context.Context, _ string) error
 }
 
 // InterruptBoundaryWaitProvider is an optional extension for runtimes that can
@@ -270,7 +270,7 @@ type InterruptedTurnResetProvider interface {
 // actually been canceled. Waiting for that marker avoids racing a replacement
 // prompt into a session that still intends to finish the interrupted turn.
 type InterruptBoundaryWaitProvider interface {
-	WaitForInterruptBoundary(ctx context.Context, name string, since time.Time, timeout time.Duration) error
+	WaitForInterruptBoundary(_ context.Context, _ string, _ time.Time, _ time.Duration) error
 }
 
 // CopyEntry describes a file or directory to stage in the session's
@@ -350,35 +350,7 @@ func HashPathContent(path string) string {
 }
 
 // Config holds the parameters for starting a new session.
-type Config struct {
-	// WorkDir is the working directory for the session process.
-	WorkDir string
-
-	// Command is the shell command to run in the session.
-	// If empty, a default shell is started.
-	Command string
-
-	// Env is additional environment variables set in the session.
-	Env map[string]string
-
-	// MCPServers is the effective ACP session/new MCP server list for this
-	// session. Non-ACP providers ignore it.
-	MCPServers []MCPServerConfig
-
-	// Startup reliability hints (all optional — zero values skip).
-
-	// ReadyPromptPrefix is the prompt prefix for readiness detection (e.g. "> ").
-	ReadyPromptPrefix string
-
-	// ReadyDelayMs is a fallback fixed delay when no prompt prefix is available.
-	ReadyDelayMs int
-
-	// ProcessNames lists expected process names for liveness checks.
-	ProcessNames []string
-
-	// EmitsPermissionWarning is true if the agent shows a bypass-permissions dialog.
-	EmitsPermissionWarning bool
-
+type configSessionSetup struct {
 	// Nudge is text typed into the session after the agent is ready.
 	// Used for CLI agents that don't accept command-line prompts.
 	Nudge string
@@ -437,12 +409,6 @@ type Config struct {
 	// extra data — the fingerprint covers only Command + Env.
 	FingerprintExtra map[string]string
 
-	// PromptSuffix is the shell-quoted prompt text appended to Command
-	// when starting the session. Excluded from CoreFingerprint because
-	// it contains beacon text with timestamps or other volatile data
-	// that should not trigger restarts.
-	PromptSuffix string
-
 	// PromptFlag is the CLI flag (e.g., "--prompt") prepended to
 	// PromptSuffix when constructing the startup command. When empty,
 	// PromptSuffix is appended as a bare positional argument. Stored
@@ -451,9 +417,51 @@ type Config struct {
 	PromptFlag string
 }
 
+type Config struct {
+	// WorkDir is the working directory for the session process.
+	WorkDir string
+
+	// Command is the shell command to run in the session.
+	// If empty, a default shell is started.
+	Command string
+
+	// Env is additional environment variables set in the session.
+	Env map[string]string
+
+	// MCPServers is the effective ACP session/new MCP server list for this
+	// session. Non-ACP providers ignore it.
+	MCPServers []MCPServerConfig
+
+	// Startup reliability hints (all optional — zero values skip).
+
+	// ReadyPromptPrefix is the prompt prefix for readiness detection (e.g. "> ").
+	ReadyPromptPrefix string
+
+	// ReadyDelayMs is a fallback fixed delay when no prompt prefix is available.
+	ReadyDelayMs int
+
+	// ProcessNames lists expected process names for liveness checks.
+	ProcessNames []string
+
+	// EmitsPermissionWarning is true if the agent shows a bypass-permissions dialog.
+	EmitsPermissionWarning bool
+
+	// PromptSuffix is the shell-quoted prompt text appended to Command
+	// when starting the session. Excluded from CoreFingerprint because
+	// it contains beacon text with timestamps or other volatile data
+	// that should not trigger restarts.
+	PromptSuffix string
+
+	configSessionSetup
+}
+
 // SyncWorkDirEnv returns cfg with GC_DIR synchronized to WorkDir.
 // It copies the Env map before mutation so callers can safely derive
 // per-session configs from shared template state.
+func configFieldAnchor(cfg Config) {
+	_ = cfg.configSessionSetup
+}
+
 func SyncWorkDirEnv(cfg Config) Config {
 	if cfg.WorkDir == "" {
 		return cfg

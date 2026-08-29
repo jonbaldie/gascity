@@ -10,35 +10,16 @@ import (
 
 // ApplyGraphPlan creates a bead graph via a single hidden bd command so the
 // full graph becomes visible only after the underlying transaction commits.
-func (s *BdStore) ApplyGraphPlan(_ context.Context, plan *GraphApplyPlan) (*GraphApplyResult, error) {
+func (s *bdStoreGraph) ApplyGraphPlan(_ context.Context, plan *GraphApplyPlan) (*GraphApplyResult, error) {
 	if plan == nil {
 		return nil, fmt.Errorf("graph apply plan is nil")
 	}
 
-	data, err := json.Marshal(plan)
+	tmpPath, err := graphPlanTempFile(s.dir, plan)
 	if err != nil {
-		return nil, fmt.Errorf("marshaling graph apply plan: %w", err)
+		return nil, err
 	}
-
-	tmpDir := filepath.Join(s.dir, ".gc", "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating graph apply temp dir: %w", err)
-	}
-
-	f, err := os.CreateTemp(tmpDir, "graph-apply-*.json")
-	if err != nil {
-		return nil, fmt.Errorf("creating graph apply temp file: %w", err)
-	}
-	tmpPath := f.Name()
 	defer os.Remove(tmpPath) //nolint:errcheck // best-effort cleanup
-
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("writing graph apply temp file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return nil, fmt.Errorf("closing graph apply temp file: %w", err)
-	}
 
 	out, err := s.runner(s.dir, "bd", "create", "--graph", tmpPath, "--json")
 	if err != nil {
@@ -53,4 +34,32 @@ func (s *BdStore) ApplyGraphPlan(_ context.Context, plan *GraphApplyPlan) (*Grap
 		return nil, fmt.Errorf("bd create --graph: %w", err)
 	}
 	return &result, nil
+}
+
+func graphPlanTempFile(cityDir string, plan *GraphApplyPlan) (string, error) {
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return "", fmt.Errorf("marshaling graph apply plan: %w", err)
+	}
+
+	tmpDir := filepath.Join(cityDir, ".gc", "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating graph apply temp dir: %w", err)
+	}
+
+	f, err := os.CreateTemp(tmpDir, "graph-apply-*.json")
+	if err != nil {
+		return "", fmt.Errorf("creating graph apply temp file: %w", err)
+	}
+	tmpPath := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("writing graph apply temp file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("closing graph apply temp file: %w", err)
+	}
+	return tmpPath, nil
 }

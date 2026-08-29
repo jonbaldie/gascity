@@ -193,59 +193,85 @@ func ReadDoltDatabase(fs fsys.FS, path string) (string, bool, error) {
 
 // EnsureCanonicalConfig rewrites config.yaml into canonical GC-managed form.
 func EnsureCanonicalConfig(fs fsys.FS, path string, state ConfigState) (bool, error) {
-	missing := false
-	doc, err := readConfigDoc(fs, path)
+	doc, missing, err := loadCanonicalConfig(fs, path)
 	if err != nil {
 		if isConfigParseError(err) {
 			return ensureCanonicalConfigFallback(fs, path, state)
 		}
-		if !os.IsNotExist(err) {
-			return false, err
-		}
-		missing = true
-		doc = newConfigDoc()
+		return false, err
 	}
 
 	root := mappingRoot(doc)
+	changed := missing
+	changed = applyCanonicalIdentity(root, state) || changed
+	changed = applyCanonicalEndpoint(root, state) || changed
+	changed = applyCanonicalDolt(root, state) || changed
+	changed = deleteKeys(root, deprecatedConfigKeys...) || changed
+	return writeCanonicalConfigDocument(fs, path, doc, changed)
+}
+
+func loadCanonicalConfig(fs fsys.FS, path string) (*yaml.Node, bool, error) {
+	doc, err := readConfigDoc(fs, path)
+	if err == nil {
+		return doc, false, nil
+	}
+	if os.IsNotExist(err) {
+		return newConfigDoc(), true, nil
+	}
+	return nil, false, err
+}
+
+func applyCanonicalIdentity(root *yaml.Node, state ConfigState) bool {
 	existingPrefix, _ := configStringValue(root, "issue_prefix", "issue-prefix")
 	prefix := strings.TrimSpace(state.IssuePrefix)
 	if prefix == "" {
 		prefix = existingPrefix
 	}
 
-	changed := missing
+	changed := false
 	if prefix != "" {
 		changed = setString(root, "issue_prefix", prefix) || changed
 		changed = setString(root, "issue-prefix", prefix) || changed
 	}
 	changed = setBool(root, "dolt.auto-start", false) || changed
+	return changed
+}
+
+func applyCanonicalEndpoint(root *yaml.Node, state ConfigState) bool {
+	changed := false
 	if state.EndpointOrigin != "" {
 		changed = setString(root, "gc.endpoint_origin", string(state.EndpointOrigin)) || changed
 	}
 	if state.EndpointStatus != "" {
 		changed = setString(root, "gc.endpoint_status", string(state.EndpointStatus)) || changed
 	}
+	return changed
+}
 
-	host := strings.TrimSpace(state.DoltHost)
-	port := strings.TrimSpace(state.DoltPort)
-	user := strings.TrimSpace(state.DoltUser)
-	if host != "" {
-		changed = setString(root, "dolt.host", host) || changed
-	} else {
-		changed = deleteKeys(root, "dolt.host") || changed
-	}
-	if port != "" {
-		changed = setPort(root, "dolt.port", port) || changed
-	} else {
-		changed = deleteKeys(root, "dolt.port") || changed
-	}
-	if user != "" {
-		changed = setString(root, "dolt.user", user) || changed
-	} else {
-		changed = deleteKeys(root, "dolt.user") || changed
-	}
+func applyCanonicalDolt(root *yaml.Node, state ConfigState) bool {
+	changed := applyCanonicalDoltString(root, "dolt.host", state.DoltHost)
+	changed = applyCanonicalDoltPort(root, state.DoltPort) || changed
+	changed = applyCanonicalDoltString(root, "dolt.user", state.DoltUser) || changed
+	return changed
+}
 
-	changed = deleteKeys(root, deprecatedConfigKeys...) || changed
+func applyCanonicalDoltString(root *yaml.Node, key, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return deleteKeys(root, key)
+	}
+	return setString(root, key, value)
+}
+
+func applyCanonicalDoltPort(root *yaml.Node, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return deleteKeys(root, "dolt.port")
+	}
+	return setPort(root, "dolt.port", value)
+}
+
+func writeCanonicalConfigDocument(fs fsys.FS, path string, doc *yaml.Node, changed bool) (bool, error) {
 	if !changed {
 		return false, nil
 	}
@@ -259,40 +285,12 @@ func EnsureCanonicalConfig(fs fsys.FS, path string, state ConfigState) (bool, er
 
 // EnsureCanonicalMetadata rewrites metadata.json into canonical GC-managed form.
 func EnsureCanonicalMetadata(fs fsys.FS, path string, state MetadataState) (bool, error) {
-	meta := map[string]any{}
-	data, err := fs.ReadFile(path)
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(data, &meta); err != nil {
-			meta = map[string]any{}
-		}
-	case os.IsNotExist(err):
-	case err != nil:
+	meta, err := readMetadataDocument(fs, path)
+	if err != nil {
 		return false, err
 	}
-
-	changed := false
-	defaults := map[string]string{
-		"database":      strings.TrimSpace(state.Database),
-		"backend":       strings.TrimSpace(state.Backend),
-		"dolt_mode":     strings.TrimSpace(state.DoltMode),
-		"dolt_database": strings.TrimSpace(state.DoltDatabase),
-	}
-	for key, want := range defaults {
-		if want == "" {
-			continue
-		}
-		if trimmedString(meta[key]) != want {
-			meta[key] = want
-			changed = true
-		}
-	}
-	for _, key := range deprecatedMetadataKeys {
-		if _, ok := meta[key]; ok {
-			delete(meta, key)
-			changed = true
-		}
-	}
+	changed := applyMetadataDefaults(meta, state)
+	changed = removeDeprecatedMetadataKeys(meta) || changed
 	if !changed {
 		return false, nil
 	}
@@ -305,19 +303,77 @@ func EnsureCanonicalMetadata(fs fsys.FS, path string, state MetadataState) (bool
 	return true, fs.WriteFile(path, encoded, 0o644)
 }
 
+func readMetadataDocument(fs fsys.FS, path string) (map[string]any, error) {
+	meta := map[string]any{}
+	data, err := fs.ReadFile(path)
+	if os.IsNotExist(err) {
+		return meta, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return map[string]any{}, nil
+	}
+	return meta, nil
+}
+
+func applyMetadataDefaults(meta map[string]any, state MetadataState) bool {
+	changed := false
+	for key, want := range map[string]string{
+		"database":      strings.TrimSpace(state.Database),
+		"backend":       strings.TrimSpace(state.Backend),
+		"dolt_mode":     strings.TrimSpace(state.DoltMode),
+		"dolt_database": strings.TrimSpace(state.DoltDatabase),
+	} {
+		if want != "" && trimmedString(meta[key]) != want {
+			meta[key] = want
+			changed = true
+		}
+	}
+	return changed
+}
+
+func removeDeprecatedMetadataKeys(meta map[string]any) bool {
+	changed := false
+	for _, key := range deprecatedMetadataKeys {
+		if _, found := meta[key]; found {
+			delete(meta, key)
+			changed = true
+		}
+	}
+	return changed
+}
+
 func ensureCanonicalConfigFallback(fs fsys.FS, path string, state ConfigState) (bool, error) {
 	data, err := fs.ReadFile(path)
 	if err != nil {
 		return false, err
 	}
 
-	prefix := strings.TrimSpace(state.IssuePrefix)
-	if prefix == "" {
-		if existing, ok := scanConfigLineValueFromData(data, "issue_prefix:", "issue-prefix:"); ok {
-			prefix = existing
-		}
+	prefix := fallbackConfigPrefix(data, state)
+	replacements := fallbackConfigReplacements(state, prefix)
+	deletions := fallbackConfigDeletions(state)
+	out, seen, changed := rewriteFallbackConfigLines(data, replacements, deletions)
+	out, appended := appendFallbackConfigKeys(out, seen, replacements)
+	changed = changed || appended
+	if !changed {
+		return false, nil
 	}
+	out = ensureFallbackConfigTrailingLine(out)
+	return true, fs.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
+}
 
+func fallbackConfigPrefix(data []byte, state ConfigState) string {
+	prefix := strings.TrimSpace(state.IssuePrefix)
+	if prefix != "" {
+		return prefix
+	}
+	existing, _ := scanConfigLineValueFromData(data, "issue_prefix:", "issue-prefix:")
+	return existing
+}
+
+func fallbackConfigReplacements(state ConfigState, prefix string) map[string]string {
 	replacements := map[string]string{
 		"dolt.auto-start": "dolt.auto-start: false",
 	}
@@ -331,36 +387,42 @@ func ensureCanonicalConfigFallback(fs fsys.FS, path string, state ConfigState) (
 	if state.EndpointStatus != "" {
 		replacements["gc.endpoint_status"] = "gc.endpoint_status: " + string(state.EndpointStatus)
 	}
+	addFallbackDoltReplacement(replacements, "dolt.host", state.DoltHost)
+	addFallbackDoltReplacement(replacements, "dolt.port", state.DoltPort)
+	addFallbackDoltReplacement(replacements, "dolt.user", state.DoltUser)
+	return replacements
+}
 
-	host := strings.TrimSpace(state.DoltHost)
-	port := strings.TrimSpace(state.DoltPort)
-	user := strings.TrimSpace(state.DoltUser)
+func addFallbackDoltReplacement(replacements map[string]string, key, value string) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		replacements[key] = key + ": " + value
+	}
+}
+
+func fallbackConfigDeletions(state ConfigState) map[string]struct{} {
 	deletions := map[string]struct{}{
 		"dolt.password":    {},
 		"dolt_port":        {},
 		"dolt_server_port": {},
 	}
-	if host != "" {
-		replacements["dolt.host"] = "dolt.host: " + host
-	} else {
-		deletions["dolt.host"] = struct{}{}
-	}
-	if port != "" {
-		replacements["dolt.port"] = "dolt.port: " + port
-	} else {
-		deletions["dolt.port"] = struct{}{}
-	}
-	if user != "" {
-		replacements["dolt.user"] = "dolt.user: " + user
-	} else {
-		deletions["dolt.user"] = struct{}{}
-	}
+	addFallbackDoltDeletion(deletions, "dolt.host", state.DoltHost)
+	addFallbackDoltDeletion(deletions, "dolt.port", state.DoltPort)
+	addFallbackDoltDeletion(deletions, "dolt.user", state.DoltUser)
+	return deletions
+}
 
+func addFallbackDoltDeletion(deletions map[string]struct{}, key, value string) {
+	if strings.TrimSpace(value) == "" {
+		deletions[key] = struct{}{}
+	}
+}
+
+func rewriteFallbackConfigLines(data []byte, replacements map[string]string, deletions map[string]struct{}) ([]string, map[string]bool, bool) {
 	lines := strings.Split(string(data), "\n")
 	out := make([]string, 0, len(lines)+len(replacements))
 	seen := make(map[string]bool, len(replacements))
 	changed := false
-
 	for _, line := range lines {
 		key, _, ok := topLevelConfigLine(line)
 		if !ok {
@@ -382,14 +444,17 @@ func ensureCanonicalConfigFallback(fs fsys.FS, path string, state ConfigState) (
 		}
 		seen[key] = true
 		if strings.TrimSpace(line) != want {
-			out = append(out, want)
+			line = want
 			changed = true
-			continue
 		}
 		out = append(out, line)
 	}
+	return out, seen, changed
+}
 
-	orderedKeys := []string{
+func appendFallbackConfigKeys(out []string, seen map[string]bool, replacements map[string]string) ([]string, bool) {
+	changed := false
+	for _, key := range []string{
 		"issue_prefix",
 		"issue-prefix",
 		"dolt.auto-start",
@@ -398,8 +463,7 @@ func ensureCanonicalConfigFallback(fs fsys.FS, path string, state ConfigState) (
 		"dolt.host",
 		"dolt.port",
 		"dolt.user",
-	}
-	for _, key := range orderedKeys {
+	} {
 		want, ok := replacements[key]
 		if !ok || seen[key] {
 			continue
@@ -407,14 +471,14 @@ func ensureCanonicalConfigFallback(fs fsys.FS, path string, state ConfigState) (
 		out = append(out, want)
 		changed = true
 	}
+	return out, changed
+}
 
-	if !changed {
-		return false, nil
+func ensureFallbackConfigTrailingLine(lines []string) []string {
+	if len(lines) == 0 || strings.TrimSpace(lines[len(lines)-1]) != "" {
+		return append(lines, "")
 	}
-	if len(out) == 0 || strings.TrimSpace(out[len(out)-1]) != "" {
-		out = append(out, "")
-	}
-	return true, fs.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
+	return lines
 }
 
 func isConfigParseError(err error) bool {
@@ -577,7 +641,8 @@ func findValue(root *yaml.Node, key string) *yaml.Node {
 	if root == nil || root.Kind != yaml.MappingNode {
 		return nil
 	}
-	for i := 0; i+1 < len(root.Content); i += 2 {
+	contentLength := len(root.Content)
+	for i := 0; i+1 < contentLength; i += 2 {
 		if root.Content[i].Value == key {
 			return root.Content[i+1]
 		}
@@ -610,7 +675,8 @@ func setScalar(root *yaml.Node, key, value, tag string) bool {
 	out := make([]*yaml.Node, 0, len(root.Content))
 	seen := false
 	changed := false
-	for i := 0; i+1 < len(root.Content); i += 2 {
+	contentLength := len(root.Content)
+	for i := 0; i+1 < contentLength; i += 2 {
 		if root.Content[i].Value != key {
 			out = append(out, root.Content[i], root.Content[i+1])
 			continue
@@ -620,11 +686,8 @@ func setScalar(root *yaml.Node, key, value, tag string) bool {
 			continue
 		}
 		seen = true
-		current := root.Content[i+1]
-		if current.Kind != yaml.ScalarNode || current.Value != value || current.Tag != tag {
-			current = &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value}
-			changed = true
-		}
+		current, replaced := replacementScalar(root.Content[i+1], value, tag)
+		changed = changed || replaced
 		out = append(out, root.Content[i], current)
 	}
 	if seen {
@@ -640,6 +703,13 @@ func setScalar(root *yaml.Node, key, value, tag string) bool {
 	return true
 }
 
+func replacementScalar(current *yaml.Node, value, tag string) (*yaml.Node, bool) {
+	if current.Kind == yaml.ScalarNode && current.Value == value && current.Tag == tag {
+		return current, false
+	}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value}, true
+}
+
 func deleteKeys(root *yaml.Node, keys ...string) bool {
 	if root == nil || root.Kind != yaml.MappingNode || len(keys) == 0 {
 		return false
@@ -650,7 +720,8 @@ func deleteKeys(root *yaml.Node, keys ...string) bool {
 	}
 	out := make([]*yaml.Node, 0, len(root.Content))
 	changed := false
-	for i := 0; i+1 < len(root.Content); i += 2 {
+	contentLength := len(root.Content)
+	for i := 0; i+1 < contentLength; i += 2 {
 		if _, ok := set[root.Content[i].Value]; ok {
 			changed = true
 			continue

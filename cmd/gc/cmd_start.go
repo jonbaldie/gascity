@@ -47,7 +47,11 @@ func standaloneBuildAgentsFnWithSessionBeads(
 		sessionBeads *sessionBeadSnapshot,
 		trace *sessionReconcilerTraceCycle,
 	) DesiredStateResult {
-		return buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, c, currentSP, store, rigStores, sessionBeads, trace, stderr)
+		return buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+			cityName: cityName, cityPath: cityPath, beaconTime: beaconTime,
+			cfg: c, sp: currentSP, store: store, rigStores: rigStores,
+			sessionBeads: sessionBeads, trace: trace, stderr: stderr,
+		})
 	}
 }
 
@@ -57,43 +61,54 @@ func standaloneBuildAgentsFnWithSessionBeads(
 // Used by the reconciler to distinguish suspended agents from true orphans
 // during Phase 2 cleanup.
 func computeSuspendedNames(cfg *config.City, cityName, cityPath string) map[string]bool {
-	names := make(map[string]bool)
 	st := cfg.Workspace.SessionTemplate
-
-	// City-level suspend: all agents are suspended.
 	if cfg.Workspace.Suspended {
-		for _, a := range cfg.Agents {
-			names[startupSessionName(cityName, a.QualifiedName(), st)] = true
-		}
-		return names
+		return allSuspendedSessionNames(cfg.Agents, cityName, st)
 	}
+	names := individuallySuspendedSessionNames(cfg.Agents, cityName, st)
+	addSuspendedRigSessionNames(names, cfg, cityName, cityPath, st)
+	return names
+}
 
-	// Individually suspended agents.
-	for _, a := range cfg.Agents {
-		if a.Suspended {
-			qn := a.QualifiedName()
-			names[startupSessionName(cityName, qn, st)] = true
-		}
+func allSuspendedSessionNames(agents []config.Agent, cityName, sessionTemplate string) map[string]bool {
+	names := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		names[startupSessionName(cityName, a.QualifiedName(), sessionTemplate)] = true
 	}
-	// Agents in suspended rigs.
+	return names
+}
+
+func individuallySuspendedSessionNames(agents []config.Agent, cityName, sessionTemplate string) map[string]bool {
+	names := make(map[string]bool)
+	for _, a := range agents {
+		if !a.Suspended {
+			continue
+		}
+		names[startupSessionName(cityName, a.QualifiedName(), sessionTemplate)] = true
+	}
+	return names
+}
+
+func addSuspendedRigSessionNames(names map[string]bool, cfg *config.City, cityName, cityPath, sessionTemplate string) {
 	suspendedRigPaths := make(map[string]bool)
 	for _, r := range cfg.Rigs {
 		if r.Suspended {
 			suspendedRigPaths[filepath.Clean(r.Path)] = true
 		}
 	}
-	if len(suspendedRigPaths) > 0 {
-		for _, a := range cfg.Agents {
-			if a.Suspended || a.Dir == "" {
-				continue // Already counted or no rig scope.
-			}
-			rigName := configuredRigName(cityPath, &a, cfg.Rigs)
-			if rigName != "" && suspendedRigPaths[filepath.Clean(rigRootForName(rigName, cfg.Rigs))] {
-				names[startupSessionName(cityName, a.QualifiedName(), st)] = true
-			}
-		}
+	if len(suspendedRigPaths) == 0 {
+		return
 	}
-	return names
+	for _, a := range cfg.Agents {
+		if a.Suspended || a.Dir == "" {
+			continue // Already counted or no rig scope.
+		}
+		rigName := configuredRigName(cityPath, &a, cfg.Rigs)
+		if rigName == "" || !suspendedRigPaths[filepath.Clean(rigRootForName(rigName, cfg.Rigs))] {
+			continue
+		}
+		names[startupSessionName(cityName, a.QualifiedName(), sessionTemplate)] = true
+	}
 }
 
 // computePoolSessions builds the set of ALL possible pool session names
@@ -153,72 +168,63 @@ func computePoolDeathHandlers(cfg *config.City, cityName, cityPath string, sp ru
 	return handlers
 }
 
-// extraConfigFiles holds paths from -f flags for CLI-level file layering.
-var extraConfigFiles []string
-
-// strictMode promotes composition collision warnings to errors.
-// Defaults to true; use --no-strict to disable.
-var strictMode bool
-
-// noStrictMode disables strict config checking (opt-out).
-var noStrictMode bool
-
-// dryRunMode previews what agents would start without actually starting them.
-var dryRunMode bool
-
 // buildIdleTracker creates an idleTracker from the config, populating
 // timeouts for agents that have idle_timeout set. Returns nil if no
 // agents use idle timeout (disabled).
 func buildIdleTracker(cfg *config.City, cityName, _ string, sp runtime.Provider) idleTracker {
-	var hasAny bool
-	st := cfg.Workspace.SessionTemplate
-	for _, a := range cfg.Agents {
-		if a.IdleTimeoutDuration() > 0 {
-			hasAny = true
-			break
-		}
-	}
-	if !hasAny {
+	if !hasIdleTimeoutAgents(cfg.Agents) {
 		return nil
 	}
 	it := newIdleTracker()
 	var registeredAny bool
-	for _, a := range cfg.Agents {
-		timeout := a.IdleTimeoutDuration()
-		if timeout <= 0 {
-			continue
+	for i := range cfg.Agents {
+		if registerIdleTimeoutAgent(it, cfg, cityName, cfg.Workspace.SessionTemplate, sp, &cfg.Agents[i]) {
+			registeredAny = true
 		}
-		named := config.FindNamedSession(cfg, a.QualifiedName())
-		if named != nil {
-			// Configured named sessions own the canonical runtime session for
-			// direct configured identities. mode="always" must never be subject
-			// to idle timeout.
-			if named.ModeOrDefault() != "always" {
-				it.setTimeout(config.NamedSessionRuntimeName(cityName, cfg.Workspace, a.QualifiedName()), timeout)
-				registeredAny = true
-			}
-			if !a.SupportsInstanceExpansion() {
-				continue
-			}
-		}
-		sp0 := scaleParamsFor(&a)
-		if a.SupportsInstanceExpansion() {
-			// Register each pool instance (worker-1, worker-2, ...).
-			for _, qualifiedInstance := range discoverPoolInstances(a.Name, a.Dir, sp0, &a, cityName, st, sp) {
-				sn := startupSessionName(cityName, qualifiedInstance, st)
-				it.setTimeout(sn, timeout)
-				registeredAny = true
-			}
-			continue
-		}
-		sn := startupSessionName(cityName, a.QualifiedName(), st)
-		it.setTimeout(sn, timeout)
-		registeredAny = true
 	}
 	if !registeredAny {
 		return nil
 	}
 	return it
+}
+
+func hasIdleTimeoutAgents(agents []config.Agent) bool {
+	for _, a := range agents {
+		if a.IdleTimeoutDuration() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func registerIdleTimeoutAgent(it idleTracker, cfg *config.City, cityName, sessionTemplate string, sp runtime.Provider, a *config.Agent) bool {
+	timeout := a.IdleTimeoutDuration()
+	if timeout <= 0 {
+		return false
+	}
+	registered := registerNamedSessionIdleTimeout(it, cfg, cityName, a, timeout)
+	if named := config.FindNamedSession(cfg, a.QualifiedName()); named != nil && !a.SupportsInstanceExpansion() {
+		return registered
+	}
+	if a.SupportsInstanceExpansion() {
+		sp0 := scaleParamsFor(a)
+		for _, qualifiedInstance := range discoverPoolInstances(a.Name, a.Dir, sp0, a, cityName, sessionTemplate, sp) {
+			it.setTimeout(startupSessionName(cityName, qualifiedInstance, sessionTemplate), timeout)
+			registered = true
+		}
+		return registered
+	}
+	it.setTimeout(startupSessionName(cityName, a.QualifiedName(), sessionTemplate), timeout)
+	return true
+}
+
+func registerNamedSessionIdleTimeout(it idleTracker, cfg *config.City, cityName string, a *config.Agent, timeout time.Duration) bool {
+	named := config.FindNamedSession(cfg, a.QualifiedName())
+	if named == nil || named.ModeOrDefault() == "always" {
+		return false
+	}
+	it.setTimeout(config.NamedSessionRuntimeName(cityName, cfg.Workspace, a.QualifiedName()), timeout)
+	return true
 }
 
 func newStartCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -250,13 +256,13 @@ Use "gc supervisor run" for foreground operation.`,
 		"alias for --foreground")
 	cmd.Flags().MarkHidden("foreground") //nolint:errcheck // flag always exists
 	cmd.Flags().MarkHidden("controller") //nolint:errcheck // flag always exists
-	cmd.Flags().StringArrayVarP(&extraConfigFiles, "file", "f", nil,
+	cmd.Flags().VarP(extraConfigFiles, "file", "f",
 		"additional config files to layer (can be repeated)")
-	cmd.Flags().BoolVar(&noStrictMode, "no-strict", false,
+	bindBoolFlag(cmd.Flags(), noStrictMode, "no-strict", "",
 		"disable strict config collision checking (strict is on by default)")
 	cmd.Flags().MarkHidden("file")      //nolint:errcheck // flag always exists
 	cmd.Flags().MarkHidden("no-strict") //nolint:errcheck // flag always exists
-	cmd.Flags().BoolVarP(&dryRunMode, "dry-run", "n", false,
+	bindBoolFlag(cmd.Flags(), dryRunMode, "dry-run", "n",
 		"preview what agents would start without starting them")
 	return cmd
 }
@@ -266,14 +272,24 @@ func doStart(args []string, controllerMode bool, stdout, stderr io.Writer) int {
 }
 
 func doStartWithNameOverride(args []string, controllerMode bool, stdout, stderr io.Writer, nameOverride string) int {
-	if controllerMode || dryRunMode {
+	if controllerMode || dryRunMode.Get() {
 		return doStartStandalone(args, controllerMode, stdout, stderr)
 	}
-	if len(extraConfigFiles) > 0 || noStrictMode {
-		fmt.Fprintln(stderr, "gc start: --file and --no-strict only apply to the legacy standalone controller; use --foreground or remove those flags") //nolint:errcheck // best-effort stderr
+	if startSupervisorFlagsRejected(stderr) {
 		return 1
 	}
+	return startUnderSupervisor(args, stdout, stderr, nameOverride)
+}
 
+func startSupervisorFlagsRejected(stderr io.Writer) bool {
+	if len(extraConfigFiles.Slice()) == 0 && !noStrictMode.Get() {
+		return false
+	}
+	fmt.Fprintln(stderr, "gc start: --file and --no-strict only apply to the legacy standalone controller; use --foreground or remove those flags") //nolint:errcheck // best-effort stderr
+	return true
+}
+
+func startUnderSupervisor(args []string, stdout, stderr io.Writer, nameOverride string) int {
 	dir, err := resolveStartDir(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -313,8 +329,8 @@ func resolveStartDir(args []string) (string, error) {
 	switch {
 	case len(args) > 0:
 		return filepath.Abs(args[0])
-	case cityFlag != "":
-		return filepath.Abs(cityFlag)
+	case cityFlag.String() != "":
+		return filepath.Abs(cityFlag.String())
 	default:
 		return os.Getwd()
 	}
@@ -336,316 +352,376 @@ func requireBootstrappedCity(dir string) (string, error) {
 	return cityPath, nil
 }
 
-// doStartStandalone boots an existing city in the legacy per-city mode.
-// If a path is given, operates there; otherwise uses cwd. When controllerMode
-// is true, enters a persistent reconciliation loop instead of one-shot start.
-func doStartStandalone(args []string, controllerMode bool, stdout, stderr io.Writer) int {
-	// Strict mode is on by default; --no-strict disables it.
-	strictMode = !noStrictMode
+type standaloneStartContext struct {
+	cityPath                    string
+	cityName                    string
+	cfg                         *config.City
+	prov                        *config.Provenance
+	sp                          runtime.Provider
+	beaconTime                  time.Time
+	buildAgents                 func(*config.City, runtime.Provider, beads.Store) DesiredStateResult
+	buildAgentsWithSessionBeads func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult
+	recorder                    events.Recorder
+	eventProv                   events.Provider
+}
 
+func resolveStandaloneCity(args []string, controllerMode bool, stderr io.Writer) (string, int) {
 	dir, err := resolveStartDir(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", 1
 	}
-
 	cityPath, err := requireBootstrappedCity(dir)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", 1
 	}
-	if controllerMode {
-		_, registered, err := registeredCityEntry(cityPath)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if registered {
-			fmt.Fprintf(stderr, "gc start: city is registered with the supervisor; run \"gc unregister %s\" before using --foreground\n", cityPath) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	if controllerMode && standaloneCityRegistered(cityPath, stderr) {
+		return "", 1
 	}
 	if err := ensureCityScaffold(cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc start: runtime scaffold: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", 1
 	}
 	if err := ensureLegacyNamedPacksCached(cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc start: fetching packs: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", 1
 	}
+	return cityPath, 0
+}
+
+func standaloneCityRegistered(cityPath string, stderr io.Writer) bool {
+	_, registered, err := registeredCityEntry(cityPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
+		return true
+	}
+	if !registered {
+		return false
+	}
+	fmt.Fprintf(stderr, "gc start: city is registered with the supervisor; run \"gc unregister %s\" before using --foreground\n", cityPath) //nolint:errcheck // best-effort stderr
+	return true
+}
+
+func loadStandaloneConfig(cityPath string, stderr io.Writer) (*config.City, *config.Provenance, string, int) {
 	cfg, prov, err := loadStartCityConfig(cityPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err)                      //nolint:errcheck // best-effort stderr
 		fmt.Fprintln(stderr, "hint: run \"gc doctor\" for diagnostics") //nolint:errcheck // best-effort stderr
-		return 1
+		return nil, nil, "", 1
 	}
 	applyFeatureFlags(cfg)
-	fatalWarnings, nonFatalWarnings := splitStrictConfigWarnings(prov.Warnings)
-	// Strict mode (default) promotes strict-eligible config warnings to errors.
-	if strictMode && len(fatalWarnings) > 0 {
-		for _, w := range fatalWarnings {
-			fmt.Fprintf(stderr, "gc start: strict: %s\n", w) //nolint:errcheck // best-effort stderr
-		}
-		for _, w := range nonFatalWarnings {
-			fmt.Fprintf(stderr, "gc start: warning: %s\n", w) //nolint:errcheck // best-effort stderr
-		}
-		fmt.Fprintln(stderr, "gc start: use --no-strict to disable strict checking") //nolint:errcheck // best-effort stderr
-		return 1
+	if strictStartWarnings(prov.Warnings, stderr) {
+		return nil, nil, "", 1
 	}
-	for _, w := range prov.Warnings {
-		fmt.Fprintf(stderr, "gc start: warning: %s\n", w) //nolint:errcheck // best-effort stderr
+	for _, warning := range prov.Warnings {
+		fmt.Fprintf(stderr, "gc start: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
 	}
-
-	cityName := loadedCityName(cfg, cityPath)
-
-	// Validate rigs (prefix collisions, missing fields).
-	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
+	if err := validateStandaloneConfig(cfg); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return nil, nil, "", 1
+	}
+	return cfg, prov, loadedCityName(cfg, cityPath), 0
+}
+
+func strictStartWarnings(warnings []string, stderr io.Writer) bool {
+	fatalWarnings, nonFatalWarnings := splitStrictConfigWarnings(warnings)
+	if !strictMode.Get() || len(fatalWarnings) == 0 {
+		return false
+	}
+	for _, warning := range fatalWarnings {
+		fmt.Fprintf(stderr, "gc start: strict: %s\n", warning) //nolint:errcheck // best-effort stderr
+	}
+	for _, warning := range nonFatalWarnings {
+		fmt.Fprintf(stderr, "gc start: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
+	}
+	fmt.Fprintln(stderr, "gc start: use --no-strict to disable strict checking") //nolint:errcheck // best-effort stderr
+	return true
+}
+
+func validateStandaloneConfig(cfg *config.City) error {
+	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
+		return err
 	}
 	if err := config.ValidateServices(cfg.Services); err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return err
 	}
-	if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
+	return workspacesvc.ValidateRuntimeSupport(cfg.Services)
+}
 
+func prepareStandaloneInfrastructure(cityPath, cityName string, cfg *config.City, stderr io.Writer) int {
 	ensureInitArtifacts(cityPath, stderr, "gc start")
-
-	// Resolve rig paths and run the full bead store lifecycle:
-	// probe → init+hooks(city) → init+hooks(rigs) → routes.
 	resolveRigPaths(cityPath, cfg.Rigs)
 	if err := startBeadsLifecycle(cityPath, cityName, cfg, stderr); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err)                      //nolint:errcheck // best-effort stderr
 		fmt.Fprintln(stderr, "hint: run \"gc doctor\" for diagnostics") //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	// Post-startup health check: baseline probe of the beads provider.
-	// The gc-beads-bd script's health operation validates server liveness
-	// (TCP + query probe). Recovery is attempted on failure.
 	if err := healthBeadsProvider(cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc start: beads health check: %v\n", err) //nolint:errcheck // best-effort stderr
-		// Non-fatal warning — server may recover by the time agents need it.
 	}
+	materializeStandaloneFormulas(cityPath, cfg, stderr)
+	return 0
+}
 
-	// Materialize formula symlinks before agent startup.
-	// System formulas/orders now arrive via the core bootstrap pack.
+func materializeStandaloneFormulas(cityPath string, cfg *config.City, stderr io.Writer) {
 	if len(cfg.FormulaLayers.City) > 0 {
 		if err := ResolveFormulas(cityPath, cfg.FormulaLayers.City); err != nil {
 			fmt.Fprintf(stderr, "gc start: city formulas: %v\n", err) //nolint:errcheck // best-effort stderr
 		}
 	}
-	for _, r := range cfg.Rigs {
-		layers, ok := cfg.FormulaLayers.Rigs[r.Name]
-		if !ok || len(layers) == 0 {
+	for _, rig := range cfg.Rigs {
+		layers := cfg.FormulaLayers.Rigs[rig.Name]
+		if len(layers) == 0 {
 			layers = cfg.FormulaLayers.City
 		}
-		if len(layers) > 0 {
-			if err := ResolveFormulas(r.Path, layers); err != nil {
-				fmt.Fprintf(stderr, "gc start: rig %q formulas: %v\n", r.Name, err) //nolint:errcheck // best-effort stderr
-			}
+		if len(layers) == 0 {
+			continue
+		}
+		if err := ResolveFormulas(rig.Path, layers); err != nil {
+			fmt.Fprintf(stderr, "gc start: rig %q formulas: %v\n", rig.Name, err) //nolint:errcheck // best-effort stderr
 		}
 	}
-
-	// Prune legacy top-level scripts/ symlinks left by pre-PackV2 runtimes.
 	pruneLegacyConfiguredScripts(cityPath, cfg, func(scope string, err error) {
 		fmt.Fprintf(stderr, "gc start: pruning legacy %s scripts: %v\n", scope, err) //nolint:errcheck // best-effort stderr
 	})
+}
 
-	// Validate agents.
+func validateStandaloneMaterials(cityPath string, cfg *config.City, stderr io.Writer) int {
 	if err := config.ValidateAgents(cfg.Agents); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	// Skill collision validator — hard gate. Two agents sharing a
-	// (scope-root, vendor) sink cannot both provide an agent-local
-	// skill under the same name; the materialiser below would write
-	// conflicting symlinks. Block start so the operator fixes the
-	// collision before any half-written sink state lands. Per
-	// engdocs/proposals/skill-materialization.md § "Collision
-	// validation (startup validator)".
 	if err := checkSkillCollisions(cfg, cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	// Stage-1 skill materialization — runs for every eligible agent
-	// at its scope root before sessions spawn. Non-fatal: per-agent
-	// errors are logged inline by runStage1SkillMaterialization
-	// itself; it never returns a non-nil error to its caller.
 	_ = runStage1SkillMaterialization(cityPath, cfg, stderr)
-
-	// Stage-1 MCP projection is a hard gate because it mutates the provider's
-	// active runtime config surface. Conflicting shared targets or projection
-	// write failures must block startup before sessions launch against stale or
-	// ambiguous MCP state.
 	if err := runStage1MCPProjection(cityPath, cfg, exec.LookPath, stderr); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	return validateStandaloneHooks(cfg, stderr)
+}
 
-	// Validate install_agent_hooks (workspace + all agents).
-	if ih := cfg.Workspace.InstallAgentHooks; len(ih) > 0 {
-		if err := hooks.Validate(ih); err != nil {
+func validateStandaloneHooks(cfg *config.City, stderr io.Writer) int {
+	if hooksList := cfg.Workspace.InstallAgentHooks; len(hooksList) > 0 {
+		if err := hooks.Validate(hooksList); err != nil {
 			fmt.Fprintf(stderr, "gc start: workspace: %v\n", err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
 	}
-	for _, a := range cfg.Agents {
-		if len(a.InstallAgentHooks) > 0 {
-			if err := hooks.Validate(a.InstallAgentHooks); err != nil {
-				fmt.Fprintf(stderr, "gc start: agent %q: %v\n", a.QualifiedName(), err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
+	for _, agentCfg := range cfg.Agents {
+		if len(agentCfg.InstallAgentHooks) == 0 {
+			continue
+		}
+		if err := hooks.Validate(agentCfg.InstallAgentHooks); err != nil {
+			fmt.Fprintf(stderr, "gc start: agent %q: %v\n", agentCfg.QualifiedName(), err) //nolint:errcheck // best-effort stderr
+			return 1
 		}
 	}
+	return 0
+}
 
+func newStandaloneStartContext(cityPath, cityName string, cfg *config.City, prov *config.Provenance, stderr io.Writer) (*standaloneStartContext, int) {
 	sp := newSessionProvider()
-
-	// beaconTime is captured once so the beacon timestamp remains stable
-	// across reconcile ticks. Without this, FormatBeacon(time.Now()) would
-	// produce a different command string each tick, causing
-	// ConfigFingerprint to detect spurious drift and restart all agents.
 	beaconTime := time.Now()
-
-	// buildAgents constructs the desired agent list from the given config.
-	// Called once for one-shot, or on each tick for controller mode.
-	// Pool check commands are re-evaluated each call. Accepts a *config.City
-	// parameter so the controller loop can pass freshly-reloaded config.
 	buildAgents := func(c *config.City, currentSP runtime.Provider, store beads.Store) DesiredStateResult {
 		return buildDesiredState(cityName, cityPath, beaconTime, c, currentSP, store, stderr)
 	}
-	buildAgentsWithSessionBeads := standaloneBuildAgentsFnWithSessionBeads(cityName, cityPath, beaconTime, stderr)
-
-	recorder := events.Discard
-	var eventProv events.Provider // nil when events disabled or FileRecorder fails
-	if fr, err := events.NewFileRecorder(
-		filepath.Join(cityPath, ".gc", "events.jsonl"), stderr); err == nil {
-		recorder = fr
-		eventProv = fr
+	ctx := &standaloneStartContext{
+		cityPath: cityPath, cityName: cityName, cfg: cfg, prov: prov, sp: sp,
+		beaconTime: beaconTime, buildAgents: buildAgents,
+		buildAgentsWithSessionBeads: standaloneBuildAgentsFnWithSessionBeads(cityName, cityPath, beaconTime, stderr),
+		recorder:                    events.Discard,
 	}
-
-	// Pre-check container images once (fail fast before N serial starts).
+	if recorder, err := events.NewFileRecorder(filepath.Join(cityPath, ".gc", "events.jsonl"), stderr); err == nil {
+		ctx.recorder = recorder
+		ctx.eventProv = recorder
+	}
 	if err := checkAgentImages(sp, cfg.Agents, stderr); err != nil {
 		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return nil, 1
+	}
+	return ctx, 0
+}
+
+// doStartStandalone boots an existing city in the legacy per-city mode.
+// If a path is given, operates there; otherwise uses cwd. When controllerMode
+// is true, enters a persistent reconciliation loop instead of one-shot start.
+func doStartStandalone(args []string, controllerMode bool, stdout, stderr io.Writer) int {
+	// Strict mode is on by default; --no-strict disables it.
+	strictMode.SetBool(!noStrictMode.Get())
+	cityPath, code := resolveStandaloneCity(args, controllerMode, stderr)
+	if code != 0 {
+		return code
+	}
+	cfg, prov, cityName, code := loadStandaloneConfig(cityPath, stderr)
+	if code != 0 {
+		return code
+	}
+
+	if code := prepareStandaloneInfrastructure(cityPath, cityName, cfg, stderr); code != 0 {
+		return code
+	}
+
+	if code := validateStandaloneMaterials(cityPath, cfg, stderr); code != 0 {
+		return code
+	}
+
+	startCtx, code := newStandaloneStartContext(cityPath, cityName, cfg, prov, stderr)
+	if code != 0 {
+		return code
 	}
 
 	// --dry-run: build agents and print preview without starting.
-	if dryRunMode {
-		agents := buildAgents(cfg, sp, nil)
+	if dryRunMode.Get() {
+		agents := startCtx.buildAgents(cfg, startCtx.sp, nil)
 		printDryRunPreview(agents.State, cfg, cityName, stdout)
 		return 0
 	}
-
-	tomlPath := filepath.Join(cityPath, "city.toml")
 	if controllerMode {
-		poolSessions := computePoolSessions(cfg, cityName, cityPath, sp)
-		poolDeathHandlers := computePoolDeathHandlers(cfg, cityName, cityPath, sp, stderr)
-		watchTargets := config.WatchTargets(prov, cfg, cityPath)
-		configRev := config.Revision(fsys.OSFS{}, prov, cfg, cityPath)
-		return runController(cityPath, tomlPath, cfg, configRev, buildAgents, buildAgentsWithSessionBeads, sp,
-			newDrainOps(sp), poolSessions, poolDeathHandlers, watchTargets, recorder, eventProv, stdout, stderr)
+		return runStandaloneController(startCtx, stdout, stderr)
 	}
+	return runStandaloneOneShot(startCtx, stdout, stderr)
+}
 
-	// One-shot reconciliation (default): no drain (kill is fine).
-	// Create a signal-aware context so Ctrl-C cancels in-flight starts.
+func runStandaloneController(startCtx *standaloneStartContext, stdout, stderr io.Writer) int {
+	cfg := startCtx.cfg
+	cityPath := startCtx.cityPath
+	cityName := startCtx.cityName
+	sp := startCtx.sp
+	return runControllerWithParams(controllerRunParams{
+		cityPath:  cityPath,
+		tomlPath:  filepath.Join(cityPath, "city.toml"),
+		cfg:       cfg,
+		configRev: config.Revision(fsys.OSFS{}, startCtx.prov, cfg, cityPath),
+		build: controllerRunBuild{
+			buildFn:                 startCtx.buildAgents,
+			buildFnWithSessionBeads: startCtx.buildAgentsWithSessionBeads,
+		},
+		runtime: controllerRunRuntime{
+			sp:                sp,
+			dops:              newDrainOps(sp),
+			poolSessions:      computePoolSessions(cfg, cityName, cityPath, sp),
+			poolDeathHandlers: computePoolDeathHandlers(cfg, cityName, cityPath, sp, stderr),
+			watchTargets:      config.WatchTargets(startCtx.prov, cfg, cityPath),
+			rec:               startCtx.recorder,
+			eventProv:         startCtx.eventProv,
+		},
+		output: controllerRunOutput{stdout: stdout, stderr: stderr},
+	})
+}
+
+type standaloneOneShotState struct {
+	result          DesiredStateResult
+	desiredState    map[string]TemplateParams
+	configuredNames map[string]bool
+	sessionBeads    *sessionBeadSnapshot
+	open            []beads.Bead
+}
+
+func runStandaloneOneShot(startCtx *standaloneStartContext, stdout, stderr io.Writer) int {
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	// Enforce restrictive permissions on .gc/ and its subdirectories.
-	enforceGCPermissions(cityPath, stderr)
-
-	runPoolOnBoot(cfg, cityPath, shellRunHook, stderr)
-
-	var oneShotStore beads.Store
-	if store, err := openCityStoreAt(cityPath); err == nil {
-		oneShotStore = store
-
-		// Run adoption barrier before sync.
-		result, passed := runAdoptionBarrier(store, sp, cfg, cityName, clock.Real{}, stderr, false)
-		if result.Adopted > 0 {
-			fmt.Fprintf(stdout, "Adopted %d running session(s) into bead store.\n", result.Adopted) //nolint:errcheck
-		}
-		if !passed && result.Skipped > 0 {
-			fmt.Fprintf(stderr, "adoption barrier: %d session(s) failed bead creation\n", result.Skipped) //nolint:errcheck
-		}
-	} else {
-		// No persistent store — use in-memory store for one-shot reconciliation.
-		// Beads won't be persisted, but the reconciler still manages lifecycle.
-		oneShotStore = beads.NewMemStore()
-	}
-	rigStores := buildStandaloneRigStores(cfg, cityPath, stderr)
-
-	// One-shot bead reconciliation: same code path as the daemon.
-	sessionBeads, err := loadSessionBeadSnapshot(oneShotStore)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc start: loading session beads: %v\n", err) //nolint:errcheck
-		sessionBeads = nil
-	}
-	dsResult := buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, cfg, sp, oneShotStore, rigStores, sessionBeads, nil, stderr)
-	ds := dsResult.State
-	cfgNames := configuredSessionNamesWithSnapshot(cfg, cityName, sessionBeads)
-	_, sessionBeads = syncSessionBeadsWithSnapshotAndRigStores(
-		cityPath, oneShotStore, rigStores, ds, sp, cfgNames, cfg, clock.Real{}, stderr, true, sessionBeads,
-	)
-
-	open := sessionBeads.Open()
-	if released := releaseOrphanedPoolAssignments(oneShotStore, cfg, open, dsResult.AssignedWorkBeads, dsResult.AssignedWorkStores, rigStores); len(released) > 0 {
-		for _, r := range released {
-			fmt.Fprintf(stderr, "released orphaned pool work: %s\n", r.ID) //nolint:errcheck
-		}
-		// Standalone start has no follow-up patrol tick, so after reopening
-		// orphaned pool work we must immediately rebuild demand and sync once
-		// more so replacement session beads can be materialized in this run.
-		dsResult = buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, cfg, sp, oneShotStore, rigStores, sessionBeads, nil, stderr)
-		ds = dsResult.State
-		cfgNames = configuredSessionNamesWithSnapshot(cfg, cityName, sessionBeads)
-		_, sessionBeads = syncSessionBeadsWithSnapshotAndRigStores(
-			cityPath, oneShotStore, rigStores, ds, sp, cfgNames, cfg, clock.Real{}, stderr, true, sessionBeads,
-		)
-		open = sessionBeads.Open()
-	}
-
-	dt := newDrainTracker()
-	poolDesired := PoolDesiredCounts(ComputePoolDesiredStates(
-		cfg, dsResult.AssignedWorkBeads, open, dsResult.ScaleCheckCounts))
-	if poolDesired == nil {
-		poolDesired = make(map[string]int)
-	}
-	mergeNamedSessionDemand(poolDesired, dsResult.NamedSessionDemand, cfg)
-	reconcileSessionBeadsAtPath(
-		sigCtx, cityPath, open, ds, cfgNames, cfg, sp, oneShotStore,
-		nil, dsResult.AssignedWorkBeads, rigStores, nil, dt, poolDesired,
-		dsResult.StoreQueryPartial,
-		nil, cityName,
-		nil, clock.Real{}, recorder, cfg.Session.StartupTimeoutDuration(), 0,
-		stdout, stderr,
-	)
-
-	// Post-reconcile sync: update bead state to reflect post-start reality.
-	sessionBeads, err = loadSessionBeadSnapshot(oneShotStore)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc start: loading session beads: %v\n", err) //nolint:errcheck
-		sessionBeads = nil
-	}
-	dsResult = buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, cfg, sp, oneShotStore, rigStores, sessionBeads, nil, stderr)
-	ds = dsResult.State
-	cfgNames = configuredSessionNamesWithSnapshot(cfg, cityName, sessionBeads)
-	syncSessionBeadsWithSnapshotAndRigStores(
-		cityPath, oneShotStore, rigStores, ds, sp, cfgNames, cfg, clock.Real{}, stderr, false, sessionBeads,
-	)
-
+	enforceGCPermissions(startCtx.cityPath, stderr)
+	runPoolOnBoot(startCtx.cfg, startCtx.cityPath, shellRunHook, stderr)
+	store := openStandaloneStore(startCtx, stdout, stderr)
+	rigStores := buildStandaloneRigStores(startCtx.cfg, startCtx.cityPath, stderr)
+	state := prepareStandaloneOneShotState(startCtx, store, rigStores, stderr)
+	runStandaloneReconcile(startCtx, sigCtx, store, rigStores, state, stdout, stderr)
+	finishStandaloneOneShot(startCtx, store, rigStores, stdout, stderr)
 	fmt.Fprintln(stdout, "City started.") //nolint:errcheck // best-effort stdout
 	return 0
 }
 
+func openStandaloneStore(startCtx *standaloneStartContext, stdout, stderr io.Writer) beads.Store {
+	store, err := openCityStoreAt(startCtx.cityPath)
+	if err != nil {
+		return beads.NewMemStore()
+	}
+	result, passed := runAdoptionBarrier(store, startCtx.sp, startCtx.cfg, startCtx.cityName, clock.Real{}, stderr, false)
+	if result.Adopted > 0 {
+		fmt.Fprintf(stdout, "Adopted %d running session(s) into bead store.\n", result.Adopted) //nolint:errcheck
+	}
+	if !passed && result.Skipped > 0 {
+		fmt.Fprintf(stderr, "adoption barrier: %d session(s) failed bead creation\n", result.Skipped) //nolint:errcheck
+	}
+	return store
+}
+
+func prepareStandaloneOneShotState(startCtx *standaloneStartContext, store beads.Store, rigStores map[string]beads.Store, stderr io.Writer) standaloneOneShotState {
+	state := buildAndSyncStandaloneState(startCtx, store, rigStores, loadStandaloneSessionBeads(store, stderr), stderr)
+	released := releaseOrphanedPoolAssignments(store, startCtx.cfg, state.open, state.result.AssignedWorkBeads, state.result.AssignedWorkStores, rigStores)
+	if len(released) == 0 {
+		return state
+	}
+	for _, releasedBead := range released {
+		fmt.Fprintf(stderr, "released orphaned pool work: %s\n", releasedBead.ID) //nolint:errcheck
+	}
+	return buildAndSyncStandaloneState(startCtx, store, rigStores, state.sessionBeads, stderr)
+}
+
+func loadStandaloneSessionBeads(store beads.Store, stderr io.Writer) *sessionBeadSnapshot {
+	sessionBeads, err := loadSessionBeadSnapshot(store)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc start: loading session beads: %v\n", err) //nolint:errcheck
+		return nil
+	}
+	return sessionBeads
+}
+
+func buildAndSyncStandaloneState(startCtx *standaloneStartContext, store beads.Store, rigStores map[string]beads.Store, sessionBeads *sessionBeadSnapshot, stderr io.Writer) standaloneOneShotState {
+	result := startCtx.buildAgentsWithSessionBeads(startCtx.cfg, startCtx.sp, store, rigStores, sessionBeads, nil)
+	state := standaloneOneShotState{
+		result:          result,
+		desiredState:    result.State,
+		sessionBeads:    sessionBeads,
+		configuredNames: configuredSessionNamesWithSnapshot(startCtx.cfg, startCtx.cityName, sessionBeads),
+	}
+	_, state.sessionBeads = syncSessionBeadsWithSnapshotAndRigStores(sessionBeadSyncRequest{
+		cityPath: startCtx.cityPath, store: store, rigStores: rigStores,
+		desiredState: state.desiredState, sp: startCtx.sp, configuredNames: state.configuredNames,
+		cfg: startCtx.cfg, clk: clock.Real{}, stderr: stderr, skipClose: true,
+		sessionBeads: sessionBeads,
+	})
+	state.open = state.sessionBeads.Open()
+	return state
+}
+
+func runStandaloneReconcile(startCtx *standaloneStartContext, sigCtx context.Context, store beads.Store, rigStores map[string]beads.Store, state standaloneOneShotState, stdout, stderr io.Writer) {
+	poolDesired := PoolDesiredCounts(ComputePoolDesiredStates(startCtx.cfg, state.result.AssignedWorkBeads, state.open, state.result.ScaleCheckCounts))
+	if poolDesired == nil {
+		poolDesired = make(map[string]int)
+	}
+	mergeNamedSessionDemand(poolDesired, state.result.NamedSessionDemand, startCtx.cfg)
+	runSessionReconciler(reconcileSessionRequest{
+		inputs: reconcileSessionInputs{
+			ctx: sigCtx, cityPath: startCtx.cityPath, sessions: state.open,
+			desiredState: state.desiredState, configuredNames: state.configuredNames,
+			assignedWorkBeads: state.result.AssignedWorkBeads, rigStores: rigStores,
+			readyWaitSet: nil, poolDesired: poolDesired,
+			storeQueryPartial: state.result.StoreQueryPartial, workSet: nil,
+			cityName: startCtx.cityName,
+		},
+		services: reconcileSessionServices{
+			cfg: startCtx.cfg, sp: startCtx.sp, store: store, dops: nil,
+			dt: newDrainTracker(), it: nil, clk: clock.Real{}, rec: startCtx.recorder,
+		},
+		output: reconcileSessionOutput{
+			startupTimeout:    startCtx.cfg.Session.StartupTimeoutDuration(),
+			driftDrainTimeout: 0, stdout: stdout, stderr: stderr,
+		},
+	})
+}
+
+func finishStandaloneOneShot(startCtx *standaloneStartContext, store beads.Store, rigStores map[string]beads.Store, _ io.Writer, stderr io.Writer) {
+	sessionBeads := loadStandaloneSessionBeads(store, stderr)
+	buildAndSyncStandaloneState(startCtx, store, rigStores, sessionBeads, stderr)
+}
+
 func loadStartCityConfig(cityPath string) (*config.City, *config.Provenance, error) {
-	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles...)
+	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles.Slice()...)
 }
 
 // printDryRunPreview prints what agents would be started without starting them.
@@ -950,32 +1026,29 @@ func agentCommandDir(cityPath string, a *config.Agent, rigs []config.Rig) string
 // shell and supervisor-driven flows.
 func passthroughEnv() map[string]string {
 	m := make(map[string]string)
-	// Pass through PATH so managed sessions can find tools, and preserve the
-	// minimum user/home context Claude Code needs to resolve stored credentials.
-	if v := os.Getenv("PATH"); v != "" {
-		m["PATH"] = v
-	}
-	if v := os.Getenv("HOME"); v != "" {
-		m["HOME"] = v
-	}
-	// USER/LOGNAME are required on macOS for Keychain access — without them
-	// providers like Claude Code cannot read stored OAuth credentials.
-	// CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN let managed Claude
-	// sessions find stored credentials and token-based auth.
-	for _, key := range []string{"USER", "LOGNAME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"} {
-		if v := os.Getenv(key); v != "" {
-			m[key] = v
+	addBasePassthroughEnv(m)
+	addLocalePassthroughEnv(m)
+	addXDGPassthroughEnv(m)
+	addCredentialPassthroughEnv(m)
+	addTelemetryPassthroughEnv(m)
+	clearClaudeNestingEnv(m)
+	return m
+}
+
+func addBasePassthroughEnv(m map[string]string) {
+	copyNonEmptyEnvKeys(m, []string{"PATH", "HOME", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
+}
+
+func copyNonEmptyEnvKeys(m map[string]string, keys []string) {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			m[key] = value
 		}
 	}
-	// Locale vars are needed so TUI tools (e.g. Claude Code statusline)
-	// correctly render UTF-8 glyphs inside managed tmux sessions.
-	// The supervisor may run as a launchd service with no locale set,
-	// so fall back to en_US.UTF-8 when the environment is empty.
-	for _, key := range []string{"LANG", "LC_ALL", "LC_CTYPE"} {
-		if v := os.Getenv(key); v != "" {
-			m[key] = v
-		}
-	}
+}
+
+func addLocalePassthroughEnv(m map[string]string) {
+	copyNonEmptyEnvKeys(m, []string{"LANG", "LC_ALL", "LC_CTYPE"})
 	if _, ok := m["LC_ALL"]; !ok {
 		m["LC_ALL"] = ""
 	}
@@ -983,47 +1056,43 @@ func passthroughEnv() map[string]string {
 		m["LC_CTYPE"] = ""
 	}
 	if m["LANG"] == "" && m["LC_ALL"] == "" && m["LC_CTYPE"] == "" {
-		// This fallback targets launchd-managed macOS sessions; explicit
-		// city or agent env can still override it through later layers.
 		m["LANG"] = "en_US.UTF-8"
 	}
-	// XDG directories are needed for providers to locate config files
-	// (e.g. ~/.config/opencode/opencode.jsonc). When not set, compute
-	// defaults from HOME so spawned sessions always find user config.
-	if v := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); v != "" {
-		m["XDG_CONFIG_HOME"] = v
-	} else if home := os.Getenv("HOME"); home != "" {
-		m["XDG_CONFIG_HOME"] = filepath.Join(home, ".config")
+}
+
+func addXDGPassthroughEnv(m map[string]string) {
+	addXDGEnv(m, "XDG_CONFIG_HOME", ".config")
+	addXDGEnv(m, "XDG_STATE_HOME", filepath.Join(".local", "state"))
+}
+
+func addXDGEnv(m map[string]string, key, suffix string) {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		m[key] = value
+		return
 	}
-	if v := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); v != "" {
-		m["XDG_STATE_HOME"] = v
-	} else if home := os.Getenv("HOME"); home != "" {
-		m["XDG_STATE_HOME"] = filepath.Join(home, ".local", "state")
+	if home := os.Getenv("HOME"); home != "" {
+		m[key] = filepath.Join(home, suffix)
 	}
-	// Pass through GC_* vars and provider credential env. Agent credentials are
-	// included in the global baseline because the SDK cannot know which
-	// agent uses which provider (zero hardcoded roles); the trust boundary
-	// is the managed session itself.
+}
+
+func addCredentialPassthroughEnv(m map[string]string) {
 	for _, entry := range os.Environ() {
-		key, val, ok := strings.Cut(entry, "=")
-		if !ok || val == "" {
-			continue
-		}
-		if strings.HasPrefix(key, "GC_") || isProviderCredentialEnv(key) {
-			m[key] = val
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && value != "" && (strings.HasPrefix(key, "GC_") || isProviderCredentialEnv(key)) {
+			m[key] = value
 		}
 	}
-	// Propagate OTel env vars so agent subprocesses emit telemetry.
-	for k, v := range telemetry.OTELEnvMap() {
-		m[k] = v
+}
+
+func addTelemetryPassthroughEnv(m map[string]string) {
+	for key, value := range telemetry.OTELEnvMap() {
+		m[key] = value
 	}
-	// Always clear Claude nesting-detection vars so agents don't refuse to
-	// start when gc is run from inside a Claude Code session. Set
-	// unconditionally so the fingerprint is stable regardless of whether
-	// the supervisor or a user shell created the session bead.
+}
+
+func clearClaudeNestingEnv(m map[string]string) {
 	m["CLAUDECODE"] = ""
 	m["CLAUDE_CODE_ENTRYPOINT"] = ""
-	return m
 }
 
 // expandEnvMap returns a copy of m with os.ExpandEnv applied to each value.
@@ -1087,7 +1156,7 @@ func resolveOverlayDir(dir, cityPath string) string {
 // support it simply don't implement this interface — checkAgentImages is a
 // no-op for them.
 type imageChecker interface {
-	CheckImage(image string) error
+	CheckImage(_ string) error
 }
 
 // checkAgentImages verifies that all unique container images referenced by
@@ -1121,23 +1190,32 @@ func checkAgentImages(sp runtime.Provider, agents []config.Agent, _ io.Writer) e
 // of N individual IsRunning calls. For exec providers (K8s), this reduces
 // N subprocess spawns to 1.
 func countRunningPoolInstances(agentName, agentDir string, sp0 scaleParams, a *config.Agent, cityName, sessionTemplate string, sp runtime.Provider) int { //nolint:unparam // agentName varies in production use
-	isUnlimited := sp0.Max < 0
-	if isUnlimited {
-		// Unlimited: count by prefix matching.
-		instances := discoverPoolInstances(agentName, agentDir, sp0, a, cityName, sessionTemplate, sp)
-		count := 0
-		for _, qn := range instances {
-			sn := sessionName(nil, cityName, qn, sessionTemplate)
-			if running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, sn); err == nil && running {
-				count++
-			}
-		}
-		return count
+	if sp0.Max < 0 {
+		return countUnlimitedPoolInstances(agentName, agentDir, sp0, a, cityName, sessionTemplate, sp)
 	}
+	expected := expectedPoolSessionNames(agentName, agentDir, sp0.Max, a, cityName, sessionTemplate)
+	running, err := sp.ListRunning("")
+	if err != nil {
+		return countExpectedPoolInstancesIndividually(expected, sp)
+	}
+	return countExpectedPoolInstances(running, expected)
+}
 
-	// Bounded: build the set of expected pool instance session names.
-	expected := make(map[string]bool, sp0.Max)
-	for i := 1; i <= sp0.Max; i++ {
+func countUnlimitedPoolInstances(agentName, agentDir string, sp0 scaleParams, a *config.Agent, cityName, sessionTemplate string, sp runtime.Provider) int {
+	instances := discoverPoolInstances(agentName, agentDir, sp0, a, cityName, sessionTemplate, sp)
+	count := 0
+	for _, qn := range instances {
+		sn := sessionName(nil, cityName, qn, sessionTemplate)
+		if running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, sn); err == nil && running {
+			count++
+		}
+	}
+	return count
+}
+
+func expectedPoolSessionNames(agentName, agentDir string, max int, a *config.Agent, cityName, sessionTemplate string) map[string]bool {
+	expected := make(map[string]bool, max)
+	for i := 1; i <= max; i++ {
 		instanceName := poolInstanceName(agentName, i, a)
 		qualifiedInstance := instanceName
 		if agentDir != "" {
@@ -1145,21 +1223,20 @@ func countRunningPoolInstances(agentName, agentDir string, sp0 scaleParams, a *c
 		}
 		expected[sessionName(nil, cityName, qualifiedInstance, sessionTemplate)] = true
 	}
+	return expected
+}
 
-	// Single ListRunning call, then intersect with expected set.
-	// Per-city socket isolation: all sessions belong to this city.
-	running, err := sp.ListRunning("")
-	if err != nil {
-		// Fallback: individual IsRunning calls (original behavior).
-		count := 0
-		for sn := range expected {
-			if running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, sn); err == nil && running {
-				count++
-			}
+func countExpectedPoolInstancesIndividually(expected map[string]bool, sp runtime.Provider) int {
+	count := 0
+	for sn := range expected {
+		if running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, sn); err == nil && running {
+			count++
 		}
-		return count
 	}
+	return count
+}
 
+func countExpectedPoolInstances(running []string, expected map[string]bool) int {
 	count := 0
 	for _, name := range running {
 		if expected[name] {

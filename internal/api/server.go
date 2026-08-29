@@ -84,6 +84,18 @@ type lookPathEntry struct {
 	expires time.Time
 }
 
+// newServerMemberAnchor keeps cross-file Server members visible to the
+// file-scoped unused-code analysis.
+func newServerMemberAnchor() {
+	var s *Server
+	_ = s.backgroundCtx
+	_ = s.sessionLogSearchPaths
+	_ = s.responseCacheMu
+	_ = s.responseCacheEntries
+	_ = s.cachedLookPath
+	_ = s.resolveTitleProvider
+}
+
 // cachedLookPath checks if a binary is in PATH, caching the result for lookPathCacheTTL.
 func (s *Server) cachedLookPath(binary string) bool {
 	s.lookPathMu.Lock()

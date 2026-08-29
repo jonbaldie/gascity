@@ -54,44 +54,44 @@ type Store interface {
 	// GetBead returns basic info about a bead. Missing beads must be
 	// reported with an error that wraps beads.ErrNotFound so recovery code
 	// can distinguish stale references from transient store failures.
-	GetBead(id string) (BeadInfo, error)
+	GetBead(_ string) (BeadInfo, error)
 
 	// GetMetadata returns all metadata for a bead.
-	GetMetadata(id string) (map[string]string, error)
+	GetMetadata(_ string) (map[string]string, error)
 
 	// SetMetadata writes a single metadata key-value pair.
-	SetMetadata(id, key, value string) error
+	SetMetadata(_ string, _ string, _ string) error
 
 	// CloseBead sets a bead's status to "closed".
-	CloseBead(id string) error
+	CloseBead(_ string) error
 
 	// DeleteBead permanently removes a bead. Used to burn discarded
 	// speculative wisps so they are not counted as completed iterations.
-	DeleteBead(id string) error
+	DeleteBead(_ string) error
 
 	// Children returns child beads of a parent.
-	Children(parentID string) ([]BeadInfo, error)
+	Children(_ string) ([]BeadInfo, error)
 
 	// PourWisp creates a new convergence wisp with an idempotency key.
 	// If a wisp with this key already exists, returns the existing wisp's ID.
-	PourWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error)
+	PourWisp(_ string, _ string, _ string, _ map[string]string, _ string) (string, error)
 
 	// PourSpeculativeWisp creates a hidden/unassigned convergence wisp that can
 	// be activated after a nonterminal gate outcome adopts it.
-	PourSpeculativeWisp(parentID, formula, idempotencyKey string, vars map[string]string, evaluatePrompt string) (string, error)
+	PourSpeculativeWisp(_ string, _ string, _ string, _ map[string]string, _ string) (string, error)
 
 	// ActivateWisp publishes a previously speculative wisp for agent work.
-	ActivateWisp(id string) error
+	ActivateWisp(_ string) error
 
 	// FindByIdempotencyKey looks up a wisp by its idempotency key.
-	FindByIdempotencyKey(key string) (string, bool, error)
+	FindByIdempotencyKey(_ string) (string, bool, error)
 
 	// CountActiveConvergenceLoops counts active convergence loops targeting
 	// the given agent. Used for nested convergence prevention.
-	CountActiveConvergenceLoops(targetAgent string) (int, error)
+	CountActiveConvergenceLoops(_ string) (int, error)
 
 	// CreateConvergenceBead creates a new convergence root bead and returns its ID.
-	CreateConvergenceBead(title string) (string, error)
+	CreateConvergenceBead(_ string) (string, error)
 }
 
 // HandlerAction describes the outcome of processing a wisp_closed event.
@@ -138,221 +138,284 @@ type Handler struct {
 // the reconciler finds the speculative wisp via pending_next_wisp or
 // FindByIdempotencyKey and adopts it.
 func (h *Handler) HandleWispClosed(ctx context.Context, rootBeadID, wispID string) (HandlerResult, error) {
-	now := h.clock()
-
-	// Read root bead metadata.
-	meta, err := h.Store.GetMetadata(rootBeadID)
+	state, skipped, err := loadWispClosedContext(h, rootBeadID, wispID)
 	if err != nil {
-		return HandlerResult{}, fmt.Errorf("reading root bead metadata: %w", err)
+		return HandlerResult{}, err
 	}
-
-	// Step 1: Guard check.
-	state := meta[FieldState]
-	if state == StateTerminated {
-		_ = h.Store.CloseBead(rootBeadID) // best-effort cleanup
+	if skipped {
 		return HandlerResult{Action: ActionSkipped}, nil
 	}
+	speculativeWispID, speculativePourErr, err := prepareSpeculativeWisp(h, state)
+	if err != nil {
+		return HandlerResult{}, err
+	}
+	gateResult, earlyResult, err := resolveGateOutcome(h, ctx, state, speculativeWispID)
+	if err != nil {
+		return HandlerResult{}, err
+	}
+	if earlyResult != nil {
+		return *earlyResult, nil
+	}
+	return finishWispClosed(h, ctx, state, speculativeWispID, speculativePourErr, gateResult)
+}
 
-	// Step 2: Dedup check (monotonic).
+type wispClosedContext struct {
+	rootBeadID      string
+	wispID          string
+	meta            map[string]string
+	now             time.Time
+	wispIteration   int
+	globalIteration int
+	maxIterations   int
+	nextKey         string
+	gateConfig      GateConfig
+	skipGateEval    bool
+}
+
+func loadWispClosedContext(h *Handler, rootBeadID, wispID string) (wispClosedContext, bool, error) {
+	meta, err := h.Store.GetMetadata(rootBeadID)
+	if err != nil {
+		return wispClosedContext{}, false, fmt.Errorf("reading root bead metadata: %w", err)
+	}
+	if meta[FieldState] == StateTerminated {
+		_ = h.Store.CloseBead(rootBeadID)
+		return wispClosedContext{}, true, nil
+	}
+	wispIteration, lastProcessedIteration, err := readWispProgress(h, meta, wispID)
+	if err != nil {
+		return wispClosedContext{}, false, err
+	}
+	if wispIteration <= lastProcessedIteration {
+		return wispClosedContext{}, true, nil
+	}
+	globalIteration, err := h.deriveIterationCount(rootBeadID)
+	if err != nil {
+		return wispClosedContext{}, false, fmt.Errorf("deriving iteration count: %w", err)
+	}
+	if err := repairStoredIteration(h, rootBeadID, meta, globalIteration); err != nil {
+		return wispClosedContext{}, false, err
+	}
+	gateConfig, err := ParseGateConfig(meta)
+	if err != nil {
+		return wispClosedContext{}, false, fmt.Errorf("parsing gate config: %w", err)
+	}
+	nextKey := IdempotencyKey(rootBeadID, wispIteration+1)
+	return wispClosedContext{
+		rootBeadID:      rootBeadID,
+		wispID:          wispID,
+		meta:            meta,
+		now:             handlerClock(h),
+		wispIteration:   wispIteration,
+		globalIteration: globalIteration,
+		maxIterations:   decodeMetadataInt(meta, FieldMaxIterations),
+		nextKey:         nextKey,
+		gateConfig:      gateConfig,
+		skipGateEval:    meta[FieldGateOutcomeWisp] == wispID,
+	}, false, nil
+}
+
+func repairStoredIteration(h *Handler, rootBeadID string, meta map[string]string, globalIteration int) error {
+	storedIteration, _ := DecodeInt(meta[FieldIteration])
+	if globalIteration == storedIteration {
+		return nil
+	}
+	if err := h.Store.SetMetadata(rootBeadID, FieldIteration, EncodeInt(globalIteration)); err != nil {
+		return fmt.Errorf("updating iteration count: %w", err)
+	}
+	return nil
+}
+
+func decodeMetadataInt(meta map[string]string, key string) int {
+	value, _ := DecodeInt(meta[key])
+	return value
+}
+
+func readWispProgress(h *Handler, meta map[string]string, wispID string) (int, int, error) {
 	wispInfo, err := h.Store.GetBead(wispID)
 	if err != nil {
-		return HandlerResult{}, fmt.Errorf("reading wisp info: %w", err)
+		return 0, 0, fmt.Errorf("reading wisp info: %w", err)
 	}
 	wispIteration, ok := ParseIterationFromKey(wispInfo.IdempotencyKey)
 	if !ok {
-		return HandlerResult{}, fmt.Errorf("parsing iteration from wisp key %q", wispInfo.IdempotencyKey)
+		return 0, 0, fmt.Errorf("parsing iteration from wisp key %q", wispInfo.IdempotencyKey)
 	}
-
 	lastProcessedIteration := 0
-	if lpw := meta[FieldLastProcessedWisp]; lpw != "" {
-		lpwInfo, err := h.Store.GetBead(lpw)
-		if err != nil {
-			// Graceful degradation: if the last-processed wisp is missing
-			// or corrupted, treat it as unprocessed (iteration 0) so the
-			// loop can continue rather than permanently blocking.
-			lastProcessedIteration = 0
-		} else if n, ok := ParseIterationFromKey(lpwInfo.IdempotencyKey); ok {
-			lastProcessedIteration = n
+	if lastProcessed := meta[FieldLastProcessedWisp]; lastProcessed != "" {
+		if lastInfo, err := h.Store.GetBead(lastProcessed); err == nil {
+			if iteration, ok := ParseIterationFromKey(lastInfo.IdempotencyKey); ok {
+				lastProcessedIteration = iteration
+			}
 		}
 	}
-	if wispIteration <= lastProcessedIteration {
-		return HandlerResult{Action: ActionSkipped}, nil
-	}
+	return wispIteration, lastProcessedIteration, nil
+}
 
-	// Step 3: Derive iteration.
-	globalIteration, err := h.deriveIterationCount(rootBeadID)
+func prepareSpeculativeWisp(h *Handler, state wispClosedContext) (string, error, error) {
+	if err := rejectMissingCondition(h, state); err != nil {
+		return "", nil, err
+	}
+	speculativeWispID := h.validPendingNextWisp(state.rootBeadID, state.nextKey, state.meta[FieldPendingNextWisp])
+	if shouldSkipSpeculativePour(state, speculativeWispID) {
+		return speculativeWispID, nil, nil
+	}
+	return pourSpeculativeWisp(h, state.rootBeadID, state.meta, state.nextKey)
+}
+
+func rejectMissingCondition(h *Handler, state wispClosedContext) error {
+	if state.skipGateEval || state.gateConfig.Mode != GateModeCondition || state.gateConfig.Condition != "" {
+		return nil
+	}
+	pending := h.validPendingNextWisp(state.rootBeadID, state.nextKey, state.meta[FieldPendingNextWisp])
+	if pending != "" {
+		if burnErr := h.burnSpeculativeWisp(state.rootBeadID, pending); burnErr != nil {
+			return fmt.Errorf("gate mode is %q but no condition path configured; additionally burning pending wisp: %w", GateModeCondition, burnErr)
+		}
+	}
+	return fmt.Errorf("gate mode is %q but no condition path configured", GateModeCondition)
+}
+
+func shouldSkipSpeculativePour(state wispClosedContext, speculativeWispID string) bool {
+	needsManual := state.gateConfig.Mode == GateModeManual ||
+		(state.gateConfig.Mode == GateModeHybrid && HybridNeedsManual(state.gateConfig))
+	return state.wispIteration >= state.maxIterations || needsManual || speculativeWispID != ""
+}
+
+func pourSpeculativeWisp(h *Handler, rootBeadID string, meta map[string]string, nextKey string) (string, error, error) {
+	speculativeWispID, err := h.Store.PourSpeculativeWisp(rootBeadID, meta[FieldFormula], nextKey, ExtractVars(meta), meta[FieldEvaluatePrompt])
 	if err != nil {
-		return HandlerResult{}, fmt.Errorf("deriving iteration count: %w", err)
-	}
-	storedIteration, _ := DecodeInt(meta[FieldIteration])
-	if globalIteration != storedIteration {
-		// Log warning: stored disagrees with derived. Use derived.
-		if err := h.Store.SetMetadata(rootBeadID, FieldIteration, EncodeInt(globalIteration)); err != nil {
-			return HandlerResult{}, fmt.Errorf("updating iteration count: %w", err)
-		}
-	}
-
-	maxIterations, _ := DecodeInt(meta[FieldMaxIterations])
-
-	// Parse gate config before creating speculative work. Invalid config or
-	// deterministic manual-waiting paths must not leave behind a successor wisp.
-	gateConfig, err := ParseGateConfig(meta)
-	if err != nil {
-		return HandlerResult{}, fmt.Errorf("parsing gate config: %w", err)
-	}
-
-	nextIteration := wispIteration + 1
-	nextKey := IdempotencyKey(rootBeadID, nextIteration)
-
-	gateOutcomeWisp := meta[FieldGateOutcomeWisp]
-	skipGateEval := gateOutcomeWisp == wispID
-	if !skipGateEval && gateConfig.Mode == GateModeCondition && gateConfig.Condition == "" {
-		if pending := h.validPendingNextWisp(rootBeadID, nextKey, meta[FieldPendingNextWisp]); pending != "" {
-			if burnErr := h.burnSpeculativeWisp(rootBeadID, pending); burnErr != nil {
-				return HandlerResult{}, fmt.Errorf("gate mode is %q but no condition path configured; additionally burning pending wisp: %w", GateModeCondition, burnErr)
-			}
-		}
-		return HandlerResult{}, fmt.Errorf("gate mode is %q but no condition path configured", GateModeCondition)
-	}
-
-	// Step 3b: Speculative pour - create the next wisp BEFORE gate evaluation
-	// so that a crash between gate eval and commit cannot break the chain.
-	// If the outcome is terminal or waiting_manual, we burn this wisp.
-	speculativeWispID := h.validPendingNextWisp(rootBeadID, nextKey, meta[FieldPendingNextWisp])
-	var speculativePourErr error
-	needsManualWithoutGate := gateConfig.Mode == GateModeManual ||
-		(gateConfig.Mode == GateModeHybrid && HybridNeedsManual(gateConfig))
-	if wispIteration < maxIterations && !needsManualWithoutGate && speculativeWispID == "" {
-		formula := meta[FieldFormula]
-		vars := ExtractVars(meta)
-		evaluatePrompt := meta[FieldEvaluatePrompt]
-		speculativeWispID, err = h.Store.PourSpeculativeWisp(rootBeadID, formula, nextKey, vars, evaluatePrompt)
-		if err != nil {
-			existingID, found, lookupErr := h.Store.FindByIdempotencyKey(nextKey)
-			if lookupErr == nil && found {
-				speculativeWispID = existingID
-			} else {
-				speculativePourErr = err
-			}
-		}
-		if speculativeWispID != "" {
-			if err := h.Store.SetMetadata(rootBeadID, FieldPendingNextWisp, speculativeWispID); err != nil {
-				if burnErr := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); burnErr != nil {
-					return HandlerResult{}, fmt.Errorf("setting pending next wisp: %w; additionally burning speculative wisp: %w", err, burnErr)
-				}
-				return HandlerResult{}, fmt.Errorf("setting pending next wisp: %w", err)
-			}
-		}
-	}
-
-	// Step 4: Gate evaluation (idempotent).
-	var gateResult GateResult
-
-	if skipGateEval {
-		// Replay: use persisted outcome.
-		gateResult.Outcome = meta[FieldGateOutcome]
-		if ec := meta[FieldGateExitCode]; ec != "" {
-			if code, ok := DecodeInt(ec); ok {
-				gateResult.ExitCode = &code
-			}
-		}
-		if rc, ok := DecodeInt(meta[FieldGateRetryCount]); ok {
-			gateResult.RetryCount = rc
-		}
-		gateResult.Stdout = meta[FieldGateStdout]
-		gateResult.Stderr = meta[FieldGateStderr]
-		if ms := meta[FieldGateDurationMs]; ms != "" {
-			if msVal, ok := DecodeInt(ms); ok {
-				gateResult.Duration = time.Duration(msVal) * time.Millisecond
-			}
-		}
-		gateResult.Truncated = meta[FieldGateTruncated] == "true"
-	} else {
-		// Manual mode: no gate evaluation, transition to waiting_manual.
-		if gateConfig.Mode == GateModeManual {
-			if err := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); err != nil {
-				return HandlerResult{}, fmt.Errorf("burning speculative wisp before waiting_manual: %w", err)
-			}
-			return h.transitionToWaitingManual(rootBeadID, wispID, wispIteration,
-				gateConfig, GateResult{}, WaitManual, "", meta, now)
-		}
-
-		// Hybrid mode with no condition: fallback to manual.
-		if gateConfig.Mode == GateModeHybrid && HybridNeedsManual(gateConfig) {
-			if err := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); err != nil {
-				return HandlerResult{}, fmt.Errorf("burning speculative wisp before waiting_manual: %w", err)
-			}
-			return h.transitionToWaitingManual(rootBeadID, wispID, wispIteration,
-				gateConfig, GateResult{}, WaitHybridNoCondition, "", meta, now)
-		}
-
-		// Read agent verdict (only if scoped to this wisp).
-		verdict := ""
-		if meta[FieldAgentVerdictWisp] == wispID {
-			verdict = NormalizeVerdict(meta[FieldAgentVerdict])
+		existingID, found, lookupErr := h.Store.FindByIdempotencyKey(nextKey)
+		if lookupErr == nil && found {
+			speculativeWispID = existingID
 		} else {
-			verdict = VerdictBlock // no verdict or mismatched wisp
-		}
-
-		// Run gate evaluation.
-		gateResult = h.evaluateGate(ctx, gateConfig, meta, wispID, wispIteration, verdict, rootBeadID)
-	}
-
-	// Step 5: Persist gate outcome.
-	if !skipGateEval {
-		if err := h.persistGateOutcome(rootBeadID, wispID, gateResult); err != nil {
-			if burnErr := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); burnErr != nil {
-				return HandlerResult{}, fmt.Errorf("persisting gate outcome: %w; additionally burning speculative wisp: %w", err, burnErr)
-			}
-			return HandlerResult{}, fmt.Errorf("persisting gate outcome: %w", err)
+			return "", err, nil
 		}
 	}
-
-	// Step 6: Record iteration note (audit trail).
-	// Notes are informational — errors don't block control flow.
-
-	// Step 7: Prepare outcome.
-	// Check for timeout with manual action first.
-	if gateResult.Outcome == GateTimeout && gateConfig.TimeoutAction == TimeoutActionManual {
-		if err := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); err != nil {
-			return HandlerResult{}, fmt.Errorf("burning speculative wisp before waiting_manual: %w", err)
-		}
-		return h.transitionToWaitingManual(rootBeadID, wispID, wispIteration,
-			gateConfig, gateResult, WaitTimeout, gateResult.Outcome, meta, now)
+	if speculativeWispID == "" {
+		return "", nil, nil
 	}
+	if err := h.Store.SetMetadata(rootBeadID, FieldPendingNextWisp, speculativeWispID); err != nil {
+		if burnErr := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); burnErr != nil {
+			return "", nil, fmt.Errorf("setting pending next wisp: %w; additionally burning speculative wisp: %w", err, burnErr)
+		}
+		return "", nil, fmt.Errorf("setting pending next wisp: %w", err)
+	}
+	return speculativeWispID, nil, nil
+}
 
-	// Determine if terminal.
-	isTerminal := false
-	terminalReason := ""
+func resolveGateOutcome(h *Handler, ctx context.Context, state wispClosedContext, speculativeWispID string) (GateResult, *HandlerResult, error) {
+	if state.skipGateEval {
+		return replayGateResult(state.meta), nil, nil
+	}
+	if result, handled, err := handleManualGate(h, state, speculativeWispID); handled {
+		return GateResult{}, &result, err
+	}
+	verdict := VerdictBlock
+	if state.meta[FieldAgentVerdictWisp] == state.wispID {
+		verdict = NormalizeVerdict(state.meta[FieldAgentVerdict])
+	}
+	return h.evaluateGate(ctx, state.gateConfig, state.meta, state.wispID, state.wispIteration, verdict, state.rootBeadID), nil, nil
+}
 
+func handleManualGate(h *Handler, state wispClosedContext, speculativeWispID string) (HandlerResult, bool, error) {
+	reason := ""
+	switch {
+	case state.gateConfig.Mode == GateModeManual:
+		reason = WaitManual
+	case state.gateConfig.Mode == GateModeHybrid && HybridNeedsManual(state.gateConfig):
+		reason = WaitHybridNoCondition
+	default:
+		return HandlerResult{}, false, nil
+	}
+	if err := h.burnSpeculativeWisp(state.rootBeadID, speculativeWispID); err != nil {
+		return HandlerResult{}, true, fmt.Errorf("burning speculative wisp before waiting_manual: %w", err)
+	}
+	result, err := h.transitionToWaitingManual(state.rootBeadID, state.wispID, state.wispIteration,
+		state.gateConfig, GateResult{}, reason, "", state.meta, state.now)
+	return result, true, err
+}
+
+func replayGateResult(meta map[string]string) GateResult {
+	result := GateResult{
+		Outcome:   meta[FieldGateOutcome],
+		Stdout:    meta[FieldGateStdout],
+		Stderr:    meta[FieldGateStderr],
+		Truncated: meta[FieldGateTruncated] == "true",
+	}
+	if exitCode, ok := DecodeInt(meta[FieldGateExitCode]); ok {
+		result.ExitCode = &exitCode
+	}
+	if retryCount, ok := DecodeInt(meta[FieldGateRetryCount]); ok {
+		result.RetryCount = retryCount
+	}
+	if durationMs, ok := DecodeInt(meta[FieldGateDurationMs]); ok {
+		result.Duration = time.Duration(durationMs) * time.Millisecond
+	}
+	return result
+}
+
+func persistGateOutcomeFailure(h *Handler, rootBeadID, speculativeWispID string, persistErr error) (HandlerResult, error) {
+	if burnErr := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); burnErr != nil {
+		return HandlerResult{}, fmt.Errorf("persisting gate outcome: %w; additionally burning speculative wisp: %w", persistErr, burnErr)
+	}
+	return HandlerResult{}, fmt.Errorf("persisting gate outcome: %w", persistErr)
+}
+
+func terminalReasonFor(gateResult GateResult, gateConfig GateConfig, iteration, maxIterations int) (string, bool) {
 	switch {
 	case gateResult.Outcome == GatePass:
-		isTerminal = true
-		terminalReason = TerminalApproved
+		return TerminalApproved, true
 	case gateResult.Outcome == GateTimeout && gateConfig.TimeoutAction == TimeoutActionTerminate:
-		isTerminal = true
-		terminalReason = TerminalNoConvergence
-	case wispIteration >= maxIterations:
-		// At max iterations with non-pass outcome.
-		isTerminal = true
-		terminalReason = TerminalNoConvergence
+		return TerminalNoConvergence, true
+	case iteration >= maxIterations:
+		return TerminalNoConvergence, true
+	default:
+		return "", false
 	}
+}
 
+func finishWispClosed(
+	h *Handler,
+	ctx context.Context,
+	state wispClosedContext,
+	speculativeWispID string,
+	speculativePourErr error,
+	gateResult GateResult,
+) (HandlerResult, error) {
+	if !state.skipGateEval {
+		if err := h.persistGateOutcome(state.rootBeadID, state.wispID, gateResult); err != nil {
+			return persistGateOutcomeFailure(h, state.rootBeadID, speculativeWispID, err)
+		}
+	}
+	if gateResult.Outcome == GateTimeout && state.gateConfig.TimeoutAction == TimeoutActionManual {
+		if err := h.burnSpeculativeWisp(state.rootBeadID, speculativeWispID); err != nil {
+			return HandlerResult{}, fmt.Errorf("burning speculative wisp before waiting_manual: %w", err)
+		}
+		return h.transitionToWaitingManual(state.rootBeadID, state.wispID, state.wispIteration,
+			state.gateConfig, gateResult, WaitTimeout, gateResult.Outcome, state.meta, state.now)
+	}
+	terminalReason, isTerminal := terminalReasonFor(gateResult, state.gateConfig, state.wispIteration, state.maxIterations)
 	if !isTerminal {
 		if speculativePourErr != nil {
-			return h.handleSlingFailure(rootBeadID, wispID, wispIteration,
-				gateConfig, gateResult, meta, now)
+			return handleSlingFailure(h, state.rootBeadID, state.wispID, state.wispIteration,
+				state.gateConfig, gateResult, state.meta, state.now)
 		}
-		// Iterate: clear verdict and use speculatively poured wisp.
-		return h.iterate(ctx, rootBeadID, wispID, wispIteration, gateConfig, gateResult, meta, now, speculativeWispID)
+		return h.iterate(ctx, state.rootBeadID, state.wispID, state.wispIteration,
+			state.gateConfig, gateResult, state.meta, state.now, speculativeWispID)
 	}
-
-	// Terminal transition - burn the speculative wisp if one was poured.
-	if err := h.burnSpeculativeWisp(rootBeadID, speculativeWispID); err != nil {
+	if err := h.burnSpeculativeWisp(state.rootBeadID, speculativeWispID); err != nil {
 		return HandlerResult{}, fmt.Errorf("burning speculative wisp before terminal transition: %w", err)
 	}
-	return h.terminate(rootBeadID, wispID, wispIteration, gateConfig, gateResult,
-		terminalReason, "controller", globalIteration, meta, now)
+	return h.terminate(terminalTransition{
+		rootBeadID:      state.rootBeadID,
+		wispID:          state.wispID,
+		iteration:       state.wispIteration,
+		gateConfig:      state.gateConfig,
+		gateResult:      gateResult,
+		reason:          terminalReason,
+		actor:           "controller",
+		globalIteration: state.globalIteration,
+		meta:            state.meta,
+	})
 }
 
 // transitionToWaitingManual handles the transition to waiting_manual state.
@@ -366,6 +429,20 @@ func (h *Handler) transitionToWaitingManual(
 	gateOutcome string,
 	meta map[string]string,
 	_ time.Time,
+) (HandlerResult, error) {
+	return transitionToWaitingManualImpl(h, rootBeadID, wispID, iteration,
+		gateConfig, gateResult, reason, gateOutcome, meta)
+}
+
+func transitionToWaitingManualImpl(
+	h *Handler,
+	rootBeadID, wispID string,
+	iteration int,
+	gateConfig GateConfig,
+	gateResult GateResult,
+	reason string,
+	gateOutcome string,
+	meta map[string]string,
 ) (HandlerResult, error) {
 	// Build action string for iteration event.
 	action := string(ActionWaitingManual)
@@ -399,7 +476,7 @@ func (h *Handler) transitionToWaitingManual(
 		IterationDurationMs:  iterDur.Milliseconds(),
 		CumulativeDurationMs: cumDur.Milliseconds(),
 	}
-	h.emitEvent(EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
+	emitEvent(h, EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
 
 	// Step 9: Commit point — write state changes.
 	// Write last_processed_wisp LAST (write ordering contract):
@@ -430,7 +507,7 @@ func (h *Handler) transitionToWaitingManual(
 		IterationDurationMs:  iterDur.Milliseconds(),
 		CumulativeDurationMs: cumDur.Milliseconds(),
 	}
-	h.emitEvent(EventWaitingManual, EventIDWaitingManual(rootBeadID, iteration), rootBeadID, wmPayload)
+	emitEvent(h, EventWaitingManual, EventIDWaitingManual(rootBeadID, iteration), rootBeadID, wmPayload)
 
 	return HandlerResult{
 		Action:        ActionWaitingManual,
@@ -453,55 +530,77 @@ func (h *Handler) iterate(
 	now time.Time,
 	speculativeWispID string,
 ) (HandlerResult, error) {
-	// Clear verdict for next iteration (only if verdict belongs to this wisp).
-	if meta[FieldAgentVerdictWisp] == wispID {
-		if err := h.Store.SetMetadata(rootBeadID, FieldAgentVerdict, ""); err != nil {
-			return HandlerResult{}, fmt.Errorf("clearing agent verdict: %w", err)
-		}
-		if err := h.Store.SetMetadata(rootBeadID, FieldAgentVerdictWisp, ""); err != nil {
-			return HandlerResult{}, fmt.Errorf("clearing agent verdict wisp: %w", err)
-		}
+	return iterateImpl(h, rootBeadID, wispID, iteration, gateConfig, gateResult, meta, now, speculativeWispID)
+}
+
+func iterateImpl(
+	h *Handler,
+	rootBeadID, wispID string,
+	iteration int,
+	gateConfig GateConfig,
+	gateResult GateResult,
+	meta map[string]string,
+	now time.Time,
+	speculativeWispID string,
+) (HandlerResult, error) {
+	if err := clearIterationVerdict(h, rootBeadID, wispID, meta); err != nil {
+		return HandlerResult{}, err
 	}
-
-	// Adopt speculatively poured wisp, or pour a new one as fallback.
-	nextIteration := iteration + 1
-	nextKey := IdempotencyKey(rootBeadID, nextIteration)
-
-	var nextWispID string
-	if speculativeWispID != "" {
-		// Speculative wisp was pre-poured in step 3b — adopt it.
-		nextWispID = speculativeWispID
-	} else {
-		// Fallback: pour now (e.g., at max iterations boundary or error).
-		formula := meta[FieldFormula]
-		vars := ExtractVars(meta)
-		evaluatePrompt := meta[FieldEvaluatePrompt]
-		var pourErr error
-		nextWispID, pourErr = h.Store.PourWisp(rootBeadID, formula, nextKey, vars, evaluatePrompt)
-		if pourErr != nil {
-			existingID, found, lookupErr := h.Store.FindByIdempotencyKey(nextKey)
-			if lookupErr == nil && found {
-				nextWispID = existingID
-			} else {
-				return h.handleSlingFailure(rootBeadID, wispID, iteration,
-					gateConfig, gateResult, meta, now)
-			}
-		}
+	nextWispID, slingFailed := resolveNextIterationWisp(h, rootBeadID, iteration, meta, speculativeWispID)
+	if slingFailed {
+		return handleSlingFailure(h, rootBeadID, wispID, iteration,
+			gateConfig, gateResult, meta, now)
 	}
 	if err := h.Store.ActivateWisp(nextWispID); err != nil {
 		return HandlerResult{}, fmt.Errorf("activating next wisp %q: %w", nextWispID, err)
 	}
+	return finishIteration(h, rootBeadID, wispID, iteration, gateConfig, gateResult, meta, nextWispID)
+}
 
-	// Compute durations.
+func clearIterationVerdict(h *Handler, rootBeadID, wispID string, meta map[string]string) error {
+	if meta[FieldAgentVerdictWisp] != wispID {
+		return nil
+	}
+	if err := h.Store.SetMetadata(rootBeadID, FieldAgentVerdict, ""); err != nil {
+		return fmt.Errorf("clearing agent verdict: %w", err)
+	}
+	if err := h.Store.SetMetadata(rootBeadID, FieldAgentVerdictWisp, ""); err != nil {
+		return fmt.Errorf("clearing agent verdict wisp: %w", err)
+	}
+	return nil
+}
+
+func resolveNextIterationWisp(h *Handler, rootBeadID string, iteration int, meta map[string]string, speculativeWispID string) (string, bool) {
+	if speculativeWispID != "" {
+		return speculativeWispID, false
+	}
+	nextKey := IdempotencyKey(rootBeadID, iteration+1)
+	nextWispID, err := h.Store.PourWisp(rootBeadID, meta[FieldFormula], nextKey,
+		ExtractVars(meta), meta[FieldEvaluatePrompt])
+	if err == nil {
+		return nextWispID, false
+	}
+	existingID, found, lookupErr := h.Store.FindByIdempotencyKey(nextKey)
+	if lookupErr == nil && found {
+		return existingID, false
+	}
+	return "", true
+}
+
+func finishIteration(
+	h *Handler,
+	rootBeadID, wispID string,
+	iteration int,
+	gateConfig GateConfig,
+	gateResult GateResult,
+	meta map[string]string,
+	nextWispID string,
+) (HandlerResult, error) {
 	iterDur, cumDur := h.computeDurations(rootBeadID, wispID)
-
-	// Read verdict for event payload.
 	verdict := ""
 	if meta[FieldAgentVerdictWisp] == wispID {
 		verdict = NormalizeVerdict(meta[FieldAgentVerdict])
 	}
-
-	// Step 8: Emit ConvergenceIteration event.
 	gateOutcome := gateResult.Outcome
 	iterPayload := IterationPayload{
 		Iteration:            iteration,
@@ -516,20 +615,15 @@ func (h *Handler) iterate(
 		IterationDurationMs:  iterDur.Milliseconds(),
 		CumulativeDurationMs: cumDur.Milliseconds(),
 	}
-	h.emitEvent(EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
-
-	// Step 9: Commit point.
-	// Write last_processed_wisp LAST — it is the dedup marker.
+	emitEvent(h, EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
 	if err := h.Store.SetMetadata(rootBeadID, FieldActiveWisp, nextWispID); err != nil {
 		return HandlerResult{}, fmt.Errorf("setting active wisp: %w", err)
 	}
 	if err := h.Store.SetMetadata(rootBeadID, FieldLastProcessedWisp, wispID); err != nil {
 		return HandlerResult{}, fmt.Errorf("setting last processed wisp: %w", err)
 	}
-	// Clear pending_next_wisp after the dedup marker commits. If this best-effort
-	// cleanup fails, validPendingNextWisp will self-heal on the next entry.
+	// Best-effort cleanup. validPendingNextWisp self-heals if this fails.
 	_ = h.Store.SetMetadata(rootBeadID, FieldPendingNextWisp, "")
-
 	return HandlerResult{
 		Action:      ActionIterate,
 		Iteration:   iteration,
@@ -538,17 +632,33 @@ func (h *Handler) iterate(
 	}, nil
 }
 
+type terminalTransition struct {
+	rootBeadID      string
+	wispID          string
+	iteration       int
+	gateConfig      GateConfig
+	gateResult      GateResult
+	reason          string
+	actor           string
+	globalIteration int
+	meta            map[string]string
+}
+
 // terminate handles the terminal transition (approved or no_convergence).
-func (h *Handler) terminate(
-	rootBeadID, wispID string,
-	iteration int,
-	gateConfig GateConfig,
-	gateResult GateResult,
-	reason, actor string,
-	globalIteration int,
-	meta map[string]string,
-	_ time.Time,
-) (HandlerResult, error) {
+func (h *Handler) terminate(transition terminalTransition) (HandlerResult, error) {
+	return terminateImpl(h, transition)
+}
+
+func terminateImpl(h *Handler, transition terminalTransition) (HandlerResult, error) {
+	rootBeadID := transition.rootBeadID
+	wispID := transition.wispID
+	iteration := transition.iteration
+	gateConfig := transition.gateConfig
+	gateResult := transition.gateResult
+	reason := transition.reason
+	actor := transition.actor
+	globalIteration := transition.globalIteration
+	meta := transition.meta
 	// Compute durations.
 	iterDur, cumDur := h.computeDurations(rootBeadID, wispID)
 
@@ -576,7 +686,7 @@ func (h *Handler) terminate(
 		IterationDurationMs:  iterDur.Milliseconds(),
 		CumulativeDurationMs: cumDur.Milliseconds(),
 	}
-	h.emitEvent(EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
+	emitEvent(h, EventIteration, EventIDIteration(rootBeadID, iteration), rootBeadID, iterPayload)
 
 	// Emit ConvergenceTerminated event.
 	termPayload := TerminatedPayload{
@@ -586,7 +696,7 @@ func (h *Handler) terminate(
 		Actor:                actor,
 		CumulativeDurationMs: cumDur.Milliseconds(),
 	}
-	h.emitEvent(EventTerminated, EventIDTerminated(rootBeadID), rootBeadID, termPayload)
+	emitEvent(h, EventTerminated, EventIDTerminated(rootBeadID), rootBeadID, termPayload)
 
 	// Step 9: Commit point.
 	// Write terminal_reason and terminal_actor BEFORE state=terminated,
@@ -615,7 +725,8 @@ func (h *Handler) terminate(
 }
 
 // handleSlingFailure transitions to waiting_manual when PourWisp fails.
-func (h *Handler) handleSlingFailure(
+func handleSlingFailure(
+	h *Handler,
 	rootBeadID, wispID string,
 	iteration int,
 	gateConfig GateConfig,
@@ -677,37 +788,38 @@ func (h *Handler) evaluateGate(
 // Persists the full result for replay fidelity: stdout, stderr, duration,
 // and truncated flag are needed to reconstruct event payloads after crash recovery.
 func (h *Handler) persistGateOutcome(rootBeadID, wispID string, result GateResult) error {
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateOutcome, result.Outcome); err != nil {
-		return err
+	for _, entry := range gateOutcomeMetadata(result) {
+		if err := h.Store.SetMetadata(rootBeadID, entry.key, entry.value); err != nil {
+			return err
+		}
 	}
+	// Write gate_outcome_wisp LAST — this is the idempotency marker.
+	return h.Store.SetMetadata(rootBeadID, FieldGateOutcomeWisp, wispID)
+}
+
+type gateOutcomeMetadataEntry struct {
+	key   string
+	value string
+}
+
+func gateOutcomeMetadata(result GateResult) []gateOutcomeMetadataEntry {
 	exitCode := ""
 	if result.ExitCode != nil {
 		exitCode = EncodeInt(*result.ExitCode)
-	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateExitCode, exitCode); err != nil {
-		return err
-	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateRetryCount, EncodeInt(result.RetryCount)); err != nil {
-		return err
-	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateStdout, result.Stdout); err != nil {
-		return err
-	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateStderr, result.Stderr); err != nil {
-		return err
-	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateDurationMs, strconv.FormatInt(result.Duration.Milliseconds(), 10)); err != nil {
-		return err
 	}
 	truncated := ""
 	if result.Truncated {
 		truncated = "true"
 	}
-	if err := h.Store.SetMetadata(rootBeadID, FieldGateTruncated, truncated); err != nil {
-		return err
+	return []gateOutcomeMetadataEntry{
+		{key: FieldGateOutcome, value: result.Outcome},
+		{key: FieldGateExitCode, value: exitCode},
+		{key: FieldGateRetryCount, value: EncodeInt(result.RetryCount)},
+		{key: FieldGateStdout, value: result.Stdout},
+		{key: FieldGateStderr, value: result.Stderr},
+		{key: FieldGateDurationMs, value: strconv.FormatInt(result.Duration.Milliseconds(), 10)},
+		{key: FieldGateTruncated, value: truncated},
 	}
-	// Write gate_outcome_wisp LAST — this is the idempotency marker.
-	return h.Store.SetMetadata(rootBeadID, FieldGateOutcomeWisp, wispID)
 }
 
 // deriveIterationCount counts closed child wisps with convergence idempotency
@@ -731,37 +843,44 @@ func (h *Handler) deriveIterationCount(rootBeadID string) (int, error) {
 // Returns zero durations on error (best-effort).
 func (h *Handler) computeDurations(rootBeadID, wispID string) (iterDur, cumDur time.Duration) {
 	if wispID != "" {
-		wispInfo, err := h.Store.GetBead(wispID)
-		if err == nil && !wispInfo.ClosedAt.IsZero() && !wispInfo.CreatedAt.IsZero() {
-			iterDur = wispInfo.ClosedAt.Sub(wispInfo.CreatedAt)
+		if wispInfo, err := h.Store.GetBead(wispID); err == nil {
+			iterDur, _ = closedBeadDuration(wispInfo)
 		}
 	}
 
-	// Cumulative: sum durations of all closed convergence children.
 	children, err := h.Store.Children(rootBeadID)
 	if err != nil {
 		return iterDur, 0
 	}
 	prefix := IdempotencyKeyPrefix(rootBeadID)
 	for _, child := range children {
-		if strings.HasPrefix(child.IdempotencyKey, prefix) && child.Status == "closed" &&
-			!child.ClosedAt.IsZero() && !child.CreatedAt.IsZero() {
-			cumDur += child.ClosedAt.Sub(child.CreatedAt)
+		if !strings.HasPrefix(child.IdempotencyKey, prefix) {
+			continue
+		}
+		if duration, closed := closedBeadDuration(child); closed {
+			cumDur += duration
 		}
 	}
 	return iterDur, cumDur
 }
 
+func closedBeadDuration(bead BeadInfo) (time.Duration, bool) {
+	if bead.Status != "closed" || bead.ClosedAt.IsZero() || bead.CreatedAt.IsZero() {
+		return 0, false
+	}
+	return bead.ClosedAt.Sub(bead.CreatedAt), true
+}
+
 // emitEvent emits a convergence event through the EventEmitter.
-func (h *Handler) emitEvent(eventType, eventID, beadID string, payload any) {
+func emitEvent(h *Handler, eventType, eventID, beadID string, payload any) {
 	if h.Emitter == nil {
 		return
 	}
 	h.Emitter.Emit(eventType, eventID, beadID, MarshalPayload(payload), false)
 }
 
-// clock returns the current time, using the injected Clock or time.Now.
-func (h *Handler) clock() time.Time {
+// handlerClock returns the current time, using the injected Clock or time.Now.
+func handlerClock(h *Handler) time.Time {
 	if h.Clock != nil {
 		return h.Clock()
 	}

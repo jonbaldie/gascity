@@ -12,6 +12,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type convergeListEntry struct {
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	Iteration string `json:"iteration"`
+	Gate      string `json:"gate"`
+	Formula   string `json:"formula"`
+	Target    string `json:"target"`
+	Title     string `json:"title"`
+}
+
 func newConvergeCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "converge",
@@ -126,67 +136,61 @@ func newConvergeStatusCmd(stdout, stderr io.Writer) *cobra.Command {
 		Short: "Show convergence loop status",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			beadID := args[0]
-			store, code := openCityStore(stderr, "gc converge status")
-			if code != 0 {
-				return errExit
-			}
-			b, err := store.Get(beadID)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc converge status: %v\n", err) //nolint:errcheck
-				return errExit
-			}
-			if b.Type != "convergence" {
-				fmt.Fprintf(stderr, "gc converge status: bead %s is type %q, not convergence\n", beadID, b.Type) //nolint:errcheck
-				return errExit
-			}
-
-			meta := b.Metadata
-			if meta == nil {
-				meta = map[string]string{}
-			}
-
-			if jsonOutput {
-				data, _ := json.MarshalIndent(meta, "", "  ")
-				fmt.Fprintln(stdout, string(data)) //nolint:errcheck
-				return nil
-			}
-
-			state := meta[convergence.FieldState]
-			iteration, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
-			maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
-			gateMode := meta[convergence.FieldGateMode]
-			formula := meta[convergence.FieldFormula]
-			target := meta[convergence.FieldTarget]
-			gateOutcome := meta[convergence.FieldGateOutcome]
-			waitingReason := meta[convergence.FieldWaitingReason]
-			terminalReason := meta[convergence.FieldTerminalReason]
-			activeWisp := meta[convergence.FieldActiveWisp]
-
-			fmt.Fprintf(stdout, "ID:              %s\n", beadID)                //nolint:errcheck
-			fmt.Fprintf(stdout, "Title:           %s\n", b.Title)               //nolint:errcheck
-			fmt.Fprintf(stdout, "State:           %s\n", state)                 //nolint:errcheck
-			fmt.Fprintf(stdout, "Iteration:       %d/%d\n", iteration, maxIter) //nolint:errcheck
-			fmt.Fprintf(stdout, "Formula:         %s\n", formula)               //nolint:errcheck
-			fmt.Fprintf(stdout, "Target:          %s\n", target)                //nolint:errcheck
-			fmt.Fprintf(stdout, "Gate:            %s\n", gateMode)              //nolint:errcheck
-			if gateOutcome != "" {
-				fmt.Fprintf(stdout, "Gate Outcome:    %s\n", gateOutcome) //nolint:errcheck
-			}
-			if activeWisp != "" {
-				fmt.Fprintf(stdout, "Active Wisp:     %s\n", activeWisp) //nolint:errcheck
-			}
-			if waitingReason != "" {
-				fmt.Fprintf(stdout, "Waiting:         %s\n", waitingReason) //nolint:errcheck
-			}
-			if terminalReason != "" {
-				fmt.Fprintf(stdout, "Terminal:        %s\n", terminalReason) //nolint:errcheck
-			}
-			return nil
+			return runConvergeStatus(stdout, stderr, args[0], jsonOutput)
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	return cmd
+}
+
+func runConvergeStatus(stdout, stderr io.Writer, beadID string, jsonOutput bool) error {
+	store, code := openCityStore(stderr, "gc converge status")
+	if code != 0 {
+		return errExit
+	}
+	b, err := store.Get(beadID)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc converge status: %v\n", err) //nolint:errcheck
+		return errExit
+	}
+	if b.Type != "convergence" {
+		fmt.Fprintf(stderr, "gc converge status: bead %s is type %q, not convergence\n", beadID, b.Type) //nolint:errcheck
+		return errExit
+	}
+	meta := b.Metadata
+	if meta == nil {
+		meta = map[string]string{}
+	}
+	if jsonOutput {
+		data, _ := json.MarshalIndent(meta, "", "  ")
+		fmt.Fprintln(stdout, string(data)) //nolint:errcheck
+		return nil
+	}
+	return writeConvergeStatus(stdout, beadID, b.Title, meta)
+}
+
+func writeConvergeStatus(stdout io.Writer, beadID, title string, meta map[string]string) error {
+	state := meta[convergence.FieldState]
+	iteration, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
+	maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
+	fmt.Fprintf(stdout, "ID:              %s\n", beadID)                          //nolint:errcheck
+	fmt.Fprintf(stdout, "Title:           %s\n", title)                           //nolint:errcheck
+	fmt.Fprintf(stdout, "State:           %s\n", state)                           //nolint:errcheck
+	fmt.Fprintf(stdout, "Iteration:       %d/%d\n", iteration, maxIter)           //nolint:errcheck
+	fmt.Fprintf(stdout, "Formula:         %s\n", meta[convergence.FieldFormula])  //nolint:errcheck
+	fmt.Fprintf(stdout, "Target:          %s\n", meta[convergence.FieldTarget])   //nolint:errcheck
+	fmt.Fprintf(stdout, "Gate:            %s\n", meta[convergence.FieldGateMode]) //nolint:errcheck
+	writeConvergeStatusOptional(stdout, "Gate Outcome:", meta[convergence.FieldGateOutcome])
+	writeConvergeStatusOptional(stdout, "Active Wisp:", meta[convergence.FieldActiveWisp])
+	writeConvergeStatusOptional(stdout, "Waiting:", meta[convergence.FieldWaitingReason])
+	writeConvergeStatusOptional(stdout, "Terminal:", meta[convergence.FieldTerminalReason])
+	return nil
+}
+
+func writeConvergeStatusOptional(stdout io.Writer, label, value string) {
+	if value != "" {
+		fmt.Fprintf(stdout, "%-16s %s\n", label, value) //nolint:errcheck
+	}
 }
 
 func newConvergeApproveCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -232,71 +236,7 @@ func newConvergeListCmd(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "list",
 		Short: "List convergence loops",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			store, code := openCityStore(stderr, "gc converge list")
-			if code != 0 {
-				return errExit
-			}
-			query := beads.ListQuery{Type: "convergence"}
-			if all {
-				query.IncludeClosed = true
-			}
-			beadList, err := store.List(query)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc converge list: %v\n", err) //nolint:errcheck
-				return errExit
-			}
-
-			type convEntry struct {
-				ID        string `json:"id"`
-				State     string `json:"state"`
-				Iteration string `json:"iteration"`
-				Gate      string `json:"gate"`
-				Formula   string `json:"formula"`
-				Target    string `json:"target"`
-				Title     string `json:"title"`
-			}
-			var entries []convEntry
-			for _, b := range beadList {
-				meta := b.Metadata
-				if meta == nil {
-					meta = map[string]string{}
-				}
-				state := meta[convergence.FieldState]
-				if stateFilter != "" && state != stateFilter {
-					continue
-				}
-				iter, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
-				maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
-				entries = append(entries, convEntry{
-					ID:        b.ID,
-					State:     state,
-					Iteration: fmt.Sprintf("%d/%d", iter, maxIter),
-					Gate:      meta[convergence.FieldGateMode],
-					Formula:   meta[convergence.FieldFormula],
-					Target:    meta[convergence.FieldTarget],
-					Title:     b.Title,
-				})
-			}
-
-			if jsonOutput {
-				data, _ := json.MarshalIndent(entries, "", "  ")
-				fmt.Fprintln(stdout, string(data)) //nolint:errcheck
-				return nil
-			}
-
-			if len(entries) == 0 {
-				fmt.Fprintln(stdout, "No convergence loops found.") //nolint:errcheck
-				return nil
-			}
-
-			// Table output.
-			fmt.Fprintf(stdout, "%-14s %-10s %-10s %-10s %-26s %-16s %s\n", //nolint:errcheck
-				"ID", "STATE", "ITERATION", "GATE", "FORMULA", "TARGET", "TITLE")
-			for _, e := range entries {
-				fmt.Fprintf(stdout, "%-14s %-10s %-10s %-10s %-26s %-16s %s\n", //nolint:errcheck
-					e.ID, e.State, e.Iteration, e.Gate, e.Formula, e.Target, e.Title)
-			}
-			return nil
+			return runConvergeList(stdout, stderr, all, stateFilter, jsonOutput)
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "Include closed/terminated loops")
@@ -305,75 +245,143 @@ func newConvergeListCmd(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
+func runConvergeList(stdout, stderr io.Writer, all bool, stateFilter string, jsonOutput bool) error {
+	store, code := openCityStore(stderr, "gc converge list")
+	if code != 0 {
+		return errExit
+	}
+	query := beads.ListQuery{Type: "convergence", IncludeClosed: all}
+	beadList, err := store.List(query)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc converge list: %v\n", err) //nolint:errcheck
+		return errExit
+	}
+	entries := convergeListEntries(beadList, stateFilter)
+	return writeConvergeList(stdout, entries, jsonOutput)
+}
+
+func convergeListEntries(beadList []beads.Bead, stateFilter string) []convergeListEntry {
+	var entries []convergeListEntry
+	for _, b := range beadList {
+		meta := b.Metadata
+		if meta == nil {
+			meta = map[string]string{}
+		}
+		state := meta[convergence.FieldState]
+		if stateFilter != "" && state != stateFilter {
+			continue
+		}
+		iter, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
+		maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
+		entries = append(entries, convergeListEntry{
+			ID:        b.ID,
+			State:     state,
+			Iteration: fmt.Sprintf("%d/%d", iter, maxIter),
+			Gate:      meta[convergence.FieldGateMode],
+			Formula:   meta[convergence.FieldFormula],
+			Target:    meta[convergence.FieldTarget],
+			Title:     b.Title,
+		})
+	}
+	return entries
+}
+
+func writeConvergeList(stdout io.Writer, entries []convergeListEntry, jsonOutput bool) error {
+	if jsonOutput {
+		data, _ := json.MarshalIndent(entries, "", "  ")
+		fmt.Fprintln(stdout, string(data)) //nolint:errcheck
+		return nil
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(stdout, "No convergence loops found.") //nolint:errcheck
+		return nil
+	}
+	writeConvergeListTable(stdout, entries)
+	return nil
+}
+
+func writeConvergeListTable(stdout io.Writer, entries []convergeListEntry) {
+	fmt.Fprintf(stdout, "%-14s %-10s %-10s %-10s %-26s %-16s %s\n", //nolint:errcheck
+		"ID", "STATE", "ITERATION", "GATE", "FORMULA", "TARGET", "TITLE")
+	for _, e := range entries {
+		fmt.Fprintf(stdout, "%-14s %-10s %-10s %-10s %-26s %-16s %s\n", //nolint:errcheck
+			e.ID, e.State, e.Iteration, e.Gate, e.Formula, e.Target, e.Title)
+	}
+}
+
 func newConvergeTestGateCmd(stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "test-gate <bead-id>",
 		Short: "Dry-run the gate condition (no state changes)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			beadID := args[0]
-			store, code := openCityStore(stderr, "gc converge test-gate")
-			if code != 0 {
-				return errExit
-			}
-			b, err := store.Get(beadID)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc converge test-gate: %v\n", err) //nolint:errcheck
-				return errExit
-			}
-			if b.Type != "convergence" {
-				fmt.Fprintf(stderr, "gc converge test-gate: bead %s is type %q, not convergence\n", beadID, b.Type) //nolint:errcheck
-				return errExit
-			}
-			meta := b.Metadata
-			if meta == nil {
-				meta = map[string]string{}
-			}
-
-			gateConfig, err := convergence.ParseGateConfig(meta)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc converge test-gate: %v\n", err) //nolint:errcheck
-				return errExit
-			}
-
-			if gateConfig.Mode == convergence.GateModeManual {
-				fmt.Fprintln(stdout, "Gate mode is manual — no condition to test.") //nolint:errcheck
-				return nil
-			}
-			if gateConfig.Condition == "" {
-				fmt.Fprintln(stdout, "No gate condition configured.") //nolint:errcheck
-				return nil
-			}
-
-			cityPath, _ := resolveCity()
-			iter, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
-			maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
-			env := convergence.ConditionEnv{
-				BeadID:        beadID,
-				Iteration:     iter,
-				MaxIterations: maxIter,
-				WispID:        meta[convergence.FieldActiveWisp],
-				CityPath:      cityPath,
-				DocPath:       meta[convergence.VarPrefix+"doc_path"],
-			}
-
-			fmt.Fprintf(stdout, "Testing gate: %s\n", gateConfig.Condition) //nolint:errcheck
-			result := convergence.RunCondition(
-				context.TODO(),
-				gateConfig.Condition, env, gateConfig.Timeout, 0,
-			)
-			fmt.Fprintf(stdout, "Outcome:  %s\n", result.Outcome) //nolint:errcheck
-			if result.ExitCode != nil {
-				fmt.Fprintf(stdout, "Exit:     %d\n", *result.ExitCode) //nolint:errcheck
-			}
-			if result.Stdout != "" {
-				fmt.Fprintf(stdout, "Stdout:\n%s\n", result.Stdout) //nolint:errcheck
-			}
-			if result.Stderr != "" {
-				fmt.Fprintf(stdout, "Stderr:\n%s\n", result.Stderr) //nolint:errcheck
-			}
-			return nil
+			return runConvergeTestGate(stdout, stderr, args[0])
 		},
+	}
+}
+
+func runConvergeTestGate(stdout, stderr io.Writer, beadID string) error {
+	store, code := openCityStore(stderr, "gc converge test-gate")
+	if code != 0 {
+		return errExit
+	}
+	b, err := store.Get(beadID)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc converge test-gate: %v\n", err) //nolint:errcheck
+		return errExit
+	}
+	if b.Type != "convergence" {
+		fmt.Fprintf(stderr, "gc converge test-gate: bead %s is type %q, not convergence\n", beadID, b.Type) //nolint:errcheck
+		return errExit
+	}
+	meta := b.Metadata
+	if meta == nil {
+		meta = map[string]string{}
+	}
+	gateConfig, err := convergence.ParseGateConfig(meta)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc converge test-gate: %v\n", err) //nolint:errcheck
+		return errExit
+	}
+	if gateConfig.Mode == convergence.GateModeManual {
+		fmt.Fprintln(stdout, "Gate mode is manual — no condition to test.") //nolint:errcheck
+		return nil
+	}
+	if gateConfig.Condition == "" {
+		fmt.Fprintln(stdout, "No gate condition configured.") //nolint:errcheck
+		return nil
+	}
+	return executeConvergeGate(stdout, beadID, meta, gateConfig)
+}
+
+func executeConvergeGate(stdout io.Writer, beadID string, meta map[string]string, gateConfig convergence.GateConfig) error {
+	cityPath, _ := resolveCity()
+	iter, _ := convergence.DecodeInt(meta[convergence.FieldIteration])
+	maxIter, _ := convergence.DecodeInt(meta[convergence.FieldMaxIterations])
+	env := convergence.ConditionEnv{
+		BeadID:        beadID,
+		Iteration:     iter,
+		MaxIterations: maxIter,
+		WispID:        meta[convergence.FieldActiveWisp],
+		CityPath:      cityPath,
+		DocPath:       meta[convergence.VarPrefix+"doc_path"],
+	}
+	fmt.Fprintf(stdout, "Testing gate: %s\n", gateConfig.Condition) //nolint:errcheck
+	result := convergence.RunCondition(context.TODO(), gateConfig.Condition, env, gateConfig.Timeout, 0)
+	writeConvergeGateResult(stdout, result)
+	return nil
+}
+
+func writeConvergeGateResult(stdout io.Writer, result convergence.GateResult) {
+	fmt.Fprintf(stdout, "Outcome:  %s\n", result.Outcome) //nolint:errcheck
+	if result.ExitCode != nil {
+		fmt.Fprintf(stdout, "Exit:     %d\n", *result.ExitCode) //nolint:errcheck
+	}
+	if result.Stdout != "" {
+		fmt.Fprintf(stdout, "Stdout:\n%s\n", result.Stdout) //nolint:errcheck
+	}
+	if result.Stderr != "" {
+		fmt.Fprintf(stdout, "Stderr:\n%s\n", result.Stderr) //nolint:errcheck
 	}
 }
 

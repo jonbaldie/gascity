@@ -163,66 +163,86 @@ type AgentCatalog struct {
 // import launch path this is usually empty because BootstrapPacks is
 // empty, but upgraded installs may still carry compatibility state.
 func LoadCityCatalog(packSkillsDir string, imported ...config.DiscoveredSkillCatalog) (CityCatalog, error) {
-	var (
-		cat       CityCatalog
-		nameOwner = make(map[string]int) // name → index into cat.Entries
-		ownedSet  = make(map[string]struct{})
-	)
-
-	addEntry := func(entry SkillEntry) {
-		if existing, dup := nameOwner[entry.Name]; dup {
-			cat.Shadowed = append(cat.Shadowed, ShadowedEntry{
-				Name:   entry.Name,
-				Winner: cat.Entries[existing].Origin,
-				Loser:  entry.Origin,
-			})
-			return
-		}
-		nameOwner[entry.Name] = len(cat.Entries)
-		cat.Entries = append(cat.Entries, entry)
-	}
-
-	addRoot := func(root string) {
-		if root == "" {
-			return
-		}
-		abs, err := filepath.Abs(root)
-		if err != nil {
-			return
-		}
-		if _, dup := ownedSet[abs]; dup {
-			return
-		}
-		ownedSet[abs] = struct{}{}
-		cat.OwnedRoots = append(cat.OwnedRoots, abs)
-	}
-
-	if packSkillsDir != "" {
-		addRoot(packSkillsDir)
-	}
+	var cat CityCatalog
+	nameOwner := make(map[string]int) // name → index into cat.Entries
+	ownedSet := make(map[string]struct{})
+	addCatalogRoot(&cat, ownedSet, packSkillsDir)
 	for _, catalog := range imported {
-		addRoot(catalog.SourceDir)
+		addCatalogRoot(&cat, ownedSet, catalog.SourceDir)
 	}
 	bootstrapDirs, err := bootstrapSkillDirs()
 	if err != nil {
 		return cat, err
 	}
 	for _, bd := range bootstrapDirs {
-		addRoot(bd.Dir)
+		addCatalogRoot(&cat, ownedSet, bd.Dir)
 	}
 
 	// City pack first — wins precedence over imported and compatibility
 	// bootstrap entries.
-	if packSkillsDir != "" {
-		entries, err := readSkillDir(packSkillsDir, "city")
-		if err != nil {
-			return cat, fmt.Errorf("reading city pack skills %q: %w", packSkillsDir, err)
-		}
-		for _, e := range entries {
-			addEntry(e)
-		}
+	if err := addCityCatalogEntries(&cat, nameOwner, packSkillsDir); err != nil {
+		return cat, err
+	}
+	if err := addImportedCatalogEntries(&cat, nameOwner, imported); err != nil {
+		return cat, err
+	}
+	if err := addBootstrapCatalogEntries(&cat, nameOwner, bootstrapDirs); err != nil {
+		return cat, err
 	}
 
+	sort.Slice(cat.Entries, func(i, j int) bool { return cat.Entries[i].Name < cat.Entries[j].Name })
+	sort.Slice(cat.Shadowed, func(i, j int) bool { return cat.Shadowed[i].Name < cat.Shadowed[j].Name })
+	sort.Strings(cat.OwnedRoots)
+	return cat, nil
+}
+
+func addCatalogRoot(cat *CityCatalog, ownedSet map[string]struct{}, root string) {
+	if root == "" {
+		return
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return
+	}
+	if _, dup := ownedSet[abs]; dup {
+		return
+	}
+	ownedSet[abs] = struct{}{}
+	cat.OwnedRoots = append(cat.OwnedRoots, abs)
+}
+
+func addCatalogEntry(cat *CityCatalog, nameOwner map[string]int, entry SkillEntry) {
+	if existing, dup := nameOwner[entry.Name]; dup {
+		cat.Shadowed = append(cat.Shadowed, ShadowedEntry{
+			Name:   entry.Name,
+			Winner: cat.Entries[existing].Origin,
+			Loser:  entry.Origin,
+		})
+		return
+	}
+	nameOwner[entry.Name] = len(cat.Entries)
+	cat.Entries = append(cat.Entries, entry)
+}
+
+func addCatalogEntries(cat *CityCatalog, nameOwner map[string]int, entries []SkillEntry) {
+	for _, entry := range entries {
+		addCatalogEntry(cat, nameOwner, entry)
+	}
+}
+
+func addCityCatalogEntries(cat *CityCatalog, nameOwner map[string]int, packSkillsDir string) error {
+	if packSkillsDir == "" {
+		return nil
+	}
+	entries, err := readSkillDir(packSkillsDir, "city")
+	if err != nil {
+		return fmt.Errorf("reading city pack skills %q: %w", packSkillsDir, err)
+	}
+	addCatalogEntries(cat, nameOwner, entries)
+	return nil
+}
+
+func addImportedCatalogEntries(cat *CityCatalog, nameOwner map[string]int, imported []config.DiscoveredSkillCatalog) error {
 	for _, catalog := range imported {
 		origin := strings.TrimSpace(catalog.BindingName)
 		if origin == "" {
@@ -233,31 +253,28 @@ func LoadCityCatalog(packSkillsDir string, imported ...config.DiscoveredSkillCat
 		}
 		entries, err := readSkillDir(catalog.SourceDir, origin)
 		if err != nil {
-			return cat, fmt.Errorf("reading imported pack %q skills %q: %w", origin, catalog.SourceDir, err)
+			return fmt.Errorf("reading imported pack %q skills %q: %w", origin, catalog.SourceDir, err)
 		}
-		for _, e := range entries {
+		for index := range entries {
 			if catalog.BindingName != "" {
-				e.Name = catalog.BindingName + "." + e.Name
-				e.Origin = catalog.BindingName
+				entries[index].Name = catalog.BindingName + "." + entries[index].Name
+				entries[index].Origin = catalog.BindingName
 			}
-			addEntry(e)
 		}
+		addCatalogEntries(cat, nameOwner, entries)
 	}
+	return nil
+}
 
-	for _, bd := range bootstrapDirs {
-		entries, err := readSkillDir(bd.Dir, bd.Name)
+func addBootstrapCatalogEntries(cat *CityCatalog, nameOwner map[string]int, bootstrapDirs []namedSkillsDir) error {
+	for _, bootstrapDir := range bootstrapDirs {
+		entries, err := readSkillDir(bootstrapDir.Dir, bootstrapDir.Name)
 		if err != nil {
-			return cat, fmt.Errorf("reading compatibility bootstrap pack %q skills %q: %w", bd.Name, bd.Dir, err)
+			return fmt.Errorf("reading compatibility bootstrap pack %q skills %q: %w", bootstrapDir.Name, bootstrapDir.Dir, err)
 		}
-		for _, e := range entries {
-			addEntry(e)
-		}
+		addCatalogEntries(cat, nameOwner, entries)
 	}
-
-	sort.Slice(cat.Entries, func(i, j int) bool { return cat.Entries[i].Name < cat.Entries[j].Name })
-	sort.Slice(cat.Shadowed, func(i, j int) bool { return cat.Shadowed[i].Name < cat.Shadowed[j].Name })
-	sort.Strings(cat.OwnedRoots)
-	return cat, nil
+	return nil
 }
 
 // LoadAgentCatalog reads the agent's local skills directory, returning
@@ -371,23 +388,38 @@ type Result struct {
 // returned are sink-level fatal errors; per-entry errors are recorded
 // in Result.Warnings and do not abort the pass.
 func Run(req Request) (Result, error) {
+	absSink, desiredByName, owned, result, err := prepareRun(req)
+	if err != nil {
+		return Result{}, err
+	}
+	migrateLegacyStubs(absSink, req.LegacyNames, &result)
+	if err := cleanupSink(absSink, desiredByName, owned, &result); err != nil {
+		return result, err
+	}
+	if err := createRemaining(absSink, desiredByName, &result); err != nil {
+		return result, err
+	}
+	sortRunResult(&result)
+	return result, nil
+}
+
+func prepareRun(req Request) (string, map[string]SkillEntry, []string, Result, error) {
+	var result Result
 	if req.SinkDir == "" {
-		return Result{}, errors.New("materialize: SinkDir is required")
+		return "", nil, nil, Result{}, errors.New("materialize: SinkDir is required")
 	}
 	absSink, err := filepath.Abs(req.SinkDir)
 	if err != nil {
-		return Result{}, fmt.Errorf("resolving sink dir %q: %w", req.SinkDir, err)
+		return "", nil, nil, Result{}, fmt.Errorf("resolving sink dir %q: %w", req.SinkDir, err)
 	}
 	if err := os.MkdirAll(absSink, 0o755); err != nil {
-		return Result{}, fmt.Errorf("creating sink dir %q: %w", absSink, err)
+		return "", nil, nil, Result{}, fmt.Errorf("creating sink dir %q: %w", absSink, err)
 	}
 
 	desiredByName := make(map[string]SkillEntry, len(req.Desired))
 	for _, e := range req.Desired {
 		desiredByName[e.Name] = e
 	}
-
-	var result Result
 
 	owned := make([]string, 0, len(req.OwnedRoots))
 	for _, root := range req.OwnedRoots {
@@ -401,9 +433,11 @@ func Run(req Request) (Result, error) {
 		}
 		owned = append(owned, canon)
 	}
+	return absSink, desiredByName, owned, result, nil
+}
 
-	// Step 2: legacy stub migration.
-	for _, name := range req.LegacyNames {
+func migrateLegacyStubs(absSink string, names []string, result *Result) {
+	for _, name := range names {
 		path := filepath.Join(absSink, name)
 		if removed, warn := tryRemoveLegacyStub(path, name); removed {
 			result.LegacyMigrated = append(result.LegacyMigrated, name)
@@ -411,136 +445,126 @@ func Run(req Request) (Result, error) {
 			result.Warnings = append(result.Warnings, warn)
 		}
 	}
+}
 
-	// Step 3: cleanup walk.
+func cleanupSink(absSink string, desiredByName map[string]SkillEntry, owned []string, result *Result) error {
 	dirEntries, err := os.ReadDir(absSink)
 	if err != nil {
-		return result, fmt.Errorf("reading sink dir %q: %w", absSink, err)
+		return fmt.Errorf("reading sink dir %q: %w", absSink, err)
 	}
 	for _, de := range dirEntries {
-		name := de.Name()
-		path := filepath.Join(absSink, name)
-		info, lerr := os.Lstat(path)
-		if lerr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("lstat %q: %v", path, lerr))
-			continue
+		cleanupSinkEntry(absSink, de.Name(), desiredByName, owned, result)
+	}
+	return nil
+}
+
+func cleanupSinkEntry(absSink, name string, desiredByName map[string]SkillEntry, owned []string, result *Result) {
+	path := filepath.Join(absSink, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("lstat %q: %v", path, err))
+		return
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("readlink %q: %v", path, err))
+		return
+	}
+	// MaterializeAgent always writes absolute targets, so a relative-target
+	// symlink is by definition not ours.
+	if !filepath.IsAbs(target) {
+		return
+	}
+	cleanupOwnedSymlink(path, name, target, desiredByName, owned, result)
+}
+
+func cleanupOwnedSymlink(path, name, target string, desiredByName map[string]SkillEntry, owned []string, result *Result) {
+	canonTarget, err := canonicalizePath(target)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("canonicalize target %q: %v", target, err))
+		return
+	}
+	if !targetUnderOwnedRoot(canonTarget, owned) {
+		return
+	}
+	desired, want := desiredByName[name]
+	if !want {
+		if err := os.Remove(path); err != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("removing orphan symlink %q: %v", path, err))
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			// Regular file or directory — not ours, leave alone.
-			continue
-		}
-		target, rerr := os.Readlink(path)
-		if rerr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("readlink %q: %v", path, rerr))
-			continue
-		}
-		// MaterializeAgent always writes absolute targets, so a
-		// relative-target symlink is by definition not ours. Skip
-		// canonicalisation entirely; otherwise filepath.Abs would
-		// resolve the relative path against the process working
-		// directory (a misleading base) and may misclassify a
-		// user-placed link as gc-owned.
-		if !filepath.IsAbs(target) {
-			continue
-		}
-		canonTarget, terr := canonicalizePath(target)
-		if terr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("canonicalize target %q: %v", target, terr))
-			continue
-		}
-		if !targetUnderOwnedRoot(canonTarget, owned) {
-			// External target — symlink the user placed themselves.
-			continue
-		}
-		desired, want := desiredByName[name]
-		if !want {
-			// Owned but not desired — delete (covers dangling and orphaned).
-			if rmErr := os.Remove(path); rmErr != nil {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("removing orphan symlink %q: %v", path, rmErr))
-			}
-			continue
-		}
-		desiredAbs, terr := filepath.Abs(desired.Source)
-		if terr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("resolving desired target %q: %v", desired.Source, terr))
-			continue
-		}
-		canonDesired, derr := canonicalizePath(desiredAbs)
-		if derr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("canonicalize desired target %q: %v", desiredAbs, derr))
-			continue
-		}
-		if canonTarget == canonDesired {
-			// Already correct — record and move on. The create loop
-			// will see this name has been satisfied via desiredByName
-			// removal below.
-			result.Materialized = append(result.Materialized, name)
-			delete(desiredByName, name)
-			continue
-		}
-		// Drifted target — atomic replace. Use the lexical desiredAbs
-		// (not canonicalized) so the on-disk symlink target remains the
-		// caller-intended path; canonicalization is comparison-only.
-		if rerr := atomicSymlink(desiredAbs, path); rerr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("replacing symlink %q: %v", path, rerr))
-			continue
-		}
+		return
+	}
+	desiredAbs, err := filepath.Abs(desired.Source)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("resolving desired target %q: %v", desired.Source, err))
+		return
+	}
+	canonDesired, err := canonicalizePath(desiredAbs)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("canonicalize desired target %q: %v", desiredAbs, err))
+		return
+	}
+	if canonTarget == canonDesired {
 		result.Materialized = append(result.Materialized, name)
 		delete(desiredByName, name)
+		return
 	}
+	if err := atomicSymlink(desiredAbs, path); err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("replacing symlink %q: %v", path, err))
+		return
+	}
+	result.Materialized = append(result.Materialized, name)
+	delete(desiredByName, name)
+}
 
-	// Step 4: create remaining desired entries. Iterate in sorted order
-	// so partial-failure recovery is deterministic across runs.
+func createRemaining(absSink string, desiredByName map[string]SkillEntry, result *Result) error {
 	remaining := make([]string, 0, len(desiredByName))
 	for name := range desiredByName {
 		remaining = append(remaining, name)
 	}
 	sort.Strings(remaining)
 	for _, name := range remaining {
-		desired := desiredByName[name]
-		path := filepath.Join(absSink, name)
-		desiredAbs, terr := filepath.Abs(desired.Source)
-		if terr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("resolving desired target %q: %v", desired.Source, terr))
-			continue
+		if err := createRemainingSkill(absSink, name, desiredByName[name], result); err != nil {
+			return err
 		}
-		info, lerr := os.Lstat(path)
-		if lerr == nil {
-			// Something exists. If it's a symlink we already handled it
-			// in step 3 (otherwise the desiredByName entry would have
-			// been deleted). It's user content — skip and report.
-			if info.Mode()&os.ModeSymlink != 0 {
-				// Symlink still exists despite the cleanup pass — likely
-				// an external-target symlink the user owns.
-				result.Skipped = append(result.Skipped, SkippedConflict{
-					Name:   name,
-					Path:   path,
-					Reason: "user-owned symlink at sink path",
-				})
-				continue
-			}
-			result.Skipped = append(result.Skipped, SkippedConflict{
-				Name:   name,
-				Path:   path,
-				Reason: "user content at sink path (regular file or directory)",
-			})
-			continue
-		}
-		if !os.IsNotExist(lerr) {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("lstat %q: %v", path, lerr))
-			continue
-		}
-		if cerr := atomicSymlink(desiredAbs, path); cerr != nil {
-			return result, fmt.Errorf("creating symlink %q -> %q: %w", path, desiredAbs, cerr)
-		}
-		result.Materialized = append(result.Materialized, name)
 	}
+	return nil
+}
+func createRemainingSkill(absSink, name string, desired SkillEntry, result *Result) error {
+	path := filepath.Join(absSink, name)
+	desiredAbs, err := filepath.Abs(desired.Source)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("resolving desired target %q: %v", desired.Source, err))
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err == nil {
+		reason := "user content at sink path (regular file or directory)"
+		if info.Mode()&os.ModeSymlink != 0 {
+			reason = "user-owned symlink at sink path"
+		}
+		result.Skipped = append(result.Skipped, SkippedConflict{Name: name, Path: path, Reason: reason})
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("lstat %q: %v", path, err))
+		return nil
+	}
+	if err := atomicSymlink(desiredAbs, path); err != nil {
+		return fmt.Errorf("creating symlink %q -> %q: %w", path, desiredAbs, err)
+	}
+	result.Materialized = append(result.Materialized, name)
+	return nil
+}
 
+func sortRunResult(result *Result) {
 	sort.Strings(result.Materialized)
 	sort.Slice(result.Skipped, func(i, j int) bool { return result.Skipped[i].Name < result.Skipped[j].Name })
 	sort.Strings(result.LegacyMigrated)
 	sort.Strings(result.Warnings)
-	return result, nil
 }
 
 // LegacyStubNames returns the canonical list of v0.15.0 stub names that
@@ -585,9 +609,17 @@ func readSkillDescription(path string) string {
 	// SKILL.md would surface with a blank description.
 	text := strings.TrimPrefix(string(data), "\ufeff")
 	// Require frontmatter to begin on the first line.
-	if !strings.HasPrefix(text, "---\n") && !strings.HasPrefix(text, "---\r\n") {
+	if !hasSkillFrontmatter(text) {
 		return ""
 	}
+	return parseSkillDescription(text)
+}
+
+func hasSkillFrontmatter(text string) bool {
+	return strings.HasPrefix(text, "---\n") || strings.HasPrefix(text, "---\r\n")
+}
+
+func parseSkillDescription(text string) string {
 	// Find the closing `---` on a line by itself.
 	lines := strings.Split(text, "\n")
 	const maxScan = 64
@@ -600,22 +632,31 @@ func readSkillDescription(path string) string {
 		if line == "---" {
 			break
 		}
-		trimmed := strings.TrimLeft(line, " \t")
-		if !strings.HasPrefix(trimmed, "description:") {
+		value, ok := skillDescriptionValue(line)
+		if !ok {
 			continue
-		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "description:"))
-		// Strip a matching pair of surrounding quotes; no escape handling
-		// needed for the typical single-line description.
-		if len(value) >= 2 {
-			first, last := value[0], value[len(value)-1]
-			if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
-				value = value[1 : len(value)-1]
-			}
 		}
 		return value
 	}
 	return ""
+}
+
+func skillDescriptionValue(line string) (string, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, "description:") {
+		return "", false
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(trimmed, "description:"))
+	// Strip a matching pair of surrounding quotes; no escape handling
+	// needed for the typical single-line description.
+	if len(value) < 2 {
+		return value, true
+	}
+	first, last := value[0], value[len(value)-1]
+	if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+		value = value[1 : len(value)-1]
+	}
+	return value, true
 }
 
 // readSkillDir enumerates skill subdirectories of root. A subdirectory
@@ -681,10 +722,6 @@ func bootstrapSkillDirs() ([]namedSkillsDir, error) {
 	if len(imports) == 0 {
 		return nil, nil
 	}
-	bootstrapNames := make(map[string]struct{}, len(bootstrap.PackNames()))
-	for _, name := range bootstrap.PackNames() {
-		bootstrapNames[name] = struct{}{}
-	}
 	gcHome := config.ImplicitGCHome()
 	if gcHome == "" {
 		return nil, nil
@@ -692,25 +729,47 @@ func bootstrapSkillDirs() ([]namedSkillsDir, error) {
 	out := make([]namedSkillsDir, 0, len(imports))
 	cacheRoot := filepath.Join(gcHome, "cache", "repos")
 	if err := config.WithRepoCacheReadLock(cacheRoot, func() error {
-		for name, imp := range imports {
-			if _, ok := bootstrapNames[name]; !ok {
-				continue
-			}
-			if imp.Commit == "" {
-				continue
-			}
-			skillsDir := filepath.Join(config.GlobalRepoCachePath(gcHome, imp.Source, imp.Commit), "skills")
-			if info, err := os.Stat(skillsDir); err != nil || !info.IsDir() {
-				continue
-			}
-			out = append(out, namedSkillsDir{Name: name, Dir: skillsDir})
-		}
+		out = collectBootstrapSkillDirs(imports, gcHome, bootstrapPackNameSet())
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+func bootstrapPackNameSet() map[string]struct{} {
+	names := bootstrap.PackNames()
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		set[name] = struct{}{}
+	}
+	return set
+}
+
+func collectBootstrapSkillDirs(imports map[string]config.ImplicitImport, gcHome string, bootstrapNames map[string]struct{}) []namedSkillsDir {
+	out := make([]namedSkillsDir, 0, len(imports))
+	for name, imp := range imports {
+		if !isInstalledBootstrapImport(name, imp, bootstrapNames) {
+			continue
+		}
+		skillsDir := filepath.Join(config.GlobalRepoCachePath(gcHome, imp.Source, imp.Commit), "skills")
+		if !isSkillDirectory(skillsDir) {
+			continue
+		}
+		out = append(out, namedSkillsDir{Name: name, Dir: skillsDir})
+	}
+	return out
+}
+
+func isInstalledBootstrapImport(name string, imp config.ImplicitImport, bootstrapNames map[string]struct{}) bool {
+	_, bootstrapPack := bootstrapNames[name]
+	return bootstrapPack && imp.Commit != ""
+}
+
+func isSkillDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // targetUnderOwnedRoot reports whether the given canonical symlink
@@ -824,17 +883,22 @@ func tryRemoveLegacyStub(path, name string) (bool, string) {
 	if !ok {
 		return false, ""
 	}
+	matches, warning := legacyStubMatches(path, body)
+	if warning != "" || !matches {
+		return false, warning
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return false, fmt.Sprintf("removing legacy stub dir %q: %v", path, err)
+	}
+	return true, ""
+}
+
+func legacyStubMatches(path, body string) (bool, string) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		// Missing is the converged state; not a warning.
 		return false, ""
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		// Already a symlink — converged.
-		return false, ""
-	}
-	if !info.IsDir() {
-		// User has placed a regular file at this name. Leave alone.
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return false, ""
 	}
 	entries, err := os.ReadDir(path)
@@ -842,21 +906,13 @@ func tryRemoveLegacyStub(path, name string) (bool, string) {
 		return false, fmt.Sprintf("reading legacy stub dir %q: %v", path, err)
 	}
 	if len(entries) != 1 || entries[0].Name() != "SKILL.md" || entries[0].IsDir() {
-		// User content — leave alone.
 		return false, ""
 	}
 	got, err := os.ReadFile(filepath.Join(path, "SKILL.md"))
 	if err != nil {
 		return false, fmt.Sprintf("reading legacy stub file %q: %v", path, err)
 	}
-	if string(got) != body {
-		// User-edited stub — preserve.
-		return false, ""
-	}
-	if err := os.RemoveAll(path); err != nil {
-		return false, fmt.Sprintf("removing legacy stub dir %q: %v", path, err)
-	}
-	return true, ""
+	return string(got) == body, ""
 }
 
 // legacyStubBodies maps each v0.15.0 stub name to the exact SKILL.md

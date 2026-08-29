@@ -121,6 +121,11 @@ func (s *SessionReconcilerTraceArmStore) upsertArm(arm TraceArm) (TraceArmState,
 	return out, err
 }
 
+// UpsertArm stores a trace arm and returns the resulting state.
+func (s *SessionReconcilerTraceArmStore) UpsertArm(arm TraceArm) (TraceArmState, error) {
+	return s.upsertArm(arm)
+}
+
 func (s *SessionReconcilerTraceArmStore) remove(scopeType TraceArmScopeType, scopeValue string, all bool) (TraceArmState, error) {
 	var out TraceArmState
 	err := s.withLock(func() error {
@@ -152,6 +157,11 @@ func (s *SessionReconcilerTraceArmStore) remove(scopeType TraceArmScopeType, sco
 	return out, err
 }
 
+// Remove deletes a trace arm and returns the resulting state.
+func (s *SessionReconcilerTraceArmStore) Remove(scopeType TraceArmScopeType, scopeValue string, all bool) (TraceArmState, error) {
+	return s.remove(scopeType, scopeValue, all)
+}
+
 func (s *SessionReconcilerTraceArmStore) list() (TraceArmState, error) {
 	state, err := s.load()
 	if err != nil {
@@ -159,6 +169,11 @@ func (s *SessionReconcilerTraceArmStore) list() (TraceArmState, error) {
 	}
 	sortTraceArms(state.Arms)
 	return state, nil
+}
+
+// List returns the current trace arm state.
+func (s *SessionReconcilerTraceArmStore) List() (TraceArmState, error) {
+	return s.list()
 }
 
 func traceArmStatus(state TraceArmState, now time.Time) []TraceArm {

@@ -141,58 +141,48 @@ func ResolvedProviderCached(cfg *City, name string) (ResolvedProvider, bool) {
 // caller's copy is independent of the cache entry.
 func deepCopyResolvedProvider(r ResolvedProvider) ResolvedProvider {
 	dup := r
-	if r.Args != nil {
-		dup.Args = append([]string(nil), r.Args...)
-	}
-	if r.ProcessNames != nil {
-		dup.ProcessNames = append([]string(nil), r.ProcessNames...)
-	}
-	if r.PrintArgs != nil {
-		dup.PrintArgs = append([]string(nil), r.PrintArgs...)
-	}
-	if r.Chain != nil {
-		dup.Chain = append([]HopIdentity(nil), r.Chain...)
-	}
-	dup.Provenance = r.Provenance.clone()
-	if r.Env != nil {
-		dup.Env = make(map[string]string, len(r.Env))
-		for k, v := range r.Env {
-			dup.Env[k] = v
-		}
-	}
-	if r.PermissionModes != nil {
-		dup.PermissionModes = make(map[string]string, len(r.PermissionModes))
-		for k, v := range r.PermissionModes {
-			dup.PermissionModes[k] = v
-		}
-	}
-	if r.EffectiveDefaults != nil {
-		dup.EffectiveDefaults = make(map[string]string, len(r.EffectiveDefaults))
-		for k, v := range r.EffectiveDefaults {
-			dup.EffectiveDefaults[k] = v
-		}
-	}
-	if r.OptionsSchema != nil {
-		dup.OptionsSchema = make([]ProviderOption, len(r.OptionsSchema))
-		for i, opt := range r.OptionsSchema {
-			nopt := opt
-			if opt.Choices != nil {
-				nopt.Choices = make([]OptionChoice, len(opt.Choices))
-				for j, c := range opt.Choices {
-					nc := c
-					if c.FlagArgs != nil {
-						nc.FlagArgs = append([]string(nil), c.FlagArgs...)
-					}
-					if c.FlagAliases != nil {
-						nc.FlagAliases = cloneStringSlices(c.FlagAliases)
-					}
-					nopt.Choices[j] = nc
-				}
-			}
-			dup.OptionsSchema[i] = nopt
-		}
-	}
+	dup.Args = cloneStrings(r.Args)
+	dup.ProcessNames = cloneStrings(r.ProcessNames)
+	dup.PrintArgs = cloneStrings(r.PrintArgs)
+	dup.Chain = cloneHopIdentities(r.Chain)
+	dup.Provenance = cloneProviderProvenance(r.Provenance)
+	dup.Env = cloneStringMap(r.Env)
+	dup.PermissionModes = cloneStringMap(r.PermissionModes)
+	dup.EffectiveDefaults = cloneStringMap(r.EffectiveDefaults)
+	dup.OptionsSchema = cloneResolvedProviderOptions(r.OptionsSchema)
 	return dup
+}
+
+func cloneHopIdentities(values []HopIdentity) []HopIdentity {
+	if values == nil {
+		return nil
+	}
+	return append([]HopIdentity(nil), values...)
+}
+
+func cloneResolvedProviderOptions(values []ProviderOption) []ProviderOption {
+	if values == nil {
+		return nil
+	}
+	out := make([]ProviderOption, len(values))
+	for i, value := range values {
+		out[i] = value
+		out[i].Choices = cloneResolvedProviderChoices(value.Choices)
+	}
+	return out
+}
+
+func cloneResolvedProviderChoices(values []OptionChoice) []OptionChoice {
+	if values == nil {
+		return nil
+	}
+	out := make([]OptionChoice, len(values))
+	for i, value := range values {
+		out[i] = value
+		out[i].FlagArgs = cloneStrings(value.FlagArgs)
+		out[i].FlagAliases = cloneStringSlices(value.FlagAliases)
+	}
+	return out
 }
 
 // ErrProviderCacheNotBuilt is returned by strict cache-only lookups when

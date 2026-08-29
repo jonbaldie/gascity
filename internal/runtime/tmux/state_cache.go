@@ -1,10 +1,12 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +30,29 @@ const fetchTimeout = 3 * time.Second
 type StateFetcher interface {
 	// FetchRunning returns the set of session names with live (non-dead) panes.
 	// Sessions with remain-on-exit corpses (pane_dead=1) are excluded.
-	FetchRunning(ctx context.Context) (map[string]bool, error)
+	FetchRunning(_ context.Context) (map[string]bool, error)
+}
+
+func (realExecutor) executeCtx(ctx context.Context, args []string) (string, error) {
+	cmd := exec.CommandContext(ctx, "tmux", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		return "", wrapError(err, stderr.String(), args)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// runCtx executes a tmux command with a context (for timeout/cancellation).
+func (t *Tmux) runCtx(ctx context.Context, args ...string) (string, error) {
+	allArgs := []string{"-u"}
+	if t.cfg.SocketName != "" {
+		allArgs = append(allArgs, "-L", t.cfg.SocketName)
+	}
+	allArgs = append(allArgs, args...)
+	return t.exec.executeCtx(ctx, allArgs)
 }
 
 // StateCache caches the set of running tmux sessions to avoid

@@ -116,19 +116,7 @@ func resolvedRuntimeMCPServersWithConfig(
 	if cfg == nil || strings.TrimSpace(workDir) == "" || strings.TrimSpace(transport) != "acp" {
 		return nil, nil
 	}
-	identity := strings.TrimSpace(metadata[session.MCPIdentityMetadataKey])
-	if identity == "" {
-		identity = strings.TrimSpace(metadata["agent_name"])
-	}
-	if identity == "" {
-		identity = strings.TrimSpace(alias)
-	}
-	if identity == "" {
-		identity = strings.TrimSpace(template)
-	}
-	if identity == "" {
-		identity = strings.TrimSpace(provider)
-	}
+	identity := runtimeMCPIdentity(metadata, alias, template, provider)
 	if agentCfg := findAgentByTemplate(cfg, template); agentCfg != nil {
 		catalog, err := materialize.EffectiveMCPForSession(cfg, cityPath, agentCfg, identity, workDir)
 		if err != nil {
@@ -142,6 +130,16 @@ func resolvedRuntimeMCPServersWithConfig(
 		return nil, fmt.Errorf("loading effective MCP: %w", err)
 	}
 	return materialize.RuntimeMCPServers(catalog.Servers), nil
+}
+
+func runtimeMCPIdentity(metadata map[string]string, alias, template, provider string) string {
+	return strings.TrimSpace(firstNonEmptyGCString(
+		strings.TrimSpace(metadata[session.MCPIdentityMetadataKey]),
+		strings.TrimSpace(metadata["agent_name"]),
+		strings.TrimSpace(alias),
+		strings.TrimSpace(template),
+		strings.TrimSpace(provider),
+	))
 }
 
 func resumeRuntimeMCPServersWithConfig(
@@ -179,119 +177,134 @@ func resumeRuntimeMCPServersWithConfig(
 	if err == nil {
 		return mcpServers, nil
 	}
-	runtimeSnapshot, loadErr := session.LoadRuntimeMCPServersSnapshot(cityPath, info.ID)
+	return resumeRuntimeMCPSnapshotFallback(cityPath, info.ID, resumeMeta)
+}
+
+func resumeRuntimeMCPSnapshotFallback(cityPath, sessionID string, metadata map[string]string) ([]runtime.MCPServerConfig, error) {
+	runtimeSnapshot, loadErr := session.LoadRuntimeMCPServersSnapshot(cityPath, sessionID)
 	if loadErr != nil {
 		return nil, loadErr
 	}
 	if len(runtimeSnapshot) > 0 {
 		return runtimeSnapshot, nil
 	}
-	stored, decodeErr := session.DecodeMCPServersSnapshot(resumeMeta[session.MCPServersSnapshotMetadataKey])
+	stored, decodeErr := session.DecodeMCPServersSnapshot(metadata[session.MCPServersSnapshotMetadataKey])
 	if decodeErr != nil {
 		return nil, fmt.Errorf("decoding stored MCP snapshot: %w", decodeErr)
 	}
 	return session.SanitizeStoredMCPSnapshotForResume(stored), nil
 }
 
-func newWorkerSessionHandleForResolvedRuntimeWithConfig(
-	cityPath string,
-	store beads.Store,
-	sp runtime.Provider,
-	cfg *config.City,
-	alias, explicitName, template, title, command, provider, workDir, transport string,
-	resolved *config.ResolvedProvider,
-	metadata map[string]string,
-) (worker.Handle, error) {
-	factory, err := workerFactoryWithConfig(cityPath, store, sp, cfg)
+type newWorkerSessionHandleRequest struct {
+	CityPath     string
+	Store        beads.Store
+	Provider     runtime.Provider
+	Config       *config.City
+	Alias        string
+	ExplicitName string
+	Template     string
+	Title        string
+	Command      string
+	ProviderName string
+	WorkDir      string
+	Transport    string
+	Resolved     *config.ResolvedProvider
+	Metadata     map[string]string
+}
+
+func newWorkerSessionHandleForResolvedRuntimeWithConfig(req newWorkerSessionHandleRequest) (worker.Handle, error) {
+	factory, err := workerFactoryWithConfig(req.CityPath, req.Store, req.Provider, req.Config)
 	if err != nil {
 		return nil, err
 	}
-	mcpServers, err := resolvedRuntimeMCPServersWithConfig(cityPath, cfg, alias, template, provider, workDir, transport, metadata)
+	mcpServers, err := resolvedRuntimeMCPServersWithConfig(req.CityPath, req.Config, req.Alias, req.Template, req.ProviderName, req.WorkDir, req.Transport, req.Metadata)
 	if err != nil {
 		return nil, err
 	}
-	sessionCfg, err := resolvedWorkerSessionConfigWithConfig(
-		command,
-		provider,
-		workDir,
-		alias,
-		explicitName,
-		template,
-		title,
-		transport,
-		resolved,
-		metadata,
-		mcpServers,
-	)
+	sessionCfg, err := resolvedWorkerSessionConfigWithConfig(resolvedWorkerSessionConfigRequest{
+		Command:      req.Command,
+		ProviderName: req.ProviderName,
+		WorkDir:      req.WorkDir,
+		Alias:        req.Alias,
+		ExplicitName: req.ExplicitName,
+		Template:     req.Template,
+		Title:        req.Title,
+		Transport:    req.Transport,
+		Resolved:     req.Resolved,
+		Metadata:     req.Metadata,
+		MCPServers:   mcpServers,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return factory.SessionForResolvedRuntime(sessionCfg)
 }
 
-func resolvedWorkerSessionConfigWithConfig(
-	command string,
-	provider string,
-	workDir string,
-	alias string,
-	explicitName string,
-	template string,
-	title string,
-	transport string,
-	resolved *config.ResolvedProvider,
-	metadata map[string]string,
-	mcpServers []runtime.MCPServerConfig,
-) (worker.ResolvedSessionConfig, error) {
-	if resolved == nil {
+type resolvedWorkerSessionConfigRequest struct {
+	Command      string
+	ProviderName string
+	WorkDir      string
+	Alias        string
+	ExplicitName string
+	Template     string
+	Title        string
+	Transport    string
+	Resolved     *config.ResolvedProvider
+	Metadata     map[string]string
+	MCPServers   []runtime.MCPServerConfig
+}
+
+func resolvedWorkerSessionConfigWithConfig(req resolvedWorkerSessionConfigRequest) (worker.ResolvedSessionConfig, error) {
+	if req.Resolved == nil {
 		return worker.ResolvedSessionConfig{}, fmt.Errorf("resolved provider is required")
 	}
-	if transport == "acp" {
+	if req.Transport == "acp" {
 		var err error
-		metadata, err = session.WithStoredMCPMetadata(
-			metadata,
-			firstNonEmptyGCString(metadata[session.MCPIdentityMetadataKey], metadata["agent_name"]),
-			mcpServers,
+		req.Metadata, err = session.WithStoredMCPMetadata(
+			req.Metadata,
+			firstNonEmptyGCString(req.Metadata[session.MCPIdentityMetadataKey], req.Metadata["agent_name"]),
+			req.MCPServers,
 		)
 		if err != nil {
 			return worker.ResolvedSessionConfig{}, err
 		}
 	}
-	command = strings.TrimSpace(command)
+	command := strings.TrimSpace(req.Command)
 	if command == "" {
-		if transport == "acp" {
-			command = strings.TrimSpace(resolved.ACPCommandString())
+		if req.Transport == "acp" {
+			command = strings.TrimSpace(req.Resolved.ACPCommandString())
 		} else {
-			command = strings.TrimSpace(resolved.CommandString())
+			command = strings.TrimSpace(req.Resolved.CommandString())
 		}
 	}
-	providerName := strings.TrimSpace(resolved.Name)
+	providerName := strings.TrimSpace(req.Resolved.Name)
 	if providerName == "" {
-		providerName = strings.TrimSpace(provider)
+		providerName = strings.TrimSpace(req.ProviderName)
 	}
 	if command == "" {
 		command = providerName
 	}
 	return worker.NormalizeResolvedSessionConfig(worker.ResolvedSessionConfig{
-		Alias:        alias,
-		ExplicitName: explicitName,
-		Template:     template,
-		Title:        title,
-		Transport:    transport,
-		Metadata:     metadata,
+		Alias:        req.Alias,
+		ExplicitName: req.ExplicitName,
+		Template:     req.Template,
+		Title:        req.Title,
+		Transport:    req.Transport,
+		Metadata:     req.Metadata,
 		Runtime: worker.ResolvedRuntime{
 			Command:    command,
-			WorkDir:    workDir,
+			WorkDir:    req.WorkDir,
 			Provider:   providerName,
-			SessionEnv: resolved.Env,
+			SessionEnv: req.Resolved.Env,
 			Resume: session.ProviderResume{
-				ResumeFlag:    resolved.ResumeFlag,
-				ResumeStyle:   resolved.ResumeStyle,
-				ResumeCommand: resolved.ResumeCommand,
-				SessionIDFlag: resolved.SessionIDFlag,
+				ResumeFlag:    req.Resolved.ResumeFlag,
+				ResumeStyle:   req.Resolved.ResumeStyle,
+				ResumeCommand: req.Resolved.ResumeCommand,
+				SessionIDFlag: req.Resolved.SessionIDFlag,
 			},
 			Hints: func() runtime.Config {
-				hints := workerSessionCreateHints(resolved)
-				hints.MCPServers = mcpServers
+				hints := workerSessionCreateHints(req.Resolved)
+				hints.MCPServers = req.MCPServers
 				return hints
 			}(),
 		},
@@ -319,19 +332,33 @@ func workerHandleForSessionTargetWithRuntimeHintsWithConfig(cityPath string, sto
 	if err != nil {
 		return nil, err
 	}
+	if handle, found, err := workerHandleFromStoredTarget(factory, store, sp, target); found {
+		return handle, err
+	}
+	return runtimeWorkerHandleForTarget(factory, sp, target, processNames)
+}
+
+func workerHandleFromStoredTarget(factory *worker.Factory, store beads.Store, sp runtime.Provider, target string) (worker.Handle, bool, error) {
 	if store != nil {
 		if id, err := session.ResolveSessionIDByExactID(store, target); err == nil {
-			return factory.SessionByID(id)
+			handle, resolveErr := factory.SessionByID(id)
+			return handle, true, resolveErr
 		}
 		if id, err := session.ResolveSessionID(store, target); err == nil {
-			return factory.SessionByID(id)
+			handle, resolveErr := factory.SessionByID(id)
+			return handle, true, resolveErr
 		}
 		if sp != nil {
 			if sessionID, metaErr := sp.GetMeta(target, "GC_SESSION_ID"); metaErr == nil && strings.TrimSpace(sessionID) != "" {
-				return factory.SessionByID(strings.TrimSpace(sessionID))
+				handle, resolveErr := factory.SessionByID(strings.TrimSpace(sessionID))
+				return handle, true, resolveErr
 			}
 		}
 	}
+	return nil, false, nil
+}
+
+func runtimeWorkerHandleForTarget(factory *worker.Factory, sp runtime.Provider, target string, processNames []string) (worker.Handle, error) {
 	if sp == nil {
 		return nil, session.ErrSessionNotFound
 	}

@@ -160,7 +160,8 @@ func findDeprecatedAttachmentFieldLines(source string) []deprecatedAttachmentLin
 	var hits []deprecatedAttachmentLine
 	lines := splitLinesPreserving(source)
 	state := tomlStringState{}
-	for i := 0; i < len(lines); i++ {
+	lineCount := len(lines)
+	for i := 0; i < lineCount; i++ {
 		if state.inMultiline() {
 			state = state.update(lines[i])
 			continue
@@ -200,10 +201,16 @@ func rewriteWithoutDeprecatedAttachmentFields(path string) error {
 	source := string(data)
 	hadTrailingNewline := strings.HasSuffix(source, "\n")
 	lines := splitLinesPreserving(source)
+	out := rewriteDeprecatedAttachmentLines(lines)
+	rendered := renderRewrittenAttachmentSource(out, hadTrailingNewline)
+	return writeRewrittenAttachmentFile(path, rendered)
+}
 
+func rewriteDeprecatedAttachmentLines(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	state := tomlStringState{}
-	for i := 0; i < len(lines); i++ {
+	lineCount := len(lines)
+	for i := 0; i < lineCount; i++ {
 		if state.inMultiline() {
 			out = append(out, lines[i])
 			state = state.update(lines[i])
@@ -222,12 +229,18 @@ func rewriteWithoutDeprecatedAttachmentFields(path string) error {
 		out = append(out, lines[i])
 		state = state.update(lines[i])
 	}
+	return out
+}
 
-	rendered := strings.Join(out, "\n")
+func renderRewrittenAttachmentSource(lines []string, hadTrailingNewline bool) string {
+	rendered := strings.Join(lines, "\n")
 	if hadTrailingNewline && !strings.HasSuffix(rendered, "\n") {
 		rendered += "\n"
 	}
+	return rendered
+}
 
+func writeRewrittenAttachmentFile(path, rendered string) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-")
 	if err != nil {
@@ -271,6 +284,13 @@ func (s tomlStringState) inMultiline() bool {
 // triple-quote token (whichever flavor) opens its kind and the rest
 // of the line is rescanned from inside that state.
 func (s tomlStringState) update(line string) tomlStringState {
+	if s.inMultiline() {
+		return s.updateInsideMultiline(line)
+	}
+	return s.updateOutsideMultiline(line)
+}
+
+func (s tomlStringState) updateInsideMultiline(line string) tomlStringState {
 	if s.inBasic {
 		idx := strings.Index(line, `"""`)
 		if idx < 0 {
@@ -287,6 +307,10 @@ func (s tomlStringState) update(line string) tomlStringState {
 		s.inLiteral = false
 		return s.update(line[idx+3:])
 	}
+	return s
+}
+
+func (s tomlStringState) updateOutsideMultiline(line string) tomlStringState {
 	basicIdx := strings.Index(line, `"""`)
 	literalIdx := strings.Index(line, `'''`)
 	if basicIdx < 0 && literalIdx < 0 {
@@ -345,7 +369,8 @@ func arrayLineSpan(lines []string, start int) int {
 	if state.settled() {
 		return 1
 	}
-	for i := start + 1; i < len(lines); i++ {
+	lineCount := len(lines)
+	for i := start + 1; i < lineCount; i++ {
 		state = scanBrackets(lines[i], state)
 		if state.settled() {
 			return i - start + 1
@@ -385,86 +410,28 @@ func (s scanState) settled() bool {
 // without altering depth or string state.
 func scanBrackets(segment string, state scanState) scanState {
 	i := 0
-	for i < len(segment) {
-		b := segment[i]
-
-		switch {
-		case state.inBasicMulti:
-			if state.escape {
-				state.escape = false
-				i++
-				continue
-			}
-			if isTripleQuote(segment, i, '"') {
-				state.inBasicMulti = false
-				i += 3
-				continue
-			}
-			if b == '\\' {
-				state.escape = true
-			}
-			i++
-
-		case state.inLiteralMulti:
-			if isTripleQuote(segment, i, '\'') {
-				state.inLiteralMulti = false
-				i += 3
-				continue
-			}
-			i++
-
-		case state.inBasicSingle:
-			if state.escape {
-				state.escape = false
-				i++
-				continue
-			}
-			if b == '\\' {
-				state.escape = true
-				i++
-				continue
-			}
-			if b == '"' {
-				state.inBasicSingle = false
-			}
-			i++
-
-		case state.inLiteralSingle:
-			if b == '\'' {
-				state.inLiteralSingle = false
-			}
-			i++
-
-		default:
-			// Not currently in a string. Triple-quote tokens checked
-			// first so the single-quote branch doesn't grab them.
-			switch {
-			case isTripleQuote(segment, i, '"'):
-				state.inBasicMulti = true
-				i += 3
-			case isTripleQuote(segment, i, '\''):
-				state.inLiteralMulti = true
-				i += 3
-			case b == '"':
-				state.inBasicSingle = true
-				i++
-			case b == '\'':
-				state.inLiteralSingle = true
-				i++
-			case b == '[':
-				state.depth++
-				i++
-			case b == ']':
-				if state.depth > 0 {
-					state.depth--
-				}
-				i++
-			case b == '#':
-				// Rest of line is a comment outside any string.
-				return state
-			default:
-				i++
-			}
+	segmentLength := len(segment)
+	for i < segmentLength {
+		if state.inBasicMulti {
+			state, i = scanBasicMultiByte(segment, state, i)
+			continue
+		}
+		if state.inLiteralMulti {
+			state, i = scanLiteralMultiByte(segment, state, i)
+			continue
+		}
+		if state.inBasicSingle {
+			state, i = scanBasicSingleByte(segment, state, i)
+			continue
+		}
+		if state.inLiteralSingle {
+			state, i = scanLiteralSingleByte(segment, state, i)
+			continue
+		}
+		var stop bool
+		state, i, stop = scanBracketOutsideByte(segment, state, i)
+		if stop {
+			return state
 		}
 	}
 	// Single-line strings cannot span lines per TOML; reset their
@@ -476,10 +443,90 @@ func scanBrackets(segment string, state scanState) scanState {
 	return state
 }
 
+func scanBasicMultiByte(segment string, state scanState, i int) (scanState, int) {
+	if state.escape {
+		state.escape = false
+		return state, i + 1
+	}
+	if isTripleQuote(segment, i, '"') {
+		state.inBasicMulti = false
+		return state, i + 3
+	}
+	if segment[i] == '\\' {
+		state.escape = true
+	}
+	return state, i + 1
+}
+
+func scanLiteralMultiByte(segment string, state scanState, i int) (scanState, int) {
+	if isTripleQuote(segment, i, '\'') {
+		state.inLiteralMulti = false
+		return state, i + 3
+	}
+	return state, i + 1
+}
+
+func scanBasicSingleByte(segment string, state scanState, i int) (scanState, int) {
+	if state.escape {
+		state.escape = false
+		return state, i + 1
+	}
+	if segment[i] == '\\' {
+		state.escape = true
+		return state, i + 1
+	}
+	if segment[i] == '"' {
+		state.inBasicSingle = false
+	}
+	return state, i + 1
+}
+
+func scanLiteralSingleByte(segment string, state scanState, i int) (scanState, int) {
+	if segment[i] == '\'' {
+		state.inLiteralSingle = false
+	}
+	return state, i + 1
+}
+
+func scanBracketOutsideByte(segment string, state scanState, i int) (scanState, int, bool) {
+	// Not currently in a string. Triple-quote tokens checked first so
+	// the single-quote branch does not grab them.
+	if isTripleQuote(segment, i, '"') {
+		state.inBasicMulti = true
+		return state, i + 3, false
+	}
+	if isTripleQuote(segment, i, '\'') {
+		state.inLiteralMulti = true
+		return state, i + 3, false
+	}
+	switch segment[i] {
+	case '"':
+		state.inBasicSingle = true
+		return state, i + 1, false
+	case '\'':
+		state.inLiteralSingle = true
+		return state, i + 1, false
+	case '[':
+		state.depth++
+		return state, i + 1, false
+	case ']':
+		if state.depth > 0 {
+			state.depth--
+		}
+		return state, i + 1, false
+	case '#':
+		// Rest of line is a comment outside any string.
+		return state, i, true
+	default:
+		return state, i + 1, false
+	}
+}
+
 // isTripleQuote reports whether segment[i..i+3] is the triple-quote
 // token `quote` repeated three times.
 func isTripleQuote(segment string, i int, quote byte) bool {
-	if i+2 >= len(segment) {
+	segmentLength := len(segment)
+	if i+2 >= segmentLength {
 		return false
 	}
 	return segment[i] == quote && segment[i+1] == quote && segment[i+2] == quote

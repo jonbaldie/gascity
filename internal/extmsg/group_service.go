@@ -12,14 +12,32 @@ import (
 )
 
 type groupService struct {
+	groupServiceDeps
+}
+
+type groupServiceDeps struct {
 	store      beads.Store
 	locks      *bindingLockPool
 	transcript groupTranscriptSync
 }
 
 type groupTranscriptSync interface {
-	EnsureMembership(ctx context.Context, input EnsureMembershipInput) (ConversationMembershipRecord, error)
-	RemoveMembership(ctx context.Context, input RemoveMembershipInput) error
+	EnsureMembership(_ context.Context, _ EnsureMembershipInput) (ConversationMembershipRecord, error)
+	RemoveMembership(_ context.Context, _ RemoveMembershipInput) error
+}
+
+type ensureGroupRequest struct {
+	ref    ConversationRef
+	title  string
+	fields map[string]string
+}
+
+type upsertParticipantRequest struct {
+	groupID   string
+	handle    string
+	sessionID string
+	title     string
+	fields    map[string]string
 }
 
 // NewGroupService creates a GroupService backed by the given bead store.
@@ -29,7 +47,7 @@ func NewGroupService(store beads.Store) GroupService {
 }
 
 func newGroupService(store beads.Store, locks *bindingLockPool, transcript groupTranscriptSync) GroupService {
-	return &groupService{store: store, locks: locks, transcript: transcript}
+	return &groupService{groupServiceDeps: groupServiceDeps{store: store, locks: locks, transcript: transcript}}
 }
 
 func groupTranscriptCaller() Caller {
@@ -37,21 +55,36 @@ func groupTranscriptCaller() Caller {
 }
 
 func (s *groupService) EnsureGroup(ctx context.Context, caller Caller, input EnsureGroupInput) (ConversationGroupRecord, error) {
-	if err := checkContext(ctx); err != nil {
-		return ConversationGroupRecord{}, err
-	}
-	ref, err := validateConversationRef(input.RootConversation)
+	return ensureGroup(ctx, s, caller, input)
+}
+
+func ensureGroup(ctx context.Context, s *groupService, caller Caller, input EnsureGroupInput) (ConversationGroupRecord, error) {
+	request, err := prepareEnsureGroup(ctx, caller, input)
 	if err != nil {
 		return ConversationGroupRecord{}, err
 	}
+	var out ConversationGroupRecord
+	err = withLockKey(s.locks, groupRootLabel(request.ref), func() error {
+		out, err = ensureGroupLocked(ctx, s, request)
+		return err
+	})
+	return out, err
+}
+
+func prepareEnsureGroup(ctx context.Context, caller Caller, input EnsureGroupInput) (ensureGroupRequest, error) {
+	if err := checkContext(ctx); err != nil {
+		return ensureGroupRequest{}, err
+	}
+	ref, err := validateConversationRef(input.RootConversation)
+	if err != nil {
+		return ensureGroupRequest{}, err
+	}
 	if err := authorizeMutation(caller, ref); err != nil {
-		return ConversationGroupRecord{}, err
+		return ensureGroupRequest{}, err
 	}
 	mode := GroupMode(strings.ToLower(strings.TrimSpace(string(input.Mode))))
-	switch mode {
-	case GroupModeLauncher:
-	default:
-		return ConversationGroupRecord{}, fmt.Errorf("%w: invalid group mode %q", ErrInvalidInput, input.Mode)
+	if mode != GroupModeLauncher {
+		return ensureGroupRequest{}, fmt.Errorf("%w: invalid group mode %q", ErrInvalidInput, input.Mode)
 	}
 	defaultHandle := normalizeHandle(input.DefaultHandle)
 	lastHandle := normalizeHandle(input.LastAddressedHandle)
@@ -75,210 +108,73 @@ func (s *groupService) EnsureGroup(ctx context.Context, caller Caller, input Ens
 	if lastHandle == "" {
 		delete(fields, "last_addressed_handle")
 	}
-	var out ConversationGroupRecord
-	err = withLockKey(s.locks, groupRootLabel(ref), func() error {
-		items, err := s.store.List(beads.ListQuery{Label: groupRootLabel(ref)})
+	return ensureGroupRequest{ref: ref, title: title, fields: fields}, nil
+}
+
+func ensureGroupLocked(ctx context.Context, s *groupService, request ensureGroupRequest) (ConversationGroupRecord, error) {
+	items, err := s.store.List(beads.ListQuery{Label: groupRootLabel(request.ref)})
+	if err != nil {
+		return ConversationGroupRecord{}, fmt.Errorf("list groups by root label: %w", err)
+	}
+	for _, item := range items {
+		if err := checkContext(ctx); err != nil {
+			return ConversationGroupRecord{}, err
+		}
+		if !hasLabel(item, "gc:extmsg-group") || item.Status == "closed" {
+			continue
+		}
+		record, err := decodeGroupBead(item)
 		if err != nil {
-			return fmt.Errorf("list groups by root label: %w", err)
+			return ConversationGroupRecord{}, err
 		}
-		for _, item := range items {
-			if err := checkContext(ctx); err != nil {
-				return err
-			}
-			if !hasLabel(item, "gc:extmsg-group") || item.Status == "closed" {
-				continue
-			}
-			record, err := decodeGroupBead(item)
-			if err != nil {
-				return err
-			}
-			if !sameConversationRef(record.RootConversation, ref) {
-				continue
-			}
-			if err := s.store.Update(item.ID, beads.UpdateOpts{Title: &title}); err != nil {
-				return fmt.Errorf("update group title: %w", err)
-			}
-			if err := s.store.SetMetadataBatch(item.ID, fields); err != nil {
-				return fmt.Errorf("update group metadata: %w", err)
-			}
-			updated, err := s.store.Get(item.ID)
-			if err != nil {
-				return fmt.Errorf("get group %s: %w", item.ID, err)
-			}
-			out, err = decodeGroupBead(updated)
-			return err
+		if !sameConversationRef(record.RootConversation, request.ref) {
+			continue
 		}
-		created, err := s.store.Create(beads.Bead{
-			Title:    title,
-			Type:     "task",
-			Labels:   []string{"gc:extmsg-group", labelGroupBase, groupRootLabel(ref)},
-			Metadata: fields,
-		})
-		if err != nil {
-			return fmt.Errorf("create group: %w", err)
-		}
-		out, err = decodeGroupBead(created)
-		return err
+		return updateGroup(s, item.ID, request)
+	}
+	return createGroup(s, request)
+}
+
+func updateGroup(s *groupService, groupID string, request ensureGroupRequest) (ConversationGroupRecord, error) {
+	if err := s.store.Update(groupID, beads.UpdateOpts{Title: &request.title}); err != nil {
+		return ConversationGroupRecord{}, fmt.Errorf("update group title: %w", err)
+	}
+	if err := s.store.SetMetadataBatch(groupID, request.fields); err != nil {
+		return ConversationGroupRecord{}, fmt.Errorf("update group metadata: %w", err)
+	}
+	updated, err := s.store.Get(groupID)
+	if err != nil {
+		return ConversationGroupRecord{}, fmt.Errorf("get group %s: %w", groupID, err)
+	}
+	return decodeGroupBead(updated)
+}
+
+func createGroup(s *groupService, request ensureGroupRequest) (ConversationGroupRecord, error) {
+	created, err := s.store.Create(beads.Bead{
+		Title:    request.title,
+		Type:     "task",
+		Labels:   []string{"gc:extmsg-group", labelGroupBase, groupRootLabel(request.ref)},
+		Metadata: request.fields,
 	})
-	return out, err
+	if err != nil {
+		return ConversationGroupRecord{}, fmt.Errorf("create group: %w", err)
+	}
+	return decodeGroupBead(created)
 }
 
 func (s *groupService) UpsertParticipant(ctx context.Context, caller Caller, input UpsertParticipantInput) (ConversationGroupParticipant, error) {
-	if err := checkContext(ctx); err != nil {
-		return ConversationGroupParticipant{}, err
-	}
-	groupID := strings.TrimSpace(input.GroupID)
-	if groupID == "" {
-		return ConversationGroupParticipant{}, fmt.Errorf("%w: group_id required", ErrInvalidInput)
-	}
-	handle, err := validateHandle(input.Handle)
+	return upsertParticipant(ctx, s, caller, input)
+}
+
+func upsertParticipant(ctx context.Context, s *groupService, caller Caller, input UpsertParticipantInput) (ConversationGroupParticipant, error) {
+	request, group, err := prepareUpsertParticipant(ctx, s, caller, input)
 	if err != nil {
 		return ConversationGroupParticipant{}, err
 	}
-	sessionID := strings.TrimSpace(input.SessionID)
-	if sessionID == "" {
-		return ConversationGroupParticipant{}, fmt.Errorf("%w: session_id required", ErrInvalidInput)
-	}
-	group, err := s.getGroupByID(groupID)
-	if err != nil {
-		return ConversationGroupParticipant{}, err
-	}
-	if err := authorizeMutation(caller, group.RootConversation); err != nil {
-		return ConversationGroupParticipant{}, err
-	}
-	title := groupID + "/" + handle
-	fields := encodeMetadataFields(input.Metadata, map[string]string{
-		"schema_version": strconv.Itoa(schemaVersion),
-		"group_id":       groupID,
-		"handle":         handle,
-		"session_id":     sessionID,
-		"public":         strconv.FormatBool(input.Public),
-	})
 	var out ConversationGroupParticipant
-	err = withLockKey(s.locks, groupParticipantsMutationLock(groupID), func() error {
-		items, err := s.store.List(beads.ListQuery{
-			Label:         groupParticipantLabel(groupID),
-			IncludeClosed: true,
-		})
-		if err != nil {
-			return fmt.Errorf("list group participants: %w", err)
-		}
-		for _, item := range items {
-			if err := checkContext(ctx); err != nil {
-				return err
-			}
-			if !hasLabel(item, "gc:extmsg-participant") || item.Status == "closed" {
-				continue
-			}
-			record, err := decodeParticipantBead(item)
-			if err != nil {
-				return err
-			}
-			if record.Handle != handle {
-				continue
-			}
-			pendingCleanup := pendingCleanupSessionIDsFromMetadata(item.Metadata)
-			if record.SessionID != "" && record.SessionID != sessionID {
-				pendingCleanup = append(pendingCleanup, record.SessionID)
-			}
-			pendingCleanup = removeSessionID(pendingCleanup, sessionID)
-			updateFields := mapsClone(fields)
-			updateFields["previous_session_id_pending_cleanup"] = encodePendingCleanupSessionIDs(pendingCleanup)
-			labelsToAdd, labelsToRemove := recordLabels(item.Labels, []string{groupParticipantSessionLabel(record.SessionID)}, []string{groupParticipantSessionLabel(sessionID)})
-			if err := s.store.Update(item.ID, beads.UpdateOpts{
-				Title:        &title,
-				Labels:       labelsToAdd,
-				RemoveLabels: labelsToRemove,
-			}); err != nil {
-				return fmt.Errorf("update group participant: %w", err)
-			}
-			if err := s.store.SetMetadataBatch(item.ID, updateFields); err != nil {
-				return fmt.Errorf("update participant metadata: %w", err)
-			}
-			updated, err := s.store.Get(item.ID)
-			if err != nil {
-				return fmt.Errorf("get participant %s: %w", item.ID, err)
-			}
-			out, err = decodeParticipantBead(updated)
-			if err != nil {
-				return err
-			}
-			if s.transcript == nil {
-				return nil
-			}
-			_, err = s.transcript.EnsureMembership(ctx, EnsureMembershipInput{
-				Caller:         groupTranscriptCaller(),
-				Conversation:   group.RootConversation,
-				SessionID:      sessionID,
-				BackfillPolicy: MembershipBackfillAll,
-				Owner:          MembershipOwnerGroup,
-				Now:            timeNow(),
-			})
-			if err != nil {
-				return wrapTranscriptSyncError("ensure transcript membership after participant upsert", err)
-			}
-			if len(pendingCleanup) == 0 {
-				return nil
-			}
-			activeSessions, err := s.activeParticipantSessionCounts(ctx, groupID)
-			if err != nil {
-				return err
-			}
-			remainingCleanup := make([]string, 0, len(pendingCleanup))
-			var cleanupErr error
-			for _, cleanupSessionID := range pendingCleanup {
-				if activeSessions[cleanupSessionID] > 0 {
-					continue
-				}
-				err = s.transcript.RemoveMembership(ctx, RemoveMembershipInput{
-					Caller:       groupTranscriptCaller(),
-					Conversation: group.RootConversation,
-					SessionID:    cleanupSessionID,
-					Owner:        MembershipOwnerGroup,
-					Now:          timeNow(),
-				})
-				if err == nil || errors.Is(err, ErrMembershipNotFound) {
-					continue
-				}
-				cleanupErr = err
-				remainingCleanup = append(remainingCleanup, cleanupSessionID)
-			}
-			if err := s.setParticipantPendingCleanup(item.ID, remainingCleanup); err != nil {
-				return err
-			}
-			if len(remainingCleanup) > 0 {
-				return wrapTranscriptSyncError("remove transcript membership after participant reassignment", cleanupErr)
-			}
-			return nil
-		}
-		created, err := s.store.Create(beads.Bead{
-			Title:    title,
-			Type:     "task",
-			Labels:   []string{"gc:extmsg-participant", labelGroupParticipantBase, groupParticipantLabel(groupID), groupParticipantSessionLabel(sessionID)},
-			Metadata: fields,
-		})
-		if err != nil {
-			return fmt.Errorf("create group participant: %w", err)
-		}
-		out, err = decodeParticipantBead(created)
-		if err != nil {
-			return err
-		}
-		if s.transcript == nil {
-			return nil
-		}
-		_, err = s.transcript.EnsureMembership(ctx, EnsureMembershipInput{
-			Caller:         groupTranscriptCaller(),
-			Conversation:   group.RootConversation,
-			SessionID:      sessionID,
-			BackfillPolicy: MembershipBackfillAll,
-			Owner:          MembershipOwnerGroup,
-			Now:            timeNow(),
-		})
-		if err != nil {
-			return wrapTranscriptSyncError("ensure transcript membership after participant upsert", err)
-		}
-		return nil
+	err = withLockKey(s.locks, groupParticipantsMutationLock(request.groupID), func() error {
+		out, err = upsertParticipantLocked(ctx, s, group, request)
+		return err
 	})
 	if err != nil {
 		return ConversationGroupParticipant{}, err
@@ -286,7 +182,194 @@ func (s *groupService) UpsertParticipant(ctx context.Context, caller Caller, inp
 	return out, nil
 }
 
+func prepareUpsertParticipant(ctx context.Context, s *groupService, caller Caller, input UpsertParticipantInput) (upsertParticipantRequest, ConversationGroupRecord, error) {
+	if err := checkContext(ctx); err != nil {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, err
+	}
+	groupID := strings.TrimSpace(input.GroupID)
+	if groupID == "" {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, fmt.Errorf("%w: group_id required", ErrInvalidInput)
+	}
+	handle, err := validateHandle(input.Handle)
+	if err != nil {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, err
+	}
+	sessionID := strings.TrimSpace(input.SessionID)
+	if sessionID == "" {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, fmt.Errorf("%w: session_id required", ErrInvalidInput)
+	}
+	group, err := s.getGroupByID(groupID)
+	if err != nil {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, err
+	}
+	if err := authorizeMutation(caller, group.RootConversation); err != nil {
+		return upsertParticipantRequest{}, ConversationGroupRecord{}, err
+	}
+	return upsertParticipantRequest{
+		groupID:   groupID,
+		handle:    handle,
+		sessionID: sessionID,
+		title:     groupID + "/" + handle,
+		fields: encodeMetadataFields(input.Metadata, map[string]string{
+			"schema_version": strconv.Itoa(schemaVersion),
+			"group_id":       groupID,
+			"handle":         handle,
+			"session_id":     sessionID,
+			"public":         strconv.FormatBool(input.Public),
+		}),
+	}, group, nil
+}
+
+func upsertParticipantLocked(ctx context.Context, s *groupService, group ConversationGroupRecord, request upsertParticipantRequest) (ConversationGroupParticipant, error) {
+	items, err := s.store.List(beads.ListQuery{
+		Label:         groupParticipantLabel(request.groupID),
+		IncludeClosed: true,
+	})
+	if err != nil {
+		return ConversationGroupParticipant{}, fmt.Errorf("list group participants: %w", err)
+	}
+	for _, item := range items {
+		if err := checkContext(ctx); err != nil {
+			return ConversationGroupParticipant{}, err
+		}
+		if !hasLabel(item, "gc:extmsg-participant") || item.Status == "closed" {
+			continue
+		}
+		record, err := decodeParticipantBead(item)
+		if err != nil {
+			return ConversationGroupParticipant{}, err
+		}
+		if record.Handle != request.handle {
+			continue
+		}
+		return updateParticipant(ctx, s, group, request, item, record)
+	}
+	return createParticipant(ctx, s, group, request)
+}
+
+func updateParticipant(ctx context.Context, s *groupService, group ConversationGroupRecord, request upsertParticipantRequest, item beads.Bead, record ConversationGroupParticipant) (ConversationGroupParticipant, error) {
+	pendingCleanup := participantPendingCleanup(item, record, request.sessionID)
+	out, err := writeParticipant(s, request, item, record, pendingCleanup)
+	if err != nil {
+		return ConversationGroupParticipant{}, err
+	}
+	if err := ensureParticipantMembership(ctx, s, group, request.sessionID); err != nil {
+		return ConversationGroupParticipant{}, err
+	}
+	if len(pendingCleanup) == 0 {
+		return out, nil
+	}
+	if err := cleanupParticipantMembership(ctx, s, group, request.groupID, item.ID, pendingCleanup); err != nil {
+		return ConversationGroupParticipant{}, err
+	}
+	return out, nil
+}
+
+func participantPendingCleanup(item beads.Bead, record ConversationGroupParticipant, sessionID string) []string {
+	pendingCleanup := pendingCleanupSessionIDsFromMetadata(item.Metadata)
+	if record.SessionID != "" && record.SessionID != sessionID {
+		pendingCleanup = append(pendingCleanup, record.SessionID)
+	}
+	return removeSessionID(pendingCleanup, sessionID)
+}
+
+func writeParticipant(s *groupService, request upsertParticipantRequest, item beads.Bead, record ConversationGroupParticipant, pendingCleanup []string) (ConversationGroupParticipant, error) {
+	updateFields := mapsClone(request.fields)
+	updateFields["previous_session_id_pending_cleanup"] = encodePendingCleanupSessionIDs(pendingCleanup)
+	labelsToAdd, labelsToRemove := recordLabels(item.Labels, []string{groupParticipantSessionLabel(record.SessionID)}, []string{groupParticipantSessionLabel(request.sessionID)})
+	if err := s.store.Update(item.ID, beads.UpdateOpts{
+		Title:        &request.title,
+		Labels:       labelsToAdd,
+		RemoveLabels: labelsToRemove,
+	}); err != nil {
+		return ConversationGroupParticipant{}, fmt.Errorf("update group participant: %w", err)
+	}
+	if err := s.store.SetMetadataBatch(item.ID, updateFields); err != nil {
+		return ConversationGroupParticipant{}, fmt.Errorf("update participant metadata: %w", err)
+	}
+	updated, err := s.store.Get(item.ID)
+	if err != nil {
+		return ConversationGroupParticipant{}, fmt.Errorf("get participant %s: %w", item.ID, err)
+	}
+	return decodeParticipantBead(updated)
+}
+
+func createParticipant(ctx context.Context, s *groupService, group ConversationGroupRecord, request upsertParticipantRequest) (ConversationGroupParticipant, error) {
+	created, err := s.store.Create(beads.Bead{
+		Title:    request.title,
+		Type:     "task",
+		Labels:   []string{"gc:extmsg-participant", labelGroupParticipantBase, groupParticipantLabel(request.groupID), groupParticipantSessionLabel(request.sessionID)},
+		Metadata: request.fields,
+	})
+	if err != nil {
+		return ConversationGroupParticipant{}, fmt.Errorf("create group participant: %w", err)
+	}
+	out, err := decodeParticipantBead(created)
+	if err != nil {
+		return ConversationGroupParticipant{}, err
+	}
+	if err := ensureParticipantMembership(ctx, s, group, request.sessionID); err != nil {
+		return ConversationGroupParticipant{}, err
+	}
+	return out, nil
+}
+
+func ensureParticipantMembership(ctx context.Context, s *groupService, group ConversationGroupRecord, sessionID string) error {
+	if s.transcript == nil {
+		return nil
+	}
+	_, err := s.transcript.EnsureMembership(ctx, EnsureMembershipInput{
+		Caller:         groupTranscriptCaller(),
+		Conversation:   group.RootConversation,
+		SessionID:      sessionID,
+		BackfillPolicy: MembershipBackfillAll,
+		Owner:          MembershipOwnerGroup,
+		Now:            timeNow(),
+	})
+	if err != nil {
+		return wrapTranscriptSyncError("ensure transcript membership after participant upsert", err)
+	}
+	return nil
+}
+
+func cleanupParticipantMembership(ctx context.Context, s *groupService, group ConversationGroupRecord, groupID, participantID string, pendingCleanup []string) error {
+	activeSessions, err := s.activeParticipantSessionCounts(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	remainingCleanup := make([]string, 0, len(pendingCleanup))
+	var cleanupErr error
+	for _, cleanupSessionID := range pendingCleanup {
+		if activeSessions[cleanupSessionID] > 0 {
+			continue
+		}
+		removeErr := s.transcript.RemoveMembership(ctx, RemoveMembershipInput{
+			Caller:       groupTranscriptCaller(),
+			Conversation: group.RootConversation,
+			SessionID:    cleanupSessionID,
+			Owner:        MembershipOwnerGroup,
+			Now:          timeNow(),
+		})
+		if removeErr == nil || errors.Is(removeErr, ErrMembershipNotFound) {
+			continue
+		}
+		cleanupErr = removeErr
+		remainingCleanup = append(remainingCleanup, cleanupSessionID)
+	}
+	if err := s.setParticipantPendingCleanup(participantID, remainingCleanup); err != nil {
+		return err
+	}
+	if len(remainingCleanup) > 0 {
+		return wrapTranscriptSyncError("remove transcript membership after participant reassignment", cleanupErr)
+	}
+	return nil
+}
+
 func (s *groupService) RemoveParticipant(ctx context.Context, caller Caller, input RemoveParticipantInput) error {
+	return removeParticipant(ctx, s, caller, input)
+}
+
+func removeParticipant(ctx context.Context, s *groupService, caller Caller, input RemoveParticipantInput) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
@@ -305,76 +388,11 @@ func (s *groupService) RemoveParticipant(ctx context.Context, caller Caller, inp
 	if err := authorizeMutation(caller, group.RootConversation); err != nil {
 		return err
 	}
-	var sessionIDs []string
 	var found bool
 	err = withLockKey(s.locks, groupParticipantsMutationLock(groupID), func() error {
-		items, err := s.store.List(beads.ListQuery{
-			Label:         groupParticipantLabel(groupID),
-			IncludeClosed: true,
-		})
-		if err != nil {
-			return fmt.Errorf("list group participants: %w", err)
-		}
-		seenSessionIDs := make(map[string]struct{})
-		for _, item := range items {
-			if !hasLabel(item, "gc:extmsg-participant") {
-				continue
-			}
-			record, err := decodeParticipantBead(item)
-			if err != nil {
-				return err
-			}
-			if record.Handle != handle {
-				continue
-			}
-			found = true
-			if record.SessionID != "" {
-				if _, ok := seenSessionIDs[record.SessionID]; !ok {
-					seenSessionIDs[record.SessionID] = struct{}{}
-					sessionIDs = append(sessionIDs, record.SessionID)
-				}
-			}
-			for _, pendingSessionID := range pendingCleanupSessionIDsFromMetadata(item.Metadata) {
-				if pendingSessionID == "" {
-					continue
-				}
-				if _, ok := seenSessionIDs[pendingSessionID]; ok {
-					continue
-				}
-				seenSessionIDs[pendingSessionID] = struct{}{}
-				sessionIDs = append(sessionIDs, pendingSessionID)
-			}
-			if item.Status == "closed" {
-				continue
-			}
-			if err := s.store.Close(item.ID); err != nil {
-				return fmt.Errorf("close participant %s: %w", item.ID, err)
-			}
-		}
-		if s.transcript == nil {
-			return nil
-		}
-		activeSessions, err := s.activeParticipantSessionCounts(ctx, groupID)
-		if err != nil {
-			return err
-		}
-		for _, sessionID := range sessionIDs {
-			if activeSessions[sessionID] > 0 {
-				continue
-			}
-			err := s.transcript.RemoveMembership(ctx, RemoveMembershipInput{
-				Caller:       groupTranscriptCaller(),
-				Conversation: group.RootConversation,
-				SessionID:    sessionID,
-				Owner:        MembershipOwnerGroup,
-				Now:          timeNow(),
-			})
-			if err == nil || errors.Is(err, ErrMembershipNotFound) {
-				continue
-			}
-			return wrapTranscriptSyncError("remove transcript membership after participant removal", err)
-		}
-		return nil
+		var err error
+		found, err = removeParticipantLocked(ctx, s, group, groupID, handle)
+		return err
 	})
 	if err != nil {
 		return err
@@ -385,7 +403,99 @@ func (s *groupService) RemoveParticipant(ctx context.Context, caller Caller, inp
 	return nil
 }
 
+func removeParticipantLocked(ctx context.Context, s *groupService, group ConversationGroupRecord, groupID, handle string) (bool, error) {
+	items, err := s.store.List(beads.ListQuery{
+		Label:         groupParticipantLabel(groupID),
+		IncludeClosed: true,
+	})
+	if err != nil {
+		return false, fmt.Errorf("list group participants: %w", err)
+	}
+	seenSessionIDs := make(map[string]struct{})
+	sessionIDs := make([]string, 0)
+	found := false
+	for _, item := range items {
+		matched, itemSessionIDs, err := removeParticipantItem(s, item, handle, seenSessionIDs)
+		if err != nil {
+			return false, err
+		}
+		if !matched {
+			continue
+		}
+		found = true
+		sessionIDs = append(sessionIDs, itemSessionIDs...)
+	}
+	if err := removeParticipantMembership(ctx, s, group, groupID, sessionIDs); err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+func removeParticipantItem(s *groupService, item beads.Bead, handle string, seenSessionIDs map[string]struct{}) (bool, []string, error) {
+	if !hasLabel(item, "gc:extmsg-participant") {
+		return false, nil, nil
+	}
+	record, err := decodeParticipantBead(item)
+	if err != nil {
+		return false, nil, err
+	}
+	if record.Handle != handle {
+		return false, nil, nil
+	}
+	sessionIDs := make([]string, 0, 1)
+	sessionIDs = appendUniqueSessionID(sessionIDs, seenSessionIDs, record.SessionID)
+	for _, pendingSessionID := range pendingCleanupSessionIDsFromMetadata(item.Metadata) {
+		sessionIDs = appendUniqueSessionID(sessionIDs, seenSessionIDs, pendingSessionID)
+	}
+	if item.Status != "closed" {
+		if err := s.store.Close(item.ID); err != nil {
+			return false, nil, fmt.Errorf("close participant %s: %w", item.ID, err)
+		}
+	}
+	return true, sessionIDs, nil
+}
+
+func removeParticipantMembership(ctx context.Context, s *groupService, group ConversationGroupRecord, groupID string, sessionIDs []string) error {
+	if s.transcript == nil {
+		return nil
+	}
+	activeSessions, err := s.activeParticipantSessionCounts(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	for _, sessionID := range sessionIDs {
+		if activeSessions[sessionID] > 0 {
+			continue
+		}
+		if err := s.transcript.RemoveMembership(ctx, RemoveMembershipInput{
+			Caller:       groupTranscriptCaller(),
+			Conversation: group.RootConversation,
+			SessionID:    sessionID,
+			Owner:        MembershipOwnerGroup,
+			Now:          timeNow(),
+		}); err != nil && !errors.Is(err, ErrMembershipNotFound) {
+			return wrapTranscriptSyncError("remove transcript membership after participant removal", err)
+		}
+	}
+	return nil
+}
+
+func appendUniqueSessionID(sessionIDs []string, seen map[string]struct{}, sessionID string) []string {
+	if sessionID == "" {
+		return sessionIDs
+	}
+	if _, ok := seen[sessionID]; ok {
+		return sessionIDs
+	}
+	seen[sessionID] = struct{}{}
+	return append(sessionIDs, sessionID)
+}
+
 func (s *groupService) ResolveInbound(ctx context.Context, event ExternalInboundMessage) (*GroupRouteDecision, error) {
+	return resolveInbound(ctx, s, event)
+}
+
+func resolveInbound(ctx context.Context, s *groupService, event ExternalInboundMessage) (*GroupRouteDecision, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -404,6 +514,10 @@ func (s *groupService) ResolveInbound(ctx context.Context, event ExternalInbound
 	if err != nil {
 		return nil, err
 	}
+	return routeInbound(group, participants, event), nil
+}
+
+func routeInbound(group *ConversationGroupRecord, participants []ConversationGroupParticipant, event ExternalInboundMessage) *GroupRouteDecision {
 	byHandle := make(map[string]ConversationGroupParticipant, len(participants))
 	for _, participant := range participants {
 		byHandle[participant.Handle] = participant
@@ -411,27 +525,27 @@ func (s *groupService) ResolveInbound(ctx context.Context, event ExternalInbound
 	if explicit := normalizeHandle(event.ExplicitTarget); explicit != "" {
 		target, ok := byHandle[explicit]
 		if !ok {
-			return &GroupRouteDecision{Match: GroupRouteNoMatch}, nil
+			return &GroupRouteDecision{Match: GroupRouteNoMatch}
 		}
 		return &GroupRouteDecision{
 			Match:           GroupRouteExplicitTarget,
 			TargetSessionID: target.SessionID,
 			UpdateCursor:    true,
-		}, nil
+		}
 	}
 	if target, ok := byHandle[group.LastAddressedHandle]; ok {
 		return &GroupRouteDecision{
 			Match:           GroupRouteLastAddressed,
 			TargetSessionID: target.SessionID,
-		}, nil
+		}
 	}
 	if target, ok := byHandle[group.DefaultHandle]; ok {
 		return &GroupRouteDecision{
 			Match:           GroupRouteDefault,
 			TargetSessionID: target.SessionID,
-		}, nil
+		}
 	}
-	return &GroupRouteDecision{Match: GroupRouteNoMatch}, nil
+	return &GroupRouteDecision{Match: GroupRouteNoMatch}
 }
 
 func (s *groupService) UpdateCursor(ctx context.Context, caller Caller, input UpdateCursorInput) error {
@@ -453,6 +567,10 @@ func (s *groupService) UpdateCursor(ctx context.Context, caller Caller, input Up
 	if group == nil {
 		return ErrGroupNotFound
 	}
+	return s.updateGroupCursor(group, handle)
+}
+
+func (s *groupService) updateGroupCursor(group *ConversationGroupRecord, handle string) error {
 	if handle == "" {
 		return s.store.SetMetadata(group.ID, "last_addressed_handle", "")
 	}
@@ -460,17 +578,19 @@ func (s *groupService) UpdateCursor(ctx context.Context, caller Caller, input Up
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, participant := range participants {
-		if participant.Handle == handle {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !containsGroupParticipantHandle(participants, handle) {
 		return ErrGroupRouteNotFound
 	}
 	return s.store.SetMetadata(group.ID, "last_addressed_handle", handle)
+}
+
+func containsGroupParticipantHandle(participants []ConversationGroupParticipant, handle string) bool {
+	for _, participant := range participants {
+		if participant.Handle == handle {
+			return true
+		}
+	}
+	return false
 }
 
 // FindByConversation looks up an existing group by its root conversation.

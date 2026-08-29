@@ -153,7 +153,7 @@ func MarshalPayload(v any) json.RawMessage {
 // EventEmitter abstracts event recording for the convergence handler.
 // The controller implements this by wrapping events.Recorder.
 type EventEmitter interface {
-	Emit(eventType, eventID, beadID string, payload json.RawMessage, recovery bool)
+	Emit(_ string, _ string, _ string, _ json.RawMessage, _ bool)
 }
 
 // EmittedEvent holds all fields needed to emit a convergence event.

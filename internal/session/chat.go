@@ -125,40 +125,48 @@ type sessionMutationLockEntry struct {
 	refs int
 }
 
-var (
-	sessionMutationLocksMu sync.Mutex
-	sessionMutationLocks   = map[string]*sessionMutationLockEntry{}
-)
+type sessionMutationRegistry struct {
+	mu    sync.Mutex
+	locks map[string]*sessionMutationLockEntry
+}
+
+var sessionMutationRegistryState = &sessionMutationRegistry{
+	locks: make(map[string]*sessionMutationLockEntry),
+}
 
 func withSessionMutationLock(id string, fn func() error) error {
-	lock := acquireSessionMutationLock(id)
-	defer releaseSessionMutationLock(id, lock)
+	return sessionMutationRegistryState.with(id, fn)
+}
+
+func (r *sessionMutationRegistry) with(id string, fn func() error) error {
+	lock := r.acquire(id)
+	defer r.release(id, lock)
 	return fn()
 }
 
-func acquireSessionMutationLock(id string) *sessionMutationLockEntry {
-	sessionMutationLocksMu.Lock()
-	lock := sessionMutationLocks[id]
+func (r *sessionMutationRegistry) acquire(id string) *sessionMutationLockEntry {
+	r.mu.Lock()
+	lock := r.locks[id]
 	if lock == nil {
 		lock = &sessionMutationLockEntry{}
-		sessionMutationLocks[id] = lock
+		r.locks[id] = lock
 	}
 	lock.refs++
-	sessionMutationLocksMu.Unlock()
+	r.mu.Unlock()
 
 	lock.mu.Lock()
 	return lock
 }
 
-func releaseSessionMutationLock(id string, lock *sessionMutationLockEntry) {
+func (r *sessionMutationRegistry) release(id string, lock *sessionMutationLockEntry) {
 	lock.mu.Unlock()
 
-	sessionMutationLocksMu.Lock()
+	r.mu.Lock()
 	lock.refs--
 	if lock.refs == 0 {
-		delete(sessionMutationLocks, id)
+		delete(r.locks, id)
 	}
-	sessionMutationLocksMu.Unlock()
+	r.mu.Unlock()
 }
 
 func sessionName(id string, b beads.Bead) string {
@@ -196,37 +204,72 @@ func (m *Manager) sessionBead(id string) (beads.Bead, string, error) {
 func (m *Manager) ensureRunning(ctx context.Context, id string, b beads.Bead, sessName, resumeCommand string, hints runtime.Config) error {
 	transport, transportVerified := m.transportForBead(b, sessName)
 	unroute := m.routeACPIfNeeded(b.Metadata["provider"], transport, sessName)
-	if State(b.Metadata["state"]) != StateSuspended && m.sp.IsRunning(sessName) {
-		if b.Metadata["transport"] == "" && transportVerified {
-			m.persistTransport(id, b.Metadata["provider"], transport)
-		}
-		if err := m.confirmLiveSessionState(id, &b); err != nil {
-			return err
-		}
-		return nil
+	if handled, err := m.ensureExistingSession(id, &b, sessName, transport, transportVerified); handled {
+		return err
 	}
 	if resumeCommand == "" {
 		return fmt.Errorf("%w: %s", ErrResumeRequired, id)
 	}
 
+	cfg, err := m.resumeConfig(id, &b, sessName, resumeCommand, hints, providerKind(b))
+	if err != nil {
+		return err
+	}
+	request := resumeStartRequest{
+		ctx:              ctx,
+		id:               id,
+		bead:             &b,
+		sessName:         sessName,
+		resumeCommand:    resumeCommand,
+		cfg:              cfg,
+		unroute:          unroute,
+		convergeExisting: true,
+	}
+	started, err := m.startResume(request)
+	if err != nil {
+		return err
+	}
+	started, err = m.retryStaleResume(request, started)
+	if err != nil {
+		return err
+	}
+	return m.finishResume(id, &b, sessName, cfg, transport, transportVerified, started)
+}
+
+func (m *Manager) ensureExistingSession(id string, b *beads.Bead, sessName, transport string, transportVerified bool) (bool, error) {
+	if State(b.Metadata["state"]) == StateSuspended || !m.sp.IsRunning(sessName) {
+		return false, nil
+	}
+	if b.Metadata["transport"] == "" && transportVerified {
+		m.persistTransport(id, b.Metadata["provider"], transport)
+	}
+	return true, m.confirmLiveSessionState(id, b)
+}
+
+type resumeStartRequest struct {
+	ctx              context.Context
+	id               string
+	bead             *beads.Bead
+	sessName         string
+	resumeCommand    string
+	cfg              runtime.Config
+	unroute          func()
+	convergeExisting bool
+}
+
+func (m *Manager) resumeConfig(id string, b *beads.Bead, sessName, resumeCommand string, hints runtime.Config, provider string) (runtime.Config, error) {
 	cfg := hints
 	cfg.Command = resumeCommand
 	if cfg.WorkDir == "" {
 		cfg.WorkDir = b.Metadata["work_dir"]
 	}
-	generation, err := strconv.Atoi(b.Metadata["generation"])
-	if err != nil || generation <= 0 {
-		generation = DefaultGeneration
-	}
-	continuationEpoch, err := strconv.Atoi(b.Metadata["continuation_epoch"])
-	if err != nil || continuationEpoch <= 0 {
-		continuationEpoch = DefaultContinuationEpoch
-	}
+	generation := parsePositiveMetadataInt(b.Metadata["generation"], DefaultGeneration)
+	continuationEpoch := parsePositiveMetadataInt(b.Metadata["continuation_epoch"], DefaultContinuationEpoch)
 	instanceToken := b.Metadata["instance_token"]
 	if instanceToken == "" {
 		instanceToken = NewInstanceToken()
 		if err := m.store.SetMetadata(id, "instance_token", instanceToken); err != nil {
-			return fmt.Errorf("storing instance token: %w", err)
+			return runtime.Config{}, fmt.Errorf("storing instance token: %w", err)
 		}
 		if b.Metadata == nil {
 			b.Metadata = make(map[string]string)
@@ -243,62 +286,80 @@ func (m *Manager) ensureRunning(ctx context.Context, id string, b beads.Bead, se
 		continuationEpoch,
 		instanceToken,
 	))
-	if gcProvider := providerKind(b); gcProvider != "" {
-		cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": gcProvider})
+	if provider != "" {
+		cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": provider})
 	}
-	cfg = runtime.SyncWorkDirEnv(cfg)
-	started := false
-	if err := m.sp.Start(ctx, sessName, cfg); err != nil {
-		if errors.Is(err, runtime.ErrSessionDiedDuringStartup) && b.Metadata["session_key"] != "" {
-			retried, err := m.retryFreshStartAfterStaleKey(ctx, id, &b, sessName, resumeCommand, cfg, unroute)
-			if err != nil {
-				return err
-			}
-			started = retried
-		} else if !errors.Is(err, runtime.ErrSessionExists) || !m.sp.IsRunning(sessName) {
-			// Another caller may have resumed the same session after we loaded the
-			// bead but before we reached Start. If the runtime is already up, treat
-			// the resume as converged and only persist active state below.
-			if unroute != nil {
-				unroute()
-			}
-			return fmt.Errorf("resuming session: %w", err)
-		}
-	} else {
-		started = true
-	}
+	return runtime.SyncWorkDirEnv(cfg), nil
+}
 
-	// Stale session key detection: if we just started a session with a
-	// resume flag but it died immediately, the session key is likely
-	// invalid (e.g., "No conversation found"). Clear the key and retry
-	// with a fresh start so the user isn't stuck with a dead pane.
-	if started && b.Metadata["session_key"] != "" {
-		if err := sleepWithContext(ctx, staleKeyDetectDelay); err != nil {
-			// Context canceled during stale-key sleep: the runtime session
-			// may already be running but we skip setting state="active".
-			// This is self-healing via NDI — the next ensureRunning call
-			// sees the suspended-state bead, attempts sp.Start, gets
-			// ErrSessionExists (IsRunning=true), and persists "active".
-			if unroute != nil {
-				unroute()
-			}
-			return err
-		}
-		if !m.sp.IsRunning(sessName) {
-			retried, err := m.retryFreshStartAfterStaleKey(ctx, id, &b, sessName, resumeCommand, cfg, unroute)
-			if err != nil {
-				return err
-			}
-			started = retried
-		}
+func parsePositiveMetadataInt(value string, fallback int) int {
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return fallback
 	}
+	return parsed
+}
+
+func (m *Manager) startResume(request resumeStartRequest) (bool, error) {
+	err := m.sp.Start(request.ctx, request.sessName, request.cfg)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, runtime.ErrSessionDiedDuringStartup) && request.bead.Metadata["session_key"] != "" {
+		return m.retryFreshStartAfterStaleKey(
+			request.ctx,
+			request.id,
+			request.bead,
+			request.sessName,
+			request.resumeCommand,
+			request.cfg,
+			request.unroute,
+		)
+	}
+	if errors.Is(err, runtime.ErrSessionExists) && m.sp.IsRunning(request.sessName) {
+		if request.convergeExisting {
+			return false, nil
+		}
+		return false, err
+	}
+	if request.unroute != nil {
+		request.unroute()
+	}
+	return false, fmt.Errorf("resuming session: %w", err)
+}
+
+func (m *Manager) retryStaleResume(request resumeStartRequest, started bool) (bool, error) {
+	if !started || request.bead.Metadata["session_key"] == "" {
+		return started, nil
+	}
+	if err := sleepWithContext(request.ctx, staleKeyDetectDelay); err != nil {
+		if request.unroute != nil {
+			request.unroute()
+		}
+		return false, err
+	}
+	if m.sp.IsRunning(request.sessName) {
+		return started, nil
+	}
+	return m.retryFreshStartAfterStaleKey(
+		request.ctx,
+		request.id,
+		request.bead,
+		request.sessName,
+		request.resumeCommand,
+		request.cfg,
+		request.unroute,
+	)
+}
+
+func (m *Manager) finishResume(id string, b *beads.Bead, sessName string, cfg runtime.Config, transport string, transportVerified, started bool) error {
 	if b.Metadata["transport"] == "" && (started || transportVerified) {
 		m.persistTransport(id, b.Metadata["provider"], transport)
 	}
-	if err := m.syncStoredMCPServers(id, &b, cfg.MCPServers); err != nil {
+	if err := m.syncStoredMCPServers(id, b, cfg.MCPServers); err != nil {
 		return fmt.Errorf("%w: %w", ErrStateSync, err)
 	}
-	if err := m.confirmLiveSessionState(id, &b); err != nil {
+	if err := m.confirmLiveSessionState(id, b); err != nil {
 		if started && !errors.Is(err, ErrStateSync) {
 			_ = m.sp.Stop(sessName)
 		}
@@ -316,81 +377,30 @@ func (m *Manager) ensureRunningRuntimeOnly(ctx context.Context, id string, b bea
 	if resumeCommand == "" {
 		return fmt.Errorf("%w: %s", ErrResumeRequired, id)
 	}
-
-	cfg := hints
-	cfg.Command = resumeCommand
-	if cfg.WorkDir == "" {
-		cfg.WorkDir = b.Metadata["work_dir"]
+	provider := strings.TrimSpace(b.Metadata["provider_kind"])
+	if provider == "" {
+		provider = strings.TrimSpace(b.Metadata["provider"])
 	}
-	generation, err := strconv.Atoi(b.Metadata["generation"])
-	if err != nil || generation <= 0 {
-		generation = DefaultGeneration
+	cfg, err := m.resumeConfig(id, &b, sessName, resumeCommand, hints, provider)
+	if err != nil {
+		return err
 	}
-	continuationEpoch, err := strconv.Atoi(b.Metadata["continuation_epoch"])
-	if err != nil || continuationEpoch <= 0 {
-		continuationEpoch = DefaultContinuationEpoch
+	request := resumeStartRequest{
+		ctx:              ctx,
+		id:               id,
+		bead:             &b,
+		sessName:         sessName,
+		resumeCommand:    resumeCommand,
+		cfg:              cfg,
+		unroute:          unroute,
+		convergeExisting: false,
 	}
-	instanceToken := b.Metadata["instance_token"]
-	if instanceToken == "" {
-		instanceToken = NewInstanceToken()
-		if err := m.store.SetMetadata(id, "instance_token", instanceToken); err != nil {
-			return fmt.Errorf("storing instance token: %w", err)
-		}
-		if b.Metadata == nil {
-			b.Metadata = make(map[string]string)
-		}
-		b.Metadata["instance_token"] = instanceToken
+	started, err := m.startResume(request)
+	if err != nil {
+		return err
 	}
-	cfg.Env = mergeEnv(cfg.Env, RuntimeEnvWithSessionContext(
-		id,
-		sessName,
-		strings.TrimSpace(b.Metadata["alias"]),
-		strings.TrimSpace(b.Metadata["template"]),
-		strings.TrimSpace(b.Metadata["session_origin"]),
-		generation,
-		continuationEpoch,
-		instanceToken,
-	))
-	if gcProvider := strings.TrimSpace(b.Metadata["provider_kind"]); gcProvider != "" {
-		cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": gcProvider})
-	} else if provider := strings.TrimSpace(b.Metadata["provider"]); provider != "" {
-		cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": provider})
-	}
-	cfg = runtime.SyncWorkDirEnv(cfg)
-	started := false
-	if err := m.sp.Start(ctx, sessName, cfg); err != nil {
-		switch {
-		case errors.Is(err, runtime.ErrSessionDiedDuringStartup) && b.Metadata["session_key"] != "":
-			retried, err := m.retryFreshStartAfterStaleKey(ctx, id, &b, sessName, resumeCommand, cfg, unroute)
-			if err != nil {
-				return err
-			}
-			started = retried
-		case errors.Is(err, runtime.ErrSessionExists) && m.sp.IsRunning(sessName):
-			return err
-		default:
-			if unroute != nil {
-				unroute()
-			}
-			return fmt.Errorf("resuming session: %w", err)
-		}
-	} else {
-		started = true
-	}
-	if started && b.Metadata["session_key"] != "" {
-		if err := sleepWithContext(ctx, staleKeyDetectDelay); err != nil {
-			if unroute != nil {
-				unroute()
-			}
-			return err
-		}
-		if !m.sp.IsRunning(sessName) {
-			if _, err := m.retryFreshStartAfterStaleKey(ctx, id, &b, sessName, resumeCommand, cfg, unroute); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err = m.retryStaleResume(request, started)
+	return err
 }
 
 func (m *Manager) confirmLiveSessionState(id string, b *beads.Bead) error {
@@ -750,42 +760,60 @@ func (m *Manager) Pending(id string) (*runtime.PendingInteraction, bool, error) 
 
 // Respond resolves the current pending interaction for a session.
 func (m *Manager) Respond(id string, response runtime.InteractionResponse) error {
-	return withSessionMutationLock(id, func() error {
-		_, sessName, err := m.sessionBead(id)
-		if err != nil {
-			return err
-		}
-		ip, ok := m.sp.(runtime.InteractionProvider)
-		if !ok {
+	return withSessionMutationLock(id, func() error { return m.respondLocked(id, response) })
+}
+
+func (m *Manager) respondLocked(id string, response runtime.InteractionResponse) error {
+	_, sessName, err := m.sessionBead(id)
+	if err != nil {
+		return err
+	}
+	ip, ok := m.sp.(runtime.InteractionProvider)
+	if !ok {
+		return ErrInteractionUnsupported
+	}
+	pending, err := pendingInteractionForResponse(ip, sessName)
+	if err != nil {
+		return err
+	}
+	response, err = validateInteractionResponse(response, pending)
+	if err != nil {
+		return err
+	}
+	if err := ip.Respond(sessName, response); err != nil {
+		if errors.Is(err, runtime.ErrInteractionUnsupported) {
 			return ErrInteractionUnsupported
 		}
-		pending, err := ip.Pending(sessName)
-		if err != nil {
-			if errors.Is(err, runtime.ErrInteractionUnsupported) {
-				return ErrInteractionUnsupported
-			}
-			return fmt.Errorf("getting pending interaction: %w", err)
+		return fmt.Errorf("responding to pending interaction: %w", err)
+	}
+	return nil
+}
+
+func pendingInteractionForResponse(ip runtime.InteractionProvider, sessName string) (*runtime.PendingInteraction, error) {
+	pending, err := ip.Pending(sessName)
+	if err != nil {
+		if errors.Is(err, runtime.ErrInteractionUnsupported) {
+			return nil, ErrInteractionUnsupported
 		}
-		if pending == nil {
-			return ErrNoPendingInteraction
-		}
-		if response.RequestID == "" {
-			response.RequestID = pending.RequestID
-		}
-		if response.Action == "" {
-			return fmt.Errorf("interaction action is required")
-		}
-		if pending.RequestID != "" && response.RequestID != pending.RequestID {
-			return fmt.Errorf("%w: pending interaction %q does not match request %q", ErrInteractionMismatch, pending.RequestID, response.RequestID)
-		}
-		if err := ip.Respond(sessName, response); err != nil {
-			if errors.Is(err, runtime.ErrInteractionUnsupported) {
-				return ErrInteractionUnsupported
-			}
-			return fmt.Errorf("responding to pending interaction: %w", err)
-		}
-		return nil
-	})
+		return nil, fmt.Errorf("getting pending interaction: %w", err)
+	}
+	if pending == nil {
+		return nil, ErrNoPendingInteraction
+	}
+	return pending, nil
+}
+
+func validateInteractionResponse(response runtime.InteractionResponse, pending *runtime.PendingInteraction) (runtime.InteractionResponse, error) {
+	if response.RequestID == "" {
+		response.RequestID = pending.RequestID
+	}
+	if response.Action == "" {
+		return runtime.InteractionResponse{}, fmt.Errorf("interaction action is required")
+	}
+	if pending.RequestID != "" && response.RequestID != pending.RequestID {
+		return runtime.InteractionResponse{}, fmt.Errorf("%w: pending interaction %q does not match request %q", ErrInteractionMismatch, pending.RequestID, response.RequestID)
+	}
+	return response, nil
 }
 
 // TranscriptPath resolves the best available session transcript file.
@@ -810,7 +838,10 @@ func (m *Manager) TranscriptPath(id string, searchPaths []string) (string, error
 	if path := workertranscript.DiscoverKeyedPath(searchPaths, provider, workDir, b.Metadata["session_key"]); path != "" {
 		return path, nil
 	}
+	return m.transcriptWorkDirFallback(searchPaths, provider, workDir)
+}
 
+func (m *Manager) transcriptWorkDirFallback(searchPaths []string, provider, workDir string) (string, error) {
 	all, err := m.store.List(beads.ListQuery{
 		Label: LabelSession,
 	})
@@ -819,25 +850,22 @@ func (m *Manager) TranscriptPath(id string, searchPaths []string) (string, error
 	}
 	matches := 0
 	for _, other := range all {
-		if !IsSessionBeadOrRepairable(other) {
-			continue
-		}
-		// Only count active sessions — closed historical sessions should not
-		// make the lookup ambiguous for the one live session.
-		if other.Status == "closed" {
-			continue
-		}
-		if provider != "" && strings.TrimSpace(other.Metadata["provider"]) != provider {
-			continue
-		}
-		if other.Metadata["work_dir"] == workDir {
+		if transcriptWorkDirMatch(other, provider, workDir) {
 			matches++
 			if matches > 1 {
-				// Without a stable session key, multiple sessions sharing the
-				// same workdir cannot be mapped safely to a single transcript.
 				return "", nil
 			}
 		}
 	}
 	return workertranscript.DiscoverPath(searchPaths, provider, workDir, ""), nil
+}
+
+func transcriptWorkDirMatch(other beads.Bead, provider, workDir string) bool {
+	if !IsSessionBeadOrRepairable(other) || other.Status == "closed" {
+		return false
+	}
+	if provider != "" && strings.TrimSpace(other.Metadata["provider"]) != provider {
+		return false
+	}
+	return other.Metadata["work_dir"] == workDir
 }

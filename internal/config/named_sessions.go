@@ -17,18 +17,29 @@ func FindNamedSession(cfg *City, identity string) *NamedSession {
 	if cfg == nil || identity == "" {
 		return nil
 	}
-	for i := range cfg.NamedSessions {
-		if cfg.NamedSessions[i].QualifiedName() == identity {
-			return &cfg.NamedSessions[i]
-		}
+	if named := findNamedSessionExact(cfg.NamedSessions, identity); named != nil {
+		return named
 	}
 	// V2 bare-name fallback: only when identity has no binding prefix.
 	if strings.Contains(identity, ".") {
 		return nil
 	}
+	return findNamedSessionBare(cfg.NamedSessions, identity)
+}
+
+func findNamedSessionExact(sessions []NamedSession, identity string) *NamedSession {
+	for i := range sessions {
+		if sessions[i].QualifiedName() == identity {
+			return &sessions[i]
+		}
+	}
+	return nil
+}
+
+func findNamedSessionBare(sessions []NamedSession, identity string) *NamedSession {
 	var match *NamedSession
-	for i := range cfg.NamedSessions {
-		ns := &cfg.NamedSessions[i]
+	for i := range sessions {
+		ns := &sessions[i]
 		if ns.BindingName == "" {
 			continue
 		}

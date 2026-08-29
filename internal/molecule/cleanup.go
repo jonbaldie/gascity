@@ -21,47 +21,77 @@ func ListSubtree(store beads.Store, rootID string) ([]beads.Bead, error) {
 		return nil, err
 	}
 
-	seen := map[string]struct{}{root.ID: {}}
-	out := []beads.Bead{root}
-	queue := []string{root.ID}
-
-	logicalMembers, err := store.ListByMetadata(map[string]string{"gc.root_bead_id": root.ID}, 0, beads.IncludeClosed)
-	if err != nil {
+	collector := newSubtreeCollector(root)
+	if err := collector.addLogicalMembers(store, root.ID); err != nil {
 		return nil, err
 	}
-	for _, bead := range logicalMembers {
-		if bead.ID == "" {
-			continue
-		}
-		if _, ok := seen[bead.ID]; ok {
-			continue
-		}
-		seen[bead.ID] = struct{}{}
-		out = append(out, bead)
-		queue = append(queue, bead.ID)
+	if err := collector.addDescendants(store); err != nil {
+		return nil, err
 	}
+	return collector.beads, nil
+}
 
-	for len(queue) > 0 {
-		parentID := queue[0]
-		queue = queue[1:]
+type subtreeCollector struct {
+	seen  map[string]struct{}
+	beads []beads.Bead
+	queue []string
+}
 
+func newSubtreeCollector(root beads.Bead) subtreeCollector {
+	return subtreeCollector{
+		seen:  map[string]struct{}{root.ID: {}},
+		beads: []beads.Bead{root},
+		queue: []string{root.ID},
+	}
+}
+
+func (collector *subtreeCollector) addLogicalMembers(store beads.Store, rootID string) error {
+	members, err := store.ListByMetadata(map[string]string{"gc.root_bead_id": rootID}, 0, beads.IncludeClosed)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		collector.add(member)
+	}
+	return nil
+}
+
+func (collector *subtreeCollector) addDescendants(store beads.Store) error {
+	queueCount := len(collector.queue)
+	for queueCount > 0 {
+		parentID := collector.queue[0]
+		collector.queue = collector.queue[1:]
+		queueCount--
 		children, err := store.Children(parentID, beads.IncludeClosed)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, child := range children {
-			if child.ID == "" {
-				continue
-			}
-			if _, ok := seen[child.ID]; ok {
-				continue
-			}
-			seen[child.ID] = struct{}{}
-			out = append(out, child)
-			queue = append(queue, child.ID)
+		queueCount += collector.addAll(children)
+	}
+	return nil
+}
+
+func (collector *subtreeCollector) addAll(beadsToAdd []beads.Bead) int {
+	added := 0
+	for _, bead := range beadsToAdd {
+		if collector.add(bead) {
+			added++
 		}
 	}
-	return out, nil
+	return added
+}
+
+func (collector *subtreeCollector) add(bead beads.Bead) bool {
+	if bead.ID == "" {
+		return false
+	}
+	if _, exists := collector.seen[bead.ID]; exists {
+		return false
+	}
+	collector.seen[bead.ID] = struct{}{}
+	collector.beads = append(collector.beads, bead)
+	collector.queue = append(collector.queue, bead.ID)
+	return true
 }
 
 // CloseSubtree closes the root bead and every open descendant. Descendants are
@@ -72,46 +102,58 @@ func CloseSubtree(store beads.Store, rootID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	orderSubtreeForClose(matched)
+	ids := openSubtreeIDs(matched)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return store.CloseAll(ids, nil)
+}
+
+func orderSubtreeForClose(matched []beads.Bead) {
 	byID := make(map[string]beads.Bead, len(matched))
 	for _, bead := range matched {
 		byID[bead.ID] = bead
 	}
 	depthMemo := make(map[string]int, len(matched))
-	const visitingDepth = -1
-	var depth func(string) int
-	depth = func(id string) int {
-		if d, ok := depthMemo[id]; ok {
-			if d == visitingDepth {
-				return 0
-			}
-			return d
-		}
-		bead, ok := byID[id]
-		if !ok {
-			return 0
-		}
-		parentID := strings.TrimSpace(bead.ParentID)
-		if parentID == "" || parentID == id {
-			depthMemo[id] = 0
-			return 0
-		}
-		parent, ok := byID[parentID]
-		if !ok || parent.ID == "" {
-			depthMemo[id] = 0
-			return 0
-		}
-		depthMemo[id] = visitingDepth
-		d := depth(parentID) + 1
-		depthMemo[id] = d
-		return d
-	}
+	depth := func(id string) int { return subtreeDepth(id, byID, depthMemo) }
 	slices.SortFunc(matched, func(a, b beads.Bead) int {
 		if da, db := depth(a.ID), depth(b.ID); da != db {
 			return cmp.Compare(db, da)
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+}
 
+func subtreeDepth(id string, byID map[string]beads.Bead, depthMemo map[string]int) int {
+	const visitingDepth = -1
+	if d, ok := depthMemo[id]; ok {
+		if d == visitingDepth {
+			return 0
+		}
+		return d
+	}
+	bead, ok := byID[id]
+	if !ok {
+		return 0
+	}
+	parentID := strings.TrimSpace(bead.ParentID)
+	if parentID == "" || parentID == id {
+		depthMemo[id] = 0
+		return 0
+	}
+	parent, ok := byID[parentID]
+	if !ok || parent.ID == "" {
+		depthMemo[id] = 0
+		return 0
+	}
+	depthMemo[id] = visitingDepth
+	d := subtreeDepth(parentID, byID, depthMemo) + 1
+	depthMemo[id] = d
+	return d
+}
+
+func openSubtreeIDs(matched []beads.Bead) []string {
 	ids := make([]string, 0, len(matched))
 	for _, bead := range matched {
 		if bead.ID == "" || bead.Status == "closed" {
@@ -119,8 +161,5 @@ func CloseSubtree(store beads.Store, rootID string) (int, error) {
 		}
 		ids = append(ids, bead.ID)
 	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	return store.CloseAll(ids, nil)
+	return ids
 }

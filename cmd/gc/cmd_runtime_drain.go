@@ -15,18 +15,18 @@ import (
 
 // drainOps abstracts drain signal operations for testability.
 type drainOps interface {
-	setDrain(sessionName string) error
-	clearDrain(sessionName string) error
-	isDraining(sessionName string) (bool, error)
-	drainStartTime(sessionName string) (time.Time, error)
-	setDrainAck(sessionName string) error
-	isDrainAcked(sessionName string) (bool, error)
-	setRestartRequested(sessionName string) error
-	isRestartRequested(sessionName string) (bool, error)
-	clearRestartRequested(sessionName string) error
-	setDriftRestart(sessionName string) error
-	isDriftRestart(sessionName string) (bool, error)
-	clearDriftRestart(sessionName string) error
+	setDrain(_ string) error
+	clearDrain(_ string) error
+	isDraining(_ string) (bool, error)
+	drainStartTime(_ string) (time.Time, error)
+	setDrainAck(_ string) error
+	isDrainAcked(_ string) (bool, error)
+	setRestartRequested(_ string) error
+	isRestartRequested(_ string) (bool, error)
+	clearRestartRequested(_ string) error
+	setDriftRestart(_ string) error
+	isDriftRestart(_ string) (bool, error)
+	clearDriftRestart(_ string) error
 }
 
 // providerDrainOps implements drainOps using runtime.Provider metadata.
@@ -126,7 +126,24 @@ func (o *providerDrainOps) clearDriftRestart(sessionName string) error {
 
 // newDrainOps creates a drainOps from a runtime.Provider.
 func newDrainOps(sp runtime.Provider) drainOps {
-	return &providerDrainOps{sp: sp}
+	ops := &providerDrainOps{sp: sp}
+	_ = ops.drainStartTime
+	_ = ops.setDriftRestart
+	_ = ops.isDriftRestart
+	_ = ops.clearDriftRestart
+	return ops
+}
+
+func readDrainAck(dops drainOps, sessionName string) (bool, error) {
+	return dops.isDrainAcked(sessionName)
+}
+
+func readRestartRequested(dops drainOps, sessionName string) (bool, error) {
+	return dops.isRestartRequested(sessionName)
+}
+
+func clearRuntimeRestartRequest(dops drainOps, sessionName string) error {
+	return dops.clearRestartRequested(sessionName)
 }
 
 // ---------------------------------------------------------------------------

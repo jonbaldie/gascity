@@ -190,7 +190,10 @@ func (h *SessionHandle) State(ctx context.Context) (State, error) {
 		Provider:    h.providerLabel(),
 		Detail:      string(info.State),
 	}
+	return h.stateForInfo(ctx, id, info, state)
+}
 
+func (h *SessionHandle) stateForInfo(ctx context.Context, id string, info sessionpkg.Info, state State) (State, error) {
 	switch info.State {
 	case sessionpkg.StateCreating:
 		state.Phase = PhaseStarting
@@ -202,47 +205,68 @@ func (h *SessionHandle) State(ctx context.Context) (State, error) {
 		state.Phase = PhaseStopped
 		return state, nil
 	case sessionpkg.StateQuarantined:
-		pending, err := h.Pending(ctx)
-		if err != nil {
-			return State{}, err
-		}
+		return h.quarantinedState(ctx, state)
+	case sessionpkg.StateActive, sessionpkg.StateAwake:
+		return h.activeState(ctx, id, info, state)
+	default:
+		return unknownState(info, state), nil
+	}
+}
+
+func (h *SessionHandle) quarantinedState(ctx context.Context, state State) (State, error) {
+	pending, err := h.Pending(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	state.Phase = PhaseBlocked
+	state.Pending = pending
+	return state, nil
+}
+
+func (h *SessionHandle) activeState(ctx context.Context, id string, info sessionpkg.Info, state State) (State, error) {
+	pending, err := h.Pending(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	if pending != nil {
 		state.Phase = PhaseBlocked
 		state.Pending = pending
 		return state, nil
-	case sessionpkg.StateActive, sessionpkg.StateAwake:
-		pending, err := h.Pending(ctx)
-		if err != nil {
-			return State{}, err
-		}
-		if pending != nil {
-			state.Phase = PhaseBlocked
-			state.Pending = pending
-			return state, nil
-		}
-		state.Phase = PhaseReady
-		if strings.TrimSpace(info.SessionKey) == "" {
-			if history, histErr := h.historyWithRequest(HistoryRequest{TailCompactions: 1}); histErr == nil && history != nil {
-				if history.TailState.Activity == TailActivityInTurn {
-					state.Phase = PhaseBusy
-				}
-			}
-			return state, nil
-		}
-		if path, pathErr := h.manager.TranscriptPath(id, h.adapter.SearchPaths); pathErr == nil && strings.TrimSpace(path) != "" {
-			if activity, actErr := h.adapter.TailActivity(path); actErr == nil && activity == TailActivityInTurn {
-				state.Phase = PhaseBusy
-			}
-		}
-		return state, nil
-	default:
-		if info.Closed {
-			state.Phase = PhaseStopped
-			return state, nil
-		}
-		state.Phase = PhaseUnknown
 	}
+	state.Phase = PhaseReady
+	if strings.TrimSpace(info.SessionKey) == "" {
+		return h.activeStateWithoutSessionKey(state)
+	}
+	return h.activeStateWithSessionKey(id, state)
+}
 
+func (h *SessionHandle) activeStateWithoutSessionKey(state State) (State, error) {
+	history, err := h.historyWithRequest(HistoryRequest{TailCompactions: 1})
+	if err == nil && history != nil && history.TailState.Activity == TailActivityInTurn {
+		state.Phase = PhaseBusy
+	}
 	return state, nil
+}
+
+func (h *SessionHandle) activeStateWithSessionKey(id string, state State) (State, error) {
+	path, err := h.manager.TranscriptPath(id, h.adapter.SearchPaths)
+	if err != nil || strings.TrimSpace(path) == "" {
+		return state, nil
+	}
+	activity, err := h.adapter.TailActivity(path)
+	if err == nil && activity == TailActivityInTurn {
+		state.Phase = PhaseBusy
+	}
+	return state, nil
+}
+
+func unknownState(info sessionpkg.Info, state State) State {
+	if info.Closed {
+		state.Phase = PhaseStopped
+		return state
+	}
+	state.Phase = PhaseUnknown
+	return state
 }
 
 // Message sends a user turn to the worker.
@@ -306,54 +330,63 @@ func (h *SessionHandle) Nudge(ctx context.Context, req NudgeRequest) (result Nud
 	if err != nil {
 		return NudgeResult{}, err
 	}
+	return h.deliverNudge(ctx, id, resumeCommand, req)
+}
+
+func (h *SessionHandle) deliverNudge(ctx context.Context, id, resumeCommand string, req NudgeRequest) (NudgeResult, error) {
 	switch req.Delivery {
 	case "", NudgeDeliveryDefault:
-		if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
-			delivered, err := h.manager.SendLiveOnly(ctx, id, req.Text)
-			if err != nil {
-				return NudgeResult{}, err
-			}
-			result = NudgeResult{Delivered: delivered}
-			return result, nil
-		}
-		if err := h.manager.Send(ctx, id, req.Text, resumeCommand, h.runtimeHints()); err != nil {
-			return NudgeResult{}, err
-		}
-		result = NudgeResult{Delivered: true}
-		return result, nil
+		return h.deliverDefaultNudge(ctx, id, resumeCommand, req)
 	case NudgeDeliveryImmediate:
-		if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
-			delivered, err := h.manager.SendImmediateLiveOnly(ctx, id, req.Text)
-			if err != nil {
-				return NudgeResult{}, err
-			}
-			result = NudgeResult{Delivered: delivered}
-			return result, nil
-		}
-		if err := h.manager.SendImmediate(ctx, id, req.Text, resumeCommand, h.runtimeHints()); err != nil {
-			return NudgeResult{}, err
-		}
-		result = NudgeResult{Delivered: true}
-		return result, nil
+		return h.deliverImmediateNudge(ctx, id, resumeCommand, req)
 	case NudgeDeliveryWaitIdle:
-		if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
-			delivered, err := h.manager.TryWaitIdleNudgeLiveOnly(ctx, id, req.Source, req.Text)
-			if err != nil {
-				return NudgeResult{}, err
-			}
-			result = NudgeResult{Delivered: delivered}
-			return result, nil
-		}
-		delivered, err := h.manager.TryWaitIdleNudge(ctx, id, req.Source, req.Text, resumeCommand, h.runtimeHints())
+		return h.deliverWaitIdleNudge(ctx, id, resumeCommand, req)
+	default:
+		return NudgeResult{}, fmt.Errorf("unknown nudge delivery %q", req.Delivery)
+	}
+}
+
+func (h *SessionHandle) deliverDefaultNudge(ctx context.Context, id, resumeCommand string, req NudgeRequest) (NudgeResult, error) {
+	if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
+		delivered, err := h.manager.SendLiveOnly(ctx, id, req.Text)
 		if err != nil {
 			return NudgeResult{}, err
 		}
-		result = NudgeResult{Delivered: delivered}
-		return result, nil
-	default:
-		err = fmt.Errorf("unknown nudge delivery %q", req.Delivery)
+		return NudgeResult{Delivered: delivered}, nil
+	}
+	if err := h.manager.Send(ctx, id, req.Text, resumeCommand, h.runtimeHints()); err != nil {
 		return NudgeResult{}, err
 	}
+	return NudgeResult{Delivered: true}, nil
+}
+
+func (h *SessionHandle) deliverImmediateNudge(ctx context.Context, id, resumeCommand string, req NudgeRequest) (NudgeResult, error) {
+	if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
+		delivered, err := h.manager.SendImmediateLiveOnly(ctx, id, req.Text)
+		if err != nil {
+			return NudgeResult{}, err
+		}
+		return NudgeResult{Delivered: delivered}, nil
+	}
+	if err := h.manager.SendImmediate(ctx, id, req.Text, resumeCommand, h.runtimeHints()); err != nil {
+		return NudgeResult{}, err
+	}
+	return NudgeResult{Delivered: true}, nil
+}
+
+func (h *SessionHandle) deliverWaitIdleNudge(ctx context.Context, id, resumeCommand string, req NudgeRequest) (NudgeResult, error) {
+	if normalizeNudgeWakePolicy(req.Wake) == NudgeWakeLiveOnly {
+		delivered, err := h.manager.TryWaitIdleNudgeLiveOnly(ctx, id, req.Source, req.Text)
+		if err != nil {
+			return NudgeResult{}, err
+		}
+		return NudgeResult{Delivered: delivered}, nil
+	}
+	delivered, err := h.manager.TryWaitIdleNudge(ctx, id, req.Source, req.Text, resumeCommand, h.runtimeHints())
+	if err != nil {
+		return NudgeResult{}, err
+	}
+	return NudgeResult{Delivered: delivered}, nil
 }
 
 func (h *SessionHandle) ensureSessionID() (string, error) {
@@ -371,16 +404,18 @@ func (h *SessionHandle) ensureSessionID() (string, error) {
 
 func (h *SessionHandle) createDeferredLocked() (sessionpkg.Info, error) {
 	info, err := h.manager.CreateAliasedBeadOnlyNamedWithMetadata(
-		h.session.Alias,
-		h.session.ExplicitName,
-		h.session.Template,
-		h.session.Title,
-		h.session.Command,
-		h.session.WorkDir,
-		h.session.Provider,
-		h.session.Transport,
-		h.session.Resume,
-		cloneStringMap(h.session.Metadata),
+		sessionpkg.BeadOnlyCreateRequest{
+			Alias:        h.session.Alias,
+			ExplicitName: h.session.ExplicitName,
+			Template:     h.session.Template,
+			Title:        h.session.Title,
+			Command:      h.session.Command,
+			WorkDir:      h.session.WorkDir,
+			Provider:     h.session.Provider,
+			Transport:    h.session.Transport,
+			Resume:       h.session.Resume,
+			ExtraMeta:    cloneStringMap(h.session.Metadata),
+		},
 	)
 	if err != nil {
 		return sessionpkg.Info{}, err
@@ -392,18 +427,20 @@ func (h *SessionHandle) createDeferredLocked() (sessionpkg.Info, error) {
 func (h *SessionHandle) createStartedLocked(ctx context.Context) (sessionpkg.Info, error) {
 	info, err := h.manager.CreateAliasedNamedWithTransportAndMetadata(
 		ctx,
-		h.session.Alias,
-		h.session.ExplicitName,
-		h.session.Template,
-		h.session.Title,
-		h.session.Command,
-		h.session.WorkDir,
-		h.session.Provider,
-		h.session.Transport,
-		cloneStringMap(h.session.Env),
-		h.session.Resume,
-		cloneRuntimeConfig(h.session.Hints),
-		cloneStringMap(h.session.Metadata),
+		sessionpkg.CreateRequest{
+			Alias:        h.session.Alias,
+			ExplicitName: h.session.ExplicitName,
+			Template:     h.session.Template,
+			Title:        h.session.Title,
+			Command:      h.session.Command,
+			WorkDir:      h.session.WorkDir,
+			Provider:     h.session.Provider,
+			Transport:    h.session.Transport,
+			Env:          cloneStringMap(h.session.Env),
+			Resume:       h.session.Resume,
+			Hints:        cloneRuntimeConfig(h.session.Hints),
+			ExtraMeta:    cloneStringMap(h.session.Metadata),
+		},
 	)
 	if err != nil {
 		return sessionpkg.Info{}, err
@@ -423,39 +460,50 @@ func (h *SessionHandle) startCommand(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if info.State == sessionpkg.StateCreating && h.session.Resume.SessionIDFlag != "" && strings.TrimSpace(info.SessionKey) != "" {
-		command := strings.TrimSpace(info.Command)
-		if command == "" {
-			command = strings.TrimSpace(h.session.Command)
-		}
-		if command == "" {
-			command = strings.TrimSpace(info.Provider)
-		}
-		if command == "" {
-			command = strings.TrimSpace(h.session.Provider)
-		}
-		if command == "" {
-			return "", fmt.Errorf("%w: command is required for first start", ErrHandleConfig)
-		}
-		return command + " " + h.session.Resume.SessionIDFlag + " " + info.SessionKey, nil
+	if command, ok, err := h.firstStartCommand(info); ok || err != nil {
+		return command, err
 	}
+	return sessionpkg.BuildResumeCommand(applyResumeOverrides(info, h.session)), nil
+}
+
+func (h *SessionHandle) firstStartCommand(info sessionpkg.Info) (string, bool, error) {
+	if info.State != sessionpkg.StateCreating || h.session.Resume.SessionIDFlag == "" || strings.TrimSpace(info.SessionKey) == "" {
+		return "", false, nil
+	}
+	command := firstNonEmptyCommand(info.Command, h.session.Command, info.Provider, h.session.Provider)
+	if command == "" {
+		return "", true, fmt.Errorf("%w: command is required for first start", ErrHandleConfig)
+	}
+	return command + " " + h.session.Resume.SessionIDFlag + " " + info.SessionKey, true, nil
+}
+
+func firstNonEmptyCommand(commands ...string) string {
+	for _, command := range commands {
+		if command = strings.TrimSpace(command); command != "" {
+			return command
+		}
+	}
+	return ""
+}
+
+func applyResumeOverrides(info sessionpkg.Info, spec SessionSpec) sessionpkg.Info {
 	resumeInfo := info
-	if command := strings.TrimSpace(h.session.Command); command != "" {
+	if command := strings.TrimSpace(spec.Command); command != "" {
 		resumeInfo.Command = command
 	}
-	if provider := strings.TrimSpace(h.session.Provider); provider != "" {
+	if provider := strings.TrimSpace(spec.Provider); provider != "" {
 		resumeInfo.Provider = provider
 	}
-	if resumeFlag := strings.TrimSpace(h.session.Resume.ResumeFlag); resumeFlag != "" {
+	if resumeFlag := strings.TrimSpace(spec.Resume.ResumeFlag); resumeFlag != "" {
 		resumeInfo.ResumeFlag = resumeFlag
 	}
-	if resumeStyle := strings.TrimSpace(h.session.Resume.ResumeStyle); resumeStyle != "" {
+	if resumeStyle := strings.TrimSpace(spec.Resume.ResumeStyle); resumeStyle != "" {
 		resumeInfo.ResumeStyle = resumeStyle
 	}
-	if resumeCommand := strings.TrimSpace(h.session.Resume.ResumeCommand); resumeCommand != "" {
+	if resumeCommand := strings.TrimSpace(spec.Resume.ResumeCommand); resumeCommand != "" {
 		resumeInfo.ResumeCommand = resumeCommand
 	}
-	return sessionpkg.BuildResumeCommand(resumeInfo), nil
+	return resumeInfo
 }
 
 func (h *SessionHandle) providerLabel() string {

@@ -37,7 +37,15 @@ type PromptContext struct {
 	Env           map[string]string // from Agent.Env — custom vars
 }
 
-// renderPrompt reads a prompt template file and renders it with the given
+type promptRenderOptions struct {
+	sessionTemplate string
+	stderr          io.Writer
+	packDirs        []string
+	injectFragments []string
+	store           beads.Store
+}
+
+// renderPromptWithOptions reads a prompt template file and renders it with the given
 // context. cityName is used internally by template functions (e.g. session)
 // but not exposed as a template variable. sessionTemplate is the custom
 // session naming template (empty = default). packDirs are the ordered
@@ -47,7 +55,7 @@ type PromptContext struct {
 // the output after rendering. Returns empty string if templatePath is empty
 // or the file doesn't exist. On parse or execute error, logs a warning to
 // stderr and returns the raw text (graceful fallback).
-func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx PromptContext, sessionTemplate string, stderr io.Writer, packDirs []string, injectFragments []string, store beads.Store) string {
+func renderPromptWithOptions(fs fsys.FS, cityPath, cityName, templatePath string, ctx PromptContext, opts promptRenderOptions) string {
 	if templatePath == "" {
 		return ""
 	}
@@ -66,47 +74,41 @@ func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx Promp
 	}
 
 	tmpl := template.New("prompt").
-		Funcs(promptFuncMap(cityName, sessionTemplate, store)).
+		Funcs(promptFuncMap(cityName, opts.sessionTemplate, opts.store)).
 		Option("missingkey=zero")
 
-	// Load shared templates from pack dirs (lower priority).
-	// Each pack directory may contain prompts/shared/ and/or
-	// template-fragments/ subdirectories.
-	for _, dir := range packDirs {
-		sharedDir := filepath.Join(dir, "prompts", "shared")
-		loadSharedTemplates(fs, tmpl, sharedDir, stderr)
-		// V2: template-fragments/ at pack level.
-		fragDir := filepath.Join(dir, "template-fragments")
-		loadSharedTemplates(fs, tmpl, fragDir, stderr)
-	}
-
-	// Load shared templates from sibling shared/ directory (highest priority —
-	// wins on name collision with cross-pack templates).
-	sharedDir := filepath.Join(filepath.Dir(sourcePath), "shared")
-	loadSharedTemplates(fs, tmpl, sharedDir, stderr)
-
-	// V2: per-agent template-fragments/ (if the prompt lives in agents/<name>/).
-	// Load from agents/<name>/template-fragments/ so per-agent fragments
-	// are available alongside pack-level ones.
-	agentFragDir := filepath.Join(filepath.Dir(sourcePath), "template-fragments")
-	loadSharedTemplates(fs, tmpl, agentFragDir, stderr)
+	loadPromptSharedTemplates(fs, tmpl, sourcePath, opts)
 
 	// Parse main template last — its body becomes the "prompt" template.
 	tmpl, err = tmpl.Parse(raw)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc: prompt template %q: %v\n", templatePath, err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(opts.stderr, "gc: prompt template %q: %v\n", templatePath, err) //nolint:errcheck // best-effort stderr
 		return raw
 	}
 
 	td := buildTemplateData(ctx)
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, td); err != nil {
-		fmt.Fprintf(stderr, "gc: prompt template %q: %v\n", templatePath, err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(opts.stderr, "gc: prompt template %q: %v\n", templatePath, err) //nolint:errcheck // best-effort stderr
 		return raw
 	}
 
-	// Append injected fragments.
-	for _, name := range injectFragments {
+	appendPromptFragments(tmpl, td, opts.stderr, opts.injectFragments, &buf)
+
+	return buf.String()
+}
+
+func loadPromptSharedTemplates(fs fsys.FS, tmpl *template.Template, sourcePath string, opts promptRenderOptions) {
+	for _, dir := range opts.packDirs {
+		loadSharedTemplates(fs, tmpl, filepath.Join(dir, "prompts", "shared"), opts.stderr)
+		loadSharedTemplates(fs, tmpl, filepath.Join(dir, "template-fragments"), opts.stderr)
+	}
+	loadSharedTemplates(fs, tmpl, filepath.Join(filepath.Dir(sourcePath), "shared"), opts.stderr)
+	loadSharedTemplates(fs, tmpl, filepath.Join(filepath.Dir(sourcePath), "template-fragments"), opts.stderr)
+}
+
+func appendPromptFragments(tmpl *template.Template, td map[string]string, stderr io.Writer, names []string, buf *bytes.Buffer) {
+	for _, name := range names {
 		frag := tmpl.Lookup(name)
 		if frag == nil {
 			fmt.Fprintf(stderr, "gc: inject_fragment %q: template not found\n", name) //nolint:errcheck // best-effort stderr
@@ -120,8 +122,6 @@ func renderPrompt(fs fsys.FS, cityPath, cityName, templatePath string, ctx Promp
 		buf.WriteString("\n\n")
 		buf.Write(fbuf.Bytes())
 	}
-
-	return buf.String()
 }
 
 func promptTemplateSourcePath(cityPath, templatePath string) string {

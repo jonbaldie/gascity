@@ -21,24 +21,45 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 
-	var (
-		stateFile     string
-		pidText       string
-		runText       string
-		portText      string
-		dataDir       string
-		startedAt     string
-		field         string
-		cityPath      string
-		hostText      string
-		userText      string
-		checkReadOnly bool
-		checkDeleted  bool
-		forceReset    bool
-		logLevel      string
-		timeoutMS     int
-	)
+	addDoltStateWriteProvider(cmd, stderr)
+	addDoltStateReadProvider(cmd, stdout, stderr)
 
+	addDoltStateRuntimeLayout(cmd, stdout, stderr)
+
+	addDoltStateAllocatePort(cmd, stdout, stderr)
+
+	addDoltStateInspectManaged(cmd, stdout, stderr)
+
+	addDoltStateProbeManaged(cmd, stdout, stderr)
+
+	addDoltStateExistingManaged(cmd, stdout, stderr)
+
+	addDoltStateNowMS(cmd, stdout, stderr)
+
+	addDoltStateQueryProbe(cmd, stderr)
+
+	addDoltStateReadOnlyCheck(cmd, stderr)
+
+	addDoltStateResetProbe(cmd, stderr)
+
+	addDoltStateHealthCheck(cmd, stdout, stderr)
+
+	addDoltStateWaitReady(cmd, stdout, stderr)
+	cmd.AddCommand(newEnsureProjectIDCmd(stdout, stderr))
+
+	addDoltStateStopManaged(cmd, stdout, stderr)
+
+	addDoltStateStartManaged(cmd, stdout, stderr)
+
+	addDoltStateRecoverManaged(cmd, stdout, stderr)
+
+	addDoltStatePreflightClean(cmd, stderr)
+
+	return cmd
+}
+
+func addDoltStateWriteProvider(cmd *cobra.Command, stderr io.Writer) {
+	var stateFile, pidText, runText, portText, dataDir, startedAt string
 	writeProvider := &cobra.Command{
 		Use:    "write-provider",
 		Short:  "Write provider-managed Dolt runtime state",
@@ -69,7 +90,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = writeProvider.MarkFlagRequired("port")
 	_ = writeProvider.MarkFlagRequired("data-dir")
 	cmd.AddCommand(writeProvider)
+}
 
+func addDoltStateReadProvider(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var stateFile, field string
 	readProvider := &cobra.Command{
 		Use:    "read-provider",
 		Short:  "Read a field from provider-managed Dolt runtime state",
@@ -101,7 +125,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = readProvider.MarkFlagRequired("file")
 	_ = readProvider.MarkFlagRequired("field")
 	cmd.AddCommand(readProvider)
+}
 
+func addDoltStateRuntimeLayout(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath string
 	runtimeLayout := &cobra.Command{
 		Use:    "runtime-layout",
 		Short:  "Resolve provider-managed Dolt runtime layout",
@@ -125,7 +152,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	runtimeLayout.Flags().StringVar(&cityPath, "city", "", "city root")
 	_ = runtimeLayout.MarkFlagRequired("city")
 	cmd.AddCommand(runtimeLayout)
+}
 
+func addDoltStateAllocatePort(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, stateFile string
 	allocatePort := &cobra.Command{
 		Use:    "allocate-port",
 		Short:  "Choose the managed Dolt port for a city",
@@ -148,7 +178,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	allocatePort.Flags().StringVar(&stateFile, "state-file", "", "path to provider runtime state json")
 	_ = allocatePort.MarkFlagRequired("city")
 	cmd.AddCommand(allocatePort)
+}
 
+func addDoltStateInspectManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, portText string
 	inspectManaged := &cobra.Command{
 		Use:    "inspect-managed",
 		Short:  "Inspect the managed Dolt process for a city",
@@ -173,7 +206,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	inspectManaged.Flags().StringVar(&portText, "port", "", "selected Dolt port")
 	_ = inspectManaged.MarkFlagRequired("city")
 	cmd.AddCommand(inspectManaged)
+}
 
+func addDoltStateProbeManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, hostText, portText string
 	probeManaged := &cobra.Command{
 		Use:    "probe-managed",
 		Short:  "Probe the managed Dolt listener for a city",
@@ -200,7 +236,11 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = probeManaged.MarkFlagRequired("city")
 	_ = probeManaged.MarkFlagRequired("port")
 	cmd.AddCommand(probeManaged)
+}
 
+func addDoltStateExistingManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, hostText, portText, userText string
+	var timeoutMS int
 	existingManaged := &cobra.Command{
 		Use:    "existing-managed",
 		Short:  "Assess whether the current managed Dolt process can be reused",
@@ -229,7 +269,9 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = existingManaged.MarkFlagRequired("city")
 	_ = existingManaged.MarkFlagRequired("port")
 	cmd.AddCommand(existingManaged)
+}
 
+func addDoltStateNowMS(cmd *cobra.Command, stdout, stderr io.Writer) {
 	nowMS := &cobra.Command{
 		Use:    "now-ms",
 		Short:  "Print the current Unix time in milliseconds",
@@ -244,7 +286,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 	cmd.AddCommand(nowMS)
+}
 
+func addDoltStateQueryProbe(cmd *cobra.Command, stderr io.Writer) {
+	var hostText, portText, userText string
 	queryProbe := &cobra.Command{
 		Use:    "query-probe",
 		Short:  "Probe managed Dolt SQL readiness",
@@ -263,7 +308,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	queryProbe.Flags().StringVar(&userText, "user", "", "Dolt user")
 	_ = queryProbe.MarkFlagRequired("port")
 	cmd.AddCommand(queryProbe)
+}
 
+func addDoltStateReadOnlyCheck(cmd *cobra.Command, stderr io.Writer) {
+	var hostText, portText, userText string
 	readOnlyCheck := &cobra.Command{
 		Use:    "read-only-check",
 		Short:  "Detect managed Dolt read-only mode",
@@ -286,7 +334,11 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	readOnlyCheck.Flags().StringVar(&userText, "user", "", "Dolt user")
 	_ = readOnlyCheck.MarkFlagRequired("port")
 	cmd.AddCommand(readOnlyCheck)
+}
 
+func addDoltStateResetProbe(cmd *cobra.Command, stderr io.Writer) {
+	var hostText, portText, userText string
+	var forceReset bool
 	resetProbe := &cobra.Command{
 		Use:    "reset-probe",
 		Short:  "Drop the managed Dolt health probe database",
@@ -310,7 +362,11 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	resetProbe.Flags().BoolVar(&forceReset, "force", false, "acknowledge dropping the managed probe database")
 	_ = resetProbe.MarkFlagRequired("port")
 	cmd.AddCommand(resetProbe)
+}
 
+func addDoltStateHealthCheck(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var hostText, portText, userText string
+	var checkReadOnly bool
 	healthCheck := &cobra.Command{
 		Use:    "health-check",
 		Short:  "Report managed Dolt SQL health",
@@ -337,7 +393,12 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	healthCheck.Flags().BoolVar(&checkReadOnly, "check-read-only", false, "include read-only status")
 	_ = healthCheck.MarkFlagRequired("port")
 	cmd.AddCommand(healthCheck)
+}
 
+func addDoltStateWaitReady(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, hostText, portText, userText, pidText string
+	var timeoutMS int
+	var checkDeleted bool
 	waitReady := &cobra.Command{
 		Use:    "wait-ready",
 		Short:  "Wait for managed Dolt SQL readiness",
@@ -365,7 +426,7 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	}
 	waitReady.Flags().StringVar(&cityPath, "city", "", "city root")
 	waitReady.Flags().StringVar(&hostText, "host", "", "Dolt host")
-	waitReady.Flags().StringVar(&portText, "port", "", "Dolt port")
+	waitReady.Flags().StringVar(&portText, "port", "", "selected Dolt port")
 	waitReady.Flags().StringVar(&userText, "user", "", "Dolt user")
 	waitReady.Flags().StringVar(&pidText, "pid", "", "managed Dolt pid")
 	waitReady.Flags().IntVar(&timeoutMS, "timeout-ms", 30000, "readiness timeout in milliseconds")
@@ -374,8 +435,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = waitReady.MarkFlagRequired("port")
 	_ = waitReady.MarkFlagRequired("pid")
 	cmd.AddCommand(waitReady)
-	cmd.AddCommand(newEnsureProjectIDCmd(stdout, stderr))
+}
 
+func addDoltStateStopManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, portText string
 	stopManaged := &cobra.Command{
 		Use:    "stop-managed",
 		Short:  "Stop the managed Dolt process for a city",
@@ -400,7 +463,11 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	stopManaged.Flags().StringVar(&portText, "port", "", "managed Dolt port")
 	_ = stopManaged.MarkFlagRequired("city")
 	cmd.AddCommand(stopManaged)
+}
 
+func addDoltStateStartManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, hostText, portText, userText, logLevel string
+	var timeoutMS int
 	startManaged := &cobra.Command{
 		Use:    "start-managed",
 		Short:  "Start the managed Dolt process for a city",
@@ -430,7 +497,11 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = startManaged.MarkFlagRequired("city")
 	_ = startManaged.MarkFlagRequired("port")
 	cmd.AddCommand(startManaged)
+}
 
+func addDoltStateRecoverManaged(cmd *cobra.Command, stdout, stderr io.Writer) {
+	var cityPath, hostText, portText, userText, logLevel string
+	var timeoutMS int
 	recoverManaged := &cobra.Command{
 		Use:    "recover-managed",
 		Short:  "Recover the managed Dolt process for a city",
@@ -460,7 +531,10 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	_ = recoverManaged.MarkFlagRequired("city")
 	_ = recoverManaged.MarkFlagRequired("port")
 	cmd.AddCommand(recoverManaged)
+}
 
+func addDoltStatePreflightClean(cmd *cobra.Command, stderr io.Writer) {
+	var cityPath string
 	preflightClean := &cobra.Command{
 		Use:    "preflight-clean",
 		Short:  "Run managed Dolt preflight cleanup",
@@ -477,8 +551,6 @@ func newDoltStateCmd(stdout, stderr io.Writer) *cobra.Command {
 	preflightClean.Flags().StringVar(&cityPath, "city", "", "city root")
 	_ = preflightClean.MarkFlagRequired("city")
 	cmd.AddCommand(preflightClean)
-
-	return cmd
 }
 
 func parseDoltRuntimeStateFlags(pidText, runText, portText, dataDir, startedAt string) (doltRuntimeState, error) {

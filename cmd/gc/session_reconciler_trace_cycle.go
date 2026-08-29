@@ -12,6 +12,18 @@ type (
 	sessionReconcilerTraceCycle   = SessionReconcilerTraceCycle
 )
 
+type traceMutationRecord struct {
+	siteCode    string
+	template    string
+	targetKind  string
+	targetID    string
+	writeMethod string
+	before      any
+	after       any
+	outcome     string
+	data        traceRecordPayload
+}
+
 func newSessionReconcilerTraceManager(cityPath, cityName string, stderr io.Writer) *sessionReconcilerTraceManager {
 	return newSessionReconcilerTracer(cityPath, cityName, stderr)
 }
@@ -103,27 +115,27 @@ func (c *SessionReconcilerTraceCycle) recordOperation(siteCode, template, sessio
 	c.RecordOperation(normSite, normReason, normOutcome, "", template, sessionName, duration, fields)
 }
 
-func (c *SessionReconcilerTraceCycle) recordMutation(siteCode, template, _ string, targetKind, targetID, writeMethod string, before, after any, outcome string, data traceRecordPayload, _ string) {
+func (c *SessionReconcilerTraceCycle) recordMutation(record traceMutationRecord) {
 	if c == nil {
 		return
 	}
 	fields := make(map[string]any)
-	for k, v := range data {
+	for k, v := range record.data {
 		fields[k] = v
 	}
-	fields["template"] = template
-	fields["before"] = before
-	fields["after"] = after
-	fields["field"] = writeMethod
-	normSite, rawSite := normalizeTraceSiteCode(siteCode)
-	normOutcome, rawOutcome := normalizeTraceOutcomeCode(outcome)
+	fields["template"] = record.template
+	fields["before"] = record.before
+	fields["after"] = record.after
+	fields["field"] = record.writeMethod
+	normSite, rawSite := normalizeTraceSiteCode(record.siteCode)
+	normOutcome, rawOutcome := normalizeTraceOutcomeCode(record.outcome)
 	if rawSite != "" {
 		fields["raw_site_code"] = rawSite
 	}
 	if rawOutcome != "" {
 		fields["raw_outcome_code"] = rawOutcome
 	}
-	c.RecordMutation(normSite, TraceReasonUnknown, normOutcome, targetKind, targetID, writeMethod, fields)
+	c.RecordMutation(normSite, TraceReasonUnknown, normOutcome, record.targetKind, record.targetID, record.writeMethod, fields)
 }
 
 func (c *SessionReconcilerTraceCycle) end(completion TraceCompletionStatus, data traceRecordPayload) {

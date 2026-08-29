@@ -127,3 +127,37 @@ func TestResolveAgentNotFound(t *testing.T) {
 		t.Error("expected not found")
 	}
 }
+
+func TestDeepCopyAgentDoesNotShareMutableFields(t *testing.T) {
+	src := &config.Agent{
+		Name:           "source",
+		Dir:            "rig-a",
+		PreStart:       []string{"prepare"},
+		Args:           []string{"--verbose"},
+		ProcessNames:   []string{"agent"},
+		Env:            map[string]string{"MODE": "source"},
+		OptionDefaults: map[string]string{"model": "source"},
+		SessionSetup:   []string{"setup"},
+		SessionLive:    []string{"live"},
+		NamepoolNames:  []string{"first"},
+	}
+
+	got := DeepCopyAgent(src, "copy", "rig-b")
+	got.PreStart[0] = "changed"
+	got.Args[0] = "--quiet"
+	got.ProcessNames[0] = "changed-agent"
+	got.Env["MODE"] = "copy"
+	got.OptionDefaults["model"] = "copy"
+	got.SessionSetup[0] = "changed-setup"
+	got.SessionLive[0] = "changed-live"
+	got.NamepoolNames[0] = "changed-name"
+
+	if got.Name != "copy" || got.Dir != "rig-b" {
+		t.Fatalf("copy identity = %q/%q, want copy/rig-b", got.Dir, got.Name)
+	}
+	if src.PreStart[0] != "prepare" || src.Args[0] != "--verbose" || src.ProcessNames[0] != "agent" ||
+		src.Env["MODE"] != "source" || src.OptionDefaults["model"] != "source" ||
+		src.SessionSetup[0] != "setup" || src.SessionLive[0] != "live" || src.NamepoolNames[0] != "first" {
+		t.Fatal("copy changes modified the source agent")
+	}
+}

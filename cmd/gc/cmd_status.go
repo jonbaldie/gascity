@@ -51,33 +51,37 @@ func cmdRigStatus(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Find the rig.
-	var rig config.Rig
-	found := false
-	for _, r := range cfg.Rigs {
-		if r.Name == rigName {
-			rig = r
-			found = true
-			break
-		}
-	}
+	rig, found := findRigByName(cfg, rigName)
 	if !found {
 		fmt.Fprintln(stderr, rigNotFoundMsg("gc rig status", rigName, cfg)) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	// Collect agents belonging to this rig.
-	var rigAgents []config.Agent
-	for _, a := range cfg.Agents {
-		if a.Dir == rigName {
-			rigAgents = append(rigAgents, a)
-		}
-	}
+	rigAgents := agentsForRig(cfg, rigName)
 
 	cityName := loadedCityName(cfg, cityPath)
 	sp := newSessionProvider()
 	dops := newDrainOps(sp)
 	return doRigStatus(sp, dops, rig, rigAgents, cityPath, cityName, cfg.Workspace.SessionTemplate, stdout, stderr)
+}
+
+func findRigByName(cfg *config.City, rigName string) (config.Rig, bool) {
+	for _, rig := range cfg.Rigs {
+		if rig.Name == rigName {
+			return rig, true
+		}
+	}
+	return config.Rig{}, false
+}
+
+func agentsForRig(cfg *config.City, rigName string) []config.Agent {
+	var agents []config.Agent
+	for _, agent := range cfg.Agents {
+		if agent.Dir == rigName {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
 }
 
 // doRigStatus prints rig info and per-agent running state.

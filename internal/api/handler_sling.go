@@ -67,18 +67,36 @@ func (s *Server) execSling(ctx context.Context, body slingBody, _ string) (*slin
 	formulaName := strings.TrimSpace(body.Formula)
 	attachedBeadID := strings.TrimSpace(body.AttachedBeadID)
 	storeBeadID := slingStoreBeadID(body)
+	store, storeRef := s.resolveSlingStore(body, agentCfg, storeBeadID)
+	if store == nil {
+		message := fmt.Sprintf("bead prefix store %s is not registered; cannot verify bead %q", storeRef, storeBeadID)
+		return nil, http.StatusBadRequest, "missing_bead", message, nil
+	}
+	sl, err := s.newSling(store, storeRef)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "internal", err.Error(), nil
+	}
 
-	// Build deps and construct Sling instance.
+	dispatch, err := dispatchSling(ctx, sl, body, agentCfg, formulaName, attachedBeadID, slingFormulaOpts(body))
+	if err != nil {
+		status, code, message, conflictErr := slingErrorResponse(err)
+		return nil, status, code, message, conflictErr
+	}
+
+	return slingSuccessResponse(body, dispatch)
+}
+
+func (s *Server) resolveSlingStore(body slingBody, agentCfg config.Agent, storeBeadID string) (beads.Store, string) {
 	store := s.findSlingStore(body.Rig, agentCfg, storeBeadID)
 	storeRef := s.slingStoreRef(body.Rig, agentCfg, storeBeadID)
 	if store == nil && allowsForceStoreFallback(body, agentCfg) {
 		store = s.findSlingStore(body.Rig, agentCfg, "")
 		storeRef = s.slingStoreRef(body.Rig, agentCfg, "")
 	}
-	if store == nil {
-		message := fmt.Sprintf("bead prefix store %s is not registered; cannot verify bead %q", storeRef, storeBeadID)
-		return nil, http.StatusBadRequest, "missing_bead", message, nil
-	}
+	return store, storeRef
+}
+
+func (s *Server) newSling(store beads.Store, storeRef string) (*sling.Sling, error) {
 	deps := sling.SlingDeps{
 		CityName: s.state.CityName(),
 		CityPath: s.state.CityPath(),
@@ -95,99 +113,115 @@ func (s *Server) execSling(ctx context.Context, body slingBody, _ string) (*slin
 		Notify:   &apiNotifier{state: s.state},
 		Stderr:   apiSlingStderr(),
 	}
-	sl, err := sling.New(deps)
-	if err != nil {
-		return nil, http.StatusInternalServerError, "internal", err.Error(), nil
-	}
+	return sling.New(deps)
+}
 
-	// Build vars slice from map (sorted for determinism).
-	var varSlice []string
-	if len(body.Vars) > 0 {
-		keys := make([]string, 0, len(body.Vars))
-		for k := range body.Vars {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			varSlice = append(varSlice, k+"="+body.Vars[k])
-		}
-	}
-
-	formulaOpts := sling.FormulaOpts{
+func slingFormulaOpts(body slingBody) sling.FormulaOpts {
+	return sling.FormulaOpts{
 		Title:     strings.TrimSpace(body.Title),
-		Vars:      varSlice,
+		Vars:      slingVariableSlice(body.Vars),
 		ScopeKind: body.ScopeKind,
 		ScopeRef:  body.ScopeRef,
 		Force:     body.Force,
 	}
+}
 
-	// Dispatch to the right intent-based method.
-	var result sling.SlingResult
-	mode := "direct"
-	workflowLaunch := false
+func slingVariableSlice(vars map[string]string) []string {
+	if len(vars) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, key+"="+vars[key])
+	}
+	return result
+}
 
+type slingDispatch struct {
+	result         sling.SlingResult
+	mode           string
+	formulaName    string
+	attachedBeadID string
+	workflowLaunch bool
+}
+
+func dispatchSling(ctx context.Context, sl *sling.Sling, body slingBody, agentCfg config.Agent, formulaName, attachedBeadID string, formulaOpts sling.FormulaOpts) (slingDispatch, error) {
+	dispatch := slingDispatch{
+		mode:           "direct",
+		formulaName:    formulaName,
+		attachedBeadID: attachedBeadID,
+	}
+	var err error
 	switch {
 	case attachedBeadID != "":
-		mode = "attached"
-		workflowLaunch = true
-		result, err = sl.AttachFormula(ctx, formulaName, attachedBeadID, agentCfg, formulaOpts)
-
+		dispatch.mode = "attached"
+		dispatch.workflowLaunch = true
+		dispatch.result, err = sl.AttachFormula(ctx, formulaName, attachedBeadID, agentCfg, formulaOpts)
 	case formulaName != "":
-		mode = "standalone"
-		workflowLaunch = true
-		result, err = sl.LaunchFormula(ctx, formulaName, agentCfg, formulaOpts)
-
-	case strings.TrimSpace(body.Bead) != "" &&
-		agentCfg.EffectiveDefaultSlingFormula() != "" &&
-		(len(body.Vars) > 0 || body.Title != "" || body.ScopeKind != "" || body.ScopeRef != ""):
-		mode = "attached"
-		workflowLaunch = true
-		attachedBeadID = strings.TrimSpace(body.Bead)
-		formulaName = agentCfg.EffectiveDefaultSlingFormula()
+		dispatch.mode = "standalone"
+		dispatch.workflowLaunch = true
+		dispatch.result, err = sl.LaunchFormula(ctx, formulaName, agentCfg, formulaOpts)
+	case slingUsesDefaultFormula(body, agentCfg):
+		dispatch.mode = "attached"
+		dispatch.workflowLaunch = true
+		dispatch.attachedBeadID = strings.TrimSpace(body.Bead)
+		dispatch.formulaName = agentCfg.EffectiveDefaultSlingFormula()
 		// Default formula: route the bead and let the domain apply the default.
-		result, err = sl.RouteBead(ctx, attachedBeadID, agentCfg, sling.RouteOpts{Force: body.Force})
-
+		dispatch.result, err = sl.RouteBead(ctx, dispatch.attachedBeadID, agentCfg, sling.RouteOpts{Force: body.Force})
 	default:
-		result, err = sl.RouteBead(ctx, body.Bead, agentCfg, sling.RouteOpts{Force: body.Force})
+		dispatch.result, err = sl.RouteBead(ctx, body.Bead, agentCfg, sling.RouteOpts{Force: body.Force})
 	}
+	return dispatch, err
+}
 
-	if err != nil {
-		var conflictErr *sourceworkflow.ConflictError
-		if errors.As(err, &conflictErr) {
-			return nil, http.StatusConflict, "conflict", err.Error(), conflictErr
-		}
-		var lookupErr *sling.BeadLookupError
-		if errors.As(err, &lookupErr) {
-			fmt.Fprintf(apiSlingStderr(), "gc api sling: %v\n", lookupErr) //nolint:errcheck
-			return nil, http.StatusInternalServerError, "internal", "sling bead lookup failed", nil
-		}
-		var missingBeadErr *sling.MissingBeadError
-		if errors.As(err, &missingBeadErr) {
-			return nil, http.StatusBadRequest, "missing_bead", err.Error(), nil
-		}
-		var crossRigErr *sling.CrossRigError
-		if errors.As(err, &crossRigErr) {
-			return nil, http.StatusBadRequest, "cross_rig", err.Error(), nil
-		}
-		return nil, http.StatusBadRequest, "invalid", err.Error(), nil
+func slingUsesDefaultFormula(body slingBody, agentCfg config.Agent) bool {
+	return strings.TrimSpace(body.Bead) != "" &&
+		agentCfg.EffectiveDefaultSlingFormula() != "" &&
+		(len(body.Vars) > 0 || body.Title != "" || body.ScopeKind != "" || body.ScopeRef != "")
+}
+
+func slingErrorResponse(err error) (int, string, string, *sourceworkflow.ConflictError) {
+	var conflictErr *sourceworkflow.ConflictError
+	if errors.As(err, &conflictErr) {
+		return http.StatusConflict, "conflict", err.Error(), conflictErr
 	}
+	var lookupErr *sling.BeadLookupError
+	if errors.As(err, &lookupErr) {
+		fmt.Fprintf(apiSlingStderr(), "gc api sling: %v\n", lookupErr) //nolint:errcheck
+		return http.StatusInternalServerError, "internal", "sling bead lookup failed", nil
+	}
+	var missingBeadErr *sling.MissingBeadError
+	if errors.As(err, &missingBeadErr) {
+		return http.StatusBadRequest, "missing_bead", err.Error(), nil
+	}
+	var crossRigErr *sling.CrossRigError
+	if errors.As(err, &crossRigErr) {
+		return http.StatusBadRequest, "cross_rig", err.Error(), nil
+	}
+	return http.StatusBadRequest, "invalid", err.Error(), nil
+}
 
+func slingSuccessResponse(body slingBody, dispatch slingDispatch) (*slingResponse, int, string, string, *sourceworkflow.ConflictError) {
 	resp := &slingResponse{
 		Status:   "slung",
 		Target:   body.Target,
 		Bead:     body.Bead,
-		Mode:     mode,
-		Warnings: result.MetadataErrors,
+		Mode:     dispatch.mode,
+		Warnings: dispatch.result.MetadataErrors,
 	}
-	if !workflowLaunch {
+	if !dispatch.workflowLaunch {
 		return resp, http.StatusOK, "", "", nil
 	}
-
-	resp.Formula = formulaName
-	resp.AttachedBeadID = attachedBeadID
+	resp.Formula = dispatch.formulaName
+	resp.AttachedBeadID = dispatch.attachedBeadID
 	// Use structured result fields directly -- no stdout parsing needed.
-	resp.WorkflowID = result.WorkflowID
-	resp.RootBeadID = result.BeadID
+	resp.WorkflowID = dispatch.result.WorkflowID
+	resp.RootBeadID = dispatch.result.BeadID
 	if resp.WorkflowID == "" && resp.RootBeadID == "" {
 		return nil, http.StatusInternalServerError, "internal", "sling did not produce a workflow or bead id", nil
 	}

@@ -48,6 +48,33 @@ func cmdHook(args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdHookWithFormat(args []string, inject bool, hookFormat string, stdout, stderr io.Writer) int {
+	agentName, sessionTemplateContext := hookAgentTarget(args)
+	if agentName == "" {
+		return hookFailure(inject, stderr, "agent not specified (set $GC_AGENT or pass as argument)")
+	}
+
+	cityPath, cfg, err := loadHookCity(stderr)
+	if err != nil {
+		return hookFailure(inject, stderr, "%v", err)
+	}
+	// Normalize relative rig paths to absolute so downstream rig-matching
+	// (agentCommandDir, bdRuntimeEnvForRig) compares apples to apples.
+	// Other CLI entry points (cmd_sling, cmd_start, cmd_rig, cmd_supervisor)
+	// do the same immediately after loadCityConfig.
+	resolveRigPaths(cityPath, cfg.Rigs)
+
+	if citySuspended(cfg) {
+		return hookFailure(inject, stderr, "city is suspended")
+	}
+
+	a, err := resolveHookAgent(cfg, agentName)
+	if err != nil {
+		return hookFailure(inject, stderr, "%v", err)
+	}
+	return runHookQuery(cityPath, cfg, a, sessionTemplateContext, inject, hookFormat, stdout, stderr)
+}
+
+func hookAgentTarget(args []string) (string, bool) {
 	agentName := os.Getenv("GC_ALIAS")
 	if agentName == "" {
 		agentName = os.Getenv("GC_AGENT")
@@ -65,60 +92,41 @@ func cmdHookWithFormat(args []string, inject bool, hookFormat string, stdout, st
 	if len(args) > 0 {
 		agentName = args[0]
 	}
-	if agentName == "" {
-		if inject {
-			return 0 // --inject always exits 0
-		}
-		fmt.Fprintln(stderr, "gc hook: agent not specified (set $GC_AGENT or pass as argument)") //nolint:errcheck // best-effort stderr
-		return 1
-	}
+	return agentName, sessionTemplateContext
+}
 
+func hookFailure(inject bool, stderr io.Writer, format string, args ...any) int {
+	if inject {
+		return 0
+	}
+	fmt.Fprintf(stderr, "gc hook: "+format+"\n", args...) //nolint:errcheck // best-effort stderr
+	return 1
+}
+
+func loadHookCity(stderr io.Writer) (string, *config.City, error) {
 	cityPath, err := resolveCity()
 	if err != nil {
-		if inject {
-			return 0
-		}
-		fmt.Fprintf(stderr, "gc hook: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", nil, err
 	}
 	cfg, err := loadCityConfig(cityPath, stderr)
 	if err != nil {
-		if inject {
-			return 0
-		}
-		fmt.Fprintf(stderr, "gc hook: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", nil, err
 	}
-	// Normalize relative rig paths to absolute so downstream rig-matching
-	// (agentCommandDir, bdRuntimeEnvForRig) compares apples to apples.
-	// Other CLI entry points (cmd_sling, cmd_start, cmd_rig, cmd_supervisor)
-	// do the same immediately after loadCityConfig.
-	resolveRigPaths(cityPath, cfg.Rigs)
+	return cityPath, cfg, nil
+}
 
-	if citySuspended(cfg) {
-		if inject {
-			return 0
-		}
-		fmt.Fprintln(stderr, "gc hook: city is suspended") //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
+func resolveHookAgent(cfg *config.City, agentName string) (config.Agent, error) {
 	a, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
 	if !ok {
-		if inject {
-			return 0
-		}
-		fmt.Fprintf(stderr, "gc hook: agent %q not found in config\n", agentName) //nolint:errcheck // best-effort stderr
-		return 1
+		return config.Agent{}, fmt.Errorf("agent %q not found in config", agentName)
 	}
-
 	if isAgentEffectivelySuspended(cfg, &a) {
-		if inject {
-			return 0
-		}
-		fmt.Fprintf(stderr, "gc hook: agent %q is suspended\n", agentName) //nolint:errcheck // best-effort stderr
-		return 1
+		return config.Agent{}, fmt.Errorf("agent %q is suspended", agentName)
 	}
+	return a, nil
+}
+
+func runHookQuery(cityPath string, cfg *config.City, a config.Agent, sessionTemplateContext bool, inject bool, hookFormat string, stdout, stderr io.Writer) int {
 
 	cityName := loadedCityName(cfg, cityPath)
 	workQuery := a.EffectiveWorkQuery()

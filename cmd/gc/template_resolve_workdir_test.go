@@ -36,16 +36,18 @@ func TestResolveTemplateUsesWorkDirWithoutChangingRigIdentity(t *testing.T) {
 	}
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		rigs:       []config.Rig{{Name: "demo", Path: rigRoot}},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "demo", Path: rigRoot}},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{
@@ -87,15 +89,17 @@ func TestResolveTemplateUsesWorkDirForCityScopedAgents(t *testing.T) {
 	writeTemplateResolveCityConfig(t, cityPath, "file")
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{
@@ -140,16 +144,18 @@ func TestResolveTemplateDefaultsRigScopedAgentsToRigRootWithoutWorkDir(t *testin
 	}
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		rigs:       []config.Rig{{Name: "demo", Path: rigRoot}},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "demo", Path: rigRoot}},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{
@@ -187,16 +193,18 @@ func TestResolveTemplateUsesRigScopeBeadsProviderForBdBackedRig(t *testing.T) {
 	}
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		rigs:       []config.Rig{{Name: "demo", Path: rigRoot}},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "demo", Path: rigRoot}},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{Name: "worker", Dir: "demo"}
@@ -222,16 +230,18 @@ func TestResolveTemplateRigScopedEnvCarriesRigRoots(t *testing.T) {
 	}
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		rigs:       []config.Rig{{Name: "demo", Path: rigRoot}},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "demo", Path: rigRoot}},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{Name: "witness", Dir: "demo"}
@@ -284,15 +294,17 @@ func TestResolveTemplateUsesCityManagedDoltPort(t *testing.T) {
 	t.Setenv("GC_DOLT_PORT", "9999")
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{Name: "worker"}
@@ -335,16 +347,18 @@ func TestResolveTemplatePreservesLogicalAgentNameWhenSessionBeadExists(t *testin
 	}
 
 	params := &agentBuildParams{
-		cityName:     "city",
-		cityPath:     cityPath,
-		workspace:    &config.Workspace{Provider: "test"},
-		providers:    map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:     func(string) (string, error) { return "/bin/echo", nil },
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
 		fs:           fsys.OSFS{},
-		beaconTime:   time.Unix(0, 0),
 		beadStore:    store,
 		sessionBeads: snapshot,
-		beadNames:    make(map[string]string),
 		stderr:       io.Discard,
 	}
 
@@ -398,16 +412,18 @@ dolt.auto-start: false
 	t.Setenv("GC_DOLT_PORT", "9999")
 
 	params := &agentBuildParams{
-		cityName:   "city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: "test"},
-		providers:  map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
-		lookPath:   func(string) (string, error) { return "/bin/echo", nil },
-		fs:         fsys.OSFS{},
-		rigs:       []config.Rig{{Name: "repo", Path: rigRoot}},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "test"},
+		providers: map[string]config.ProviderSpec{"test": {Command: "echo", PromptMode: "none"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "repo", Path: rigRoot}},
+		stderr: io.Discard,
 	}
 
 	agent := &config.Agent{Name: "polecat", Dir: "repo"}

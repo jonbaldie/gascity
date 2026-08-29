@@ -254,10 +254,8 @@ func resolveAgentIdentity(cfg *config.City, input, currentRigDir string) (config
 	// "claude", prefer the rig-scoped agent (hello-world/claude) over the
 	// city-scoped one. This matches the tutorial UX: cd into rig, sling to
 	// the agent by bare name.
-	if !strings.Contains(input, "/") && currentRigDir != "" {
-		if a, ok := findAgentByQualified(cfg, currentRigDir+"/"+input); ok {
-			return a, true
-		}
+	if a, ok := contextualAgentIdentity(cfg, input, currentRigDir); ok {
+		return a, true
 	}
 	// Step 2: literal match (qualified or city-scoped).
 	if a, ok := findAgentByQualified(cfg, input); ok {
@@ -265,27 +263,36 @@ func resolveAgentIdentity(cfg *config.City, input, currentRigDir string) (config
 	}
 	// Step 2b: qualified pool instance — "rig/polecat-2" matches pool "rig/polecat".
 	if strings.Contains(input, "/") {
-		if a, ok := resolvePoolInstance(cfg, input); ok {
-			return a, true
-		}
+		return resolvePoolInstance(cfg, input)
 	}
+	return resolveBareAgentIdentity(cfg, input)
+}
+
+// contextualAgentIdentity finds a bare agent name in the current rig.
+func contextualAgentIdentity(cfg *config.City, input, currentRigDir string) (config.Agent, bool) {
+	if strings.Contains(input, "/") || currentRigDir == "" {
+		return config.Agent{}, false
+	}
+	return findAgentByQualified(cfg, currentRigDir+"/"+input)
+}
+
+// resolveBareAgentIdentity finds an unambiguous city or pool instance name.
+func resolveBareAgentIdentity(cfg *config.City, input string) (config.Agent, bool) {
 	// Step 3: unambiguous bare name — scan all agents by Name (ignoring Dir).
 	// Succeeds only when exactly one agent matches. Handles pool instances too.
-	if !strings.Contains(input, "/") {
-		var matches []config.Agent
-		for _, a := range cfg.Agents {
-			if a.Name == input {
-				matches = append(matches, a)
-				continue
-			}
-			// Pool instance: "polecat-2" matches pool "polecat" with Max >= 2 (or unlimited).
-			if a, ok := matchPoolInstance(a, input); ok {
-				matches = append(matches, a)
-			}
+	var matches []config.Agent
+	for _, a := range cfg.Agents {
+		if a.Name == input {
+			matches = append(matches, a)
+			continue
 		}
-		if len(matches) == 1 {
-			return matches[0], true
+		// Pool instance: "polecat-2" matches pool "polecat" with Max >= 2 (or unlimited).
+		if a, ok := matchPoolInstance(a, input); ok {
+			matches = append(matches, a)
 		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
 	}
 	return config.Agent{}, false
 }
@@ -460,17 +467,10 @@ func doAgentAdd(fs fsys.FS, cityPath, name, promptTemplate, dir string, suspende
 		return 1
 	}
 
-	inputDir, inputName := config.ParseQualifiedName(name)
-	// If input contained a dir component, use it (overrides --dir flag).
-	if inputDir != "" {
-		dir = inputDir
-		name = inputName
-	}
-	for _, a := range cfg.Agents {
-		if a.Name == name {
-			fmt.Fprintf(stderr, "gc agent add: agent %q already exists\n", name) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	name, dir, err = resolveAgentAddIdentity(cfg, name, dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc agent add: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 
 	agentDir := filepath.Join(cityPath, "agents", name)
@@ -479,44 +479,65 @@ func doAgentAdd(fs fsys.FS, cityPath, name, promptTemplate, dir string, suspende
 		return 1
 	}
 
-	var promptData []byte
-	if promptTemplate != "" {
-		src := promptTemplate
-		if !filepath.IsAbs(src) {
-			src = filepath.Join(cityPath, src)
-		}
-		var err error
-		promptData, err = fs.ReadFile(src)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc agent add: reading prompt template %q: %v\n", promptTemplate, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	} else {
-		promptData = []byte(agentAddPromptScaffold)
+	promptData, err := readAgentAddPrompt(fs, cityPath, promptTemplate)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc agent add: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
-
-	promptPath := filepath.Join(agentDir, "prompt.template.md")
-	if err := fs.WriteFile(promptPath, promptData, 0o644); err != nil {
+	if err := writeAgentAddScaffold(fs, agentDir, promptData, dir, suspended); err != nil {
 		fmt.Fprintf(stderr, "gc agent add: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	if dir != "" || suspended {
-		var b strings.Builder
-		if dir != "" {
-			fmt.Fprintf(&b, "dir = %q\n", dir) //nolint:errcheck // best-effort strings.Builder
-		}
-		if suspended {
-			b.WriteString("suspended = true\n")
-		}
-		if err := fs.WriteFile(filepath.Join(agentDir, "agent.toml"), []byte(b.String()), 0o644); err != nil {
-			fmt.Fprintf(stderr, "gc agent add: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	}
-
 	fmt.Fprintf(stdout, "Scaffolded agent '%s'\n", name) //nolint:errcheck // best-effort stdout
 	return 0
+}
+
+func resolveAgentAddIdentity(cfg *config.City, name, dir string) (string, string, error) {
+	inputDir, inputName := config.ParseQualifiedName(name)
+	if inputDir != "" {
+		dir = inputDir
+		name = inputName
+	}
+	for _, agent := range cfg.Agents {
+		if agent.Name == name {
+			return "", "", fmt.Errorf("agent %q already exists", name)
+		}
+	}
+	return name, dir, nil
+}
+
+func readAgentAddPrompt(fs fsys.FS, cityPath, promptTemplate string) ([]byte, error) {
+	if promptTemplate == "" {
+		return []byte(agentAddPromptScaffold), nil
+	}
+	src := promptTemplate
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(cityPath, src)
+	}
+	promptData, err := fs.ReadFile(src)
+	if err != nil {
+		return nil, fmt.Errorf("reading prompt template %q: %w", promptTemplate, err)
+	}
+	return promptData, nil
+}
+
+func writeAgentAddScaffold(fs fsys.FS, agentDir string, promptData []byte, dir string, suspended bool) error {
+	promptPath := filepath.Join(agentDir, "prompt.template.md")
+	if err := fs.WriteFile(promptPath, promptData, 0o644); err != nil {
+		return err
+	}
+	if dir == "" && !suspended {
+		return nil
+	}
+	var b strings.Builder
+	if dir != "" {
+		fmt.Fprintf(&b, "dir = %q\n", dir) //nolint:errcheck // best-effort strings.Builder
+	}
+	if suspended {
+		b.WriteString("suspended = true\n")
+	}
+	return fs.WriteFile(filepath.Join(agentDir, "agent.toml"), []byte(b.String()), 0o644)
 }
 
 func newAgentSuspendCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -637,73 +658,95 @@ func doAgentResume(fs fsys.FS, cityPath, name string, stdout, stderr io.Writer) 
 //   - Pack-declared [[agent]] (city.toml or pack.toml): tell the user
 //     to use [[patches]].
 func doAgentSuspendOrResume(fs fsys.FS, cityPath, name string, suspended bool, stdout, stderr io.Writer) int {
-	verb, past := "suspend", "Suspended"
-	if !suspended {
-		verb, past = "resume", "Resumed"
-	}
+	action := agentSuspendActionFor(suspended)
 	tomlPath := filepath.Join(cityPath, "city.toml")
 
 	// Phase 1: load raw config (no expansion) for safe write-back.
 	cfg, err := loadCityConfigForEditFS(fs, tomlPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc agent %s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(stderr, "gc agent %s: %v\n", action.verb, err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	// Try to find agent in raw config.
-	if resolved, ok := resolveAgentIdentity(cfg, name, currentRigContext(cfg)); ok {
-		resolvedQN := resolved.QualifiedName()
-		for i := range cfg.Agents {
-			if cfg.Agents[i].QualifiedName() == resolvedQN {
-				cfg.Agents[i].Suspended = suspended
-				break
-			}
-		}
-		if err := writeCityConfigForEditFS(fs, tomlPath, cfg); err != nil {
-			fmt.Fprintf(stderr, "gc agent %s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		fmt.Fprintf(stdout, "%s agent '%s'\n", past, name) //nolint:errcheck // best-effort stdout
-		return 0
+	if handled, code := updateRawAgentSuspended(fs, tomlPath, cfg, name, action, stdout, stderr); handled {
+		return code
 	}
 	if updated, err := updateRootPackAgentSuspended(fs, cityPath, cfg, name, suspended); err != nil {
-		fmt.Fprintf(stderr, "gc agent %s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(stderr, "gc agent %s: %v\n", action.verb, err) //nolint:errcheck // best-effort stderr
 		return 1
 	} else if updated {
-		fmt.Fprintf(stdout, "%s agent '%s'\n", past, name) //nolint:errcheck // best-effort stdout
+		fmt.Fprintf(stdout, "%s agent '%s'\n", action.past, name) //nolint:errcheck // best-effort stdout
 		return 0
 	}
 
-	// Phase 2: not in raw config — check expanded config for provenance.
+	return updateExpandedAgentSuspended(fs, cityPath, tomlPath, cfg, name, action, stdout, stderr)
+}
+
+type agentSuspendAction struct {
+	verb      string
+	past      string
+	suspended bool
+}
+
+func agentSuspendActionFor(suspended bool) agentSuspendAction {
+	if suspended {
+		return agentSuspendAction{verb: "suspend", past: "Suspended", suspended: true}
+	}
+	return agentSuspendAction{verb: "resume", past: "Resumed"}
+}
+
+func updateRawAgentSuspended(fs fsys.FS, tomlPath string, cfg *config.City, name string, action agentSuspendAction, stdout, stderr io.Writer) (bool, int) {
+	resolved, ok := resolveAgentIdentity(cfg, name, currentRigContext(cfg))
+	if !ok {
+		return false, 0
+	}
+	resolvedQN := resolved.QualifiedName()
+	for i := range cfg.Agents {
+		if cfg.Agents[i].QualifiedName() == resolvedQN {
+			cfg.Agents[i].Suspended = action.suspended
+			break
+		}
+	}
+	if err := writeCityConfigForEditFS(fs, tomlPath, cfg); err != nil {
+		fmt.Fprintf(stderr, "gc agent %s: %v\n", action.verb, err) //nolint:errcheck // best-effort stderr
+		return true, 1
+	}
+	fmt.Fprintf(stdout, "%s agent '%s'\n", action.past, name) //nolint:errcheck // best-effort stdout
+	return true, 0
+}
+
+func updateExpandedAgentSuspended(fs fsys.FS, cityPath, tomlPath string, rawCfg *config.City, name string, action agentSuspendAction, stdout, stderr io.Writer) int {
 	expanded, err := loadCityConfigFS(fs, tomlPath, stderr)
 	if err != nil {
-		fmt.Fprintln(stderr, agentNotFoundMsg("gc agent "+verb, name, cfg)) //nolint:errcheck // best-effort stderr
+		fmt.Fprintln(stderr, agentNotFoundMsg("gc agent "+action.verb, name, rawCfg)) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	resolved, ok := resolveAgentIdentity(expanded, name, currentRigContext(expanded))
 	if !ok {
-		fmt.Fprintln(stderr, agentNotFoundMsg("gc agent "+verb, name, expanded)) //nolint:errcheck // best-effort stderr
+		fmt.Fprintln(stderr, agentNotFoundMsg("gc agent "+action.verb, name, expanded)) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if configedit.LocalDiscoveredAgent(fs, cityPath, resolved) {
-		if err := configedit.WriteLocalDiscoveredAgentSuspended(fs, cityPath, resolved, suspended); err != nil {
-			fmt.Fprintf(stderr, "gc agent %s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		// Also strip any pre-existing [[patches.agent]] suspended override
-		// so the new agent.toml value is what wins after composition. Use
-		// the resolved agent's qualified identity (dir/name) so a bare
-		// CLI input does not accidentally clear or skip a rig-scoped
-		// patch.
-		if configedit.StripAgentPatchSuspended(cfg, resolved.QualifiedName()) {
-			if err := writeCityConfigForEditFS(fs, tomlPath, cfg); err != nil {
-				fmt.Fprintf(stderr, "gc agent %s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-		}
-		fmt.Fprintf(stdout, "%s agent '%s'\n", past, name) //nolint:errcheck // best-effort stdout
-		return 0
+	if !configedit.LocalDiscoveredAgent(fs, cityPath, resolved) {
+		fmt.Fprintf(stderr, "gc agent %s: agent %q is defined by a pack — use [[patches]] to override\n", action.verb, name) //nolint:errcheck // best-effort stderr
+		return 1
 	}
-	fmt.Fprintf(stderr, "gc agent %s: agent %q is defined by a pack — use [[patches]] to override\n", verb, name) //nolint:errcheck // best-effort stderr
-	return 1
+	if err := writeDiscoveredAgentSuspended(fs, cityPath, tomlPath, rawCfg, resolved, action.suspended); err != nil {
+		fmt.Fprintf(stderr, "gc agent %s: %v\n", action.verb, err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s agent '%s'\n", action.past, name) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+func writeDiscoveredAgentSuspended(fs fsys.FS, cityPath, tomlPath string, cfg *config.City, resolved config.Agent, suspended bool) error {
+	if err := configedit.WriteLocalDiscoveredAgentSuspended(fs, cityPath, resolved, suspended); err != nil {
+		return err
+	}
+	// Strip any pre-existing patch so the discovered agent.toml value wins.
+	if configedit.StripAgentPatchSuspended(cfg, resolved.QualifiedName()) {
+		if err := writeCityConfigForEditFS(fs, tomlPath, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
 }

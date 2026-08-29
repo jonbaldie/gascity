@@ -43,47 +43,20 @@ func finalizeInit(cityPath string, stdout, stderr io.Writer, opts initFinalizeOp
 	// Without this, missing deps (tmux, git, dolt, bd) cause the supervisor
 	// to fail-loop silently — the user never sees the error.
 	if missing := checkHardDependencies(cityPath); len(missing) > 0 {
-		fmt.Fprintf(stderr, "%s: missing required dependencies:\n\n", opts.commandName) //nolint:errcheck // best-effort stderr
-		for _, dep := range missing {
-			fmt.Fprintf(stderr, "  - %s", dep.name) //nolint:errcheck // best-effort stderr
-			if dep.installHint != "" {
-				fmt.Fprintf(stderr, "\n    Install: %s", dep.installHint) //nolint:errcheck // best-effort stderr
-			}
-			fmt.Fprintln(stderr) //nolint:errcheck // best-effort stderr
-		}
-		fmt.Fprintln(stderr)                                                                                 //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: install the missing dependencies, then run 'gc start'\n", opts.commandName) //nolint:errcheck // best-effort stderr
+		printMissingInitDependencies(stderr, opts.commandName, missing)
 		return 1
 	}
 
-	if opts.showProgress {
-		if opts.skipProviderReadiness {
-			logInitProgress(stdout, 6, "Skipping provider readiness checks")
-		} else {
-			logInitProgress(stdout, 6, "Checking provider readiness")
-		}
-	}
-	if err := ensureLegacyNamedPacksCached(cityPath); err != nil {
-		fmt.Fprintf(stderr, "%s: fetching packs: %v\n", opts.commandName, err) //nolint:errcheck // best-effort stderr
+	printInitProviderProgress(stdout, opts)
+	if err := prepareInitProviderReadiness(cityPath, stdout, stderr, opts); err != nil {
 		return 1
 	}
-	if !opts.skipProviderReadiness {
-		if err := runInitProviderPreflight(cityPath, stdout, stderr, opts.commandName); err != nil {
-			return 1
-		}
-	} else if !opts.showProgress && stdout != nil {
-		fmt.Fprintln(stdout, "Skipping provider readiness checks.") //nolint:errcheck // best-effort stdout
-	}
 
-	// Load config to resolve explicit HQ prefix (workspace.prefix field).
-	// Config must be loadable at this point — using DeriveBeadsPrefix as a
-	// silent fallback would create a prefix mismatch between init and runtime.
-	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	prefix, err := loadInitHQPrefix(cityPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: loading config for prefix resolution: %v\n", opts.commandName, err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	prefix := config.EffectiveHQPrefix(cfg)
 	if _, err := initDirIfReady(cityPath, cityPath, prefix); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", opts.commandName, err)        //nolint:errcheck // best-effort stderr
 		fmt.Fprintln(stderr, `hint: run "gc doctor" for diagnostics`) //nolint:errcheck // best-effort stderr
@@ -93,6 +66,58 @@ func finalizeInit(cityPath string, stdout, stderr io.Writer, opts initFinalizeOp
 		logInitProgress(stdout, 7, "Registering city with supervisor")
 	}
 	return registerCityWithSupervisor(cityPath, stdout, stderr, opts.commandName, opts.showProgress)
+}
+
+func prepareInitProviderReadiness(cityPath string, stdout, stderr io.Writer, opts initFinalizeOptions) error {
+	if err := ensureLegacyNamedPacksCached(cityPath); err != nil {
+		printInitPackError(stderr, opts.commandName, err)
+		return err
+	}
+	if !opts.skipProviderReadiness {
+		return runInitProviderPreflight(cityPath, stdout, stderr, opts.commandName)
+	}
+	if !opts.showProgress && stdout != nil {
+		fmt.Fprintln(stdout, "Skipping provider readiness checks.") //nolint:errcheck // best-effort stdout
+	}
+	return nil
+}
+
+func printMissingInitDependencies(stderr io.Writer, commandName string, missing []missingDep) {
+	fmt.Fprintf(stderr, "%s: missing required dependencies:\n\n", commandName) //nolint:errcheck // best-effort stderr
+	for _, dep := range missing {
+		fmt.Fprintf(stderr, "  - %s", dep.name) //nolint:errcheck // best-effort stderr
+		if dep.installHint != "" {
+			fmt.Fprintf(stderr, "\n    Install: %s", dep.installHint) //nolint:errcheck // best-effort stderr
+		}
+		fmt.Fprintln(stderr) //nolint:errcheck // best-effort stderr
+	}
+	fmt.Fprintln(stderr)                                                                            //nolint:errcheck // best-effort stderr
+	fmt.Fprintf(stderr, "%s: install the missing dependencies, then run 'gc start'\n", commandName) //nolint:errcheck // best-effort stderr
+}
+
+func printInitProviderProgress(stdout io.Writer, opts initFinalizeOptions) {
+	if !opts.showProgress {
+		return
+	}
+	message := "Checking provider readiness"
+	if opts.skipProviderReadiness {
+		message = "Skipping provider readiness checks"
+	}
+	logInitProgress(stdout, 6, message)
+}
+
+func printInitPackError(stderr io.Writer, commandName string, err error) {
+	fmt.Fprintf(stderr, "%s: fetching packs: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+}
+
+func loadInitHQPrefix(cityPath string) (string, error) {
+	// Config must be loadable at this point. A silent fallback would create a
+	// prefix mismatch between init and runtime.
+	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		return "", err
+	}
+	return config.EffectiveHQPrefix(cfg), nil
 }
 
 func maybePrintWizardProviderGuidance(wiz wizardConfig, stdout io.Writer) {
@@ -136,25 +161,13 @@ func wizardProviderGuidanceMessage(item api.ReadinessItem) string {
 }
 
 func runInitProviderPreflight(cityPath string, stdout, stderr io.Writer, commandName string) error {
-	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	cfg, err := loadInitPreflightConfig(cityPath, stderr, commandName)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: city created, but startup is blocked by configuration loading\n", commandName) //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: loading config for provider readiness: %v\n", commandName, err)                //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: fix the config issue, then run 'gc start'\n", commandName)                     //nolint:errcheck // best-effort stderr
-		return errInitProviderPreflight
-	}
-	ensureInitArtifacts(cityPath, stderr, commandName)
-	if err := seedDeferredManagedBeadsBeforeProviderReadiness(cityPath, cfg); err != nil {
-		fmt.Fprintf(stderr, "%s: city created, but startup is blocked by bead store initialization\n", commandName) //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: initializing canonical bead store files: %v\n", commandName, err)                  //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: fix the bead store issue, then run 'gc start'\n", commandName)                     //nolint:errcheck // best-effort stderr
-		return errInitProviderPreflight
+		return err
 	}
 	targets, warnings, err := collectInitProviderTargets(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: city created, but startup is blocked by provider resolution\n", commandName) //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: %v\n", commandName, err)                                                     //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: fix the provider issue, then run 'gc start'\n", commandName)                 //nolint:errcheck // best-effort stderr
+		printInitPreflightFailure(stderr, commandName, "provider resolution", err.Error(), "the provider issue")
 		return errInitProviderPreflight
 	}
 	for _, warning := range warnings {
@@ -167,12 +180,40 @@ func runInitProviderPreflight(cityPath string, stdout, stderr io.Writer, command
 	probeNames := uniqueProbeNames(targets)
 	items, err := initProbeProvidersReadiness(context.Background(), probeNames, true)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: city created, but startup is blocked by provider readiness\n", commandName) //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: checking provider readiness: %v\n", commandName, err)                       //nolint:errcheck // best-effort stderr
-		fmt.Fprintf(stderr, "%s: fix the provider issue, then run 'gc start'\n", commandName)                //nolint:errcheck // best-effort stderr
+		printInitPreflightFailure(stderr, commandName, "provider readiness", fmt.Sprintf("checking provider readiness: %v", err), "the provider issue")
 		return errInitProviderPreflight
 	}
 
+	blockers := initProviderReadinessBlockers(targets, items)
+	if len(blockers) == 0 {
+		return nil
+	}
+
+	printInitProviderBlockers(stderr, commandName, cityPath, blockers, items)
+	return errInitProviderPreflight
+}
+
+func loadInitPreflightConfig(cityPath string, stderr io.Writer, commandName string) (*config.City, error) {
+	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		printInitPreflightFailure(stderr, commandName, "configuration loading", fmt.Sprintf("loading config for provider readiness: %v", err), "the config issue")
+		return nil, errInitProviderPreflight
+	}
+	ensureInitArtifacts(cityPath, stderr, commandName)
+	if err := seedDeferredManagedBeadsBeforeProviderReadiness(cityPath, cfg); err != nil {
+		printInitPreflightFailure(stderr, commandName, "bead store initialization", fmt.Sprintf("initializing canonical bead store files: %v", err), "the bead store issue")
+		return nil, errInitProviderPreflight
+	}
+	return cfg, nil
+}
+
+func printInitPreflightFailure(stderr io.Writer, commandName, blocked, detail, fix string) {
+	fmt.Fprintf(stderr, "%s: city created, but startup is blocked by %s\n", commandName, blocked) //nolint:errcheck // best-effort stderr
+	fmt.Fprintf(stderr, "%s: %s\n", commandName, detail)                                          //nolint:errcheck // best-effort stderr
+	fmt.Fprintf(stderr, "%s: fix %s, then run 'gc start'\n", commandName, fix)                    //nolint:errcheck // best-effort stderr
+}
+
+func initProviderReadinessBlockers(targets []initProviderTarget, items map[string]api.ReadinessItem) []initProviderTarget {
 	var blockers []initProviderTarget
 	for _, target := range targets {
 		item, ok := items[target.ProbeName]
@@ -181,10 +222,10 @@ func runInitProviderPreflight(cityPath string, stdout, stderr io.Writer, command
 		}
 		blockers = append(blockers, target)
 	}
-	if len(blockers) == 0 {
-		return nil
-	}
+	return blockers
+}
 
+func printInitProviderBlockers(stderr io.Writer, commandName, cityPath string, blockers []initProviderTarget, items map[string]api.ReadinessItem) {
 	fmt.Fprintf(stderr, "%s: city created, but startup is blocked by provider readiness\n", commandName) //nolint:errcheck // best-effort stderr
 	fmt.Fprintln(stderr, "")                                                                             //nolint:errcheck // best-effort stderr
 	fmt.Fprintln(stderr, "Referenced providers not ready:")                                              //nolint:errcheck // best-effort stderr
@@ -198,7 +239,6 @@ func runInitProviderPreflight(cityPath string, stdout, stderr io.Writer, command
 	fmt.Fprintln(stderr, "")                                                                          //nolint:errcheck // best-effort stderr
 	fmt.Fprintf(stderr, "Next: cd %s && gc start\n", shellQuotePath(cityPath))                        //nolint:errcheck // best-effort stderr
 	fmt.Fprintf(stderr, "Override: gc init --skip-provider-readiness %s\n", shellQuotePath(cityPath)) //nolint:errcheck // best-effort stderr
-	return errInitProviderPreflight
 }
 
 func collectInitProviderTargets(cfg *config.City) ([]initProviderTarget, []string, error) {
@@ -209,42 +249,54 @@ func collectInitProviderTargets(cfg *config.City) ([]initProviderTarget, []strin
 	seenTargets := make(map[string]struct{}, len(providerRefs))
 	seenWarnings := make(map[string]struct{}, len(providerRefs))
 	for _, ref := range providerRefs {
-		if _, err := config.ResolveProvider(&config.Agent{Provider: ref}, &cfg.Workspace, cfg.Providers, initLookPath); err != nil {
-			return nil, nil, fmt.Errorf("provider %q: %w", ref, err)
+		target, warning, include, err := initProviderTargetForRef(cfg, builtins, ref)
+		if err != nil {
+			return nil, nil, err
 		}
-
-		displayName := ref
-		if spec, ok := cfg.Providers[ref]; ok && strings.TrimSpace(spec.DisplayName) != "" {
-			displayName = strings.TrimSpace(spec.DisplayName)
-		} else if spec, ok := builtins[ref]; ok && strings.TrimSpace(spec.DisplayName) != "" {
-			displayName = strings.TrimSpace(spec.DisplayName)
-		}
-
-		probeName := providerReadinessProbeName(ref, cfg)
-		if probeName == "" {
+		if warning != "" {
 			if _, ok := seenWarnings[ref]; ok {
 				continue
 			}
 			seenWarnings[ref] = struct{}{}
-			warnings = append(warnings,
-				fmt.Sprintf("Note: %s is referenced, but Gas City cannot verify its login state automatically yet.", displayName))
+			warnings = append(warnings, warning)
 			continue
 		}
-
-		key := ref + "\x00" + probeName
+		if !include {
+			continue
+		}
+		key := ref + "\x00" + target.ProbeName
 		if _, ok := seenTargets[key]; ok {
 			continue
 		}
 		seenTargets[key] = struct{}{}
-		targets = append(targets, initProviderTarget{
-			RefName:     ref,
-			ProbeName:   probeName,
-			DisplayName: displayName,
-		})
+		targets = append(targets, target)
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].DisplayName < targets[j].DisplayName })
 	sort.Strings(warnings)
 	return targets, warnings, nil
+}
+
+func initProviderTargetForRef(cfg *config.City, builtins map[string]config.ProviderSpec, ref string) (initProviderTarget, string, bool, error) {
+	if _, err := config.ResolveProvider(&config.Agent{Provider: ref}, &cfg.Workspace, cfg.Providers, initLookPath); err != nil {
+		return initProviderTarget{}, "", false, fmt.Errorf("provider %q: %w", ref, err)
+	}
+	displayName := initProviderDisplayName(cfg, builtins, ref)
+	probeName := providerReadinessProbeName(ref, cfg)
+	if probeName == "" {
+		warning := fmt.Sprintf("Note: %s is referenced, but Gas City cannot verify its login state automatically yet.", displayName)
+		return initProviderTarget{}, warning, false, nil
+	}
+	return initProviderTarget{RefName: ref, ProbeName: probeName, DisplayName: displayName}, "", true, nil
+}
+
+func initProviderDisplayName(cfg *config.City, builtins map[string]config.ProviderSpec, ref string) string {
+	if spec, ok := cfg.Providers[ref]; ok && strings.TrimSpace(spec.DisplayName) != "" {
+		return strings.TrimSpace(spec.DisplayName)
+	}
+	if spec, ok := builtins[ref]; ok && strings.TrimSpace(spec.DisplayName) != "" {
+		return strings.TrimSpace(spec.DisplayName)
+	}
+	return ref
 }
 
 func explicitProviderRefs(cfg *config.City) []string {
@@ -333,43 +385,29 @@ func providerStatusSummary(status string) string {
 	}
 }
 
+var providerStatusFixHints = map[string]map[string]string{
+	"claude": {
+		api.ProbeStatusNeedsAuth:            "run `claude auth login`",
+		api.ProbeStatusNotInstalled:         "install Claude Code",
+		api.ProbeStatusInvalidConfiguration: "use first-party Claude Code login (`claude.ai` / `firstParty`)",
+		api.ProbeStatusProbeError:           "run `claude auth status --json` and fix the local Claude setup",
+	},
+	"codex": {
+		api.ProbeStatusNeedsAuth:            "sign in to Codex CLI with ChatGPT auth",
+		api.ProbeStatusNotInstalled:         "install Codex CLI",
+		api.ProbeStatusInvalidConfiguration: "switch Codex CLI to ChatGPT auth; API-key mode is not supported here",
+		api.ProbeStatusProbeError:           "check ~/.codex/auth.json and the local Codex installation",
+	},
+	"gemini": {
+		api.ProbeStatusNeedsAuth:            "sign in to Gemini CLI with personal OAuth",
+		api.ProbeStatusNotInstalled:         "install Gemini CLI",
+		api.ProbeStatusInvalidConfiguration: "use Gemini CLI personal OAuth; API-key and ADC modes are not supported here",
+		api.ProbeStatusProbeError:           "check ~/.gemini/settings.json and oauth_creds.json",
+	},
+}
+
 func providerStatusFixHint(probeName, status string) string {
-	switch probeName {
-	case "claude":
-		switch status {
-		case api.ProbeStatusNeedsAuth:
-			return "run `claude auth login`"
-		case api.ProbeStatusNotInstalled:
-			return "install Claude Code"
-		case api.ProbeStatusInvalidConfiguration:
-			return "use first-party Claude Code login (`claude.ai` / `firstParty`)"
-		case api.ProbeStatusProbeError:
-			return "run `claude auth status --json` and fix the local Claude setup"
-		}
-	case "codex":
-		switch status {
-		case api.ProbeStatusNeedsAuth:
-			return "sign in to Codex CLI with ChatGPT auth"
-		case api.ProbeStatusNotInstalled:
-			return "install Codex CLI"
-		case api.ProbeStatusInvalidConfiguration:
-			return "switch Codex CLI to ChatGPT auth; API-key mode is not supported here"
-		case api.ProbeStatusProbeError:
-			return "check ~/.codex/auth.json and the local Codex installation"
-		}
-	case "gemini":
-		switch status {
-		case api.ProbeStatusNeedsAuth:
-			return "sign in to Gemini CLI with personal OAuth"
-		case api.ProbeStatusNotInstalled:
-			return "install Gemini CLI"
-		case api.ProbeStatusInvalidConfiguration:
-			return "use Gemini CLI personal OAuth; API-key and ADC modes are not supported here"
-		case api.ProbeStatusProbeError:
-			return "check ~/.gemini/settings.json and oauth_creds.json"
-		}
-	}
-	return ""
+	return providerStatusFixHints[probeName][status]
 }
 
 func uniqueProbeNames(targets []initProviderTarget) []string {
@@ -401,15 +439,7 @@ func shellQuotePOSIXPath(path string) string {
 	if path == "" {
 		return "''"
 	}
-	if strings.IndexFunc(path, func(r rune) bool {
-		return (r < 'a' || r > 'z') &&
-			(r < 'A' || r > 'Z') &&
-			(r < '0' || r > '9') &&
-			r != '/' &&
-			r != '.' &&
-			r != '_' &&
-			r != '-'
-	}) == -1 {
+	if !shellPathNeedsQuoting(path, shellPOSIXSafeChars) {
 		return path
 	}
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
@@ -419,26 +449,35 @@ func shellQuoteWindowsPath(path string) string {
 	if path == "" {
 		return `""`
 	}
-	if strings.IndexFunc(path, func(r rune) bool {
-		return (r < 'a' || r > 'z') &&
-			(r < 'A' || r > 'Z') &&
-			(r < '0' || r > '9') &&
-			r != '/' &&
-			r != '\\' &&
-			r != ':' &&
-			r != '.' &&
-			r != '_' &&
-			r != '-'
-	}) == -1 {
+	if !shellPathNeedsQuoting(path, shellWindowsSafeChars) {
 		return path
 	}
 	return `"` + strings.ReplaceAll(path, `"`, `""`) + `"`
+}
+
+const (
+	shellPOSIXSafeChars   = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-"
+	shellWindowsSafeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/\\:._-"
+)
+
+func shellPathNeedsQuoting(path, safeChars string) bool {
+	return strings.IndexFunc(path, func(r rune) bool {
+		return !strings.ContainsRune(safeChars, r)
+	}) >= 0
 }
 
 // missingDep describes a hard dependency that is missing or too old.
 type missingDep struct {
 	name        string
 	installHint string
+}
+
+type hardDependency struct {
+	name        string
+	installHint string
+	minVersion  string
+	condition   func() bool
+	available   func() bool
 }
 
 // initLookPath is the exec.LookPath function used by checkHardDependencies.
@@ -478,17 +517,19 @@ const (
 // binaries cause the supervisor to fail-loop silently and the user never
 // sees the actual error.
 func checkHardDependencies(cityPath string) []missingDep {
-	type dep struct {
-		name        string
-		installHint string
-		minVersion  string      // empty = no version check
-		condition   func() bool // if non-nil, only checked when true
-		available   func() bool // if non-nil, custom availability probe
-	}
-
 	needsBd := initNeedsBdTooling(cityPath)
+	deps := hardDependencies(needsBd)
+	var missing []missingDep
+	for _, dep := range deps {
+		if found, ok := checkHardDependency(dep); ok {
+			missing = append(missing, found)
+		}
+	}
+	return missing
+}
 
-	deps := []dep{
+func hardDependencies(needsBd bool) []hardDependency {
+	return []hardDependency{
 		{
 			name:        "tmux",
 			installHint: "https://github.com/tmux/tmux/wiki/Installing",
@@ -535,40 +576,40 @@ func checkHardDependencies(cityPath string) []missingDep {
 			installHint: "brew install lsof (macOS) or apt install lsof (Linux)",
 		},
 	}
+}
 
-	var missing []missingDep
-	for _, d := range deps {
-		if d.condition != nil && !d.condition() {
-			continue
-		}
-		if d.available != nil {
-			if !d.available() {
-				missing = append(missing, missingDep{
-					name:        d.name,
-					installHint: d.installHint,
-				})
-			}
-			continue
-		}
-		if _, err := initLookPath(d.name); err != nil {
-			missing = append(missing, missingDep{
-				name:        d.name,
-				installHint: d.installHint,
-			})
-			continue
-		}
-		if d.minVersion != "" {
-			if ver := parseDepVersion(d.name); ver != "" {
-				if compareVersions(ver, d.minVersion) < 0 {
-					missing = append(missing, missingDep{
-						name:        fmt.Sprintf("%s (found v%s, need v%s+)", d.name, ver, d.minVersion),
-						installHint: d.installHint,
-					})
-				}
-			}
-		}
+func checkHardDependency(dep hardDependency) (missingDep, bool) {
+	if dep.condition != nil && !dep.condition() {
+		return missingDep{}, false
 	}
-	return missing
+	if dep.available != nil {
+		return hardDependencyAvailability(dep)
+	}
+	if _, err := initLookPath(dep.name); err != nil {
+		return missingDep{name: dep.name, installHint: dep.installHint}, true
+	}
+	return hardDependencyVersion(dep)
+}
+
+func hardDependencyAvailability(dep hardDependency) (missingDep, bool) {
+	if dep.available() {
+		return missingDep{}, false
+	}
+	return missingDep{name: dep.name, installHint: dep.installHint}, true
+}
+
+func hardDependencyVersion(dep hardDependency) (missingDep, bool) {
+	if dep.minVersion == "" {
+		return missingDep{}, false
+	}
+	ver := parseDepVersion(dep.name)
+	if ver == "" || compareVersions(ver, dep.minVersion) >= 0 {
+		return missingDep{}, false
+	}
+	return missingDep{
+		name:        fmt.Sprintf("%s (found v%s, need v%s+)", dep.name, ver, dep.minVersion),
+		installHint: dep.installHint,
+	}, true
 }
 
 func initAnyToolAvailable(names ...string) bool {
@@ -621,12 +662,14 @@ func parseDepVersion(binary string) string {
 func compareVersions(a, b string) int {
 	aParts := strings.Split(a, ".")
 	bParts := strings.Split(b, ".")
-	for i := 0; i < len(aParts) || i < len(bParts); i++ {
+	aPartCount := len(aParts)
+	bPartCount := len(bParts)
+	for i := 0; i < aPartCount || i < bPartCount; i++ {
 		var ai, bi int
-		if i < len(aParts) {
+		if i < aPartCount {
 			_, _ = fmt.Sscanf(aParts[i], "%d", &ai)
 		}
-		if i < len(bParts) {
+		if i < bPartCount {
 			_, _ = fmt.Sscanf(bParts[i], "%d", &bi)
 		}
 		if ai < bi {

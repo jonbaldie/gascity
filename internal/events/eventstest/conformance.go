@@ -17,7 +17,32 @@ import (
 // The newProvider function must return a fresh, empty provider and a cleanup closure.
 func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
 	t.Helper()
+	runEventRecordAndListRoundTrip(t, newProvider)
+	runEventRecordAutoSeq(t, newProvider)
+	runEventRecordAutoTimestamp(t, newProvider)
+	runEventRecordExplicitTimestamp(t, newProvider)
+	runEventRecordAllFields(t, newProvider)
+	runEventRecordMultiple(t, newProvider)
+	runEventListEmptyFilter(t, newProvider)
+	runEventListByType(t, newProvider)
+	runEventListByActor(t, newProvider)
+	runEventListAfterSeq(t, newProvider)
+	runEventListSince(t, newProvider)
+	runEventListCombined(t, newProvider)
+	runEventListNoMatch(t, newProvider)
+	runEventListEmptyProvider(t, newProvider)
+	runEventLatestSeqEmpty(t, newProvider)
+	runEventLatestSeqAfterRecords(t, newProvider)
+	runEventLatestSeqMonotonic(t, newProvider)
+	runEventWatchExisting(t, newProvider)
+	runEventWatchNew(t, newProvider)
+	runEventWatchAfterSeq(t, newProvider)
+	runEventWatchCancel(t, newProvider)
+	runEventClose(t, newProvider)
+}
 
+func runEventRecordAndListRoundTrip(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	// --- Record + List round-trip ---
 
 	t.Run("RecordAndListRoundTrip", func(t *testing.T) {
@@ -52,7 +77,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Message = %q, want %q", e.Message, "Build Tower of Hanoi")
 		}
 	})
+}
 
+func runEventRecordAutoSeq(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("RecordAutoFillsSeq", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -77,7 +105,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Seq not monotonically increasing: %d <= %d", got[1].Seq, got[0].Seq)
 		}
 	})
+}
 
+func runEventRecordAutoTimestamp(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("RecordAutoFillsTimestamp", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -98,7 +129,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Ts = %v, want within 5s of now", got[0].Ts)
 		}
 	})
+}
 
+func runEventRecordExplicitTimestamp(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("RecordPreservesExplicitTimestamp", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -117,7 +151,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Ts = %v, want %v", got[0].Ts, explicit)
 		}
 	})
+}
 
+func runEventRecordAllFields(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("RecordPreservesAllFields", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -150,7 +187,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Message = %q, want %q", e.Message, "agent started successfully")
 		}
 	})
+}
 
+func runEventRecordMultiple(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("RecordMultipleEvents", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -167,9 +207,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Fatalf("List returned %d events, want 3", len(got))
 		}
 	})
+}
 
-	// --- List filtering ---
+// --- List filtering ---
 
+func runEventListEmptyFilter(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListEmptyFilter", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -185,7 +228,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Fatalf("List returned %d events, want 2", len(got))
 		}
 	})
+}
 
+func runEventListByType(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListFilterByType", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -205,7 +251,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Type = %q, want %q", got[0].Type, events.BeadCreated)
 		}
 	})
+}
 
+func runEventListByActor(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListFilterByActor", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -225,7 +274,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Actor = %q, want %q", got[0].Actor, "gc")
 		}
 	})
+}
 
+func runEventListAfterSeq(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListFilterByAfterSeq", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -257,7 +309,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			}
 		}
 	})
+}
 
+func runEventListSince(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListFilterBySince", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -281,7 +336,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Type = %q, want %q", got[0].Type, events.SessionWoke)
 		}
 	})
+}
 
+func runEventListCombined(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListFilterCombined", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -311,7 +369,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Type = %q, want %q", got[0].Type, events.BeadCreated)
 		}
 	})
+}
 
+func runEventListNoMatch(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListNoMatch", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -326,7 +387,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("List(no-match) returned %d events, want 0", len(got))
 		}
 	})
+}
 
+func runEventListEmptyProvider(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("ListEmptyProvider", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -339,9 +403,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("List(empty) returned %d events, want 0", len(got))
 		}
 	})
+}
 
-	// --- LatestSeq ---
+// --- LatestSeq ---
 
+func runEventLatestSeqEmpty(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("LatestSeqEmpty", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -354,7 +421,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("LatestSeq(empty) = %d, want 0", seq)
 		}
 	})
+}
 
+func runEventLatestSeqAfterRecords(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("LatestSeqAfterRecords", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -381,7 +451,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("LatestSeq = %d, want %d (highest event Seq)", seq, maxSeq)
 		}
 	})
+}
 
+func runEventLatestSeqMonotonic(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("LatestSeqMonotonic", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -402,9 +475,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("LatestSeq decreased: %d < %d", seq2, seq1)
 		}
 	})
+}
 
-	// --- Watch ---
+// --- Watch ---
 
+func runEventWatchExisting(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("WatchExistingEvents", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -428,7 +504,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Subject = %q, want %q", e.Subject, "gc-1")
 		}
 	})
+}
 
+func runEventWatchNew(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("WatchNewEvents", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -456,7 +535,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Subject = %q, want %q", e.Subject, "gc-new")
 		}
 	})
+}
 
+func runEventWatchAfterSeq(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("WatchAfterSeq", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -501,7 +583,10 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Seq = %d, want > %d", e.Seq, lastSeq)
 		}
 	})
+}
 
+func runEventWatchCancel(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("WatchContextCancel", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()
@@ -524,9 +609,12 @@ func RunProviderTests(t *testing.T, newProvider func(t *testing.T) (events.Provi
 			t.Errorf("Next after cancel = %v, want context.Canceled or DeadlineExceeded", err)
 		}
 	})
+}
 
-	// --- Close ---
+// --- Close ---
 
+func runEventClose(t *testing.T, newProvider func(t *testing.T) (events.Provider, func())) {
+	t.Helper()
 	t.Run("CloseNoError", func(t *testing.T) {
 		p, cleanup := newProvider(t)
 		defer cleanup()

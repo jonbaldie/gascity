@@ -32,7 +32,7 @@ type BuiltinOptionChoice struct {
 // config.ProviderSpec is derived from this in Phase 4+.
 //
 //nolint:revive // Mirrors the config boundary naming intentionally.
-type BuiltinProviderSpec struct {
+type builtinProviderLaunch struct {
 	DisplayName            string
 	Command                string
 	Args                   []string
@@ -44,24 +44,37 @@ type BuiltinProviderSpec struct {
 	EmitsPermissionWarning bool
 	Env                    map[string]string
 	PathCheck              string
-	SupportsACP            bool
-	SupportsHooks          bool
-	InstructionsFile       string
-	ResumeFlag             string
-	ResumeStyle            string
-	ResumeCommand          string
-	SessionIDFlag          string
-	PermissionModes        map[string]string
-	OptionDefaults         map[string]string
-	OptionsSchema          []BuiltinProviderOption
-	PrintArgs              []string
-	TitleModel             string
-	ACPCommand             string
-	ACPArgs                []string
+}
+
+type builtinProviderCaps struct {
+	SupportsACP      bool
+	SupportsHooks    bool
+	InstructionsFile string
+	ResumeFlag       string
+	ResumeStyle      string
+	ResumeCommand    string
+	SessionIDFlag    string
+	PermissionModes  map[string]string
+	OptionDefaults   map[string]string
+	OptionsSchema    []BuiltinProviderOption
+	PrintArgs        []string
+	TitleModel       string
+	ACPCommand       string
+	ACPArgs          []string
+}
+
+type BuiltinProviderSpec struct {
+	builtinProviderLaunch
+	builtinProviderCaps
 }
 
 // ProfileIdentity captures the explicit production identity for a canonical
 // worker profile.
+func builtinProviderSpecFieldAnchor(spec BuiltinProviderSpec) {
+	_ = spec.builtinProviderLaunch
+	_ = spec.builtinProviderCaps
+}
+
 type ProfileIdentity struct {
 	Profile                  string
 	ProviderFamily           string
@@ -83,33 +96,34 @@ var builtinProviderOrder = []string{
 }
 
 var builtinProviderSpecs = map[string]BuiltinProviderSpec{
-	"claude": {
-		DisplayName: "Claude Code",
-		Command:     "claude",
-		OptionDefaults: map[string]string{
+	"claude": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Claude Code"
+		s.Command = "claude"
+		s.OptionDefaults = map[string]string{
 			"permission_mode": "unrestricted",
 			"effort":          "max",
-		},
-		PromptMode:             "arg",
-		ReadyDelayMs:           10000,
-		ReadyPromptPrefix:      "\u276f ",
-		ProcessNames:           []string{"node", "claude"},
-		EmitsPermissionWarning: true,
-		SupportsACP:            true,
-		SupportsHooks:          true,
-		InstructionsFile:       "CLAUDE.md",
-		ResumeFlag:             "--resume",
-		ResumeStyle:            "flag",
-		SessionIDFlag:          "--session-id",
-		PrintArgs:              []string{"-p"},
-		TitleModel:             "haiku",
-		PermissionModes: map[string]string{
+		}
+		s.PromptMode = "arg"
+		s.ReadyDelayMs = 10000
+		s.ReadyPromptPrefix = "\u276f "
+		s.ProcessNames = []string{"node", "claude"}
+		s.EmitsPermissionWarning = true
+		s.SupportsACP = true
+		s.SupportsHooks = true
+		s.InstructionsFile = "CLAUDE.md"
+		s.ResumeFlag = "--resume"
+		s.ResumeStyle = "flag"
+		s.SessionIDFlag = "--session-id"
+		s.PrintArgs = []string{"-p"}
+		s.TitleModel = "haiku"
+		s.PermissionModes = map[string]string{
 			"unrestricted": "--dangerously-skip-permissions",
 			"plan":         "--permission-mode plan",
 			"auto-edit":    "--permission-mode auto-edit",
 			"full-auto":    "--permission-mode full-auto",
-		},
-		OptionsSchema: []BuiltinProviderOption{
+		}
+		s.OptionsSchema = []BuiltinProviderOption{
 			{
 				Key:     "permission_mode",
 				Label:   "Permission Mode",
@@ -145,32 +159,34 @@ var builtinProviderSpecs = map[string]BuiltinProviderSpec{
 					{Value: "haiku", Label: "Haiku", FlagArgs: []string{"--model", "claude-haiku-4-5-20251001"}, FlagAliases: [][]string{{"-m", "claude-haiku-4-5-20251001"}}},
 				},
 			},
-		},
-	},
-	"codex": {
-		DisplayName: "Codex CLI",
-		Command:     "codex",
-		OptionDefaults: map[string]string{
+		}
+		return s
+	}(),
+	"codex": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Codex CLI"
+		s.Command = "codex"
+		s.OptionDefaults = map[string]string{
 			"permission_mode": "unrestricted",
 			"model":           "gpt-5.5",
 			"effort":          "xhigh",
-		},
-		PromptMode:        "arg",
-		ReadyPromptPrefix: "\u203a ",
-		ReadyDelayMs:      3000,
-		ProcessNames:      []string{"codex"},
-		SupportsHooks:     true,
-		InstructionsFile:  "AGENTS.md",
-		ResumeFlag:        "resume",
-		ResumeStyle:       "subcommand",
-		PrintArgs:         []string{"exec"},
-		TitleModel:        "o4-mini",
-		PermissionModes: map[string]string{
+		}
+		s.PromptMode = "arg"
+		s.ReadyPromptPrefix = "\u203a "
+		s.ReadyDelayMs = 3000
+		s.ProcessNames = []string{"codex"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		s.ResumeFlag = "resume"
+		s.ResumeStyle = "subcommand"
+		s.PrintArgs = []string{"exec"}
+		s.TitleModel = "o4-mini"
+		s.PermissionModes = map[string]string{
 			"suggest":      "--ask-for-approval untrusted --sandbox read-only",
 			"auto-edit":    "--full-auto",
 			"unrestricted": "--dangerously-bypass-approvals-and-sandbox",
-		},
-		OptionsSchema: []BuiltinProviderOption{
+		}
+		s.OptionsSchema = []BuiltinProviderOption{
 			{
 				Key:     "permission_mode",
 				Label:   "Approval Policy",
@@ -215,31 +231,33 @@ var builtinProviderSpecs = map[string]BuiltinProviderSpec{
 					{Value: "xhigh", Label: "Extra High", FlagArgs: []string{"-c", "model_reasoning_effort=xhigh"}, FlagAliases: [][]string{{"-c", "model_reasoning_effort=\"xhigh\""}}},
 				},
 			},
-		},
-	},
-	"gemini": {
-		DisplayName: "Gemini CLI",
-		Command:     "gemini",
-		OptionDefaults: map[string]string{
+		}
+		return s
+	}(),
+	"gemini": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Gemini CLI"
+		s.Command = "gemini"
+		s.OptionDefaults = map[string]string{
 			"permission_mode": "unrestricted",
-		},
-		PromptMode:        "arg",
-		ReadyPromptPrefix: "> ",
-		ReadyDelayMs:      5000,
-		ProcessNames:      []string{"gemini", "node"},
-		SupportsHooks:     true,
-		InstructionsFile:  "AGENTS.md",
-		ResumeFlag:        "--resume",
-		ResumeStyle:       "flag",
-		PrintArgs:         []string{"-p"},
-		TitleModel:        "gemini-2.5-flash",
-		PermissionModes: map[string]string{
+		}
+		s.PromptMode = "arg"
+		s.ReadyPromptPrefix = "> "
+		s.ReadyDelayMs = 5000
+		s.ProcessNames = []string{"gemini", "node"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		s.ResumeFlag = "--resume"
+		s.ResumeStyle = "flag"
+		s.PrintArgs = []string{"-p"}
+		s.TitleModel = "gemini-2.5-flash"
+		s.PermissionModes = map[string]string{
 			"default":      "--approval-mode default",
 			"auto-edit":    "--approval-mode auto_edit",
 			"plan":         "--approval-mode plan",
 			"unrestricted": "--approval-mode yolo",
-		},
-		OptionsSchema: []BuiltinProviderOption{
+		}
+		s.OptionsSchema = []BuiltinProviderOption{
 			{
 				Key:     "permission_mode",
 				Label:   "Approval Mode",
@@ -262,86 +280,93 @@ var builtinProviderSpecs = map[string]BuiltinProviderSpec{
 					{Value: "gemini-2.5-flash", Label: "Gemini 2.5 Flash", FlagArgs: []string{"--model", "gemini-2.5-flash"}, FlagAliases: [][]string{{"-m", "gemini-2.5-flash"}}},
 				},
 			},
-		},
-	},
-	"cursor": {
-		DisplayName:       "Cursor Agent",
-		Command:           "cursor-agent",
-		Args:              []string{"-f"},
-		PromptMode:        "arg",
-		ReadyPromptPrefix: "\u2192 ",
-		ReadyDelayMs:      10000,
-		ProcessNames:      []string{"cursor-agent"},
-		SupportsHooks:     true,
-		InstructionsFile:  "AGENTS.md",
-	},
-	"copilot": {
-		DisplayName: "GitHub Copilot",
-		Command:     "copilot",
-		Args:        []string{"--yolo"},
-		// PromptMode "none" delivers the prompt via tmux send-keys after the
-		// ready prefix is detected (Step 6 in doStartSession), instead of
-		// appending to argv. Required for copilot CLI 1.0.x which rejects
-		// positional prompt arguments ("error: too many arguments"). The old
-		// 0.0.x line accepted argv prompts; the rewrite in 1.0 made -p the
-		// only non-interactive entry, but -p exits after completion and
-		// breaks the long-running session contract gascity needs. Using
-		// "none" + send-keys preserves the interactive REPL.
-		PromptMode:        "none",
-		ReadyPromptPrefix: "\u276f ",
-		ReadyDelayMs:      5000,
-		ProcessNames:      []string{"copilot"},
-		SupportsHooks:     true,
-		InstructionsFile:  "AGENTS.md",
-	},
-	"amp": {
-		DisplayName:      "Sourcegraph AMP",
-		Command:          "amp",
-		Args:             []string{"--dangerously-allow-all", "--no-ide"},
-		PromptMode:       "arg",
-		ProcessNames:     []string{"amp"},
-		InstructionsFile: "AGENTS.md",
-	},
-	"opencode": {
-		DisplayName:      "OpenCode",
-		Command:          "opencode",
-		Args:             []string{},
-		PromptMode:       "none",
-		ReadyDelayMs:     8000,
-		ProcessNames:     []string{"opencode", "node", "bun"},
-		Env:              map[string]string{"OPENCODE_PERMISSION": `{"*":"allow"}`},
-		SupportsACP:      true,
-		SupportsHooks:    true,
-		InstructionsFile: "AGENTS.md",
-		ACPArgs:          []string{"acp"},
-	},
-	"auggie": {
-		DisplayName:      "Auggie CLI",
-		Command:          "auggie",
-		Args:             []string{"--allow-indexing"},
-		PromptMode:       "arg",
-		ProcessNames:     []string{"auggie"},
-		InstructionsFile: "AGENTS.md",
-	},
-	"pi": {
-		DisplayName:      "Pi Coding Agent",
-		Command:          "pi",
-		Args:             []string{"-e", ".pi/extensions/gc-hooks.js"},
-		PromptMode:       "arg",
-		ReadyDelayMs:     8000,
-		ProcessNames:     []string{"pi", "node", "bun"},
-		SupportsHooks:    true,
-		InstructionsFile: "AGENTS.md",
-	},
-	"omp": {
-		DisplayName:      "Oh My Pi (OMP)",
-		Command:          "omp",
-		Args:             []string{"--hook", ".omp/hooks/gc-hook.ts"},
-		PromptMode:       "arg",
-		ProcessNames:     []string{"omp", "node", "bun"},
-		SupportsHooks:    true,
-		InstructionsFile: "AGENTS.md",
-	},
+		}
+		return s
+	}(),
+	"cursor": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Cursor Agent"
+		s.Command = "cursor-agent"
+		s.Args = []string{"-f"}
+		s.PromptMode = "arg"
+		s.ReadyPromptPrefix = "\u2192 "
+		s.ReadyDelayMs = 10000
+		s.ProcessNames = []string{"cursor-agent"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
+	"copilot": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "GitHub Copilot"
+		s.Command = "copilot"
+		s.Args = []string{"--yolo"}
+		s.PromptMode = "none"
+		s.ReadyPromptPrefix = "\u276f "
+		s.ReadyDelayMs = 5000
+		s.ProcessNames = []string{"copilot"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
+	"amp": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Sourcegraph AMP"
+		s.Command = "amp"
+		s.Args = []string{"--dangerously-allow-all", "--no-ide"}
+		s.PromptMode = "arg"
+		s.ProcessNames = []string{"amp"}
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
+	"opencode": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "OpenCode"
+		s.Command = "opencode"
+		s.Args = []string{}
+		s.PromptMode = "none"
+		s.ReadyDelayMs = 8000
+		s.ProcessNames = []string{"opencode", "node", "bun"}
+		s.Env = map[string]string{"OPENCODE_PERMISSION": `{"*":"allow"}`}
+		s.SupportsACP = true
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		s.ACPArgs = []string{"acp"}
+		return s
+	}(),
+	"auggie": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Auggie CLI"
+		s.Command = "auggie"
+		s.Args = []string{"--allow-indexing"}
+		s.PromptMode = "arg"
+		s.ProcessNames = []string{"auggie"}
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
+	"pi": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Pi Coding Agent"
+		s.Command = "pi"
+		s.Args = []string{"-e", ".pi/extensions/gc-hooks.js"}
+		s.PromptMode = "arg"
+		s.ReadyDelayMs = 8000
+		s.ProcessNames = []string{"pi", "node", "bun"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
+	"omp": func() BuiltinProviderSpec {
+		s := BuiltinProviderSpec{}
+		s.DisplayName = "Oh My Pi (OMP)"
+		s.Command = "omp"
+		s.Args = []string{"--hook", ".omp/hooks/gc-hook.ts"}
+		s.PromptMode = "arg"
+		s.ProcessNames = []string{"omp", "node", "bun"}
+		s.SupportsHooks = true
+		s.InstructionsFile = "AGENTS.md"
+		return s
+	}(),
 }
 
 // BuiltinProviderOrder returns provider names in canonical order.

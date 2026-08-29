@@ -46,6 +46,10 @@ func ControlDispatcherStartCommandFor(qualifiedName string) string {
 // BindingQualifiedName returns the binding-qualified agent identity without a
 // rig prefix. Examples: "polecat", "gastown.polecat", or "gastown.mayor".
 func (a *Agent) BindingQualifiedName() string {
+	return agentBindingQualifiedName(a)
+}
+
+func agentBindingQualifiedName(a *Agent) string {
 	if a.BindingName == "" {
 		return a.Name
 	}
@@ -56,7 +60,11 @@ func (a *Agent) BindingQualifiedName() string {
 // prefix when present. Examples: "mayor", "gastown.mayor",
 // "hello-world/polecat", and "hello-world/gastown.polecat".
 func (a *Agent) QualifiedName() string {
-	name := a.BindingQualifiedName()
+	return agentQualifiedName(a)
+}
+
+func agentQualifiedName(a *Agent) string {
+	name := agentBindingQualifiedName(a)
 	if a.Dir == "" {
 		return name
 	}
@@ -80,6 +88,10 @@ func ParseQualifiedName(identity string) (dir, name string) {
 // "dir/binding.instanceName" or "binding.instanceName". For V1 agents,
 // produces "dir/instanceName" or just "instanceName".
 func (a *Agent) QualifiedInstanceName(instanceName string) string {
+	return agentQualifiedInstanceName(a, instanceName)
+}
+
+func agentQualifiedInstanceName(a *Agent, instanceName string) string {
 	name := instanceName
 	if a.BindingName != "" {
 		name = a.BindingName + "." + instanceName
@@ -110,181 +122,6 @@ func AgentMatchesIdentity(a *Agent, identity string) bool {
 		return a.Dir == dir && a.Name == name
 	}
 	return false
-}
-
-// City is the top-level configuration for a Gas City instance.
-// Parsed from city.toml at the root of a city directory.
-type City struct {
-	// Include lists config fragment files to merge into this config.
-	// Processed by LoadWithIncludes; not recursive (fragments cannot include).
-	Include []string `toml:"include,omitempty"`
-	// Workspace holds city-level metadata (name, default provider).
-	Workspace Workspace `toml:"workspace"`
-	// Providers defines named provider presets for agent startup.
-	Providers map[string]ProviderSpec `toml:"providers,omitempty"`
-	// Packs defines named remote pack sources fetched via git (V1 mechanism).
-	Packs map[string]PackSource `toml:"packs,omitempty"`
-	// Imports defines named pack imports (V2 mechanism). Each key is a
-	// binding name; the value specifies the source and optional version,
-	// export, and transitive controls. Processed during ExpandCityPacks.
-	Imports map[string]Import `toml:"imports,omitempty"`
-	// Agents lists all configured agents in this city.
-	Agents []Agent `toml:"agent"`
-	// NamedSessions lists canonical alias-backed sessions built from
-	// reusable agent templates.
-	NamedSessions []NamedSession `toml:"named_session,omitempty"`
-	// Rigs lists external projects registered in the city.
-	Rigs []Rig `toml:"rigs,omitempty"`
-	// Patches holds targeted modifications applied after fragment merge.
-	Patches Patches `toml:"patches,omitempty"`
-	// Beads configures the bead store backend.
-	Beads BeadsConfig `toml:"beads,omitempty"`
-	// Session configures the session provider backend.
-	Session SessionConfig `toml:"session,omitempty"`
-	// Mail configures the mail provider backend.
-	Mail MailConfig `toml:"mail,omitempty"`
-	// Events configures the events provider backend.
-	Events EventsConfig `toml:"events,omitempty"`
-	// Dolt configures optional dolt server connection overrides.
-	Dolt DoltConfig `toml:"dolt,omitempty"`
-	// Formulas configures formula directory settings.
-	Formulas FormulasConfig `toml:"formulas,omitempty"`
-	// Daemon configures controller daemon settings.
-	Daemon DaemonConfig `toml:"daemon,omitempty"`
-	// Orders configures order settings (skip list).
-	Orders OrdersConfig `toml:"orders,omitempty"`
-	// API configures the optional HTTP API server.
-	API APIConfig `toml:"api,omitempty"`
-	// ChatSessions configures chat session behavior (auto-suspend).
-	ChatSessions ChatSessionsConfig `toml:"chat_sessions,omitempty"`
-	// SessionSleep configures idle sleep policy defaults for managed sessions.
-	SessionSleep SessionSleepConfig `toml:"session_sleep,omitempty"`
-	// Convergence configures convergence loop limits.
-	Convergence ConvergenceConfig `toml:"convergence,omitempty"`
-	// Services declares workspace-owned HTTP services mounted on the
-	// controller edge under /svc/{name}.
-	Services []Service `toml:"service,omitempty"`
-	// AgentDefaults provides city-level defaults for agents that don't
-	// override them (canonical TOML key: agent_defaults). The runtime
-	// currently applies default_sling_formula and append_fragments; the
-	// attachment-list fields remain tombstones, and the other fields are
-	// parsed/composed but not yet inherited automatically.
-	AgentDefaults AgentDefaults `toml:"agent_defaults,omitempty"`
-	// AgentsDefaults is a temporary compatibility alias for [agent_defaults].
-	// Parse/load normalize it into AgentDefaults and prefer [agent_defaults]
-	// when both tables are present.
-	AgentsDefaults AgentDefaults `toml:"agents,omitempty" jsonschema:"-"`
-	// LoadWarnings accumulates non-fatal warnings discovered while expanding
-	// imported packs so LoadWithIncludes can surface them through provenance.
-	// Runtime-only — not persisted to TOML or JSON.
-	LoadWarnings []string `toml:"-" json:"-"`
-	// ResolvedWorkspaceName is the effective city name derived from the
-	// config file path when workspace.name is omitted. Runtime-only.
-	ResolvedWorkspaceName string `toml:"-" json:"-"`
-	// ResolvedWorkspacePrefix is the effective HQ prefix after applying site
-	// binding and declared config. Runtime-only.
-	ResolvedWorkspacePrefix string `toml:"-" json:"-"`
-
-	// FormulaLayers holds the resolved formula directories per scope.
-	// Populated during pack expansion in LoadWithIncludes. Not from TOML.
-	FormulaLayers FormulaLayers `toml:"-" json:"-"`
-	// PackDirs is the ordered, deduplicated list of pack directories
-	// from all loaded city packs (includes resolved). Consumers derive
-	// resource-specific search paths by scanning subdirectories:
-	//   prompts/shared/  — shared prompt templates
-	//   formulas/        — formula definitions
-	// Populated during pack expansion. Not from TOML.
-	PackDirs []string `toml:"-" json:"-"`
-	// PackGraphOnlyDirs is the city pack closure rooted at workspace.includes,
-	// including nested pack.includes and nested imports reached from those
-	// packs, ordered low→high precedence for MCP resolution.
-	// Runtime-only — not persisted to TOML or JSON.
-	PackGraphOnlyDirs []string `toml:"-" json:"-"`
-	// ExplicitImportPackDirs is the ordered low→high city-level explicit-import
-	// pack closure used by MCP resolution. Runtime-only.
-	ExplicitImportPackDirs []string `toml:"-" json:"-"`
-	// ImplicitImportPackDirs is the ordered low→high city-level non-bootstrap
-	// implicit-import closure used by MCP resolution. Runtime-only.
-	ImplicitImportPackDirs []string `toml:"-" json:"-"`
-	// BootstrapImportPackDirs is the ordered low→high bootstrap implicit-import
-	// closure used by MCP resolution. Runtime-only.
-	BootstrapImportPackDirs []string `toml:"-" json:"-"`
-	// RigPackDirs maps rig name to its ordered pack directories.
-	// Used when rig packs differ from city packs.
-	// Populated during pack expansion. Not from TOML.
-	RigPackDirs map[string][]string `toml:"-" json:"-"`
-	// RigPackGraphOnlyDirs maps rig name to the rig's pack closure rooted at
-	// rig.includes, including nested pack.includes and nested imports reached
-	// from those packs, ordered low→high precedence for MCP resolution.
-	// Runtime-only.
-	RigPackGraphOnlyDirs map[string][]string `toml:"-" json:"-"`
-	// RigImportPackDirs maps rig name to the rig's explicit-import closure,
-	// ordered low→high precedence for MCP resolution. Runtime-only.
-	RigImportPackDirs map[string][]string `toml:"-" json:"-"`
-	// PackOverlayDirs is the ordered list of overlay/ directories
-	// from all loaded city packs. Contents are copied to each agent's
-	// workdir during startup (before the agent's own OverlayDir).
-	// Populated during pack expansion. Not from TOML.
-	PackOverlayDirs []string `toml:"-" json:"-"`
-	// RigOverlayDirs maps rig name to its ordered overlay directories
-	// from rig packs. Merged with PackOverlayDirs during agent build.
-	// Populated during pack expansion. Not from TOML.
-	RigOverlayDirs map[string][]string `toml:"-" json:"-"`
-	// PackGlobals holds resolved [global] sections from city-level packs.
-	// City-level globals apply to ALL agents. Populated during pack expansion.
-	PackGlobals []ResolvedPackGlobal `toml:"-" json:"-"`
-	// RigPackGlobals maps rig name to resolved [global] sections from
-	// rig-level packs. Rig globals apply only to that rig's agents.
-	RigPackGlobals map[string][]ResolvedPackGlobal `toml:"-" json:"-"`
-	// PackCommands holds convention-discovered pack commands composed
-	// during city expansion. Runtime-only.
-	PackCommands []DiscoveredCommand `toml:"-" json:"-"`
-	// PackDoctors holds convention-discovered pack doctor checks composed
-	// during city and rig expansion. Runtime-only.
-	PackDoctors []DiscoveredDoctor `toml:"-" json:"-"`
-	// PackSkills holds binding-qualified shared skill catalogs composed
-	// from city-level imported packs. Runtime-only.
-	PackSkills []DiscoveredSkillCatalog `toml:"-" json:"-"`
-	// PackSkillsDir holds the current city pack's shared skills catalog root.
-	// Runtime-only — not persisted to TOML or JSON.
-	PackSkillsDir string `toml:"-" json:"-"`
-	// PackMCPDir holds the current city pack's shared MCP catalog root.
-	// Runtime-only — not persisted to TOML or JSON.
-	PackMCPDir string `toml:"-" json:"-"`
-	// RigPackSkills maps rig name to the binding-qualified shared skill
-	// catalogs composed from that rig's imports. Runtime-only.
-	RigPackSkills map[string][]DiscoveredSkillCatalog `toml:"-" json:"-"`
-	// ImplicitImportBindings records which city-level import bindings were
-	// injected from ~/.gc/implicit-import.toml. Runtime-only.
-	ImplicitImportBindings map[string]bool `toml:"-" json:"-"`
-	// BootstrapImportBindings records which implicit-import bindings are
-	// bootstrap-managed. Runtime-only.
-	BootstrapImportBindings map[string]bool `toml:"-" json:"-"`
-	// ExplicitImportMCPBindings records the city-level explicit-import binding
-	// that currently owns each MCP pack dir after precedence flattening.
-	// Runtime-only.
-	ExplicitImportMCPBindings map[string]string `toml:"-" json:"-"`
-	// ImplicitImportMCPBindings records the city-level non-bootstrap implicit
-	// binding that currently owns each MCP pack dir after precedence
-	// flattening. Runtime-only.
-	ImplicitImportMCPBindings map[string]string `toml:"-" json:"-"`
-	// BootstrapImportMCPBindings records the bootstrap implicit-import binding
-	// that currently owns each MCP pack dir after precedence flattening.
-	// Runtime-only.
-	BootstrapImportMCPBindings map[string]string `toml:"-" json:"-"`
-	// RigImportMCPBindings records, per rig, the rig-import binding that
-	// currently owns each MCP pack dir after precedence flattening.
-	// Runtime-only.
-	RigImportMCPBindings map[string]map[string]string `toml:"-" json:"-"`
-	// DefaultRigImports holds the canonical [defaults.rig.imports] entries
-	// declared by the city root pack. Runtime-only.
-	DefaultRigImports map[string]Import `toml:"-" json:"-"`
-	// DefaultRigImportOrder preserves declaration order for
-	// [defaults.rig.imports]. Runtime-only.
-	DefaultRigImportOrder []string `toml:"-" json:"-"`
-	// ResolvedProviders is the eager-resolution cache populated by
-	// BuildResolvedProviderCache after compose + patch. Runtime-only.
-	ResolvedProviders map[string]ResolvedProvider `toml:"-" json:"-"`
 }
 
 // NamedSession defines a canonical persistent session backed by an agent
@@ -323,6 +160,10 @@ type NamedSession struct {
 // For V2 sessions with a binding, the public identity is qualified as
 // "binding.name" or "binding.template".
 func (s *NamedSession) QualifiedName() string {
+	return namedSessionQualifiedName(s)
+}
+
+func namedSessionQualifiedName(s *NamedSession) string {
 	if s == nil {
 		return ""
 	}
@@ -335,6 +176,10 @@ func (s *NamedSession) QualifiedName() string {
 
 // IdentityName returns the unqualified configured public session identity.
 func (s *NamedSession) IdentityName() string {
+	return namedSessionIdentityName(s)
+}
+
+func namedSessionIdentityName(s *NamedSession) string {
 	if s == nil {
 		return ""
 	}
@@ -350,6 +195,10 @@ func (s *NamedSession) IdentityName() string {
 
 // TemplateQualifiedName returns the canonical backing agent config identity.
 func (s *NamedSession) TemplateQualifiedName() string {
+	return namedSessionTemplateQualifiedName(s)
+}
+
+func namedSessionTemplateQualifiedName(s *NamedSession) string {
 	if s == nil {
 		return ""
 	}
@@ -365,6 +214,10 @@ func (s *NamedSession) TemplateQualifiedName() string {
 
 // ModeOrDefault returns the normalized controller mode.
 func (s *NamedSession) ModeOrDefault() string {
+	return namedSessionModeOrDefault(s)
+}
+
+func namedSessionModeOrDefault(s *NamedSession) string {
 	if s == nil || s.Mode == "" {
 		return "on_demand"
 	}
@@ -442,119 +295,6 @@ type Rig struct {
 	// shell invocations with BEADS_DOLT_SERVER_PORT=<port> so bd connects to the
 	// correct server instead of the city-level default.
 	DoltPort string `toml:"dolt_port,omitempty"`
-}
-
-// AgentOverride modifies a pack-stamped agent for a specific rig.
-// Uses pointer fields to distinguish "not set" from "set to zero value."
-type AgentOverride struct {
-	// Agent is the name of the pack agent to override (required).
-	Agent string `toml:"agent" jsonschema:"required"`
-	// Dir overrides the stamped dir (default: rig name).
-	Dir *string `toml:"dir,omitempty"`
-	// WorkDir overrides the agent's working directory without changing
-	// its qualified identity or rig association.
-	WorkDir *string `toml:"work_dir,omitempty"`
-	// Scope overrides the agent's scope ("city" or "rig").
-	Scope *string `toml:"scope,omitempty"`
-	// Suspended sets the agent's suspended state.
-	Suspended *bool `toml:"suspended,omitempty"`
-	// Pool overrides legacy [pool] fields that map to session scaling.
-	Pool *PoolOverride `toml:"pool,omitempty"`
-	// Env adds or overrides environment variables.
-	Env map[string]string `toml:"env,omitempty"`
-	// EnvRemove lists env var keys to remove.
-	EnvRemove []string `toml:"env_remove,omitempty"`
-	// PreStart overrides the agent's pre_start commands.
-	PreStart []string `toml:"pre_start,omitempty"`
-	// PromptTemplate overrides the prompt template path.
-	// Relative paths resolve against the city directory.
-	PromptTemplate *string `toml:"prompt_template,omitempty"`
-	// Session overrides the session transport ("acp").
-	Session *string `toml:"session,omitempty"`
-	// Provider overrides the provider name.
-	Provider *string `toml:"provider,omitempty"`
-	// StartCommand overrides the start command.
-	StartCommand *string `toml:"start_command,omitempty"`
-	// Nudge overrides the nudge text.
-	Nudge *string `toml:"nudge,omitempty"`
-	// IdleTimeout overrides the idle timeout duration string (e.g., "30s", "5m", "1h").
-	IdleTimeout *string `toml:"idle_timeout,omitempty"`
-	// SleepAfterIdle overrides idle sleep policy for this agent. Accepts a
-	// duration string (e.g., "30s") or "off".
-	SleepAfterIdle *string `toml:"sleep_after_idle,omitempty"`
-	// InstallAgentHooks overrides the agent's install_agent_hooks list.
-	InstallAgentHooks []string `toml:"install_agent_hooks,omitempty"`
-	// Skills is a tombstone field retained for v0.15.1 backwards
-	// compatibility. Parsed for migration visibility, but attachment-list
-	// fields are accepted but ignored by the active materializer.
-	Skills []string `toml:"skills,omitempty"`
-	// MCP is a tombstone field retained for v0.15.1 backwards compatibility.
-	// Parsed for migration visibility, but attachment-list fields are
-	// accepted but ignored by the active materializer.
-	MCP []string `toml:"mcp,omitempty"`
-	// HooksInstalled overrides automatic hook detection.
-	HooksInstalled *bool `toml:"hooks_installed,omitempty"`
-	// InjectAssignedSkills overrides Agent.InjectAssignedSkills
-	// (see that field for semantics).
-	InjectAssignedSkills *bool `toml:"inject_assigned_skills,omitempty"`
-	// SessionSetup overrides the agent's session_setup commands.
-	SessionSetup []string `toml:"session_setup,omitempty"`
-	// SessionSetupScript overrides the agent's session_setup_script path.
-	// Relative paths resolve against the declaring config file's directory
-	// (pack-safe). Paths prefixed with "//" resolve against the city root.
-	SessionSetupScript *string `toml:"session_setup_script,omitempty"`
-	// SessionLive overrides the agent's session_live commands.
-	SessionLive []string `toml:"session_live,omitempty"`
-	// OverlayDir overrides the agent's overlay_dir path. Copies contents
-	// additively into the agent's working directory at startup.
-	// Relative paths resolve against the city directory.
-	OverlayDir *string `toml:"overlay_dir,omitempty"`
-	// DefaultSlingFormula overrides the default sling formula.
-	DefaultSlingFormula *string `toml:"default_sling_formula,omitempty"`
-	// InjectFragments overrides the agent's inject_fragments list.
-	InjectFragments []string `toml:"inject_fragments,omitempty"`
-	// AppendFragments appends named template fragments to this agent's rendered
-	// prompt. It is the V2 spelling for per-agent fragment selection.
-	AppendFragments []string `toml:"append_fragments,omitempty"`
-	// PreStartAppend appends commands to the agent's pre_start list
-	// (instead of replacing). Applied after PreStart if both are set.
-	PreStartAppend []string `toml:"pre_start_append,omitempty"`
-	// SessionSetupAppend appends commands to the agent's session_setup list.
-	SessionSetupAppend []string `toml:"session_setup_append,omitempty"`
-	// SessionLiveAppend appends commands to the agent's session_live list.
-	SessionLiveAppend []string `toml:"session_live_append,omitempty"`
-	// InstallAgentHooksAppend appends to the agent's install_agent_hooks list.
-	InstallAgentHooksAppend []string `toml:"install_agent_hooks_append,omitempty"`
-	// SkillsAppend is a tombstone field retained for v0.15.1 backwards
-	// compatibility. Parsed for migration visibility, but attachment-list
-	// fields are accepted but ignored by the active materializer.
-	SkillsAppend []string `toml:"skills_append,omitempty"`
-	// MCPAppend is a tombstone field retained for v0.15.1 backwards
-	// compatibility. Parsed for migration visibility, but attachment-list
-	// fields are accepted but ignored by the active materializer.
-	MCPAppend []string `toml:"mcp_append,omitempty"`
-	// Attach overrides the agent's attach setting.
-	Attach *bool `toml:"attach,omitempty"`
-	// DependsOn overrides the agent's dependency list.
-	DependsOn []string `toml:"depends_on,omitempty"`
-	// ResumeCommand overrides the agent's resume_command template.
-	ResumeCommand *string `toml:"resume_command,omitempty"`
-	// WakeMode overrides the agent's wake mode ("resume" or "fresh").
-	WakeMode *string `toml:"wake_mode,omitempty" jsonschema:"enum=resume,enum=fresh"`
-	// InjectFragmentsAppend appends to the agent's inject_fragments list.
-	InjectFragmentsAppend []string `toml:"inject_fragments_append,omitempty"`
-	// MaxActiveSessions overrides the agent-level cap on concurrent sessions.
-	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
-	// MinActiveSessions overrides the minimum number of sessions to keep alive.
-	MinActiveSessions *int `toml:"min_active_sessions,omitempty"`
-	// ScaleCheck overrides the shell command whose output reports new
-	// unassigned session demand for bead-backed reconciliation.
-	ScaleCheck *string `toml:"scale_check,omitempty"`
-	// OptionDefaults adds or overrides provider option defaults for this agent.
-	// Keys are option keys, values are choice values. Merges additively
-	// (override keys win over existing agent keys).
-	// Example: option_defaults = { model = "sonnet" }
-	OptionDefaults map[string]string `toml:"option_defaults,omitempty"`
 }
 
 // PackSource defines a remote pack repository.
@@ -762,7 +502,8 @@ func splitCompoundWord(word string) []string {
 	var parts []string
 	start := 0
 	runes := []rune(word)
-	for i := 1; i < len(runes); i++ {
+	runeCount := len(runes)
+	for i := 1; i < runeCount; i++ {
 		if unicode.IsUpper(runes[i]) && !unicode.IsUpper(runes[i-1]) {
 			parts = append(parts, string(runes[start:i]))
 			start = i
@@ -876,6 +617,10 @@ type SessionConfig struct {
 // SetupTimeoutDuration returns the setup timeout as a time.Duration.
 // Defaults to 10s if empty or unparseable.
 func (s *SessionConfig) SetupTimeoutDuration() time.Duration {
+	return sessionSetupTimeoutDuration(s)
+}
+
+func sessionSetupTimeoutDuration(s *SessionConfig) time.Duration {
 	if s.SetupTimeout == "" {
 		return 10 * time.Second
 	}
@@ -889,6 +634,10 @@ func (s *SessionConfig) SetupTimeoutDuration() time.Duration {
 // NudgeReadyTimeoutDuration returns the nudge ready timeout as a time.Duration.
 // Defaults to 10s if empty or unparseable.
 func (s *SessionConfig) NudgeReadyTimeoutDuration() time.Duration {
+	return sessionNudgeReadyTimeoutDuration(s)
+}
+
+func sessionNudgeReadyTimeoutDuration(s *SessionConfig) time.Duration {
 	if s.NudgeReadyTimeout == "" {
 		return 10 * time.Second
 	}
@@ -902,6 +651,10 @@ func (s *SessionConfig) NudgeReadyTimeoutDuration() time.Duration {
 // NudgeRetryIntervalDuration returns the nudge retry interval as a time.Duration.
 // Defaults to 500ms if empty or unparseable.
 func (s *SessionConfig) NudgeRetryIntervalDuration() time.Duration {
+	return sessionNudgeRetryIntervalDuration(s)
+}
+
+func sessionNudgeRetryIntervalDuration(s *SessionConfig) time.Duration {
 	if s.NudgeRetryInterval == "" {
 		return 500 * time.Millisecond
 	}
@@ -915,6 +668,10 @@ func (s *SessionConfig) NudgeRetryIntervalDuration() time.Duration {
 // NudgeLockTimeoutDuration returns the nudge lock timeout as a time.Duration.
 // Defaults to 30s if empty or unparseable.
 func (s *SessionConfig) NudgeLockTimeoutDuration() time.Duration {
+	return sessionNudgeLockTimeoutDuration(s)
+}
+
+func sessionNudgeLockTimeoutDuration(s *SessionConfig) time.Duration {
 	if s.NudgeLockTimeout == "" {
 		return 30 * time.Second
 	}
@@ -928,6 +685,10 @@ func (s *SessionConfig) NudgeLockTimeoutDuration() time.Duration {
 // StartupTimeoutDuration returns the startup timeout as a time.Duration.
 // Defaults to 60s if empty or unparseable.
 func (s *SessionConfig) StartupTimeoutDuration() time.Duration {
+	return sessionStartupTimeoutDuration(s)
+}
+
+func sessionStartupTimeoutDuration(s *SessionConfig) time.Duration {
 	if s.StartupTimeout == "" {
 		return 60 * time.Second
 	}
@@ -941,6 +702,10 @@ func (s *SessionConfig) StartupTimeoutDuration() time.Duration {
 // DebounceMsOrDefault returns the debounce interval in milliseconds.
 // Defaults to 500 if nil.
 func (s *SessionConfig) DebounceMsOrDefault() int {
+	return sessionDebounceMsOrDefault(s)
+}
+
+func sessionDebounceMsOrDefault(s *SessionConfig) int {
 	if s.DebounceMs == nil {
 		return 500
 	}
@@ -950,6 +715,10 @@ func (s *SessionConfig) DebounceMsOrDefault() int {
 // DisplayMsOrDefault returns the display duration in milliseconds.
 // Defaults to 5000 if nil.
 func (s *SessionConfig) DisplayMsOrDefault() int {
+	return sessionDisplayMsOrDefault(s)
+}
+
+func sessionDisplayMsOrDefault(s *SessionConfig) int {
 	if s.DisplayMs == nil {
 		return 5000
 	}
@@ -972,6 +741,10 @@ type ACPSessionConfig struct {
 // HandshakeTimeoutDuration returns the handshake timeout as a time.Duration.
 // Defaults to 30s if empty or unparseable.
 func (a *ACPSessionConfig) HandshakeTimeoutDuration() time.Duration {
+	return acpHandshakeTimeoutDuration(a)
+}
+
+func acpHandshakeTimeoutDuration(a *ACPSessionConfig) time.Duration {
 	if a.HandshakeTimeout == "" {
 		return 30 * time.Second
 	}
@@ -985,6 +758,10 @@ func (a *ACPSessionConfig) HandshakeTimeoutDuration() time.Duration {
 // NudgeBusyTimeoutDuration returns the nudge busy timeout as a time.Duration.
 // Defaults to 60s if empty or unparseable.
 func (a *ACPSessionConfig) NudgeBusyTimeoutDuration() time.Duration {
+	return acpNudgeBusyTimeoutDuration(a)
+}
+
+func acpNudgeBusyTimeoutDuration(a *ACPSessionConfig) time.Duration {
 	if a.NudgeBusyTimeout == "" {
 		return 60 * time.Second
 	}
@@ -998,6 +775,10 @@ func (a *ACPSessionConfig) NudgeBusyTimeoutDuration() time.Duration {
 // OutputBufferLinesOrDefault returns the output buffer line count.
 // Defaults to 1000 if zero.
 func (a *ACPSessionConfig) OutputBufferLinesOrDefault() int {
+	return acpOutputBufferLinesOrDefault(a)
+}
+
+func acpOutputBufferLinesOrDefault(a *ACPSessionConfig) int {
 	if a.OutputBufferLines <= 0 {
 		return 1000
 	}
@@ -1193,6 +974,10 @@ type ConvergenceConfig struct {
 
 // MaxPerAgentOrDefault returns MaxPerAgent, defaulting to 2.
 func (c ConvergenceConfig) MaxPerAgentOrDefault() int {
+	return convergenceMaxPerAgentOrDefault(c)
+}
+
+func convergenceMaxPerAgentOrDefault(c ConvergenceConfig) int {
 	if c.MaxPerAgent <= 0 {
 		return 2
 	}
@@ -1201,6 +986,10 @@ func (c ConvergenceConfig) MaxPerAgentOrDefault() int {
 
 // MaxTotalOrDefault returns MaxTotal, defaulting to 10.
 func (c ConvergenceConfig) MaxTotalOrDefault() int {
+	return convergenceMaxTotalOrDefault(c)
+}
+
+func convergenceMaxTotalOrDefault(c ConvergenceConfig) int {
 	if c.MaxTotal <= 0 {
 		return 10
 	}
@@ -1262,6 +1051,10 @@ type DaemonConfig struct {
 // PatrolIntervalDuration returns the patrol interval as a time.Duration.
 // Defaults to 30s if empty or unparseable.
 func (d *DaemonConfig) PatrolIntervalDuration() time.Duration {
+	return daemonPatrolIntervalDuration(d)
+}
+
+func daemonPatrolIntervalDuration(d *DaemonConfig) time.Duration {
 	if d.PatrolInterval == "" {
 		return 30 * time.Second
 	}
@@ -1275,6 +1068,10 @@ func (d *DaemonConfig) PatrolIntervalDuration() time.Duration {
 // MaxRestartsOrDefault returns the max restarts threshold. Nil (unset) defaults
 // to 5. Zero means unlimited (no crash loop detection).
 func (d *DaemonConfig) MaxRestartsOrDefault() int {
+	return daemonMaxRestartsOrDefault(d)
+}
+
+func daemonMaxRestartsOrDefault(d *DaemonConfig) int {
 	if d.MaxRestarts == nil {
 		return 5
 	}
@@ -1284,6 +1081,10 @@ func (d *DaemonConfig) MaxRestartsOrDefault() int {
 // RestartWindowDuration returns the restart window as a time.Duration.
 // Defaults to 1h if empty or unparseable.
 func (d *DaemonConfig) RestartWindowDuration() time.Duration {
+	return daemonRestartWindowDuration(d)
+}
+
+func daemonRestartWindowDuration(d *DaemonConfig) time.Duration {
 	if d.RestartWindow == "" {
 		return time.Hour
 	}
@@ -1297,6 +1098,10 @@ func (d *DaemonConfig) RestartWindowDuration() time.Duration {
 // ShutdownTimeoutDuration returns the shutdown timeout as a time.Duration.
 // Defaults to 5s if empty or unparseable. Zero means immediate kill.
 func (d *DaemonConfig) ShutdownTimeoutDuration() time.Duration {
+	return daemonShutdownTimeoutDuration(d)
+}
+
+func daemonShutdownTimeoutDuration(d *DaemonConfig) time.Duration {
 	if d.ShutdownTimeout == "" {
 		return 5 * time.Second
 	}
@@ -1316,6 +1121,10 @@ const DefaultProbeConcurrency = 8
 // Nil (unset) defaults to DefaultProbeConcurrency. Values below 1 are
 // clamped to 1 to prevent deadlock on a zero-capacity semaphore.
 func (d *DaemonConfig) ProbeConcurrencyOrDefault() int {
+	return daemonProbeConcurrencyOrDefault(d)
+}
+
+func daemonProbeConcurrencyOrDefault(d *DaemonConfig) int {
 	if d.ProbeConcurrency == nil {
 		return DefaultProbeConcurrency
 	}
@@ -1332,6 +1141,10 @@ const DefaultMaxWakesPerTick = 5
 // MaxWakesPerTickOrDefault returns the per-tick wake budget. Nil (unset)
 // and non-positive values fall back to DefaultMaxWakesPerTick.
 func (d *DaemonConfig) MaxWakesPerTickOrDefault() int {
+	return daemonMaxWakesPerTickOrDefault(d)
+}
+
+func daemonMaxWakesPerTickOrDefault(d *DaemonConfig) int {
 	if d.MaxWakesPerTick == nil || *d.MaxWakesPerTick <= 0 {
 		return DefaultMaxWakesPerTick
 	}
@@ -1341,6 +1154,10 @@ func (d *DaemonConfig) MaxWakesPerTickOrDefault() int {
 // DriftDrainTimeoutDuration returns the drift drain timeout as a time.Duration.
 // Defaults to 2m if empty or unparseable.
 func (d *DaemonConfig) DriftDrainTimeoutDuration() time.Duration {
+	return daemonDriftDrainTimeoutDuration(d)
+}
+
+func daemonDriftDrainTimeoutDuration(d *DaemonConfig) time.Duration {
 	if d.DriftDrainTimeout == "" {
 		return 2 * time.Minute
 	}
@@ -1354,6 +1171,10 @@ func (d *DaemonConfig) DriftDrainTimeoutDuration() time.Duration {
 // WispGCIntervalDuration returns the wisp GC interval as a time.Duration.
 // Returns 0 if empty or unparseable.
 func (d *DaemonConfig) WispGCIntervalDuration() time.Duration {
+	return daemonWispGCIntervalDuration(d)
+}
+
+func daemonWispGCIntervalDuration(d *DaemonConfig) time.Duration {
 	if d.WispGCInterval == "" {
 		return 0
 	}
@@ -1367,6 +1188,10 @@ func (d *DaemonConfig) WispGCIntervalDuration() time.Duration {
 // WispTTLDuration returns the wisp TTL as a time.Duration.
 // Returns 0 if empty or unparseable.
 func (d *DaemonConfig) WispTTLDuration() time.Duration {
+	return daemonWispTTLDuration(d)
+}
+
+func daemonWispTTLDuration(d *DaemonConfig) time.Duration {
 	if d.WispTTL == "" {
 		return 0
 	}
@@ -1380,7 +1205,11 @@ func (d *DaemonConfig) WispTTLDuration() time.Duration {
 // WispGCEnabled reports whether wisp GC is configured. Both wisp_gc_interval
 // and wisp_ttl must be set to non-zero durations.
 func (d *DaemonConfig) WispGCEnabled() bool {
-	return d.WispGCIntervalDuration() > 0 && d.WispTTLDuration() > 0
+	return daemonWispGCEnabled(d)
+}
+
+func daemonWispGCEnabled(d *DaemonConfig) bool {
+	return daemonWispGCIntervalDuration(d) > 0 && daemonWispTTLDuration(d) > 0
 }
 
 // FormulasDir returns the formulas directory, defaulting to "formulas".
@@ -1434,29 +1263,25 @@ type AgentDefaults struct {
 }
 
 func mergeAgentDefaultsAliasPreferCanonical(dst *AgentDefaults, src AgentDefaults, meta toml.MetaData) {
-	if !meta.IsDefined("agent_defaults", "model") {
-		dst.Model = src.Model
+	mergeUndefinedDefaultString(meta, "model", &dst.Model, src.Model)
+	mergeUndefinedDefaultString(meta, "wake_mode", &dst.WakeMode, src.WakeMode)
+	mergeUndefinedDefaultString(meta, "default_sling_formula", &dst.DefaultSlingFormula, src.DefaultSlingFormula)
+	mergeUndefinedDefaultList(meta, "allow_overlay", &dst.AllowOverlay, src.AllowOverlay)
+	mergeUndefinedDefaultList(meta, "allow_env_override", &dst.AllowEnvOverride, src.AllowEnvOverride)
+	mergeUndefinedDefaultList(meta, "append_fragments", &dst.AppendFragments, src.AppendFragments)
+	mergeUndefinedDefaultList(meta, "skills", &dst.Skills, src.Skills)
+	mergeUndefinedDefaultList(meta, "mcp", &dst.MCP, src.MCP)
+}
+
+func mergeUndefinedDefaultString(meta toml.MetaData, field string, dst *string, src string) {
+	if !meta.IsDefined("agent_defaults", field) {
+		*dst = src
 	}
-	if !meta.IsDefined("agent_defaults", "wake_mode") {
-		dst.WakeMode = src.WakeMode
-	}
-	if !meta.IsDefined("agent_defaults", "default_sling_formula") {
-		dst.DefaultSlingFormula = src.DefaultSlingFormula
-	}
-	if !meta.IsDefined("agent_defaults", "allow_overlay") {
-		dst.AllowOverlay = append([]string(nil), src.AllowOverlay...)
-	}
-	if !meta.IsDefined("agent_defaults", "allow_env_override") {
-		dst.AllowEnvOverride = append([]string(nil), src.AllowEnvOverride...)
-	}
-	if !meta.IsDefined("agent_defaults", "append_fragments") {
-		dst.AppendFragments = append([]string(nil), src.AppendFragments...)
-	}
-	if !meta.IsDefined("agent_defaults", "skills") {
-		dst.Skills = append([]string(nil), src.Skills...)
-	}
-	if !meta.IsDefined("agent_defaults", "mcp") {
-		dst.MCP = append([]string(nil), src.MCP...)
+}
+
+func mergeUndefinedDefaultList(meta toml.MetaData, field string, dst *[]string, src []string) {
+	if !meta.IsDefined("agent_defaults", field) {
+		*dst = append([]string(nil), src...)
 	}
 }
 
@@ -1474,273 +1299,13 @@ func normalizeAgentDefaultsAlias(cfg *City, meta toml.MetaData) {
 	}
 }
 
-// Agent defines a configured agent in the city.
-type Agent struct {
-	// Name is the unique identifier for this agent.
-	Name string `toml:"name" jsonschema:"required"`
-	// Description is a human-readable description shown in MC's session creation UI.
-	Description string `toml:"description,omitempty"`
-	// Dir is the identity prefix for rig-scoped agents and the default
-	// working directory when WorkDir is not set.
-	Dir string `toml:"dir,omitempty"`
-	// WorkDir overrides the session working directory without changing the
-	// agent's qualified identity. Relative paths resolve against city root
-	// and may use the same template placeholders as session_setup.
-	WorkDir string `toml:"work_dir,omitempty"`
-	// Scope defines where this agent is instantiated: "city" (one per city)
-	// or "rig" (one per rig, the default). Only meaningful for pack-defined
-	// agents; inline agents in city.toml use Dir directly.
-	Scope string `toml:"scope,omitempty" jsonschema:"enum=city,enum=rig"`
-	// Suspended prevents the reconciler from spawning this agent. Toggle with gc agent suspend/resume.
-	Suspended bool `toml:"suspended,omitempty"`
-	// PreStart is a list of shell commands run before session creation.
-	// Commands run on the target filesystem: locally for tmux, inside the
-	// pod/container for exec providers. Template variables same as session_setup.
-	PreStart []string `toml:"pre_start,omitempty"`
-	// PromptTemplate is the path to this agent's prompt template file.
-	// Relative paths resolve against the city directory.
-	PromptTemplate string `toml:"prompt_template,omitempty"`
-	// Nudge is text typed into the agent's tmux session after startup.
-	// Used for CLI agents that don't accept command-line prompts.
-	Nudge string `toml:"nudge,omitempty"`
-	// Session overrides the session transport for this agent.
-	// "" (default) uses the city-level session provider (typically tmux).
-	// "acp" uses the Agent Client Protocol (JSON-RPC over stdio).
-	// The agent's resolved provider must have supports_acp = true.
-	Session string `toml:"session,omitempty" jsonschema:"enum=acp"`
-	// Provider names the provider preset to use for this agent.
-	Provider string `toml:"provider,omitempty"`
-	// StartCommand overrides the provider's command for this agent.
-	StartCommand string `toml:"start_command,omitempty"`
-	// Args overrides the provider's default arguments.
-	Args []string `toml:"args,omitempty"`
-	// PromptMode controls how prompts are delivered: "arg", "flag", or "none".
-	PromptMode string `toml:"prompt_mode,omitempty" jsonschema:"enum=arg,enum=flag,enum=none,default=arg"`
-	// PromptFlag is the CLI flag used to pass prompts when prompt_mode is "flag".
-	PromptFlag string `toml:"prompt_flag,omitempty"`
-	// ReadyDelayMs is milliseconds to wait after launch before considering the agent ready.
-	ReadyDelayMs *int `toml:"ready_delay_ms,omitempty" jsonschema:"minimum=0"`
-	// ReadyPromptPrefix is the string prefix that indicates the agent is ready for input.
-	ReadyPromptPrefix string `toml:"ready_prompt_prefix,omitempty"`
-	// ProcessNames lists process names to look for when checking if the agent is running.
-	ProcessNames []string `toml:"process_names,omitempty"`
-	// EmitsPermissionWarning indicates whether the agent emits permission prompts that should be suppressed.
-	EmitsPermissionWarning *bool `toml:"emits_permission_warning,omitempty"`
-	// Env sets additional environment variables for the agent process.
-	Env map[string]string `toml:"env,omitempty"`
-	// OptionDefaults overrides the provider's effective schema defaults
-	// for this agent. Keys are option keys, values are choice values.
-	// Applied on top of the provider's OptionDefaults (agent keys win).
-	// Example: option_defaults = { permission_mode = "plan", model = "sonnet" }
-	OptionDefaults map[string]string `toml:"option_defaults,omitempty"`
-	// MaxActiveSessions is the agent-level cap on concurrent sessions.
-	// Nil means inherit from rig, then workspace, then unlimited.
-	// Replaces pool.max.
-	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
-	// MinActiveSessions is the minimum number of sessions to keep alive.
-	// Agent-level only. Counts against rig/workspace caps. Replaces pool.min.
-	MinActiveSessions *int `toml:"min_active_sessions,omitempty"`
-	// ScaleCheck is a shell command template whose output reports new
-	// unassigned session demand. In bead-backed reconciliation this is
-	// additive: assigned work is resumed separately, and ScaleCheck reports
-	// only how many new generic sessions to start, still bounded by all cap
-	// levels. Legacy no-store evaluation continues to treat the output as
-	// the desired session count. If it contains Go template placeholders, gc
-	// expands them using the same PathContext fields as work_dir and
-	// session_setup (Agent, AgentBase, Rig, RigRoot, CityRoot, CityName)
-	// before running the command.
-	ScaleCheck string `toml:"scale_check,omitempty"`
-	// DrainTimeout is the maximum time to wait for a session to finish its
-	// current work before force-killing it during scale-down. Duration string
-	// (e.g., "5m", "30m", "1h"). Defaults to "5m".
-	DrainTimeout string `toml:"drain_timeout,omitempty" jsonschema:"default=5m"`
-	// OnBoot is a shell command template run once at controller startup for
-	// this agent. If it contains Go template placeholders, gc expands them
-	// using the same PathContext fields as work_dir and session_setup
-	// (Agent, AgentBase, Rig, RigRoot, CityRoot, CityName) before running
-	// the command.
-	OnBoot string `toml:"on_boot,omitempty"`
-	// OnDeath is a shell command template run when a session dies unexpectedly.
-	// If it contains Go template placeholders, gc expands them using the same
-	// PathContext fields as work_dir and session_setup (Agent, AgentBase,
-	// Rig, RigRoot, CityRoot, CityName) before running the command.
-	OnDeath string `toml:"on_death,omitempty"`
-	// Namepool is the path to a plain text file with one name per line.
-	// When set, sessions use names from the file as display aliases.
-	Namepool string `toml:"namepool,omitempty"`
-	// NamepoolNames holds names loaded from the Namepool file at config load
-	// time. Not serialized to TOML.
-	NamepoolNames []string `toml:"-"`
-	// WorkQuery is the shell command template to find available work for this
-	// agent. If it contains Go template placeholders, gc expands them using
-	// the same PathContext fields as work_dir and session_setup (Agent,
-	// AgentBase, Rig, RigRoot, CityRoot, CityName) before probe, hook, and
-	// prompt-context execution. Used by gc hook and available in prompt
-	// templates as {{.WorkQuery}}.
-	// If unset, Gas City uses a three-tier default query:
-	//   1. in_progress work assigned to this session/alias (crash recovery)
-	//   2. ready work assigned to this session/alias (pre-assigned work)
-	//   3. ready unassigned work with gc.routed_to=<qualified-name>
-	// When the controller probes for demand without session context, only the
-	// routed_to tier applies. Override to integrate with external task systems.
-	WorkQuery string `toml:"work_query,omitempty"`
-	// SlingQuery is the command template to route a bead to this session config.
-	// If it contains Go template placeholders, gc expands them using the same
-	// PathContext fields as work_dir and session_setup (Agent, AgentBase,
-	// Rig, RigRoot, CityRoot, CityName) before replacing {} with the bead
-	// ID. Used by gc sling to make a bead visible to the target's work_query.
-	// The placeholder {} is replaced with the bead ID at runtime.
-	// Default for all agents:
-	// "bd update {} --set-metadata gc.routed_to=<qualified-name>".
-	// Routing is metadata-based; sling stamps the target template and the
-	// reconciler/scale_check paths decide when sessions are created.
-	// Custom sling_query and work_query can be overridden independently.
-	SlingQuery string `toml:"sling_query,omitempty"`
-	// IdleTimeout is the maximum time an agent session can be inactive before
-	// the controller kills and restarts it. Duration string (e.g., "15m", "1h").
-	// Empty (default) disables idle checking.
-	IdleTimeout string `toml:"idle_timeout,omitempty"`
-	// SleepAfterIdle overrides idle sleep policy for this agent. Accepts a
-	// duration string (e.g., "30s") or "off".
-	SleepAfterIdle string `toml:"sleep_after_idle,omitempty"`
-	// InstallAgentHooks overrides workspace-level install_agent_hooks for this agent.
-	// When set, replaces (not adds to) the workspace default.
-	InstallAgentHooks []string `toml:"install_agent_hooks,omitempty"`
-	// Skills is a tombstone field retained for v0.15.1 backwards
-	// compatibility. Accepted during parse for migration visibility, but
-	// attachment-list fields are accepted but ignored by the active
-	// materializer.
-	Skills []string `toml:"skills,omitempty"`
-	// MCP is a tombstone field retained for v0.15.1 backwards compatibility.
-	// Accepted during parse for migration visibility, but attachment-list
-	// fields are accepted but ignored by the active materializer.
-	MCP []string `toml:"mcp,omitempty"`
-	// HooksInstalled overrides automatic hook detection. Set to true when hooks
-	// are manually installed (e.g., merged into the project's own hook config)
-	// and auto-installation via install_agent_hooks is not desired. When true,
-	// the agent is treated as hook-enabled for startup behavior: no prime
-	// instruction in beacon and no delayed nudge. Interacts with
-	// install_agent_hooks — set this instead when hooks are pre-installed.
-	HooksInstalled *bool `toml:"hooks_installed,omitempty"`
-	// SessionSetup is a list of shell commands run after session creation.
-	// Each command is a template string supporting placeholders:
-	// {{.Session}}, {{.Agent}}, {{.AgentBase}}, {{.Rig}}, {{.RigRoot}},
-	// {{.CityRoot}}, {{.CityName}}, {{.WorkDir}}.
-	// Commands run in gc's process (not inside the agent session) via sh -c.
-	SessionSetup []string `toml:"session_setup,omitempty"`
-	// SessionSetupScript is the path to a script run after session_setup commands.
-	// Relative paths resolve against the declaring config file's directory
-	// (pack-safe). Paths prefixed with "//" resolve against the city root.
-	// The script receives context via environment variables (GC_SESSION plus
-	// existing GC_* vars).
-	SessionSetupScript string `toml:"session_setup_script,omitempty"`
-	// SessionLive is a list of shell commands that are safe to re-apply
-	// without restarting the agent. Run at startup (after session_setup)
-	// and re-applied on config change without triggering a restart.
-	// Must be idempotent. Typical use: tmux theming, keybindings, status bars.
-	// Same template placeholders as session_setup.
-	SessionLive []string `toml:"session_live,omitempty"`
-	// OverlayDir is a directory whose contents are recursively copied (additive)
-	// into the agent's working directory at startup. Existing files are not
-	// overwritten. Relative paths resolve against the declaring config file's
-	// directory (pack-safe).
-	OverlayDir string `toml:"overlay_dir,omitempty"`
-	// SourceDir is the directory where this agent's config was defined.
-	// Set during pack/fragment loading; empty for inline agents.
-	// Runtime-only — not persisted to TOML or JSON.
-	SourceDir string `toml:"-" json:"-"`
-	// SharedSkills holds legacy derived attachment-list state for this agent.
-	// Runtime-only compatibility data — not persisted to TOML or JSON, and
-	// not consumed by the active skill materializer.
-	SharedSkills []string `toml:"-" json:"-"`
-	// SharedMCP holds legacy derived attachment-list state for this agent.
-	// Runtime-only compatibility data — not persisted to TOML or JSON, and
-	// not consumed by the active MCP materializer.
-	SharedMCP []string `toml:"-" json:"-"`
-	// SkillsDir is the agent-local private skills catalog root.
-	// Runtime-only — not persisted to TOML or JSON.
-	SkillsDir string `toml:"-" json:"-"`
-	// MCPDir is the agent-local private MCP catalog root.
-	// Runtime-only — not persisted to TOML or JSON.
-	MCPDir string `toml:"-" json:"-"`
-	// Implicit marks agents auto-generated from built-in providers.
-	// These have pool min=0, max=-1 and are available as sling targets
-	// even without an explicit [[agent]] entry in city.toml.
-	// Runtime-only — not persisted to TOML or JSON.
-	Implicit bool `toml:"-" json:"-"`
-	// DefaultSlingFormula is the formula name automatically applied via --on
-	// when beads are slung to this agent, unless --no-formula is set.
-	// Example: "mol-polecat-work"
-	DefaultSlingFormula *string `toml:"default_sling_formula,omitempty"`
-	// InheritedDefaultSlingFormula records the pack-scoped default formula for
-	// agents loaded from imported packs. Runtime-only.
-	InheritedDefaultSlingFormula *string `toml:"-" json:"-"`
-	// InjectFragments lists named template fragments to append to this agent's
-	// rendered prompt. Fragments come from shared template directories across
-	// all loaded packs. Each name must match a {{ define "name" }} block.
-	InjectFragments []string `toml:"inject_fragments,omitempty"`
-	// AppendFragments is the V2 per-agent alias for prompt fragment injection.
-	// It layers after InjectFragments and before inherited/default fragments.
-	AppendFragments []string `toml:"append_fragments,omitempty"`
-	// InheritedAppendFragments records pack-scoped append_fragments inherited
-	// from an imported pack's [agent_defaults]. Runtime-only.
-	InheritedAppendFragments []string `toml:"-" json:"-"`
-	// InjectAssignedSkills controls whether gc appends an
-	// "assigned skills" appendix to the agent's rendered prompt. The
-	// appendix lists every skill visible to this agent, partitioned
-	// into (assigned-to-you, shared-with-every-agent), so agents
-	// sharing a scope-root sink can tell which skills are their
-	// specialization vs which are the city-wide set.
-	//
-	// Pointer tri-state:
-	//   nil   -> inherit: inject when the agent has a vendor sink
-	//   *true -> explicitly inject (equivalent to the default)
-	//   *false -> disable; the template is responsible for rendering
-	//             any skill guidance itself
-	InjectAssignedSkills *bool `toml:"inject_assigned_skills,omitempty"`
-	// Attach controls whether the agent's session supports interactive
-	// attachment (e.g., tmux attach). When false, the agent can use a
-	// lighter runtime (subprocess instead of tmux). Defaults to true.
-	Attach *bool `toml:"attach,omitempty"`
-	// Fallback marks this agent as a fallback definition. During pack
-	// composition, a non-fallback agent with the same name wins silently.
-	// When two fallbacks collide, the first loaded (depth-first) wins.
-	Fallback bool `toml:"fallback,omitempty"`
-	// DependsOn lists agent names that must be awake before this agent wakes.
-	// Used for dependency-ordered startup and shutdown. Validated for cycles
-	// at config load time.
-	DependsOn []string `toml:"depends_on,omitempty"`
-	// ResumeCommand is the full shell command to run when resuming this agent.
-	// Supports {{.SessionKey}} template variable. When set, takes precedence
-	// over the provider's ResumeFlag/ResumeStyle. Example:
-	//   "claude --resume {{.SessionKey}} --dangerously-skip-permissions"
-	ResumeCommand string `toml:"resume_command,omitempty"`
-	// WakeMode controls context freshness across sleep/wake cycles.
-	// "resume" (default): reuse provider session key for conversation continuity.
-	// "fresh": start a new provider session on every wake (polecat pattern).
-	WakeMode string `toml:"wake_mode,omitempty" jsonschema:"enum=resume,enum=fresh"`
-	// SleepAfterIdleSource records which config layer supplied SleepAfterIdle.
-	// Runtime-only — not persisted to TOML or JSON.
-	SleepAfterIdleSource string `toml:"-" json:"-"`
-	// PoolName is the template agent's qualified name, set during pool
-	// expansion. Pool instances use this for gc.routed_to-based work
-	// discovery (e.g., dog) rather than their concrete instance name (e.g., dog-1).
-	PoolName string `toml:"-"`
-	// BindingName is the name of the [imports.X] block that brought this
-	// agent into scope. Empty for the city pack's own agents. Set during
-	// V2 import expansion. Used to construct qualified names like
-	// "gastown.mayor" or "proj/gastown.polecat".
-	// Runtime-only — not persisted to TOML or JSON.
-	BindingName string `toml:"-" json:"-"`
-	// PackName is the pack.name of the pack that defined this agent.
-	// Set during V2 import expansion.
-	// Runtime-only — not persisted to TOML or JSON.
-	PackName string `toml:"-" json:"-"`
-}
-
 // IdleTimeoutDuration returns the idle timeout as a time.Duration.
 // Returns 0 if empty or unparseable (disabled).
 func (a *Agent) IdleTimeoutDuration() time.Duration {
+	return agentIdleTimeoutDuration(a)
+}
+
+func agentIdleTimeoutDuration(a *Agent) time.Duration {
 	if a.IdleTimeout == "" {
 		return 0
 	}
@@ -1753,6 +1318,10 @@ func (a *Agent) IdleTimeoutDuration() time.Duration {
 
 // EffectiveWakeMode returns the configured wake mode, defaulting to "resume".
 func (a *Agent) EffectiveWakeMode() string {
+	return agentEffectiveWakeMode(a)
+}
+
+func agentEffectiveWakeMode(a *Agent) string {
 	if a.WakeMode == "fresh" {
 		return "fresh"
 	}
@@ -1761,6 +1330,10 @@ func (a *Agent) EffectiveWakeMode() string {
 
 // AttachEnabled reports whether the agent supports interactive attachment.
 func (a *Agent) AttachEnabled() bool {
+	return agentAttachEnabled(a)
+}
+
+func agentAttachEnabled(a *Agent) bool {
 	return a.Attach == nil || *a.Attach
 }
 
@@ -1780,10 +1353,14 @@ func (a *Agent) AttachEnabled() bool {
 // context), all identity vars are empty → assignee tiers skip → only
 // the routed_to tier fires to detect new demand.
 func (a *Agent) EffectiveWorkQuery() string {
+	return agentEffectiveWorkQuery(a)
+}
+
+func agentEffectiveWorkQuery(a *Agent) string {
 	if a.WorkQuery != "" {
 		return a.WorkQuery
 	}
-	target := a.QualifiedName()
+	target := agentQualifiedName(a)
 	if a.PoolName != "" {
 		target = a.PoolName
 	}
@@ -1873,22 +1450,34 @@ func legacyWorkflowControlQualifiedName(target string) string {
 // All agents use metadata-based routing. The reconciler and scale_check
 // handle session creation; sling just stamps the target template.
 func (a *Agent) EffectiveSlingQuery() string {
+	return agentEffectiveSlingQuery(a)
+}
+
+func agentEffectiveSlingQuery(a *Agent) string {
 	if a.SlingQuery != "" {
 		return a.SlingQuery
 	}
-	return a.DefaultSlingQuery()
+	return agentDefaultSlingQuery(a)
 }
 
 // DefaultSlingQuery returns the built-in metadata-routing sling query for
 // this agent. Callers outside config should prefer this helper over rebuilding
 // the command string to preserve the bd boundary invariant.
 func (a *Agent) DefaultSlingQuery() string {
-	return "bd update {} --set-metadata gc.routed_to=" + a.QualifiedName()
+	return agentDefaultSlingQuery(a)
+}
+
+func agentDefaultSlingQuery(a *Agent) string {
+	return "bd update {} --set-metadata gc.routed_to=" + agentQualifiedName(a)
 }
 
 // EffectiveDefaultSlingFormula returns the default sling formula for
 // this agent, or "" if none is set.
 func (a *Agent) EffectiveDefaultSlingFormula() string {
+	return agentEffectiveDefaultSlingFormula(a)
+}
+
+func agentEffectiveDefaultSlingFormula(a *Agent) string {
 	if a.DefaultSlingFormula != nil {
 		return *a.DefaultSlingFormula
 	}
@@ -1901,6 +1490,10 @@ func (a *Agent) EffectiveDefaultSlingFormula() string {
 // DrainTimeoutDuration returns the drain timeout as a time.Duration.
 // Defaults to 5m if empty or unparseable.
 func (a *Agent) DrainTimeoutDuration() time.Duration {
+	return agentDrainTimeoutDuration(a)
+}
+
+func agentDrainTimeoutDuration(a *Agent) time.Duration {
 	if a.DrainTimeout == "" {
 		return 5 * time.Minute
 	}
@@ -1918,10 +1511,14 @@ func (a *Agent) DrainTimeoutDuration() time.Duration {
 // Assigned in-progress work is resumed from session beads, so it must not
 // create additional generic pool demand here.
 func (a *Agent) EffectiveScaleCheck() string {
+	return agentEffectiveScaleCheck(a)
+}
+
+func agentEffectiveScaleCheck(a *Agent) string {
 	if a.ScaleCheck != "" {
 		return a.ScaleCheck
 	}
-	template := a.QualifiedName()
+	template := agentQualifiedName(a)
 	return `ready=$(bd ready --metadata-field gc.routed_to=` + template +
 		` --unassigned --json 2>/dev/null | jq 'length' 2>/dev/null); ` +
 		`molecules=$(bd list --metadata-field gc.routed_to=` + template +
@@ -1932,11 +1529,19 @@ func (a *Agent) EffectiveScaleCheck() string {
 // EffectiveMaxActiveSessions returns the agent's max active sessions.
 // Priority: agent.MaxActiveSessions > pool.Max > nil (unlimited).
 func (a *Agent) EffectiveMaxActiveSessions() *int {
+	return agentEffectiveMaxActiveSessions(a)
+}
+
+func agentEffectiveMaxActiveSessions(a *Agent) *int {
 	return a.MaxActiveSessions // nil = unlimited (default)
 }
 
 // EffectiveMinActiveSessions returns the agent's min active sessions.
 func (a *Agent) EffectiveMinActiveSessions() int {
+	return agentEffectiveMinActiveSessions(a)
+}
+
+func agentEffectiveMinActiveSessions(a *Agent) int {
 	if a.MinActiveSessions != nil && *a.MinActiveSessions > 0 {
 		return *a.MinActiveSessions
 	}
@@ -1946,10 +1551,14 @@ func (a *Agent) EffectiveMinActiveSessions() int {
 // SupportsGenericEphemeralSessions reports whether the template may satisfy
 // generic controller demand with ephemeral sessions.
 func (a *Agent) SupportsGenericEphemeralSessions() bool {
+	return agentSupportsGenericEphemeralSessions(a)
+}
+
+func agentSupportsGenericEphemeralSessions(a *Agent) bool {
 	if a == nil {
 		return false
 	}
-	if m := a.EffectiveMaxActiveSessions(); m != nil && *m == 0 {
+	if m := agentEffectiveMaxActiveSessions(a); m != nil && *m == 0 {
 		return false
 	}
 	return true
@@ -1961,13 +1570,17 @@ func (a *Agent) SupportsGenericEphemeralSessions() bool {
 // multi-session template shape even though generic ephemeral session creation
 // is disabled.
 func (a *Agent) SupportsMultipleSessions() bool {
+	return agentSupportsMultipleSessions(a)
+}
+
+func agentSupportsMultipleSessions(a *Agent) bool {
 	if a == nil {
 		return false
 	}
 	if strings.TrimSpace(a.Namepool) != "" || len(a.NamepoolNames) > 0 {
 		return true
 	}
-	maxSessions := a.EffectiveMaxActiveSessions()
+	maxSessions := agentEffectiveMaxActiveSessions(a)
 	return maxSessions == nil || *maxSessions != 1
 }
 
@@ -1975,13 +1588,17 @@ func (a *Agent) SupportsMultipleSessions() bool {
 // simultaneously addressable concrete instances and therefore needs instance
 // discovery / synthetic member naming.
 func (a *Agent) SupportsInstanceExpansion() bool {
+	return agentSupportsInstanceExpansion(a)
+}
+
+func agentSupportsInstanceExpansion(a *Agent) bool {
 	if a == nil {
 		return false
 	}
 	if strings.TrimSpace(a.Namepool) != "" || len(a.NamepoolNames) > 0 {
 		return true
 	}
-	if m := a.EffectiveMaxActiveSessions(); m != nil {
+	if m := agentEffectiveMaxActiveSessions(a); m != nil {
 		return *m < 0 || *m > 1
 	}
 	return true
@@ -1989,17 +1606,25 @@ func (a *Agent) SupportsInstanceExpansion() bool {
 
 // HasUnlimitedSessionCapacity reports whether max_active_sessions is unbounded.
 func (a *Agent) HasUnlimitedSessionCapacity() bool {
+	return agentHasUnlimitedSessionCapacity(a)
+}
+
+func agentHasUnlimitedSessionCapacity(a *Agent) bool {
 	if a == nil {
 		return false
 	}
-	m := a.EffectiveMaxActiveSessions()
+	m := agentEffectiveMaxActiveSessions(a)
 	return m == nil || *m < 0
 }
 
 // ResolvedMaxActiveSessions returns the effective max for this agent,
 // inheriting from rig then workspace if not set on the agent directly.
 func (a *Agent) ResolvedMaxActiveSessions(cfg *City) *int {
-	if m := a.EffectiveMaxActiveSessions(); m != nil {
+	return agentResolvedMaxActiveSessions(a, cfg)
+}
+
+func agentResolvedMaxActiveSessions(a *Agent, cfg *City) *int {
+	if m := agentEffectiveMaxActiveSessions(a); m != nil {
 		return m
 	}
 	// Inherit from rig.
@@ -2021,10 +1646,14 @@ func (a *Agent) ResolvedMaxActiveSessions(cfg *City) *int {
 // If OnDeath is set, returns it. Otherwise returns the default recovery hook
 // that unclaims in-progress work assigned to this concrete agent identity.
 func (a *Agent) EffectiveOnDeath() string {
+	return agentEffectiveOnDeath(a)
+}
+
+func agentEffectiveOnDeath(a *Agent) string {
 	if a.OnDeath != "" {
 		return a.OnDeath
 	}
-	route := a.QualifiedName()
+	route := agentQualifiedName(a)
 	if a.PoolName != "" {
 		route = a.PoolName
 	}
@@ -2034,7 +1663,7 @@ func (a *Agent) EffectiveOnDeath() string {
 	// (gc.routed_to + --unassigned). If routed metadata is missing entirely,
 	// backfill the fallback route so reopened direct-assigned work does not
 	// stay invisible.
-	return `bd list --assignee=` + a.QualifiedName() +
+	return `bd list --assignee=` + agentQualifiedName(a) +
 		` --status=in_progress --json 2>/dev/null | ` +
 		`jq -r '.[] | [.id, (.metadata["gc.routed_to"] // "")] | @tsv' 2>/dev/null | ` +
 		`while IFS="$(printf '\t')" read -r id current_route; do ` +
@@ -2050,10 +1679,14 @@ func (a *Agent) EffectiveOnDeath() string {
 // If OnBoot is set, returns it. Otherwise returns the default recovery hook
 // that unclaims in-progress work routed to this backing config.
 func (a *Agent) EffectiveOnBoot() string {
+	return agentEffectiveOnBoot(a)
+}
+
+func agentEffectiveOnBoot(a *Agent) string {
 	if a.OnBoot != "" {
 		return a.OnBoot
 	}
-	template := a.QualifiedName()
+	template := agentQualifiedName(a)
 	if a.PoolName != "" {
 		template = a.PoolName
 	}
@@ -2116,13 +1749,14 @@ func InjectImplicitAgents(cfg *City) {
 		if existing[agentKey{"", name}] {
 			continue
 		}
-		cfg.Agents = append(cfg.Agents, Agent{
-			Name:                name,
-			Provider:            name,
-			PromptTemplate:      promptTemplate,
-			DefaultSlingFormula: &slingFormula,
-			Implicit:            true,
-		})
+		agent := Agent{
+			Name:           name,
+			Provider:       name,
+			PromptTemplate: promptTemplate,
+		}
+		agent.DefaultSlingFormula = &slingFormula
+		agent.Implicit = true
+		cfg.Agents = append(cfg.Agents, agent)
 	}
 
 	// Rig-scoped implicit agents. Each pool instance gets its own worktree
@@ -2133,16 +1767,17 @@ func InjectImplicitAgents(cfg *City) {
 			if existing[agentKey{rig.Name, name}] {
 				continue
 			}
-			cfg.Agents = append(cfg.Agents, Agent{
-				Name:                name,
-				Dir:                 rig.Name,
-				Provider:            name,
-				PromptTemplate:      promptTemplate,
-				DefaultSlingFormula: &slingFormula,
-				WorkDir:             ImplicitRigPoolWorkDir,
-				PreStart:            []string{ImplicitEnsureWorktreePreStart},
-				Implicit:            true,
-			})
+			agent := Agent{
+				Name:           name,
+				Dir:            rig.Name,
+				Provider:       name,
+				PromptTemplate: promptTemplate,
+				WorkDir:        ImplicitRigPoolWorkDir,
+			}
+			agent.DefaultSlingFormula = &slingFormula
+			agent.PreStart = []string{ImplicitEnsureWorktreePreStart}
+			agent.Implicit = true
+			cfg.Agents = append(cfg.Agents, agent)
 		}
 	}
 
@@ -2210,73 +1845,89 @@ func WarnDeprecatedAttachmentFields(cfg *City) string {
 }
 
 func hasDeprecatedAttachmentFields(cfg *City) bool {
-	if len(cfg.AgentDefaults.Skills) > 0 || len(cfg.AgentDefaults.MCP) > 0 {
-		return true
-	}
-	if len(cfg.AgentsDefaults.Skills) > 0 || len(cfg.AgentsDefaults.MCP) > 0 {
-		return true
-	}
-	for _, a := range cfg.Agents {
-		if len(a.Skills) > 0 || len(a.MCP) > 0 || len(a.SharedSkills) > 0 || len(a.SharedMCP) > 0 {
+	return defaultsHaveDeprecatedAttachments(cfg.AgentDefaults) ||
+		defaultsHaveDeprecatedAttachments(cfg.AgentsDefaults) ||
+		agentsHaveDeprecatedAttachments(cfg.Agents) ||
+		patchesHaveDeprecatedAttachments(cfg.Patches.Agents) ||
+		rigsHaveDeprecatedAttachments(cfg.Rigs)
+}
+
+func defaultsHaveDeprecatedAttachments(defaults AgentDefaults) bool {
+	return len(defaults.Skills) > 0 || len(defaults.MCP) > 0
+}
+
+func agentsHaveDeprecatedAttachments(agents []Agent) bool {
+	for _, agent := range agents {
+		if len(agent.Skills) > 0 || len(agent.MCP) > 0 || len(agent.SharedSkills) > 0 || len(agent.SharedMCP) > 0 {
 			return true
-		}
-	}
-	for _, p := range cfg.Patches.Agents {
-		if len(p.Skills) > 0 || len(p.MCP) > 0 || len(p.SkillsAppend) > 0 || len(p.MCPAppend) > 0 {
-			return true
-		}
-	}
-	for _, rig := range cfg.Rigs {
-		for _, ov := range rig.Overrides {
-			if len(ov.Skills) > 0 || len(ov.MCP) > 0 || len(ov.SkillsAppend) > 0 || len(ov.MCPAppend) > 0 {
-				return true
-			}
-		}
-		for _, ov := range rig.RigPatches {
-			if len(ov.Skills) > 0 || len(ov.MCP) > 0 || len(ov.SkillsAppend) > 0 || len(ov.MCPAppend) > 0 {
-				return true
-			}
 		}
 	}
 	return false
 }
 
+func patchesHaveDeprecatedAttachments(patches []AgentPatch) bool {
+	for _, patch := range patches {
+		if patchHasDeprecatedAttachments(patch) {
+			return true
+		}
+	}
+	return false
+}
+
+func rigsHaveDeprecatedAttachments(rigs []Rig) bool {
+	for _, rig := range rigs {
+		if overridesHaveDeprecatedAttachments(rig.Overrides) || overridesHaveDeprecatedAttachments(rig.RigPatches) {
+			return true
+		}
+	}
+	return false
+}
+
+func overridesHaveDeprecatedAttachments(overrides []AgentOverride) bool {
+	for _, override := range overrides {
+		if overrideHasDeprecatedAttachments(override) {
+			return true
+		}
+	}
+	return false
+}
+
+func patchHasDeprecatedAttachments(patch AgentPatch) bool {
+	return len(patch.Skills) > 0 || len(patch.MCP) > 0 || len(patch.SkillsAppend) > 0 || len(patch.MCPAppend) > 0
+}
+
+func overrideHasDeprecatedAttachments(override AgentOverride) bool {
+	return len(override.Skills) > 0 || len(override.MCP) > 0 || len(override.SkillsAppend) > 0 || len(override.MCPAppend) > 0
+}
+
 // mergeAgentDefaults merges src into dst using later-layer precedence for
 // scalars and additive append semantics for list fields.
 func mergeAgentDefaults(dst *AgentDefaults, src AgentDefaults, label string, prov *Provenance) {
-	if src.Model != "" {
-		if prov != nil && dst.Model != "" && dst.Model != src.Model {
-			prov.Warnings = append(prov.Warnings, fmt.Sprintf("agent_defaults.model redefined by %q", label))
-		}
-		dst.Model = src.Model
+	mergeAgentDefaultScalar(&dst.Model, src.Model, "model", label, prov)
+	mergeAgentDefaultScalar(&dst.WakeMode, src.WakeMode, "wake_mode", label, prov)
+	mergeAgentDefaultScalar(&dst.DefaultSlingFormula, src.DefaultSlingFormula, "default_sling_formula", label, prov)
+	dst.AllowOverlay = mergeAgentDefaultList(dst.AllowOverlay, src.AllowOverlay)
+	dst.AllowEnvOverride = mergeAgentDefaultList(dst.AllowEnvOverride, src.AllowEnvOverride)
+	dst.AppendFragments = mergeAgentDefaultList(dst.AppendFragments, src.AppendFragments)
+	dst.Skills = mergeAgentDefaultList(dst.Skills, src.Skills)
+	dst.MCP = mergeAgentDefaultList(dst.MCP, src.MCP)
+}
+
+func mergeAgentDefaultScalar(dst *string, src, field, label string, prov *Provenance) {
+	if src == "" {
+		return
 	}
-	if src.WakeMode != "" {
-		if prov != nil && dst.WakeMode != "" && dst.WakeMode != src.WakeMode {
-			prov.Warnings = append(prov.Warnings, fmt.Sprintf("agent_defaults.wake_mode redefined by %q", label))
-		}
-		dst.WakeMode = src.WakeMode
+	if prov != nil && *dst != "" && *dst != src {
+		prov.Warnings = append(prov.Warnings, fmt.Sprintf("agent_defaults.%s redefined by %q", field, label))
 	}
-	if src.DefaultSlingFormula != "" {
-		if prov != nil && dst.DefaultSlingFormula != "" && dst.DefaultSlingFormula != src.DefaultSlingFormula {
-			prov.Warnings = append(prov.Warnings, fmt.Sprintf("agent_defaults.default_sling_formula redefined by %q", label))
-		}
-		dst.DefaultSlingFormula = src.DefaultSlingFormula
+	*dst = src
+}
+
+func mergeAgentDefaultList(dst, src []string) []string {
+	if len(src) == 0 {
+		return dst
 	}
-	if len(src.AllowOverlay) > 0 {
-		dst.AllowOverlay = appendUnique(dst.AllowOverlay, src.AllowOverlay...)
-	}
-	if len(src.AllowEnvOverride) > 0 {
-		dst.AllowEnvOverride = appendUnique(dst.AllowEnvOverride, src.AllowEnvOverride...)
-	}
-	if len(src.AppendFragments) > 0 {
-		dst.AppendFragments = appendUnique(dst.AppendFragments, src.AppendFragments...)
-	}
-	if len(src.Skills) > 0 {
-		dst.Skills = appendUnique(dst.Skills, src.Skills...)
-	}
-	if len(src.MCP) > 0 {
-		dst.MCP = appendUnique(dst.MCP, src.MCP...)
-	}
+	return appendUnique(dst, src...)
 }
 
 // injectControlDispatcherAgents adds city-scoped and rig-scoped control-dispatcher
@@ -2326,11 +1977,11 @@ func newControlDispatcherAgent(dir string) Agent {
 	a := Agent{
 		Name:              ControlDispatcherAgentName,
 		Dir:               dir,
-		Description:       "Built-in deterministic graph.v2 workflow control worker",
 		StartCommand:      ControlDispatcherStartCommandFor(qualifiedName),
 		MaxActiveSessions: &one,
-		Implicit:          true,
 	}
+	a.Description = "Built-in deterministic graph.v2 workflow control worker"
+	a.Implicit = true
 	return a
 }
 
@@ -2391,59 +2042,11 @@ func ValidateAgents(agents []Agent) error {
 	seen := make(map[agentKey]bool, len(agents))
 	sourceOf := make(map[agentKey]string, len(agents))
 	for i, a := range agents {
-		if a.Name == "" {
-			return fmt.Errorf("agent[%d]: name is required", i)
+		if err := validateAgentIdentity(i, a, seen, sourceOf); err != nil {
+			return err
 		}
-		if !validAgentName.MatchString(a.Name) {
-			return fmt.Errorf("agent %q: name must match [a-zA-Z0-9][a-zA-Z0-9_-]* (no spaces, slashes, or dots)", a.Name)
-		}
-		key := agentKey{dir: a.Dir, name: a.Name}
-		if seen[key] {
-			prev := sourceOf[key]
-			curr := a.SourceDir
-			if prev != "" || curr != "" {
-				return fmt.Errorf("agent %q: duplicate name (from %q and %q)",
-					a.QualifiedName(), prev, curr)
-			}
-			return fmt.Errorf("agent %q: duplicate name", a.QualifiedName())
-		}
-		seen[key] = true
-		sourceOf[key] = a.SourceDir
-		// Scope enum.
-		switch a.Scope {
-		case "", "city", "rig":
-			// valid
-		default:
-			return fmt.Errorf("agent %q: scope must be \"city\", \"rig\", or empty, got %q", a.QualifiedName(), a.Scope)
-		}
-		// PromptMode enum.
-		switch a.PromptMode {
-		case "", "arg", "flag", "none":
-			// valid
-		default:
-			return fmt.Errorf("agent %q: prompt_mode must be \"arg\", \"flag\", \"none\", or empty, got %q", a.QualifiedName(), a.PromptMode)
-		}
-		// PromptFlag required when prompt_mode = "flag".
-		if a.PromptMode == "flag" && a.PromptFlag == "" {
-			return fmt.Errorf("agent %q: prompt_flag is required when prompt_mode = \"flag\"", a.QualifiedName())
-		}
-		// WakeMode enum.
-		switch a.WakeMode {
-		case "", "resume", "fresh":
-			// valid
-		default:
-			return fmt.Errorf("agent %q: wake_mode must be \"resume\", \"fresh\", or empty, got %q", a.QualifiedName(), a.WakeMode)
-		}
-		if a.MinActiveSessions != nil && *a.MinActiveSessions < 0 {
-			return fmt.Errorf("agent %q: min_active_sessions must be >= 0", a.Name)
-		}
-		if a.MaxActiveSessions != nil && *a.MaxActiveSessions < -1 {
-			return fmt.Errorf("agent %q: max_active_sessions must be >= -1 (use -1 for unlimited)", a.Name)
-		}
-		if a.MaxActiveSessions != nil && a.MinActiveSessions != nil &&
-			*a.MaxActiveSessions >= 0 && *a.MinActiveSessions > *a.MaxActiveSessions {
-			return fmt.Errorf("agent %q: min_active_sessions (%d) must be <= max_active_sessions (%d)",
-				a.Name, *a.MinActiveSessions, *a.MaxActiveSessions)
+		if err := validateAgentOptions(a); err != nil {
+			return err
 		}
 	}
 
@@ -2452,6 +2055,84 @@ func ValidateAgents(agents []Agent) error {
 		return err
 	}
 
+	return nil
+}
+
+func validateAgentIdentity(index int, a Agent, seen map[agentKey]bool, sourceOf map[agentKey]string) error {
+	if a.Name == "" {
+		return fmt.Errorf("agent[%d]: name is required", index)
+	}
+	if !validAgentName.MatchString(a.Name) {
+		return fmt.Errorf("agent %q: name must match [a-zA-Z0-9][a-zA-Z0-9_-]* (no spaces, slashes, or dots)", a.Name)
+	}
+	key := agentKey{dir: a.Dir, name: a.Name}
+	if seen[key] {
+		prev := sourceOf[key]
+		if prev != "" || a.SourceDir != "" {
+			return fmt.Errorf("agent %q: duplicate name (from %q and %q)", a.QualifiedName(), prev, a.SourceDir)
+		}
+		return fmt.Errorf("agent %q: duplicate name", a.QualifiedName())
+	}
+	seen[key] = true
+	sourceOf[key] = a.SourceDir
+	return nil
+}
+
+func validateAgentOptions(a Agent) error {
+	if err := validateAgentScope(a); err != nil {
+		return err
+	}
+	if err := validateAgentPrompt(a); err != nil {
+		return err
+	}
+	if err := validateAgentWakeMode(a); err != nil {
+		return err
+	}
+	return validateAgentBounds(a)
+}
+
+func validateAgentScope(a Agent) error {
+	switch a.Scope {
+	case "", "city", "rig":
+		return nil
+	default:
+		return fmt.Errorf("agent %q: scope must be \"city\", \"rig\", or empty, got %q", a.QualifiedName(), a.Scope)
+	}
+}
+
+func validateAgentPrompt(a Agent) error {
+	switch a.PromptMode {
+	case "", "arg", "flag", "none":
+	default:
+		return fmt.Errorf("agent %q: prompt_mode must be \"arg\", \"flag\", \"none\", or empty, got %q", a.QualifiedName(), a.PromptMode)
+	}
+	if a.PromptMode == "flag" && a.PromptFlag == "" {
+		return fmt.Errorf("agent %q: prompt_flag is required when prompt_mode = \"flag\"", a.QualifiedName())
+	}
+	return nil
+}
+
+func validateAgentWakeMode(a Agent) error {
+	switch a.WakeMode {
+	case "", "resume", "fresh":
+		return nil
+	default:
+		return fmt.Errorf("agent %q: wake_mode must be \"resume\", \"fresh\", or empty, got %q", a.QualifiedName(), a.WakeMode)
+	}
+}
+
+func validateAgentBounds(a Agent) error {
+	if a.MinActiveSessions != nil && *a.MinActiveSessions < 0 {
+		return fmt.Errorf("agent %q: min_active_sessions must be >= 0", a.Name)
+	}
+	if a.MaxActiveSessions != nil && *a.MaxActiveSessions < -1 {
+		return fmt.Errorf("agent %q: max_active_sessions must be >= -1 (use -1 for unlimited)", a.Name)
+	}
+	if a.MaxActiveSessions != nil && a.MinActiveSessions != nil &&
+		*a.MaxActiveSessions >= 0 && *a.MinActiveSessions > *a.MaxActiveSessions {
+		return fmt.Errorf("agent %q: min_active_sessions (%d) must be <= max_active_sessions (%d)",
+			a.Name, *a.MinActiveSessions, *a.MaxActiveSessions)
+	}
 	return nil
 }
 
@@ -2467,87 +2148,121 @@ func validateNamedSessions(cfg *City, requireBackingTemplate bool) error {
 	if cfg == nil || len(cfg.NamedSessions) == 0 {
 		return nil
 	}
-	type sessionKey struct{ dir, identity string }
-	seen := make(map[sessionKey]bool, len(cfg.NamedSessions))
-	reservedAliases := make(map[string]string, len(cfg.NamedSessions))
-	reservedSessionNames := make(map[string]string, len(cfg.NamedSessions))
+	state := newNamedSessionValidation(cfg, requireBackingTemplate)
+	for i := range cfg.NamedSessions {
+		if err := state.validate(i, &cfg.NamedSessions[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type namedSessionKey struct{ dir, identity string }
+
+type namedSessionValidation struct {
+	cfg                    *City
+	requireBackingTemplate bool
+	seen                   map[namedSessionKey]bool
+	reservedAliases        map[string]string
+	reservedSessionNames   map[string]string
+	agentsByTemplate       map[string]*Agent
+	alwaysByTemplate       map[string]int
+}
+
+func newNamedSessionValidation(cfg *City, requireBackingTemplate bool) *namedSessionValidation {
 	agentsByTemplate := make(map[string]*Agent, len(cfg.Agents))
 	for i := range cfg.Agents {
 		agentsByTemplate[cfg.Agents[i].QualifiedName()] = &cfg.Agents[i]
 	}
-	alwaysByTemplate := make(map[string]int)
-	for i := range cfg.NamedSessions {
-		s := &cfg.NamedSessions[i]
-		if s.Template == "" {
-			return fmt.Errorf("named_session[%d]: template is required", i)
-		}
-		if !validNamedSessionTemplate.MatchString(s.Template) {
-			return fmt.Errorf("named_session[%d]: template %q must match [a-zA-Z0-9][a-zA-Z0-9_-]* or binding.agent", i, s.Template)
-		}
-		if s.Name != "" && !validAgentName.MatchString(s.Name) {
-			return fmt.Errorf("named_session[%d]: name %q must match [a-zA-Z0-9][a-zA-Z0-9_-]*", i, s.Name)
-		}
-		switch s.Scope {
-		case "", "city", "rig":
-			// valid
-		default:
-			return fmt.Errorf("named_session %q: scope must be \"city\", \"rig\", or empty, got %q", s.QualifiedName(), s.Scope)
-		}
-		switch s.ModeOrDefault() {
-		case "on_demand", "always":
-			// valid
-		default:
-			return fmt.Errorf("named_session %q: mode must be \"on_demand\", \"always\", or empty, got %q", s.QualifiedName(), s.Mode)
-		}
-		key := sessionKey{dir: s.Dir, identity: s.IdentityName()}
-		if seen[key] {
-			return fmt.Errorf("named_session %q: duplicate identity", s.QualifiedName())
-		}
-		seen[key] = true
-		agent := agentsByTemplate[s.TemplateQualifiedName()]
-		if agent == nil {
-			if requireBackingTemplate {
-				return fmt.Errorf("named_session %q: referenced template not found after pack expansion", s.QualifiedName())
-			}
-		}
-		identity := s.QualifiedName()
-		sessionName := NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, identity)
-		if other, ok := reservedAliases[sessionName]; ok && other != identity {
-			return fmt.Errorf(
-				"named_session %q: reserved alias collides with deterministic session_name for %q (%q)",
-				identity, other, sessionName,
-			)
-		}
-		if other, ok := reservedSessionNames[identity]; ok && other != identity {
-			return fmt.Errorf(
-				"named_session %q: reserved alias collides with deterministic session_name for %q (%q)",
-				identity, other, identity,
-			)
-		}
-		if other, ok := reservedSessionNames[sessionName]; ok && other != identity {
-			return fmt.Errorf(
-				"named_session %q: deterministic session_name %q collides with configured named session %q",
-				identity, sessionName, other,
-			)
-		}
-		reservedAliases[identity] = identity
-		reservedSessionNames[sessionName] = identity
-		if s.ModeOrDefault() == "always" && agent != nil {
-			alwaysByTemplate[agent.QualifiedName()]++
-			if maxActive := agent.EffectiveMaxActiveSessions(); maxActive != nil && *maxActive < alwaysByTemplate[agent.QualifiedName()] {
-				return fmt.Errorf(
-					"named_session %q: mode %q exceeds max_active_sessions capacity %d on template %q",
-					s.QualifiedName(), s.ModeOrDefault(), *maxActive, agent.QualifiedName(),
-				)
-			}
-			policy := ResolveSessionSleepPolicy(cfg, agent)
-			if normalized := NormalizeSleepAfterIdle(policy.Value); normalized != "" && normalized != SessionSleepOff {
-				return fmt.Errorf(
-					"named_session %q: mode %q is incompatible with sleep_after_idle=%q on template %q",
-					s.QualifiedName(), s.ModeOrDefault(), normalized, agent.QualifiedName(),
-				)
-			}
-		}
+	return &namedSessionValidation{
+		cfg:                    cfg,
+		requireBackingTemplate: requireBackingTemplate,
+		seen:                   make(map[namedSessionKey]bool, len(cfg.NamedSessions)),
+		reservedAliases:        make(map[string]string, len(cfg.NamedSessions)),
+		reservedSessionNames:   make(map[string]string, len(cfg.NamedSessions)),
+		agentsByTemplate:       agentsByTemplate,
+		alwaysByTemplate:       make(map[string]int),
+	}
+}
+
+func (s *namedSessionValidation) validate(index int, session *NamedSession) error {
+	if err := validateNamedSessionShape(index, session); err != nil {
+		return err
+	}
+	key := namedSessionKey{dir: session.Dir, identity: session.IdentityName()}
+	if s.seen[key] {
+		return fmt.Errorf("named_session %q: duplicate identity", session.QualifiedName())
+	}
+	s.seen[key] = true
+	agent := s.agentsByTemplate[session.TemplateQualifiedName()]
+	if agent == nil && s.requireBackingTemplate {
+		return fmt.Errorf("named_session %q: referenced template not found after pack expansion", session.QualifiedName())
+	}
+	if err := s.validateCollisions(session); err != nil {
+		return err
+	}
+	return s.validateCapacity(session, agent)
+}
+
+func validateNamedSessionShape(index int, session *NamedSession) error {
+	if session.Template == "" {
+		return fmt.Errorf("named_session[%d]: template is required", index)
+	}
+	if !validNamedSessionTemplate.MatchString(session.Template) {
+		return fmt.Errorf("named_session[%d]: template %q must match [a-zA-Z0-9][a-zA-Z0-9_-]* or binding.agent", index, session.Template)
+	}
+	if session.Name != "" && !validAgentName.MatchString(session.Name) {
+		return fmt.Errorf("named_session[%d]: name %q must match [a-zA-Z0-9][a-zA-Z0-9_-]*", index, session.Name)
+	}
+	if err := validateNamedSessionScope(session); err != nil {
+		return err
+	}
+	switch session.ModeOrDefault() {
+	case "on_demand", "always":
+		return nil
+	default:
+		return fmt.Errorf("named_session %q: mode must be \"on_demand\", \"always\", or empty, got %q", session.QualifiedName(), session.Mode)
+	}
+}
+
+func validateNamedSessionScope(session *NamedSession) error {
+	switch session.Scope {
+	case "", "city", "rig":
+		return nil
+	default:
+		return fmt.Errorf("named_session %q: scope must be \"city\", \"rig\", or empty, got %q", session.QualifiedName(), session.Scope)
+	}
+}
+
+func (s *namedSessionValidation) validateCollisions(session *NamedSession) error {
+	identity := session.QualifiedName()
+	sessionName := NamedSessionRuntimeName(s.cfg.EffectiveCityName(), s.cfg.Workspace, identity)
+	if other, ok := s.reservedAliases[sessionName]; ok && other != identity {
+		return fmt.Errorf("named_session %q: reserved alias collides with deterministic session_name for %q (%q)", identity, other, sessionName)
+	}
+	if other, ok := s.reservedSessionNames[identity]; ok && other != identity {
+		return fmt.Errorf("named_session %q: reserved alias collides with deterministic session_name for %q (%q)", identity, other, identity)
+	}
+	if other, ok := s.reservedSessionNames[sessionName]; ok && other != identity {
+		return fmt.Errorf("named_session %q: deterministic session_name %q collides with configured named session %q", identity, sessionName, other)
+	}
+	s.reservedAliases[identity] = identity
+	s.reservedSessionNames[sessionName] = identity
+	return nil
+}
+
+func (s *namedSessionValidation) validateCapacity(session *NamedSession, agent *Agent) error {
+	if session.ModeOrDefault() != "always" || agent == nil {
+		return nil
+	}
+	template := agent.QualifiedName()
+	s.alwaysByTemplate[template]++
+	if maxActive := agent.EffectiveMaxActiveSessions(); maxActive != nil && *maxActive < s.alwaysByTemplate[template] {
+		return fmt.Errorf("named_session %q: mode %q exceeds max_active_sessions capacity %d on template %q", session.QualifiedName(), session.ModeOrDefault(), *maxActive, template)
+	}
+	policy := ResolveSessionSleepPolicy(s.cfg, agent)
+	if normalized := NormalizeSleepAfterIdle(policy.Value); normalized != "" && normalized != SessionSleepOff {
+		return fmt.Errorf("named_session %q: mode %q is incompatible with sleep_after_idle=%q on template %q", session.QualifiedName(), session.ModeOrDefault(), normalized, template)
 	}
 	return nil
 }
@@ -2563,8 +2278,13 @@ func validateDependsOn(agents []Agent) error {
 	for _, a := range agents {
 		names[a.QualifiedName()] = true
 	}
+	if err := validateDependencyReferences(agents, names); err != nil {
+		return err
+	}
+	return validateDependencyCycles(agents)
+}
 
-	// Check all references exist.
+func validateDependencyReferences(agents []Agent, names map[string]bool) error {
 	for _, a := range agents {
 		for _, dep := range a.DependsOn {
 			if !names[dep] {
@@ -2575,6 +2295,10 @@ func validateDependsOn(agents []Agent) error {
 			}
 		}
 	}
+	return nil
+}
+
+func validateDependencyCycles(agents []Agent) error {
 
 	// Detect cycles via DFS with visiting/visited coloring.
 	const (
@@ -2588,31 +2312,30 @@ func validateDependsOn(agents []Agent) error {
 		adj[a.QualifiedName()] = a.DependsOn
 	}
 
-	var visit func(name string) error
-	visit = func(name string) error {
-		color[name] = gray
-		for _, dep := range adj[name] {
-			switch color[dep] {
-			case gray:
-				return fmt.Errorf("agent %q: dependency cycle detected (%s -> %s)", name, name, dep)
-			case white:
-				if err := visit(dep); err != nil {
-					return err
-				}
-			}
-		}
-		color[name] = black
-		return nil
-	}
-
 	for _, a := range agents {
 		n := a.QualifiedName()
 		if color[n] == white {
-			if err := visit(n); err != nil {
+			if err := visitDependencyNode(n, adj, color, white, gray, black); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+func visitDependencyNode(name string, adj map[string][]string, color map[string]int, white, gray, black int) error {
+	color[name] = gray
+	for _, dep := range adj[name] {
+		switch color[dep] {
+		case gray:
+			return fmt.Errorf("agent %q: dependency cycle detected (%s -> %s)", name, name, dep)
+		case white:
+			if err := visitDependencyNode(dep, adj, color, white, gray, black); err != nil {
+				return err
+			}
+		}
+	}
+	color[name] = black
 	return nil
 }
 
@@ -2704,22 +2427,23 @@ func GastownCity(name, provider, startCommand string) City {
 		ws.InstallAgentHooks = defaultInstallAgentHooksForProvider(provider)
 	}
 	maxRestarts := 5
-	return City{
+	city := City{
 		Workspace: ws,
 		Imports: map[string]Import{
 			"gastown": {Source: ".gc/system/packs/gastown"},
 		},
-		DefaultRigImports: map[string]Import{
-			"gastown": {Source: ".gc/system/packs/gastown"},
-		},
-		DefaultRigImportOrder: []string{"gastown"},
-		Daemon: DaemonConfig{
-			PatrolInterval:  "30s",
-			MaxRestarts:     &maxRestarts,
-			RestartWindow:   "1h",
-			ShutdownTimeout: "5s",
-		},
 	}
+	city.DefaultRigImports = map[string]Import{
+		"gastown": {Source: ".gc/system/packs/gastown"},
+	}
+	city.DefaultRigImportOrder = []string{"gastown"}
+	city.Daemon = DaemonConfig{
+		PatrolInterval:  "30s",
+		MaxRestarts:     &maxRestarts,
+		RestartWindow:   "1h",
+		ShutdownTimeout: "5s",
+	}
+	return city
 }
 
 // Marshal encodes a City to TOML bytes.

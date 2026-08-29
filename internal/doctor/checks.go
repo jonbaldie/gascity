@@ -166,39 +166,10 @@ func (c *ConfigRefsCheck) Name() string { return "config-refs" }
 func (c *ConfigRefsCheck) Run(_ *CheckContext) *CheckResult {
 	r := &CheckResult{Name: c.Name()}
 	var issues []string
-
 	builtinProviders := config.BuiltinProviders()
 	for _, a := range c.cfg.Agents {
-		qn := a.QualifiedName()
-		if a.PromptTemplate != "" {
-			path := resolveConfigRefPath(c.cityPath, a.PromptTemplate)
-			if _, err := os.Stat(path); err != nil {
-				issues = append(issues, fmt.Sprintf("agent %q: prompt_template %q not found", qn, path))
-			}
-		}
-		if a.SessionSetupScript != "" {
-			path := resolveConfigRefPath(c.cityPath, a.SessionSetupScript)
-			if _, err := os.Stat(path); err != nil {
-				issues = append(issues, fmt.Sprintf("agent %q: session_setup_script %q not found", qn, path))
-			}
-		}
-		if a.OverlayDir != "" {
-			path := resolveConfigRefPath(c.cityPath, a.OverlayDir)
-			if fi, err := os.Stat(path); err != nil {
-				issues = append(issues, fmt.Sprintf("agent %q: overlay_dir %q not found", qn, path))
-			} else if !fi.IsDir() {
-				issues = append(issues, fmt.Sprintf("agent %q: overlay_dir %q is not a directory", qn, path))
-			}
-		}
-		if a.Provider != "" && len(c.cfg.Providers) > 0 {
-			_, declared := c.cfg.Providers[a.Provider]
-			_, builtin := builtinProviders[a.Provider]
-			if !declared && !builtin {
-				issues = append(issues, fmt.Sprintf("agent %q: provider %q not defined in [providers]", qn, a.Provider))
-			}
-		}
+		issues = append(issues, c.agentReferenceIssues(a, builtinProviders)...)
 	}
-
 	if len(issues) == 0 {
 		r.Status = StatusOK
 		r.Message = "all config references valid"
@@ -208,6 +179,62 @@ func (c *ConfigRefsCheck) Run(_ *CheckContext) *CheckResult {
 	r.Message = fmt.Sprintf("%d config reference issue(s)", len(issues))
 	r.Details = issues
 	return r
+}
+
+func (c *ConfigRefsCheck) agentReferenceIssues(a config.Agent, builtinProviders map[string]config.ProviderSpec) []string {
+	issues := c.agentPathIssues(a)
+	if issue := c.agentProviderIssue(a, builtinProviders); issue != "" {
+		issues = append(issues, issue)
+	}
+	return issues
+}
+
+func (c *ConfigRefsCheck) agentPathIssues(a config.Agent) []string {
+	var issues []string
+	qn := a.QualifiedName()
+	if a.PromptTemplate != "" {
+		path := resolveConfigRefPath(c.cityPath, a.PromptTemplate)
+		if _, err := os.Stat(path); err != nil {
+			issues = append(issues, fmt.Sprintf("agent %q: prompt_template %q not found", qn, path))
+		}
+	}
+	if a.SessionSetupScript != "" {
+		path := resolveConfigRefPath(c.cityPath, a.SessionSetupScript)
+		if _, err := os.Stat(path); err != nil {
+			issues = append(issues, fmt.Sprintf("agent %q: session_setup_script %q not found", qn, path))
+		}
+	}
+	if issue := c.agentOverlayIssue(a); issue != "" {
+		issues = append(issues, issue)
+	}
+	return issues
+}
+
+func (c *ConfigRefsCheck) agentOverlayIssue(a config.Agent) string {
+	if a.OverlayDir == "" {
+		return ""
+	}
+	path := resolveConfigRefPath(c.cityPath, a.OverlayDir)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Sprintf("agent %q: overlay_dir %q not found", a.QualifiedName(), path)
+	}
+	if !fi.IsDir() {
+		return fmt.Sprintf("agent %q: overlay_dir %q is not a directory", a.QualifiedName(), path)
+	}
+	return ""
+}
+
+func (c *ConfigRefsCheck) agentProviderIssue(a config.Agent, builtinProviders map[string]config.ProviderSpec) string {
+	if a.Provider == "" || len(c.cfg.Providers) == 0 {
+		return ""
+	}
+	_, declared := c.cfg.Providers[a.Provider]
+	_, builtin := builtinProviders[a.Provider]
+	if declared || builtin {
+		return ""
+	}
+	return fmt.Sprintf("agent %q: provider %q not defined in [providers]", a.QualifiedName(), a.Provider)
 }
 
 // CanFix returns false — missing files must be created by the user.
@@ -718,6 +745,21 @@ func (c *BDSplitStoreCheck) Name() string { return c.name }
 // Run detects legacy split bd store directories and reports inactive Dolt repos.
 func (c *BDSplitStoreCheck) Run(_ *CheckContext) *CheckResult {
 	r := &CheckResult{Name: c.Name()}
+	data, ok := c.readSplitStoreData(r)
+	if !ok {
+		return r
+	}
+	return writeSplitStoreResult(r, data)
+}
+
+type splitStoreData struct {
+	serverRepos   []string
+	embeddedRepos []string
+	activeSource  string
+	activeStore   string
+}
+
+func (c *BDSplitStoreCheck) readSplitStoreData(r *CheckResult) (splitStoreData, bool) {
 	beadsDir := filepath.Join(c.scopePath, ".beads")
 	serverDir := filepath.Join(beadsDir, "dolt")
 	embeddedDir := filepath.Join(beadsDir, "embeddeddolt")
@@ -727,7 +769,7 @@ func (c *BDSplitStoreCheck) Run(_ *CheckContext) *CheckResult {
 	if !serverExists || !embeddedExists {
 		r.Status = StatusOK
 		r.Message = "no legacy split store detected"
-		return r
+		return splitStoreData{}, false
 	}
 
 	serverRepos, serverErr := doltReposUnder(serverDir)
@@ -742,10 +784,23 @@ func (c *BDSplitStoreCheck) Run(_ *CheckContext) *CheckResult {
 		if embeddedErr != nil {
 			r.Details = append(r.Details, fmt.Sprintf("scan .beads/embeddeddolt: %v", embeddedErr))
 		}
-		return r
+		return splitStoreData{}, false
 	}
 
 	activeSource, activeStore := c.activeBDStore(beadsDir)
+	return splitStoreData{
+		serverRepos:   serverRepos,
+		embeddedRepos: embeddedRepos,
+		activeSource:  activeSource,
+		activeStore:   activeStore,
+	}, true
+}
+
+func writeSplitStoreResult(r *CheckResult, data splitStoreData) *CheckResult {
+	serverRepos := data.serverRepos
+	embeddedRepos := data.embeddedRepos
+	activeSource := data.activeSource
+	activeStore := data.activeStore
 	if activeStore == "" {
 		if len(serverRepos)+len(embeddedRepos) == 0 {
 			r.Status = StatusOK
@@ -794,28 +849,40 @@ func (c *BDSplitStoreCheck) activeBDStore(beadsDir string) (string, string) {
 	}
 	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, c.cityPath, c.scopePath, "")
 	if err != nil {
-		if source, ok := c.rawNonLocalEndpointSource(); ok {
-			return source, ""
-		}
-		if source, ok := c.rawCityNonLocalEndpointSource(); ok {
-			return source, ""
-		}
-		return activeSource, activeStore
+		return c.activeBDStoreResolveError(activeSource, activeStore)
 	}
 	if resolved.Kind != contract.ScopeConfigAuthoritative {
-		if source, ok := c.rawCityNonLocalEndpointSource(); ok {
-			return source, ""
-		}
-		return activeSource, activeStore
+		return c.activeBDStoreNonAuthoritative(activeSource, activeStore)
 	}
-	switch resolved.State.EndpointOrigin {
+	return activeBDStoreForOrigin(c.cityPath, c.scopePath, resolved.State.EndpointOrigin, activeSource, activeStore)
+}
+
+func (c *BDSplitStoreCheck) activeBDStoreResolveError(activeSource, activeStore string) (string, string) {
+	if source, ok := c.rawNonLocalEndpointSource(); ok {
+		return source, ""
+	}
+	if source, ok := c.rawCityNonLocalEndpointSource(); ok {
+		return source, ""
+	}
+	return activeSource, activeStore
+}
+
+func (c *BDSplitStoreCheck) activeBDStoreNonAuthoritative(activeSource, activeStore string) (string, string) {
+	if source, ok := c.rawCityNonLocalEndpointSource(); ok {
+		return source, ""
+	}
+	return activeSource, activeStore
+}
+
+func activeBDStoreForOrigin(cityPath, scopePath string, origin contract.EndpointOrigin, activeSource, activeStore string) (string, string) {
+	switch origin {
 	case contract.EndpointOriginManagedCity:
-		if sameDoctorScope(c.cityPath, c.scopePath) {
-			return "canonical endpoint_origin=" + string(resolved.State.EndpointOrigin), "dolt"
+		if sameDoctorScope(cityPath, scopePath) {
+			return "canonical endpoint_origin=" + string(origin), "dolt"
 		}
-		return "canonical endpoint_origin=" + string(resolved.State.EndpointOrigin), ""
+		return "canonical endpoint_origin=" + string(origin), ""
 	case contract.EndpointOriginCityCanonical, contract.EndpointOriginExplicit, contract.EndpointOriginInheritedCity:
-		return "canonical endpoint_origin=" + string(resolved.State.EndpointOrigin), ""
+		return "canonical endpoint_origin=" + string(origin), ""
 	default:
 		return activeSource, activeStore
 	}
@@ -861,11 +928,19 @@ func activeBDStoreFromMetadata(path string) (string, string) {
 	mode := strings.ToLower(strings.TrimSpace(meta.DoltMode))
 	database := strings.ToLower(strings.TrimSpace(meta.Database))
 	backend := strings.ToLower(strings.TrimSpace(meta.Backend))
+	return activeBDStoreMetadataMode(mode, database, backend)
+}
+
+func activeBDStoreMetadataMode(mode, database, backend string) (string, string) {
 	declaresNonDoltStore := (database != "" && database != "dolt") || (backend != "" && backend != "dolt")
 	declaresDoltStore := database == "dolt" || backend == "dolt"
 	if mode != "" && declaresNonDoltStore && !declaresDoltStore {
 		return mode, ""
 	}
+	return activeBDStoreForMode(mode)
+}
+
+func activeBDStoreForMode(mode string) (string, string) {
 	switch mode {
 	case "server":
 		return "metadata.json dolt_mode=" + mode, "dolt"
@@ -1484,26 +1559,42 @@ func (c *WorktreeCheck) Name() string { return "worktrees" }
 func (c *WorktreeCheck) Run(ctx *CheckContext) *CheckResult {
 	r := &CheckResult{Name: c.Name()}
 	c.broken = nil
-
 	wtRoot := filepath.Join(ctx.CityPath, ".gc", "worktrees")
-	rigEntries, err := os.ReadDir(wtRoot)
+	scan, err := scanWorktrees(wtRoot)
 	if err != nil {
-		if os.IsNotExist(err) {
-			r.Status = StatusOK
-			r.Message = "no worktrees directory"
-			return r
-		}
 		r.Status = StatusError
 		r.Message = fmt.Sprintf("reading worktrees dir: %v", err)
 		return r
 	}
+	if scan.missing {
+		r.Status = StatusOK
+		r.Message = "no worktrees directory"
+		return r
+	}
+	c.broken = scan.broken
+	return c.worktreeResult(r, scan.total)
+}
 
-	var total int
+type worktreeScan struct {
+	total   int
+	broken  []string
+	missing bool
+}
+
+func scanWorktrees(root string) (worktreeScan, error) {
+	rigEntries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return worktreeScan{missing: true}, nil
+		}
+		return worktreeScan{}, err
+	}
+	var scan worktreeScan
 	for _, rigEntry := range rigEntries {
 		if !rigEntry.IsDir() {
 			continue
 		}
-		agentEntries, err := os.ReadDir(filepath.Join(wtRoot, rigEntry.Name()))
+		agentEntries, err := os.ReadDir(filepath.Join(root, rigEntry.Name()))
 		if err != nil {
 			continue
 		}
@@ -1511,14 +1602,16 @@ func (c *WorktreeCheck) Run(ctx *CheckContext) *CheckResult {
 			if !agentEntry.IsDir() {
 				continue
 			}
-			total++
-			wtPath := filepath.Join(wtRoot, rigEntry.Name(), agentEntry.Name())
+			scan.total++
+			wtPath := filepath.Join(root, rigEntry.Name(), agentEntry.Name())
 			if !isWorktreeValid(wtPath) {
-				c.broken = append(c.broken, wtPath)
+				scan.broken = append(scan.broken, wtPath)
 			}
 		}
 	}
-
+	return scan, nil
+}
+func (c *WorktreeCheck) worktreeResult(r *CheckResult, total int) *CheckResult {
 	if len(c.broken) == 0 {
 		r.Status = StatusOK
 		if total == 0 {
@@ -1619,17 +1712,8 @@ type managedDoltDoctorRuntimeState struct {
 }
 
 func publishedManagedDoltDataDir(cityPath string) string {
-	stateFile := filepath.Join(doctorDoltPackStateDir(cityPath), "dolt-state.json")
-	data, err := os.ReadFile(stateFile) //nolint:gosec // path is derived from managed city layout
-	if err != nil {
-		return ""
-	}
-	var state managedDoltDoctorRuntimeState
-	if json.Unmarshal(data, &state) != nil {
-		return ""
-	}
-	dataDir := strings.TrimSpace(state.DataDir)
-	if dataDir == "" {
+	state, dataDir, ok := readPublishedManagedDoltDoctorState(cityPath)
+	if !ok {
 		return ""
 	}
 	if info, err := os.Stat(dataDir); err != nil || !info.IsDir() {
@@ -1642,6 +1726,20 @@ func publishedManagedDoltDataDir(cityPath string) string {
 		return ""
 	}
 	return dataDir
+}
+
+func readPublishedManagedDoltDoctorState(cityPath string) (managedDoltDoctorRuntimeState, string, bool) {
+	stateFile := filepath.Join(doctorDoltPackStateDir(cityPath), "dolt-state.json")
+	data, err := os.ReadFile(stateFile) //nolint:gosec // path is derived from managed city layout
+	if err != nil {
+		return managedDoltDoctorRuntimeState{}, "", false
+	}
+	var state managedDoltDoctorRuntimeState
+	if json.Unmarshal(data, &state) != nil {
+		return managedDoltDoctorRuntimeState{}, "", false
+	}
+	dataDir := strings.TrimSpace(state.DataDir)
+	return state, dataDir, dataDir != ""
 }
 
 func doctorDoltPackStateDir(cityPath string) string {
@@ -1718,6 +1816,17 @@ func managedDoltDoctorPortHolderPID(port int) int {
 }
 
 func managedDoltDoctorPortHolderFromProc(port uint16) (int, bool) {
+	inodes, checked := managedDoltListeningInodes(port)
+	if !checked {
+		return 0, false
+	}
+	if len(inodes) == 0 {
+		return 0, true
+	}
+	return managedDoltPIDWithSocketInode(inodes)
+}
+
+func managedDoltListeningInodes(port uint16) (map[string]struct{}, bool) {
 	inodes := map[string]struct{}{}
 	checked := false
 	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
@@ -1727,27 +1836,31 @@ func managedDoltDoctorPortHolderFromProc(port uint16) (int, bool) {
 		}
 		checked = true
 		for _, line := range strings.Split(string(data), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 10 || fields[3] != "0A" {
-				continue
+			if inode, ok := managedDoltListeningInode(line, port); ok {
+				inodes[inode] = struct{}{}
 			}
-			_, portHex, ok := strings.Cut(fields[1], ":")
-			if !ok {
-				continue
-			}
-			gotPort, err := strconv.ParseUint(portHex, 16, 16)
-			if err != nil || uint16(gotPort) != port {
-				continue
-			}
-			inodes[fields[9]] = struct{}{}
 		}
 	}
-	if !checked {
-		return 0, false
+	return inodes, checked
+}
+
+func managedDoltListeningInode(line string, port uint16) (string, bool) {
+	fields := strings.Fields(line)
+	if len(fields) < 10 || fields[3] != "0A" {
+		return "", false
 	}
-	if len(inodes) == 0 {
-		return 0, true
+	_, portHex, ok := strings.Cut(fields[1], ":")
+	if !ok {
+		return "", false
 	}
+	gotPort, err := strconv.ParseUint(portHex, 16, 16)
+	if err != nil || uint16(gotPort) != port {
+		return "", false
+	}
+	return fields[9], true
+}
+
+func managedDoltPIDWithSocketInode(inodes map[string]struct{}) (int, bool) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0, true
@@ -1765,18 +1878,25 @@ func managedDoltDoctorPortHolderFromProc(port uint16) (int, bool) {
 		if err != nil {
 			continue
 		}
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-			if err != nil || !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
-				continue
-			}
-			inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
-			if _, ok := inodes[inode]; ok {
-				return pid, true
-			}
+		if managedDoltPIDHasSocketInode(fdDir, fds, inodes) {
+			return pid, true
 		}
 	}
 	return 0, true
+}
+
+func managedDoltPIDHasSocketInode(fdDir string, fds []os.DirEntry, inodes map[string]struct{}) bool {
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
+		if err != nil || !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
+			continue
+		}
+		inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
+		if _, ok := inodes[inode]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func managedDoltDoctorPortHolderFromLsof(port int) int {
@@ -1830,17 +1950,31 @@ func isManagedDoltUserDatabase(name string) bool {
 	if isManagedDoltSystemDatabase(name) {
 		return false
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		valid := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
-		if i > 0 {
-			valid = valid || c == '-'
-		}
-		if !valid {
+	nameLength := len(name)
+	for i := 0; i < nameLength; i++ {
+		if !isManagedDoltDatabaseNameByte(name[i], i > 0) {
 			return false
 		}
 	}
 	return true
+}
+
+func isManagedDoltDatabaseNameByte(value byte, allowDash bool) bool {
+	if allowDash && value == '-' {
+		return true
+	}
+	if value == '_' {
+		return true
+	}
+	return isASCIIAlpha(value) || isASCIIDigit(value)
+}
+
+func isASCIIAlpha(value byte) bool {
+	return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z'
+}
+
+func isASCIIDigit(value byte) bool {
+	return value >= '0' && value <= '9'
 }
 
 func appendDoltDataScanTarget(targets *[]doltDataScanTarget, seenRoots map[string]struct{}, db, scanRoot string, orphan bool) {
@@ -1927,87 +2061,102 @@ func managedLocalDoltScanTargets(cityPath string) ([]doltDataScanTarget, bool) {
 	return managedLocalDoltScanTargetsForScopeRoots(cityPath, managedDoltScopeRoots(cityPath))
 }
 
+type managedDoltScanState struct {
+	dataDir    string
+	seenRoots  map[string]struct{}
+	targets    []doltDataScanTarget
+	unresolved bool
+}
+
+func newManagedDoltScanState(dataDir string, scopeRoots []string) *managedDoltScanState {
+	return &managedDoltScanState{
+		dataDir:   dataDir,
+		seenRoots: map[string]struct{}{},
+		targets:   make([]doltDataScanTarget, 0, len(scopeRoots)),
+	}
+}
+
+func (s *managedDoltScanState) appendDatabase(db string, orphan bool) {
+	scanRoot := s.dataDir
+	if db != "" {
+		scanRoot = filepath.Join(s.dataDir, db, ".dolt")
+	}
+	appendDoltDataScanTarget(&s.targets, s.seenRoots, db, scanRoot, orphan)
+}
+
+func (s *managedDoltScanState) scanScope(cityPath, scopeRoot string) {
+	target, _, active, err := validateBDStoreTarget(cityPath, scopeRoot)
+	if err == nil {
+		if active && !target.External && isManagedDoltUserDatabase(strings.TrimSpace(target.Database)) {
+			s.appendDatabase(strings.TrimSpace(target.Database), false)
+		}
+		return
+	}
+	if !active {
+		return
+	}
+	s.scanAuthoritativeScope(cityPath, scopeRoot)
+}
+
+func (s *managedDoltScanState) scanAuthoritativeScope(cityPath, scopeRoot string) {
+	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
+	if err != nil || resolved.Kind != contract.ScopeConfigAuthoritative {
+		s.unresolved = true
+		return
+	}
+	switch resolved.State.EndpointOrigin {
+	case contract.EndpointOriginManagedCity, contract.EndpointOriginInheritedCity:
+	default:
+		return
+	}
+	db, ok, err := contract.ReadDoltDatabase(fsys.OSFS{}, filepath.Join(scopeRoot, ".beads", "metadata.json"))
+	if err != nil {
+		s.unresolved = true
+		return
+	}
+	if !ok {
+		db = "beads"
+	}
+	db = strings.TrimSpace(db)
+	if isManagedDoltUserDatabase(db) {
+		s.appendDatabase(db, false)
+	}
+}
+
+func (s *managedDoltScanState) scanOrphanDatabases() {
+	entries, err := os.ReadDir(s.dataDir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.unresolved = true
+		}
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || isManagedDoltSystemDatabase(entry.Name()) {
+			continue
+		}
+		scanRoot := filepath.Join(s.dataDir, entry.Name(), ".dolt")
+		info, statErr := os.Stat(scanRoot)
+		if statErr != nil || !info.IsDir() {
+			continue
+		}
+		s.appendDatabase(entry.Name(), true)
+	}
+}
+
 func managedLocalDoltScanTargetsForScopeRoots(cityPath string, scopeRoots []string) ([]doltDataScanTarget, bool) {
-	dataDir := resolveManagedDoltDataDir(cityPath)
-	seenRoots := map[string]struct{}{}
-	targets := make([]doltDataScanTarget, 0, len(scopeRoots))
-	unresolved := false
+	state := newManagedDoltScanState(resolveManagedDoltDataDir(cityPath), scopeRoots)
 	for _, scopeRoot := range scopeRoots {
-		target, _, active, err := validateBDStoreTarget(cityPath, scopeRoot)
-		if err == nil {
-			if !active || target.External {
-				continue
-			}
-			db := strings.TrimSpace(target.Database)
-			if !isManagedDoltUserDatabase(db) {
-				continue
-			}
-			scanRoot := dataDir
-			if db != "" {
-				scanRoot = filepath.Join(dataDir, db, ".dolt")
-			}
-			appendDoltDataScanTarget(&targets, seenRoots, db, scanRoot, false)
-			continue
-		}
-		if !active {
-			continue
-		}
-
-		resolved, resolveErr := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
-		if resolveErr != nil || resolved.Kind != contract.ScopeConfigAuthoritative {
-			unresolved = true
-			continue
-		}
-		switch resolved.State.EndpointOrigin {
-		case contract.EndpointOriginManagedCity, contract.EndpointOriginInheritedCity:
-		default:
-			continue
-		}
-		db, ok, dbErr := contract.ReadDoltDatabase(fsys.OSFS{}, filepath.Join(scopeRoot, ".beads", "metadata.json"))
-		if dbErr != nil {
-			unresolved = true
-			continue
-		}
-		if !ok {
-			db = "beads"
-		}
-		db = strings.TrimSpace(db)
-		if !isManagedDoltUserDatabase(db) {
-			continue
-		}
-		scanRoot := dataDir
-		if db != "" {
-			scanRoot = filepath.Join(dataDir, db, ".dolt")
-		}
-		appendDoltDataScanTarget(&targets, seenRoots, db, scanRoot, false)
+		state.scanScope(cityPath, scopeRoot)
 	}
-
-	if entries, err := os.ReadDir(dataDir); err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			db := entry.Name()
-			if isManagedDoltSystemDatabase(db) {
-				continue
-			}
-			scanRoot := filepath.Join(dataDir, db, ".dolt")
-			if info, statErr := os.Stat(scanRoot); statErr != nil || !info.IsDir() {
-				continue
-			}
-			appendDoltDataScanTarget(&targets, seenRoots, db, scanRoot, true)
+	state.scanOrphanDatabases()
+	sort.Slice(state.targets, func(i, j int) bool {
+		if state.targets[i].Database == state.targets[j].Database {
+			return state.targets[i].ScanRoot < state.targets[j].ScanRoot
 		}
-	} else if !os.IsNotExist(err) {
-		unresolved = true
-	}
-
-	sort.Slice(targets, func(i, j int) bool {
-		if targets[i].Database == targets[j].Database {
-			return targets[i].ScanRoot < targets[j].ScanRoot
-		}
-		return targets[i].Database < targets[j].Database
+		return state.targets[i].Database < state.targets[j].Database
 	})
-	return targets, unresolved
+	return state.targets, state.unresolved
 }
 
 func workspaceHasLocalManagedDoltTarget(cityPath string) bool {
@@ -2052,10 +2201,7 @@ func managedLocalDoltChecksApplicableForScopeRoots(cityPath string, scopeRoots [
 	if strings.TrimSpace(cityPath) == "" {
 		return true
 	}
-	cityHasConfig := false
-	if info, err := os.Stat(filepath.Join(cityPath, "city.toml")); err == nil && !info.IsDir() {
-		cityHasConfig = true
-	}
+	cityHasConfig := doctorCityConfigExists(cityPath)
 
 	seenScopes := map[string]struct{}{}
 	for _, scopeRoot := range scopeRoots {
@@ -2065,35 +2211,45 @@ func managedLocalDoltChecksApplicableForScopeRoots(cityPath string, scopeRoots [
 		}
 		seenScopes[scopeRoot] = struct{}{}
 
-		if sameDoctorScope(scopeRoot, cityPath) && !cityHasConfig && !doctorScopeHasBDMetadata(scopeRoot) {
+		if !doctorScopeIsCandidate(cityPath, scopeRoot, cityHasConfig, configLoadErr) {
 			continue
 		}
-		if configLoadErr && sameDoctorScope(scopeRoot, cityPath) && !doctorScopeHasBDMetadata(scopeRoot) {
-			continue
-		}
-		if !scopeUsesBDDoltStore(cityPath, scopeRoot) {
-			continue
-		}
-
-		resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
-		if err != nil {
-			if doctorRawScopeUsesManagedCity(cityPath, scopeRoot) {
-				return true
-			}
-			continue
-		}
-		switch resolved.Kind {
-		case contract.ScopeConfigMissing:
+		if doctorScopeUsesManagedDolt(cityPath, scopeRoot) {
 			return true
-		case contract.ScopeConfigAuthoritative:
-			switch resolved.State.EndpointOrigin {
-			case contract.EndpointOriginManagedCity:
-				return true
-			case contract.EndpointOriginInheritedCity:
-				if inheritedDoctorScopeUsesManagedCity(cityPath) {
-					return true
-				}
-			}
+		}
+	}
+	return false
+}
+
+func doctorCityConfigExists(cityPath string) bool {
+	info, err := os.Stat(filepath.Join(cityPath, "city.toml"))
+	return err == nil && !info.IsDir()
+}
+
+func doctorScopeIsCandidate(cityPath, scopeRoot string, cityHasConfig, configLoadErr bool) bool {
+	if sameDoctorScope(scopeRoot, cityPath) && !cityHasConfig && !doctorScopeHasBDMetadata(scopeRoot) {
+		return false
+	}
+	if configLoadErr && sameDoctorScope(scopeRoot, cityPath) && !doctorScopeHasBDMetadata(scopeRoot) {
+		return false
+	}
+	return scopeUsesBDDoltStore(cityPath, scopeRoot)
+}
+
+func doctorScopeUsesManagedDolt(cityPath, scopeRoot string) bool {
+	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
+	if err != nil {
+		return doctorRawScopeUsesManagedCity(cityPath, scopeRoot)
+	}
+	switch resolved.Kind {
+	case contract.ScopeConfigMissing:
+		return true
+	case contract.ScopeConfigAuthoritative:
+		switch resolved.State.EndpointOrigin {
+		case contract.EndpointOriginManagedCity:
+			return true
+		case contract.EndpointOriginInheritedCity:
+			return inheritedDoctorScopeUsesManagedCity(cityPath)
 		}
 	}
 	return false
@@ -2144,18 +2300,37 @@ func sumDirBytes(root string) (int64, bool, error) {
 }
 
 func sumDirBytesWithContext(ctx context.Context, root string) (int64, bool, error) {
-	info, err := os.Stat(root)
+	exists, err := directoryExists(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, false, nil
-		}
 		return 0, false, err
 	}
-	if !info.IsDir() {
-		return 0, false, fmt.Errorf("%s is not a directory", root)
+	if !exists {
+		return 0, false, nil
 	}
+	total, err := sumRegularFileBytes(ctx, root)
+	if err != nil {
+		return 0, true, err
+	}
+	return total, true, nil
+}
+
+func directoryExists(root string) (bool, error) {
+	info, err := os.Stat(root)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%s is not a directory", root)
+	}
+	return true, nil
+}
+
+func sumRegularFileBytes(ctx context.Context, root string) (int64, error) {
 	var total int64
-	err = filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -2174,10 +2349,7 @@ func sumDirBytesWithContext(ctx context.Context, root string) (int64, bool, erro
 		}
 		return nil
 	})
-	if err != nil {
-		return 0, true, err
-	}
-	return total, true, nil
+	return total, err
 }
 
 func boundedSumDirBytes(root string) (int64, bool, error) {
@@ -2187,15 +2359,12 @@ func boundedSumDirBytes(root string) (int64, bool, error) {
 }
 
 func duDirBytes(root string) (int64, bool, error) {
-	info, err := os.Stat(root)
+	exists, err := directoryExists(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, false, nil
-		}
 		return 0, false, err
 	}
-	if !info.IsDir() {
-		return 0, false, fmt.Errorf("%s is not a directory", root)
+	if !exists {
+		return 0, false, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), doltDirMeasureTimeout)
@@ -2268,41 +2437,30 @@ func (c *DoltNomsSizeCheck) managedApplicable() bool {
 	return managedLocalDoltChecksApplicable(c.cityPath)
 }
 
-// Name returns the check identifier.
-func (c *DoltNomsSizeCheck) Name() string { return "dolt-noms-size" }
+type doltSizeMeasurement struct {
+	worstTarget doltDataScanTarget
+	worstBytes  int64
+	totalBytes  int64
+	existsCount int
+}
 
-// Run inspects the workspace's managed local Dolt databases and compares the
-// largest footprint to warning/error thresholds.
-func (c *DoltNomsSizeCheck) Run(_ *CheckContext) *CheckResult {
-	r := &CheckResult{Name: c.Name()}
-	if c.skip || !c.managedApplicable() {
-		r.Status = StatusOK
-		r.Message = "skipped (file backend, external dolt endpoint, or GC_DOLT=skip)"
-		return r
+func managedDoltSkippedResult(name string) *CheckResult {
+	return &CheckResult{
+		Name:    name,
+		Status:  StatusOK,
+		Message: "skipped (file backend, external dolt endpoint, or GC_DOLT=skip)",
 	}
+}
 
-	targets, unresolved := managedLocalDoltScanTargets(c.cityPath)
+func (c *DoltNomsSizeCheck) scanTargets() ([]doltDataScanTarget, bool) {
 	if c.applicableKnown {
-		targets, unresolved = managedLocalDoltScanTargetsForScopeRoots(c.cityPath, c.scopeRoots)
+		return managedLocalDoltScanTargetsForScopeRoots(c.cityPath, c.scopeRoots)
 	}
-	if len(targets) == 0 {
-		if unresolved {
-			// Let the beads-store / dolt-server checks report resolution errors.
-			r.Status = StatusOK
-			r.Message = "skipped (dolt target unresolved)"
-			return r
-		}
-		r.Status = StatusOK
-		r.Message = "skipped (file backend, external dolt endpoint, or GC_DOLT=skip)"
-		return r
-	}
+	return managedLocalDoltScanTargets(c.cityPath)
+}
 
-	var (
-		worstTarget doltDataScanTarget
-		worstBytes  int64
-		totalBytes  int64
-		existsCount int
-	)
+func (c *DoltNomsSizeCheck) measureTargets(targets []doltDataScanTarget) (doltSizeMeasurement, error) {
+	measurement := doltSizeMeasurement{}
 	measureDir := c.measureDir
 	if measureDir == nil {
 		measureDir = duDirBytes
@@ -2310,63 +2468,117 @@ func (c *DoltNomsSizeCheck) Run(_ *CheckContext) *CheckResult {
 	for _, target := range targets {
 		total, exists, err := measureDir(target.ScanRoot)
 		if err != nil {
-			r.Status = StatusWarning
-			r.Message = fmt.Sprintf("scan dolt data dir: %v", err)
-			return r
+			return doltSizeMeasurement{}, err
 		}
 		if !exists {
 			continue
 		}
-		existsCount++
-		totalBytes += total
-		if total > worstBytes {
-			worstBytes = total
-			worstTarget = target
+		measurement.existsCount++
+		measurement.totalBytes += total
+		if total > measurement.worstBytes {
+			measurement.worstBytes = total
+			measurement.worstTarget = target
 		}
 	}
-	if existsCount == 0 {
+	return measurement, nil
+}
+
+func doltSizeTargetLabel(target doltDataScanTarget) string {
+	targetLabel := strings.TrimSpace(target.Database)
+	if targetLabel == "" {
+		return "managed dolt data"
+	}
+	if target.Orphan {
+		return "orphan database " + targetLabel
+	}
+	return targetLabel
+}
+
+func doltSizeThresholdResult(name, targetLabel, size, scopeNote string, measurement doltSizeMeasurement) *CheckResult {
+	const fixHint = "see docs/troubleshooting/dolt-bloat-recovery.md"
+	switch {
+	case measurement.worstBytes >= doltNomsErrorBytes:
+		return &CheckResult{
+			Name:    name,
+			Status:  StatusError,
+			Message: fmt.Sprintf("dolt noms directory for %s is %s%s — excessive; recovery recommended", targetLabel, size, scopeNote),
+			FixHint: fixHint,
+		}
+	case measurement.totalBytes >= doltNomsErrorBytes:
+		return &CheckResult{
+			Name:    name,
+			Status:  StatusError,
+			Message: fmt.Sprintf("aggregate dolt data footprint is %s across %d databases — excessive; recovery recommended", formatGB(measurement.totalBytes), measurement.existsCount),
+			FixHint: fixHint,
+		}
+	case measurement.worstBytes >= doltNomsWarnBytes:
+		return &CheckResult{
+			Name:    name,
+			Status:  StatusWarning,
+			Message: fmt.Sprintf("dolt noms directory for %s is %s%s — approaching threshold", targetLabel, size, scopeNote),
+			FixHint: fixHint,
+		}
+	case measurement.totalBytes >= doltNomsWarnBytes:
+		return &CheckResult{
+			Name:    name,
+			Status:  StatusWarning,
+			Message: fmt.Sprintf("aggregate dolt data footprint is %s across %d databases — approaching threshold", formatGB(measurement.totalBytes), measurement.existsCount),
+			FixHint: fixHint,
+		}
+	default:
+		return nil
+	}
+}
+
+func (c *DoltNomsSizeCheck) sizeResult(measurement doltSizeMeasurement) *CheckResult {
+	r := &CheckResult{Name: c.Name()}
+	if measurement.existsCount == 0 {
 		r.Status = StatusOK
 		r.Message = "no dolt data yet"
 		return r
 	}
-
-	targetLabel := strings.TrimSpace(worstTarget.Database)
-	if targetLabel == "" {
-		targetLabel = "managed dolt data"
-	} else if worstTarget.Orphan {
-		targetLabel = "orphan database " + targetLabel
-	}
-	size := formatGB(worstBytes)
+	targetLabel := doltSizeTargetLabel(measurement.worstTarget)
+	size := formatGB(measurement.worstBytes)
 	scopeNote := ""
-	if existsCount > 1 {
-		scopeNote = fmt.Sprintf(" (largest of %d databases)", existsCount)
+	if measurement.existsCount > 1 {
+		scopeNote = fmt.Sprintf(" (largest of %d databases)", measurement.existsCount)
 	}
-	switch {
-	case worstBytes >= doltNomsErrorBytes:
-		r.Status = StatusError
-		r.Message = fmt.Sprintf("dolt noms directory for %s is %s%s — excessive; recovery recommended", targetLabel, size, scopeNote)
-		r.FixHint = "see docs/troubleshooting/dolt-bloat-recovery.md"
-	case totalBytes >= doltNomsErrorBytes:
-		r.Status = StatusError
-		r.Message = fmt.Sprintf("aggregate dolt data footprint is %s across %d databases — excessive; recovery recommended", formatGB(totalBytes), existsCount)
-		r.FixHint = "see docs/troubleshooting/dolt-bloat-recovery.md"
-	case worstBytes >= doltNomsWarnBytes:
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("dolt noms directory for %s is %s%s — approaching threshold", targetLabel, size, scopeNote)
-		r.FixHint = "see docs/troubleshooting/dolt-bloat-recovery.md"
-	case totalBytes >= doltNomsWarnBytes:
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("aggregate dolt data footprint is %s across %d databases — approaching threshold", formatGB(totalBytes), existsCount)
-		r.FixHint = "see docs/troubleshooting/dolt-bloat-recovery.md"
-	default:
-		r.Status = StatusOK
-		if existsCount > 1 {
-			r.Message = fmt.Sprintf("aggregate dolt data footprint is %s across %d databases (largest %s: %s)", formatGB(totalBytes), existsCount, targetLabel, size)
-		} else {
-			r.Message = fmt.Sprintf("dolt data footprint for %s %s%s", targetLabel, size, scopeNote)
-		}
+	if thresholdResult := doltSizeThresholdResult(c.Name(), targetLabel, size, scopeNote, measurement); thresholdResult != nil {
+		return thresholdResult
+	}
+	r.Status = StatusOK
+	if measurement.existsCount > 1 {
+		r.Message = fmt.Sprintf("aggregate dolt data footprint is %s across %d databases (largest %s: %s)", formatGB(measurement.totalBytes), measurement.existsCount, targetLabel, size)
+	} else {
+		r.Message = fmt.Sprintf("dolt data footprint for %s %s%s", targetLabel, size, scopeNote)
 	}
 	return r
+}
+
+// Name returns the check identifier.
+func (c *DoltNomsSizeCheck) Name() string { return "dolt-noms-size" }
+
+// Run inspects the workspace's managed local Dolt databases and compares the
+// largest footprint to warning/error thresholds.
+func (c *DoltNomsSizeCheck) Run(_ *CheckContext) *CheckResult {
+	if c.skip || !c.managedApplicable() {
+		return managedDoltSkippedResult(c.Name())
+	}
+
+	targets, unresolved := c.scanTargets()
+	if len(targets) == 0 {
+		if unresolved {
+			// Let the beads-store / dolt-server checks report resolution errors.
+			return &CheckResult{Name: c.Name(), Status: StatusOK, Message: "skipped (dolt target unresolved)"}
+		}
+		return managedDoltSkippedResult(c.Name())
+	}
+
+	measurement, err := c.measureTargets(targets)
+	if err != nil {
+		return &CheckResult{Name: c.Name(), Status: StatusWarning, Message: fmt.Sprintf("scan dolt data dir: %v", err)}
+	}
+	return c.sizeResult(measurement)
 }
 
 // CanFix returns false — see PR 4 for bloat recovery runbook.
@@ -2470,88 +2682,106 @@ func (c *DoltConfigCheck) managedApplicable() bool {
 	return managedLocalDoltChecksApplicable(c.cityPath)
 }
 
+func (c *DoltConfigCheck) readErrorResult(err error) *CheckResult {
+	r := &CheckResult{Name: c.Name(), Status: StatusWarning}
+	if os.IsNotExist(err) {
+		if !managedDoltRuntimeMaterialized(c.cityPath) {
+			r.Status = StatusOK
+			r.Message = "managed dolt-config.yaml not yet generated (run gc start to materialize)"
+			return r
+		}
+		r.Message = "managed dolt-config.yaml not found"
+		r.FixHint = "run gc start (or gc dolt restart) to regenerate"
+		return r
+	}
+	r.Message = fmt.Sprintf("read dolt-config.yaml: %v", err)
+	r.FixHint = "run gc start (or gc dolt restart) to regenerate"
+	return r
+}
+
+func doltConfigParseResult(name string, err error) *CheckResult {
+	return &CheckResult{
+		Name:    name,
+		Status:  StatusWarning,
+		Message: fmt.Sprintf("parse dolt-config.yaml: %v", err),
+		FixHint: "stop dolt (gc dolt stop) and restart to regenerate managed config",
+	}
+}
+
+func appendDoltConfigExpectedDrift(drifted *[]string, doc map[string]any, exp DoltConfigExpectedValue) {
+	got, present := lookupYAMLPath(doc, exp.Path)
+	if !present {
+		*drifted = append(*drifted, exp.Path+" (missing)")
+		return
+	}
+	switch want := exp.Value.(type) {
+	case bool:
+		if gotBool, ok := got.(bool); !ok || gotBool != want {
+			*drifted = append(*drifted, fmt.Sprintf("%s (got %v, want %v)", exp.Path, got, want))
+		}
+	case int:
+		if !yamlIntEqual(got, want) {
+			*drifted = append(*drifted, fmt.Sprintf("%s (got %v, want %d)", exp.Path, got, want))
+		}
+	default:
+		if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", want) {
+			*drifted = append(*drifted, fmt.Sprintf("%s (got %v, want %v)", exp.Path, got, want))
+		}
+	}
+}
+
+func doltConfigDrift(doc map[string]any, cityPath string) []string {
+	var drifted []string
+	for _, exp := range DoltConfigExpectedValues() {
+		appendDoltConfigExpectedDrift(&drifted, doc, exp)
+	}
+	got, present := lookupYAMLPath(doc, "data_dir")
+	if !present {
+		return appendDoltConfigDataDirDrift(drifted, "data_dir (missing)")
+	}
+	want := resolveManagedDoltDataDir(cityPath)
+	if !sameDoctorScope(fmt.Sprintf("%v", got), want) {
+		drifted = append(drifted, fmt.Sprintf("data_dir (got %v, want %s)", got, want))
+	}
+	return drifted
+}
+
+func appendDoltConfigDataDirDrift(drifted []string, entry string) []string {
+	return append(drifted, entry)
+}
+
 // Name returns the check identifier.
 func (c *DoltConfigCheck) Name() string { return "dolt-config" }
 
 // Run parses the managed dolt-config.yaml and verifies required keys/values.
 func (c *DoltConfigCheck) Run(_ *CheckContext) *CheckResult {
-	r := &CheckResult{Name: c.Name()}
 	if c.skip || !c.managedApplicable() {
-		r.Status = StatusOK
-		r.Message = "skipped (file backend, external dolt endpoint, or GC_DOLT=skip)"
-		return r
+		return managedDoltSkippedResult(c.Name())
 	}
 
 	path := resolveManagedDoltConfigPath(c.cityPath)
 	data, err := os.ReadFile(path) //nolint:gosec // path is derived from city layout
 	if err != nil {
-		if os.IsNotExist(err) {
-			if !managedDoltRuntimeMaterialized(c.cityPath) {
-				r.Status = StatusOK
-				r.Message = "managed dolt-config.yaml not yet generated (run gc start to materialize)"
-				return r
-			}
-			r.Status = StatusWarning
-			r.Message = "managed dolt-config.yaml not found"
-			r.FixHint = "run gc start (or gc dolt restart) to regenerate"
-			return r
-		}
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("read dolt-config.yaml: %v", err)
-		r.FixHint = "run gc start (or gc dolt restart) to regenerate"
-		return r
+		return c.readErrorResult(err)
 	}
 
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("parse dolt-config.yaml: %v", err)
-		r.FixHint = "stop dolt (gc dolt stop) and restart to regenerate managed config"
-		return r
+		return doltConfigParseResult(c.Name(), err)
 	}
 
-	var drifted []string
-	for _, exp := range DoltConfigExpectedValues() {
-		got, present := lookupYAMLPath(doc, exp.Path)
-		if !present {
-			drifted = append(drifted, exp.Path+" (missing)")
-			continue
-		}
-		switch want := exp.Value.(type) {
-		case bool:
-			if gotBool, ok := got.(bool); !ok || gotBool != want {
-				drifted = append(drifted, fmt.Sprintf("%s (got %v, want %v)", exp.Path, got, want))
-			}
-		case int:
-			if !yamlIntEqual(got, want) {
-				drifted = append(drifted, fmt.Sprintf("%s (got %v, want %d)", exp.Path, got, want))
-			}
-		default:
-			// Strings / other scalars — stringify for compare.
-			if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", want) {
-				drifted = append(drifted, fmt.Sprintf("%s (got %v, want %v)", exp.Path, got, want))
-			}
-		}
-	}
-	if got, present := lookupYAMLPath(doc, "data_dir"); !present {
-		drifted = append(drifted, "data_dir (missing)")
-	} else {
-		want := resolveManagedDoltDataDir(c.cityPath)
-		if !sameDoctorScope(fmt.Sprintf("%v", got), want) {
-			drifted = append(drifted, fmt.Sprintf("data_dir (got %v, want %s)", got, want))
-		}
-	}
+	drifted := doltConfigDrift(doc, c.cityPath)
 
 	if len(drifted) > 0 {
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("managed dolt-config.yaml drift: %s", strings.Join(drifted, ", "))
-		r.FixHint = "stop dolt (gc dolt stop) and restart to regenerate managed config"
-		return r
+		return &CheckResult{
+			Name:    c.Name(),
+			Status:  StatusWarning,
+			Message: fmt.Sprintf("managed dolt-config.yaml drift: %s", strings.Join(drifted, ", ")),
+			FixHint: "stop dolt (gc dolt stop) and restart to regenerate managed config",
+		}
 	}
 
-	r.Status = StatusOK
-	r.Message = "dolt config OK"
-	return r
+	return &CheckResult{Name: c.Name(), Status: StatusOK, Message: "dolt config OK"}
 }
 
 // CanFix returns false. TODO: wire Fix() into the same code path as
@@ -2577,50 +2807,57 @@ type doltVersionInfo struct {
 //
 // Any suffix after patch (e.g. "-rc1") is ignored.
 func parseDoltVersion(out string) (doltVersionInfo, error) {
-	out = strings.TrimSpace(out)
-	if out == "" {
-		return doltVersionInfo{}, fmt.Errorf("empty version output")
-	}
-	// Only look at the first line — dolt sometimes emits a "Warning: ..."
-	// second line for deprecated flags.
-	if i := strings.IndexByte(out, '\n'); i >= 0 {
-		out = out[:i]
-	}
-	out = strings.TrimSpace(out)
-	// Strip the "dolt version " prefix if present.
-	const prefix = "dolt version "
-	if strings.HasPrefix(strings.ToLower(out), prefix) {
-		out = out[len(prefix):]
-	}
-	// Take the first whitespace-delimited token.
-	if i := strings.IndexAny(out, " \t"); i >= 0 {
-		out = out[:i]
-	}
-	out = strings.TrimPrefix(out, "v")
-	// Strip any pre-release / build suffix after MAJOR.MINOR.PATCH.
-	core := out
-	for _, sep := range []string{"-", "+"} {
-		if i := strings.Index(core, sep); i >= 0 {
-			core = core[:i]
-		}
+	core, out, err := doltVersionToken(out)
+	if err != nil {
+		return doltVersionInfo{}, err
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) < 3 {
 		return doltVersionInfo{}, fmt.Errorf("unrecognized version %q", out)
 	}
-	major, err := strconv.Atoi(parts[0])
+	major, err := parseDoltVersionPart("major", parts[0], out)
 	if err != nil {
-		return doltVersionInfo{}, fmt.Errorf("unrecognized major in %q: %w", out, err)
+		return doltVersionInfo{}, err
 	}
-	minor, err := strconv.Atoi(parts[1])
+	minor, err := parseDoltVersionPart("minor", parts[1], out)
 	if err != nil {
-		return doltVersionInfo{}, fmt.Errorf("unrecognized minor in %q: %w", out, err)
+		return doltVersionInfo{}, err
 	}
-	patch, err := strconv.Atoi(parts[2])
+	patch, err := parseDoltVersionPart("patch", parts[2], out)
 	if err != nil {
-		return doltVersionInfo{}, fmt.Errorf("unrecognized patch in %q: %w", out, err)
+		return doltVersionInfo{}, err
 	}
 	return doltVersionInfo{Major: major, Minor: minor, Patch: patch, Raw: fmt.Sprintf("%d.%d.%d", major, minor, patch)}, nil
+}
+
+func doltVersionToken(out string) (string, string, error) {
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return "", "", fmt.Errorf("empty version output")
+	}
+	if i := strings.IndexByte(out, '\n'); i >= 0 {
+		out = out[:i]
+	}
+	out = strings.TrimSpace(out)
+	const prefix = "dolt version "
+	if strings.HasPrefix(strings.ToLower(out), prefix) {
+		out = out[len(prefix):]
+	}
+	if i := strings.IndexAny(out, " \t"); i >= 0 {
+		out = out[:i]
+	}
+	out = strings.TrimPrefix(out, "v")
+	core := strings.SplitN(out, "-", 2)[0]
+	core = strings.SplitN(core, "+", 2)[0]
+	return core, out, nil
+}
+
+func parseDoltVersionPart(name, value, raw string) (int, error) {
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("unrecognized %s in %q: %w", name, raw, err)
+	}
+	return parsed, nil
 }
 
 // compareDoltVersion returns -1 if a<b, 0 if a==b, 1 if a>b.
@@ -2688,66 +2925,68 @@ func (c *DoltVersionCheck) managedApplicable() bool {
 	return managedLocalDoltChecksApplicable(c.cityPath)
 }
 
+func defaultDoltVersionOutput() (string, error) {
+	path, err := exec.LookPath("dolt")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), doltVersionCommandTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("dolt version timed out after %s", doltVersionCommandTimeout)
+	}
+	return string(out), err
+}
+
+func (c *DoltVersionCheck) versionOutputValue() (string, error) {
+	if c.versionOutput != nil {
+		return c.versionOutput()
+	}
+	return defaultDoltVersionOutput()
+}
+
+func (c *DoltVersionCheck) versionOutputResult(err error) *CheckResult {
+	r := &CheckResult{Name: c.Name(), Status: StatusWarning}
+	if errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), "executable file not found") {
+		r.Message = "dolt binary not in PATH"
+		return r
+	}
+	r.Message = fmt.Sprintf("invoke dolt version: %v", err)
+	return r
+}
+
+func (c *DoltVersionCheck) parsedVersionResult(out string) *CheckResult {
+	info, err := parseDoltVersion(out)
+	if err != nil {
+		return &CheckResult{Name: c.Name(), Status: StatusWarning, Message: fmt.Sprintf("parse dolt version: %v", err)}
+	}
+	minVer, _ := parseDoltVersion(doltversion.ManagedMin)
+	if compareDoltVersion(info, minVer) < 0 {
+		return &CheckResult{
+			Name:    c.Name(),
+			Status:  StatusError,
+			Message: fmt.Sprintf("dolt version %s is below minimum %s required for managed config", info.Raw, doltversion.ManagedMin),
+			FixHint: "upgrade dolt: https://docs.dolthub.com/introduction/installation",
+		}
+	}
+	return &CheckResult{Name: c.Name(), Status: StatusOK, Message: fmt.Sprintf("dolt %s", info.Raw)}
+}
+
 // Name returns the check identifier.
 func (c *DoltVersionCheck) Name() string { return "dolt-version" }
 
 // Run invokes `dolt version` and compares against the managed-Dolt minimum.
 func (c *DoltVersionCheck) Run(_ *CheckContext) *CheckResult {
-	r := &CheckResult{Name: c.Name()}
 	if c.skip || (c.cityPath != "" && !c.managedApplicable()) {
-		r.Status = StatusOK
-		r.Message = "skipped (file backend, external dolt endpoint, or GC_DOLT=skip)"
-		return r
+		return managedDoltSkippedResult(c.Name())
 	}
 
-	getOutput := c.versionOutput
-	if getOutput == nil {
-		getOutput = func() (string, error) {
-			path, lookErr := exec.LookPath("dolt")
-			if lookErr != nil {
-				return "", lookErr
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), doltVersionCommandTimeout)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, path, "version")
-			out, err := cmd.CombinedOutput()
-			if ctx.Err() == context.DeadlineExceeded {
-				return string(out), fmt.Errorf("dolt version timed out after %s", doltVersionCommandTimeout)
-			}
-			return string(out), err
-		}
-	}
-
-	out, err := getOutput()
+	out, err := c.versionOutputValue()
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), "executable file not found") {
-			r.Status = StatusWarning
-			r.Message = "dolt binary not in PATH"
-			return r
-		}
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("invoke dolt version: %v", err)
-		return r
+		return c.versionOutputResult(err)
 	}
-
-	info, err := parseDoltVersion(out)
-	if err != nil {
-		r.Status = StatusWarning
-		r.Message = fmt.Sprintf("parse dolt version: %v", err)
-		return r
-	}
-
-	minVer, _ := parseDoltVersion(doltversion.ManagedMin)
-
-	if compareDoltVersion(info, minVer) < 0 {
-		r.Status = StatusError
-		r.Message = fmt.Sprintf("dolt version %s is below minimum %s required for managed config", info.Raw, doltversion.ManagedMin)
-		r.FixHint = "upgrade dolt: https://docs.dolthub.com/introduction/installation"
-		return r
-	}
-	r.Status = StatusOK
-	r.Message = fmt.Sprintf("dolt %s", info.Raw)
-	return r
+	return c.parsedVersionResult(out)
 }
 
 // CanFix returns false — upgrade instructions live in the FixHint.

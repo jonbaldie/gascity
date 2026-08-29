@@ -36,63 +36,93 @@ type Manifest struct {
 
 // excludedPaths returns true for paths that should never be baked.
 func excludedPath(rel string) bool {
+	return excludedRuntimePath(rel) || excludedSecretPath(rel)
+}
+
+func excludedRuntimePath(rel string) bool {
 	if rel == citylayout.RuntimeRoot {
 		return false
 	}
 	if strings.HasPrefix(rel, citylayout.RuntimeRoot+"/") {
 		return true
 	}
-	// Runtime state files.
-	if rel == ".gc/controller.lock" || rel == ".gc/controller.sock" ||
-		rel == ".gc/events.jsonl" {
-		return true
-	}
-	// Agent registry (runtime state).
 	if strings.HasPrefix(rel, ".gc/agents/") {
 		return true
 	}
-	// Secrets: match exact base names and specific extensions, not substrings.
+	return runtimeStateFiles[rel]
+}
+
+var runtimeStateFiles = map[string]bool{
+	".gc/controller.lock": true,
+	".gc/controller.sock": true,
+	".gc/events.jsonl":    true,
+}
+
+func excludedSecretPath(rel string) bool {
 	base := filepath.Base(rel)
-	ext := filepath.Ext(base)
-	if base == ".env" || base == "credentials.json" || base == "credentials.yaml" ||
-		base == "credentials.yml" || ext == ".secret" || ext == ".pem" || ext == ".key" {
-		return true
-	}
-	return false
+	return secretFileNames[base] || secretExtensions[filepath.Ext(base)]
+}
+
+var secretFileNames = map[string]bool{
+	".env":             true,
+	"credentials.json": true,
+	"credentials.yaml": true,
+	"credentials.yml":  true,
+}
+
+var secretExtensions = map[string]bool{
+	".secret": true,
+	".pem":    true,
+	".key":    true,
 }
 
 // AssembleContext builds the Docker build context directory.
 // It creates outputDir/workspace/ with city content and outputDir/Dockerfile.
 func AssembleContext(opts Options) error {
-	if opts.CityPath == "" {
-		return fmt.Errorf("city path is required")
+	var err error
+	opts, err = normalizedOptions(opts)
+	if err != nil {
+		return err
 	}
-	if opts.OutputDir == "" {
-		return fmt.Errorf("output dir is required")
-	}
-	if opts.BaseImage == "" {
-		opts.BaseImage = "gc-agent:latest"
-	}
-
 	wsDir := filepath.Join(opts.OutputDir, "workspace")
 	if err := os.MkdirAll(wsDir, 0o755); err != nil {
 		return fmt.Errorf("creating workspace dir: %w", err)
 	}
+	if err := copyContextContent(opts, wsDir); err != nil {
+		return err
+	}
+	if err := writeContextManifest(opts, wsDir); err != nil {
+		return err
+	}
+	return writeContextDockerfile(opts)
+}
 
-	// Copy city directory contents into workspace, excluding runtime state.
-	if err := copyDirFiltered(opts.CityPath, wsDir); err != nil {
+func normalizedOptions(opts Options) (Options, error) {
+	if opts.CityPath == "" {
+		return Options{}, fmt.Errorf("city path is required")
+	}
+	if opts.OutputDir == "" {
+		return Options{}, fmt.Errorf("output dir is required")
+	}
+	if opts.BaseImage == "" {
+		opts.BaseImage = "gc-agent:latest"
+	}
+	return opts, nil
+}
+
+func copyContextContent(opts Options, workspace string) error {
+	if err := copyDirFiltered(opts.CityPath, workspace); err != nil {
 		return fmt.Errorf("copying city to workspace: %w", err)
 	}
-
-	// Copy rig paths into workspace.
 	for rigName, rigPath := range opts.RigPaths {
-		rigDst := filepath.Join(wsDir, rigName)
-		if err := copyDirFiltered(rigPath, rigDst); err != nil {
+		if err := copyDirFiltered(rigPath, filepath.Join(workspace, rigName)); err != nil {
 			return fmt.Errorf("copying rig %q: %w", rigName, err)
 		}
 	}
+	return nil
+}
 
-	// Write prebaked manifest.
+func writeContextManifest(opts Options, workspace string) error {
 	cityName := filepath.Base(opts.CityPath)
 	manifest := Manifest{
 		Version:   1,
@@ -104,16 +134,17 @@ func AssembleContext(opts Options) error {
 	if err != nil {
 		return fmt.Errorf("marshaling manifest: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(wsDir, ".gc-prebaked"), manifestData, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(workspace, ".gc-prebaked"), manifestData, 0o644); err != nil {
 		return fmt.Errorf("writing manifest: %w", err)
 	}
+	return nil
+}
 
-	// Generate Dockerfile.
+func writeContextDockerfile(opts Options) error {
 	dockerfile := GenerateDockerfile(opts.BaseImage)
 	if err := os.WriteFile(filepath.Join(opts.OutputDir, "Dockerfile"), dockerfile, 0o644); err != nil {
 		return fmt.Errorf("writing Dockerfile: %w", err)
 	}
-
 	return nil
 }
 

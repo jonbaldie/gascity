@@ -28,157 +28,200 @@ type workflowRootMatch struct {
 	root beads.Bead
 }
 
+type workflowSnapshotSearchResult struct {
+	storesScanned []string
+	matches       []workflowRootMatch
+	listPartial   bool
+	firstListErr  error
+	cityScopeRef  string
+}
+
+type workflowStoreScanResult struct {
+	matches     []workflowRootMatch
+	listPartial bool
+	firstGetErr error
+}
+
+type workflowSnapshotBeads struct {
+	beads   []beads.Bead
+	index   map[string]beads.Bead
+	depMap  map[string][]beads.Dep
+	usedSQL bool
+}
+
 func (s *Server) buildWorkflowSnapshot(workflowID, fallbackScopeKind, fallbackScopeRef string, snapshotIndex uint64) (*workflowSnapshotResponse, error) {
 	// Fast path: resolve the correct store and fetch the entire snapshot via SQL.
 	if snap, err := s.tryFullWorkflowSQL(workflowID, fallbackScopeKind, fallbackScopeRef, snapshotIndex); err == nil {
 		return snap, nil
 	}
 
-	// Slow path: bd subprocess N+1
-	stores := s.workflowStores()
-	storesScanned := make([]string, 0, len(stores))
-	seenStoreRefs := make(map[string]bool, len(stores))
-	matches := make([]workflowRootMatch, 0)
-	listPartial := false
-	var firstListErr error
-	cityScopeRef := ""
-
-	for _, info := range stores {
-		if info.store == nil {
-			continue
-		}
-		if cityScopeRef == "" && info.scopeKind == "city" {
-			cityScopeRef = info.scopeRef
-		}
-		if !seenStoreRefs[info.ref] {
-			storesScanned = append(storesScanned, info.ref)
-			seenStoreRefs[info.ref] = true
-		}
-
-		if root, err := info.store.Get(workflowID); err == nil {
-			if isWorkflowRoot(root) && matchesWorkflowID(root, workflowID) {
-				matches = append(matches, workflowRootMatch{info: info, root: root})
-			}
-		} else if firstListErr == nil && !errors.Is(err, beads.ErrNotFound) {
-			firstListErr = err
-		}
-
-		roots, err := info.store.List(beads.ListQuery{
-			Metadata: map[string]string{
-				"gc.kind":        "workflow",
-				"gc.workflow_id": workflowID,
-			},
-			IncludeClosed: true,
-		})
-		if err != nil {
-			listPartial = true
-			continue
-		}
-		for _, bead := range roots {
-			if !matchesWorkflowID(bead, workflowID) {
-				continue
-			}
-			matches = append(matches, workflowRootMatch{info: info, root: bead})
-		}
-	}
-
-	match, ok := selectWorkflowRootMatch(matches, fallbackScopeKind, fallbackScopeRef, cityScopeRef)
+	search := s.searchWorkflowStores(workflowID)
+	match, ok := selectWorkflowRootMatch(search.matches, fallbackScopeKind, fallbackScopeRef, search.cityScopeRef)
 	if !ok {
-		if firstListErr != nil {
-			return nil, firstListErr
-		}
-		return nil, errWorkflowNotFound
+		return nil, workflowSnapshotSearchError(search.firstListErr)
 	}
 
-	return s.snapshotFromStore(match.info, match.root, fallbackScopeKind, fallbackScopeRef, cityScopeRef, storesScanned, listPartial, snapshotIndex)
+	return s.snapshotFromStore(match.info, match.root, fallbackScopeKind, fallbackScopeRef, search.cityScopeRef, search.storesScanned, search.listPartial, snapshotIndex)
 }
 
 func (s *Server) snapshotFromStore(info workflowStoreInfo, root beads.Bead, fallbackScopeKind, fallbackScopeRef, cityScopeRef string, storesScanned []string, listPartial bool, snapshotIndex uint64) (*workflowSnapshotResponse, error) {
 	// Try direct SQL path — ~500x faster than N+1 bd subprocess calls.
-	var (
-		workflowBeads []beads.Bead
-		beadIndex     map[string]beads.Bead
-		depMap        map[string][]beads.Dep
-		sqlErr        error
-	)
-	workflowBeads, beadIndex, depMap, sqlErr = s.tryWorkflowSQL(info, root.ID)
-	usedSQL := sqlErr == nil && len(workflowBeads) > 0
-
-	if !usedSQL {
-		// Fall back to bd subprocess path.
-		all, err := info.store.List(beads.ListQuery{
-			Metadata:      map[string]string{"gc.root_bead_id": root.ID},
-			IncludeClosed: true,
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		workflowBeads = make([]beads.Bead, 0, len(all)+1)
-		seen := make(map[string]struct{}, len(all)+1)
-		addBead := func(bead beads.Bead) {
-			if bead.ID == "" {
-				return
-			}
-			if _, ok := seen[bead.ID]; ok {
-				return
-			}
-			seen[bead.ID] = struct{}{}
-			workflowBeads = append(workflowBeads, bead)
-		}
-		if freshRoot, err := info.store.Get(root.ID); err == nil {
-			addBead(freshRoot)
-		}
-		for _, bead := range all {
-			addBead(bead)
-		}
-
-		beadIndex = make(map[string]beads.Bead, len(workflowBeads))
-		for _, bead := range workflowBeads {
-			beadIndex[bead.ID] = bead
-		}
+	data, err := s.loadWorkflowSnapshotBeads(info, root.ID)
+	if err != nil {
+		return nil, err
 	}
-
-	if len(workflowBeads) == 0 {
+	if len(data.beads) == 0 {
 		return nil, errWorkflowNotFound
 	}
 
 	// Update root from the fetched data (SQL path may have richer data)
-	if updated, ok := beadIndex[root.ID]; ok {
+	if updated, ok := data.index[root.ID]; ok {
 		root = updated
 	}
 
-	var store beads.Store
-	if usedSQL {
-		store = &prefetchedDepStore{deps: depMap}
-	} else {
-		if prefetchedDeps, ok := prefetchedDepsForWorkflowBeads(workflowBeads); ok {
-			store = &prefetchedDepStore{deps: prefetchedDeps}
-		} else {
-			store = info.store
-		}
-	}
-
-	workflowDeps, partial := collectWorkflowDeps(store, beadIndex)
+	workflowDeps, partial := collectWorkflowDeps(workflowSnapshotStore(info, data), data.index)
 	partial = partial || listPartial
 	scopeKind, scopeRef := workflowSnapshotScope(info, root, fallbackScopeKind, fallbackScopeRef, cityScopeRef)
 
-	beadResponses := make([]workflowBeadResponse, 0, len(workflowBeads))
-	for _, bead := range workflowBeads {
-		beadResponses = append(beadResponses, workflowBeadResponse{
-			ID:            bead.ID,
-			Title:         bead.Title,
-			Status:        workflowStatus(bead),
-			Kind:          workflowKind(bead),
-			StepRef:       strings.TrimSpace(bead.Metadata["gc.step_ref"]),
-			Attempt:       workflowAttempt(bead),
-			LogicalBeadID: strings.TrimSpace(bead.Metadata["gc.logical_bead_id"]),
-			ScopeRef:      strings.TrimSpace(bead.Metadata["gc.scope_ref"]),
-			Assignee:      strings.TrimSpace(bead.Assignee),
-			Metadata:      cloneStringMap(bead.Metadata),
-		})
+	return newWorkflowSnapshotResponse(info, root, scopeKind, scopeRef, workflowSQLBeadResponses(data.beads), workflowDeps, partial, storesScanned, snapshotIndex), nil
+}
+
+func (s *Server) searchWorkflowStores(workflowID string) workflowSnapshotSearchResult {
+	stores := s.workflowStores()
+	result := workflowSnapshotSearchResult{
+		storesScanned: make([]string, 0, len(stores)),
+		matches:       make([]workflowRootMatch, 0),
+	}
+	seenStoreRefs := make(map[string]bool, len(stores))
+	for _, info := range stores {
+		if info.store == nil {
+			continue
+		}
+		result.recordStore(info, seenStoreRefs)
+		scan := scanWorkflowStore(info, workflowID)
+		result.matches = append(result.matches, scan.matches...)
+		result.listPartial = result.listPartial || scan.listPartial
+		if result.firstListErr == nil {
+			result.firstListErr = scan.firstGetErr
+		}
+	}
+	return result
+}
+
+func (result *workflowSnapshotSearchResult) recordStore(info workflowStoreInfo, seenStoreRefs map[string]bool) {
+	if result.cityScopeRef == "" && info.scopeKind == "city" {
+		result.cityScopeRef = info.scopeRef
+	}
+	if seenStoreRefs[info.ref] {
+		return
+	}
+	result.storesScanned = append(result.storesScanned, info.ref)
+	seenStoreRefs[info.ref] = true
+}
+
+func workflowSnapshotSearchError(firstListErr error) error {
+	if firstListErr != nil {
+		return firstListErr
+	}
+	return errWorkflowNotFound
+}
+
+func scanWorkflowStore(info workflowStoreInfo, workflowID string) workflowStoreScanResult {
+	result := workflowStoreScanResult{}
+	if root, err := info.store.Get(workflowID); err == nil {
+		if isWorkflowRoot(root) && matchesWorkflowID(root, workflowID) {
+			result.matches = append(result.matches, workflowRootMatch{info: info, root: root})
+		}
+	} else if !errors.Is(err, beads.ErrNotFound) {
+		result.firstGetErr = err
 	}
 
+	roots, err := info.store.List(beads.ListQuery{
+		Metadata: map[string]string{
+			"gc.kind":        "workflow",
+			"gc.workflow_id": workflowID,
+		},
+		IncludeClosed: true,
+	})
+	if err != nil {
+		result.listPartial = true
+		return result
+	}
+	return appendWorkflowRootMatches(result, info, roots, workflowID)
+}
+
+func appendWorkflowRootMatches(result workflowStoreScanResult, info workflowStoreInfo, roots []beads.Bead, workflowID string) workflowStoreScanResult {
+	for _, bead := range roots {
+		if matchesWorkflowID(bead, workflowID) {
+			result.matches = append(result.matches, workflowRootMatch{info: info, root: bead})
+		}
+	}
+	return result
+}
+
+func (s *Server) loadWorkflowSnapshotBeads(info workflowStoreInfo, rootID string) (workflowSnapshotBeads, error) {
+	workflowBeads, beadIndex, depMap, sqlErr := s.tryWorkflowSQL(info, rootID)
+	if sqlErr == nil && len(workflowBeads) > 0 {
+		return workflowSnapshotBeads{beads: workflowBeads, index: beadIndex, depMap: depMap, usedSQL: true}, nil
+	}
+
+	workflowBeads, beadIndex, err := loadWorkflowBeadsFromStore(info.store, rootID)
+	if err != nil {
+		return workflowSnapshotBeads{}, err
+	}
+	return workflowSnapshotBeads{beads: workflowBeads, index: beadIndex}, nil
+}
+
+func loadWorkflowBeadsFromStore(store beads.Store, rootID string) ([]beads.Bead, map[string]beads.Bead, error) {
+	all, err := store.List(beads.ListQuery{
+		Metadata:      map[string]string{"gc.root_bead_id": rootID},
+		IncludeClosed: true,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	workflowBeads := make([]beads.Bead, 0, len(all)+1)
+	seen := make(map[string]struct{}, len(all)+1)
+	if freshRoot, err := store.Get(rootID); err == nil {
+		workflowBeads = appendUniqueWorkflowBead(workflowBeads, seen, freshRoot)
+	}
+	for _, bead := range all {
+		workflowBeads = appendUniqueWorkflowBead(workflowBeads, seen, bead)
+	}
+	return workflowBeads, indexWorkflowBeads(workflowBeads), nil
+}
+
+func appendUniqueWorkflowBead(workflowBeads []beads.Bead, seen map[string]struct{}, bead beads.Bead) []beads.Bead {
+	if bead.ID == "" {
+		return workflowBeads
+	}
+	if _, ok := seen[bead.ID]; ok {
+		return workflowBeads
+	}
+	seen[bead.ID] = struct{}{}
+	return append(workflowBeads, bead)
+}
+
+func indexWorkflowBeads(workflowBeads []beads.Bead) map[string]beads.Bead {
+	beadIndex := make(map[string]beads.Bead, len(workflowBeads))
+	for _, bead := range workflowBeads {
+		beadIndex[bead.ID] = bead
+	}
+	return beadIndex
+}
+
+func workflowSnapshotStore(info workflowStoreInfo, data workflowSnapshotBeads) beads.Store {
+	if data.usedSQL {
+		return &prefetchedDepStore{deps: data.depMap}
+	}
+	if prefetchedDeps, ok := prefetchedDepsForWorkflowBeads(data.beads); ok {
+		return &prefetchedDepStore{deps: prefetchedDeps}
+	}
+	return info.store
+}
+
+func newWorkflowSnapshotResponse(info workflowStoreInfo, root beads.Bead, scopeKind, scopeRef string, beadResponses []workflowBeadResponse, workflowDeps []workflowDepResponse, partial bool, storesScanned []string, snapshotIndex uint64) *workflowSnapshotResponse {
 	snapshot := &workflowSnapshotResponse{
 		WorkflowID:        resolvedWorkflowID(root),
 		RootBeadID:        root.ID,
@@ -198,7 +241,7 @@ func (s *Server) snapshotFromStore(info workflowStoreInfo, root beads.Bead, fall
 	if snapshotIndex > 0 {
 		snapshot.SnapshotEventSeq = &snapshotIndex
 	}
-	return snapshot, nil
+	return snapshot
 }
 
 func isWorkflowRoot(bead beads.Bead) bool {

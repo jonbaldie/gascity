@@ -220,13 +220,14 @@ func StripFlags(command string, flags [][]string) string {
 	tokens := shellquote.Split(command)
 	var result []string
 	i := 0
-	for i < len(tokens) {
+	tokenCount := len(tokens)
+	for i < tokenCount {
 		matched := false
 		for _, seq := range flags {
 			if len(seq) == 0 {
 				continue
 			}
-			if i+len(seq) > len(tokens) {
+			if i+len(seq) > tokenCount {
 				continue
 			}
 			match := true
@@ -262,37 +263,32 @@ func StripFlags(command string, flags [][]string) string {
 func stripArgsSlice(args []string, flags [][]string, schema []ProviderOption, inferDefaults map[string]string) []string {
 	var result []string
 	i := 0
-	for i < len(args) {
-		matched := false
-		for _, seq := range flags {
-			if len(seq) == 0 {
-				continue
-			}
-			if i+len(seq) > len(args) {
-				continue
-			}
-			match := true
-			for j, part := range seq {
-				if args[i+j] != part {
-					match = false
-					break
-				}
-			}
-			if match {
-				if inferDefaults != nil {
-					inferChoiceFromFlags(schema, seq, inferDefaults)
-				}
-				i += len(seq)
-				matched = true
-				break
-			}
-		}
-		if !matched {
+	argCount := len(args)
+	for i < argCount {
+		seq := matchingFlagSequence(args, i, flags)
+		if len(seq) == 0 {
 			result = append(result, args[i])
 			i++
+			continue
 		}
+		if inferDefaults != nil {
+			inferChoiceFromFlags(schema, seq, inferDefaults)
+		}
+		i += len(seq)
 	}
 	return result
+}
+
+func matchingFlagSequence(args []string, start int, flags [][]string) []string {
+	for _, seq := range flags {
+		if len(seq) == 0 || start+len(seq) > len(args) {
+			continue
+		}
+		if flagsEqual(args[start:start+len(seq)], seq) {
+			return seq
+		}
+	}
+	return nil
 }
 
 // inferChoiceFromFlags finds which schema option+choice produced the given flag

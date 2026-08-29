@@ -50,17 +50,22 @@ func findNudgeBead(store beads.Store, nudgeID string, includeClosed bool) (beads
 	if err != nil {
 		return beads.Bead{}, false, err
 	}
+	bead, ok := selectNudgeBead(items, includeClosed)
+	return bead, ok, nil
+}
+
+func selectNudgeBead(items []beads.Bead, includeClosed bool) (beads.Bead, bool) {
 	var fallback beads.Bead
 	hasFallback := false
 	for _, item := range items {
 		if item.Status != "closed" {
-			return item, true, nil
+			return item, true
 		}
 		if !includeClosed {
 			continue
 		}
 		if isTerminalNudgeState(item.Metadata["state"]) {
-			return item, true, nil
+			return item, true
 		}
 		if !hasFallback {
 			fallback = item
@@ -68,9 +73,9 @@ func findNudgeBead(store beads.Store, nudgeID string, includeClosed bool) (beads
 		}
 	}
 	if includeClosed && hasFallback {
-		return fallback, true, nil
+		return fallback, true
 	}
-	return beads.Bead{}, false, nil
+	return beads.Bead{}, false
 }
 
 func ensureQueuedNudgeBead(store beads.Store, item queuedNudge) (string, bool, error) {
@@ -131,26 +136,7 @@ func markQueuedNudgeTerminal(store beads.Store, item queuedNudge, state, reason,
 		"terminal_at":     now.UTC().Format(time.RFC3339),
 	}
 
-	tryTerminalize := func(beadID string) error {
-		if beadID == "" {
-			return beads.ErrNotFound
-		}
-		if err := store.SetMetadataBatch(beadID, update); err != nil {
-			if isMissingQueuedNudgeBeadErr(err, beadID) {
-				return beads.ErrNotFound
-			}
-			return err
-		}
-		if err := store.Close(beadID); err != nil {
-			if isMissingQueuedNudgeBeadErr(err, beadID) {
-				return beads.ErrNotFound
-			}
-			return err
-		}
-		return nil
-	}
-
-	if err := tryTerminalize(item.BeadID); err == nil {
+	if err := terminalizeQueuedNudgeBead(store, item.BeadID, update); err == nil {
 		return nil
 	} else if !errors.Is(err, beads.ErrNotFound) {
 		return err
@@ -163,7 +149,26 @@ func markQueuedNudgeTerminal(store beads.Store, item queuedNudge, state, reason,
 	if !ok {
 		return nil
 	}
-	if err := tryTerminalize(b.ID); err != nil && !errors.Is(err, beads.ErrNotFound) {
+	if err := terminalizeQueuedNudgeBead(store, b.ID, update); err != nil && !errors.Is(err, beads.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+func terminalizeQueuedNudgeBead(store beads.Store, beadID string, update map[string]string) error {
+	if beadID == "" {
+		return beads.ErrNotFound
+	}
+	if err := store.SetMetadataBatch(beadID, update); err != nil {
+		if isMissingQueuedNudgeBeadErr(err, beadID) {
+			return beads.ErrNotFound
+		}
+		return err
+	}
+	if err := store.Close(beadID); err != nil {
+		if isMissingQueuedNudgeBeadErr(err, beadID) {
+			return beads.ErrNotFound
+		}
 		return err
 	}
 	return nil

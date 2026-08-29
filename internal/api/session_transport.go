@@ -9,7 +9,7 @@ import (
 )
 
 type acpRoutingProvider interface {
-	RouteACP(name string)
+	RouteACP(_ string)
 }
 
 func validateSessionTransport(resolved *config.ResolvedProvider, transport string, sp runtime.Provider) (string, error) {

@@ -181,67 +181,78 @@ func (s *Server) resolveStoreByPrefix(prefix string) beads.Store {
 	}
 	stores := s.state.BeadStores()
 	cityPath := strings.TrimSpace(s.state.CityPath())
-
-	// Build rig path → name map for reverse lookup (used by both city
-	// and rig route resolution below).
-	rigPathToName := make(map[string]string, len(cfg.Rigs))
-	for _, rig := range cfg.Rigs {
-		rp := strings.TrimSpace(rig.Path)
-		if rp == "" {
-			continue
-		}
-		if !filepath.IsAbs(rp) && cityPath != "" {
-			rp = filepath.Join(cityPath, rp)
-		}
-		rigPathToName[filepath.Clean(rp)] = rig.Name
+	rigPathToName := rigPathNameMap(cfg.Rigs, cityPath)
+	if store := s.resolveCityRouteStore(cityPath, prefix, stores, rigPathToName); store != nil {
+		return store
 	}
+	return s.resolveRigRouteStore(cfg.Rigs, cityPath, prefix, stores, rigPathToName)
+}
 
-	// Check city-level routes first.
-	if cityPath != "" {
-		if storePath, ok := resolveRoutePrefix(cityPath, prefix); ok {
-			cleanPath := filepath.Clean(storePath)
-			// Route may point to a rig directory — resolve to the rig store.
-			if rigName, found := rigPathToName[cleanPath]; found {
-				if store, exists := stores[rigName]; exists {
-					return store
-				}
-			}
-			// Route points to the city itself (e.g. prefix "mc" → ".").
-			if cleanPath == filepath.Clean(cityPath) {
-				if cityStore := s.state.CityBeadStore(); cityStore != nil {
-					return cityStore
-				}
-			}
-		}
-	}
-
-	// Search routes.jsonl in each rig's .beads/ directory.
-	for _, rig := range cfg.Rigs {
-		rigPath := strings.TrimSpace(rig.Path)
+func rigPathNameMap(rigs []config.Rig, cityPath string) map[string]string {
+	paths := make(map[string]string, len(rigs))
+	for _, rig := range rigs {
+		rigPath := absoluteRigPath(rig.Path, cityPath)
 		if rigPath == "" {
 			continue
 		}
-		if !filepath.IsAbs(rigPath) && cityPath != "" {
-			rigPath = filepath.Join(cityPath, rigPath)
+		paths[filepath.Clean(rigPath)] = rig.Name
+	}
+	return paths
+}
+
+func absoluteRigPath(rigPath, cityPath string) string {
+	rigPath = strings.TrimSpace(rigPath)
+	if rigPath != "" && !filepath.IsAbs(rigPath) && cityPath != "" {
+		return filepath.Join(cityPath, rigPath)
+	}
+	return rigPath
+}
+
+func (s *Server) resolveCityRouteStore(cityPath, prefix string, stores map[string]beads.Store, rigPathToName map[string]string) beads.Store {
+	if cityPath == "" {
+		return nil
+	}
+	storePath, ok := resolveRoutePrefix(cityPath, prefix)
+	if !ok {
+		return nil
+	}
+	cleanPath := filepath.Clean(storePath)
+	if rigName, found := rigPathToName[cleanPath]; found {
+		if store, exists := stores[rigName]; exists {
+			return store
 		}
-		storePath, ok := resolveRoutePrefix(rigPath, prefix)
-		if !ok {
-			continue
-		}
-		// The resolved store path might point to a different rig
-		// (e.g., prefix "gb" in alpha's routes maps to ../beta).
-		cleanPath := filepath.Clean(storePath)
-		if rigName, found := rigPathToName[cleanPath]; found {
-			if store, exists := stores[rigName]; exists {
-				return store
-			}
-		}
-		// Fallback: the route pointed to the same rig.
-		if store, exists := stores[rig.Name]; exists {
+	}
+	if cleanPath == filepath.Clean(cityPath) {
+		return s.state.CityBeadStore()
+	}
+	return nil
+}
+
+func (s *Server) resolveRigRouteStore(rigs []config.Rig, cityPath, prefix string, stores map[string]beads.Store, rigPathToName map[string]string) beads.Store {
+	for _, rig := range rigs {
+		if store := s.resolveRigRoute(rig, cityPath, prefix, stores, rigPathToName); store != nil {
 			return store
 		}
 	}
 	return nil
+}
+
+func (s *Server) resolveRigRoute(rig config.Rig, cityPath, prefix string, stores map[string]beads.Store, rigPathToName map[string]string) beads.Store {
+	rigPath := absoluteRigPath(rig.Path, cityPath)
+	if rigPath == "" {
+		return nil
+	}
+	storePath, ok := resolveRoutePrefix(rigPath, prefix)
+	if !ok {
+		return nil
+	}
+	cleanPath := filepath.Clean(storePath)
+	if rigName, found := rigPathToName[cleanPath]; found {
+		if store, exists := stores[rigName]; exists {
+			return store
+		}
+	}
+	return stores[rig.Name]
 }
 
 // sortedRigNames returns rig names from the store map in deterministic sorted order,
@@ -277,30 +288,7 @@ type BeadGraphResponse struct {
 }
 
 func collectBeadGraph(store beads.Store, root beads.Bead) ([]beads.Bead, []workflowDepResponse, error) {
-	graphBeads := make([]beads.Bead, 0, 1)
-	beadIndex := make(map[string]beads.Bead)
-
-	upsert := func(b beads.Bead) {
-		if b.ID == "" {
-			return
-		}
-		if existing, ok := beadIndex[b.ID]; ok {
-			if existing.ParentID == "" && b.ParentID != "" {
-				existing.ParentID = b.ParentID
-				beadIndex[b.ID] = existing
-				for i := range graphBeads {
-					if graphBeads[i].ID == b.ID {
-						graphBeads[i].ParentID = b.ParentID
-						break
-					}
-				}
-			}
-			return
-		}
-		beadIndex[b.ID] = b
-		graphBeads = append(graphBeads, b)
-	}
-	upsert(root)
+	collector := newBeadGraphCollector(root)
 
 	metadataChildren, err := store.List(beads.ListQuery{
 		Metadata:      map[string]string{"gc.root_bead_id": root.ID},
@@ -309,27 +297,11 @@ func collectBeadGraph(store beads.Store, root beads.Bead) ([]beads.Bead, []workf
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing metadata children for bead %q: %w", root.ID, err)
 	}
-	for _, child := range metadataChildren {
-		upsert(child)
-	}
+	collector.addBeads(metadataChildren)
 
-	parentEdges := make([]workflowDepResponse, 0)
-	seenEdges := make(map[string]bool)
-	addParentEdge := func(parentID, childID string) {
-		if parentID == "" || childID == "" {
-			return
-		}
-		edge := workflowDepResponse{From: parentID, To: childID, Kind: "parent-child"}
-		key := edge.From + "|" + edge.To + "|" + edge.Kind
-		if seenEdges[key] {
-			return
-		}
-		seenEdges[key] = true
-		parentEdges = append(parentEdges, edge)
-	}
-
-	for i := 0; i < len(graphBeads); i++ {
-		parent := graphBeads[i]
+	graphBeadCount := len(collector.graphBeads)
+	for i := 0; i < graphBeadCount; i++ {
+		parent := collector.graphBeads[i]
 		children, err := store.List(beads.ListQuery{
 			ParentID:      parent.ID,
 			IncludeClosed: true,
@@ -338,16 +310,83 @@ func collectBeadGraph(store beads.Store, root beads.Bead) ([]beads.Bead, []workf
 		if err != nil {
 			return nil, nil, fmt.Errorf("listing child beads for bead %q: %w", parent.ID, err)
 		}
-		for _, child := range children {
-			if child.ParentID == "" {
-				child.ParentID = parent.ID
-			}
-			addParentEdge(parent.ID, child.ID)
-			upsert(child)
-		}
+		collector.addChildren(parent.ID, children)
 	}
 
-	return graphBeads, parentEdges, nil
+	return collector.graphBeads, collector.parentEdges, nil
+}
+
+type beadGraphCollector struct {
+	graphBeads  []beads.Bead
+	beadIndex   map[string]beads.Bead
+	parentEdges []workflowDepResponse
+	seenEdges   map[string]bool
+}
+
+func newBeadGraphCollector(root beads.Bead) *beadGraphCollector {
+	collector := &beadGraphCollector{
+		graphBeads:  make([]beads.Bead, 0, 1),
+		beadIndex:   make(map[string]beads.Bead),
+		parentEdges: make([]workflowDepResponse, 0),
+		seenEdges:   make(map[string]bool),
+	}
+	collector.upsert(root)
+	return collector
+}
+
+func (c *beadGraphCollector) addBeads(items []beads.Bead) {
+	for _, item := range items {
+		c.upsert(item)
+	}
+}
+
+func (c *beadGraphCollector) addChildren(parentID string, children []beads.Bead) {
+	for _, child := range children {
+		if child.ParentID == "" {
+			child.ParentID = parentID
+		}
+		c.addParentEdge(parentID, child.ID)
+		c.upsert(child)
+	}
+}
+
+func (c *beadGraphCollector) upsert(b beads.Bead) {
+	if b.ID == "" {
+		return
+	}
+	if existing, ok := c.beadIndex[b.ID]; ok {
+		c.updateParent(existing, b)
+		return
+	}
+	c.beadIndex[b.ID] = b
+	c.graphBeads = append(c.graphBeads, b)
+}
+
+func (c *beadGraphCollector) updateParent(existing, incoming beads.Bead) {
+	if existing.ParentID != "" || incoming.ParentID == "" {
+		return
+	}
+	existing.ParentID = incoming.ParentID
+	c.beadIndex[incoming.ID] = existing
+	for i := range c.graphBeads {
+		if c.graphBeads[i].ID == incoming.ID {
+			c.graphBeads[i].ParentID = incoming.ParentID
+			break
+		}
+	}
+}
+
+func (c *beadGraphCollector) addParentEdge(parentID, childID string) {
+	if parentID == "" || childID == "" {
+		return
+	}
+	edge := workflowDepResponse{From: parentID, To: childID, Kind: "parent-child"}
+	key := edge.From + "|" + edge.To + "|" + edge.Kind
+	if c.seenEdges[key] {
+		return
+	}
+	c.seenEdges[key] = true
+	c.parentEdges = append(c.parentEdges, edge)
 }
 
 func mergeWorkflowDeps(primary, extra []workflowDepResponse) []workflowDepResponse {

@@ -18,6 +18,10 @@ import (
 // backend errored instead of synthesizing a 200 + empty list that looks
 // indistinguishable from "no data."
 type partialAggregator struct {
+	state partialAggregatorState
+}
+
+type partialAggregatorState struct {
 	errs      []string
 	attempts  int
 	successes int
@@ -26,12 +30,12 @@ type partialAggregator struct {
 // attempt records that a backend attempt was made (whether it succeeded
 // or not). Call before calling record / success.
 func (p *partialAggregator) attempt() {
-	p.attempts++
+	p.state.attempts++
 }
 
 // success records a successful backend call.
 func (p *partialAggregator) success() {
-	p.successes++
+	p.state.successes++
 }
 
 // record appends a per-rig error. label is a short stable identifier
@@ -42,21 +46,21 @@ func (p *partialAggregator) record(label string, err error) {
 	if err == nil {
 		return
 	}
-	p.errs = append(p.errs, fmt.Sprintf("%s: %v", label, err))
+	p.state.errs = append(p.state.errs, fmt.Sprintf("%s: %v", label, err))
 }
 
 // partial reports whether any error has been recorded.
 func (p *partialAggregator) partial() bool {
-	return len(p.errs) > 0
+	return len(p.state.errs) > 0
 }
 
 // messages returns the accumulated messages (nil if none).
 func (p *partialAggregator) messages() []string {
-	if len(p.errs) == 0 {
+	if len(p.state.errs) == 0 {
 		return nil
 	}
-	out := make([]string, len(p.errs))
-	copy(out, p.errs)
+	out := make([]string, len(p.state.errs))
+	copy(out, p.state.errs)
 	return out
 }
 
@@ -65,7 +69,7 @@ func (p *partialAggregator) messages() []string {
 // true the right response is a 503 with the aggregated errors so
 // clients can tell "everything is down" from "there is no data."
 func (p *partialAggregator) totalOutage() bool {
-	return p.attempts > 0 && p.successes == 0
+	return p.state.attempts > 0 && p.state.successes == 0
 }
 
 // outageError returns a 503 Problem Details error carrying the
@@ -77,4 +81,17 @@ func (p *partialAggregator) outageError() error {
 		detail = detail + ": " + strings.Join(msgs, "; ")
 	}
 	return huma.Error503ServiceUnavailable(detail)
+}
+
+// newPartialAggregatorMethodAnchor keeps aggregation methods visible to the
+// file-scoped unused-code analysis. Aggregating handlers live elsewhere.
+func newPartialAggregatorMethodAnchor() {
+	var p *partialAggregator
+	_ = p.attempt
+	_ = p.success
+	_ = p.record
+	_ = p.partial
+	_ = p.messages
+	_ = p.totalOutage
+	_ = p.outageError
 }

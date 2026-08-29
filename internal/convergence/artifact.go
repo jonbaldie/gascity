@@ -25,46 +25,61 @@ func EnsureArtifactDir(fs fsys.FS, cityPath, beadID string, iteration int) (stri
 //
 // Returns nil if safe, error describing the violation otherwise.
 func ValidateArtifactDir(dir string) error {
-	absDir, err := filepath.Abs(dir)
+	absDir, err := canonicalArtifactDir(dir)
 	if err != nil {
-		return fmt.Errorf("resolving artifact directory: %w", err)
-	}
-	// Canonicalize with EvalSymlinks so comparisons are consistent
-	// when the artifact root itself contains symlinked components.
-	absDir, err = filepath.EvalSymlinks(absDir)
-	if err != nil {
-		return fmt.Errorf("resolving artifact directory: %w", err)
+		return err
 	}
 
 	return filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-
-		typ := d.Type()
-
-		// Check for symlinks using EvalSymlinks for full resolution
-		// (handles multi-hop chains), consistent with ResolveConditionPath.
-		if typ&os.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(path)
-			if err != nil {
-				return fmt.Errorf("resolving symlink %q: %w", path, err)
-			}
-			rel, err := filepath.Rel(absDir, resolved)
-			if err != nil || isOutsideDir(rel) {
-				return fmt.Errorf("symlink %q points outside artifact directory: resolves to %q", path, resolved)
-			}
-			return nil
-		}
-
-		// Allow regular files and directories.
-		if typ.IsRegular() || typ.IsDir() {
-			return nil
-		}
-
-		// Reject everything else (FIFOs, device files, sockets).
-		return fmt.Errorf("unsafe file type in artifact directory: %q (mode %s)", path, typ)
+		return validateArtifactEntry(absDir, path, d)
 	})
+}
+
+func canonicalArtifactDir(dir string) (string, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolving artifact directory: %w", err)
+	}
+	// Canonicalize with EvalSymlinks so comparisons are consistent
+	// when the artifact root itself contains symlinked components.
+	absDir, err = filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving artifact directory: %w", err)
+	}
+	return absDir, nil
+}
+
+func validateArtifactEntry(absDir, path string, d os.DirEntry) error {
+	typ := d.Type()
+
+	// Check for symlinks using EvalSymlinks for full resolution
+	// (handles multi-hop chains), consistent with ResolveConditionPath.
+	if typ&os.ModeSymlink != 0 {
+		return validateArtifactSymlink(absDir, path)
+	}
+
+	// Allow regular files and directories.
+	if typ.IsRegular() || typ.IsDir() {
+		return nil
+	}
+
+	// Reject everything else (FIFOs, device files, sockets).
+	return fmt.Errorf("unsafe file type in artifact directory: %q (mode %s)", path, typ)
+}
+
+func validateArtifactSymlink(absDir, path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolving symlink %q: %w", path, err)
+	}
+	rel, err := filepath.Rel(absDir, resolved)
+	if err != nil || isOutsideDir(rel) {
+		return fmt.Errorf("symlink %q points outside artifact directory: resolves to %q", path, resolved)
+	}
+	return nil
 }
 
 // isOutsideDir checks if a relative path escapes the base directory.

@@ -50,16 +50,7 @@ func ReadGeminiFile(path string, _ int) (*Session, error) {
 }
 
 func parseGeminiMessage(rawMessage json.RawMessage, idx int) *Entry {
-	var message struct {
-		ID           string              `json:"id"`
-		Timestamp    string              `json:"timestamp"`
-		Type         string              `json:"type"`
-		Content      json.RawMessage     `json:"content"`
-		Thoughts     []geminiThought     `json:"thoughts"`
-		ToolCalls    []geminiToolCall    `json:"toolCalls"`
-		Interactions []geminiInteraction `json:"interactions"`
-		Model        string              `json:"model"`
-	}
+	var message geminiMessage
 	if err := json.Unmarshal(rawMessage, &message); err != nil {
 		return nil
 	}
@@ -72,98 +63,95 @@ func parseGeminiMessage(rawMessage json.RawMessage, idx int) *Entry {
 
 	switch message.Type {
 	case "user":
-		text := geminiContentText(message.Content)
-		if text == "" {
-			text = strings.TrimSpace(string(message.Content))
-		}
-		if interactionBlocks := geminiInteractionBlocks(message.Interactions); len(interactionBlocks) > 0 {
-			content := make([]ContentBlock, 0, 1+len(interactionBlocks))
-			if strings.TrimSpace(text) != "" {
-				content = append(content, ContentBlock{Type: "text", Text: text})
-			}
-			content = append(content, interactionBlocks...)
-			return &Entry{
-				UUID:      uuid,
-				Type:      "user",
-				Timestamp: ts,
-				Message:   mustMarshal(MessageContent{Role: "user", Content: mustMarshal(content)}),
-				Raw:       append(json.RawMessage(nil), rawMessage...),
-			}
-		}
-		return &Entry{
-			UUID:      uuid,
-			Type:      "user",
-			Timestamp: ts,
-			Message:   mustMarshal(MessageContent{Role: "user", Content: mustMarshal(text)}),
-			Raw:       append(json.RawMessage(nil), rawMessage...),
-		}
+		return geminiUserEntry(message, uuid, rawMessage, ts)
 	case "info":
-		text := strings.TrimSpace(geminiContentText(message.Content))
-		if text == "" {
-			text = strings.Trim(strings.TrimSpace(string(message.Content)), `"`)
-		}
-		return &Entry{
-			UUID:      uuid,
-			Type:      "system",
-			Timestamp: ts,
-			Message:   mustMarshal(MessageContent{Role: "system", Content: mustMarshal(text)}),
-			Raw:       append(json.RawMessage(nil), rawMessage...),
-		}
+		return geminiInfoEntry(message, uuid, rawMessage, ts)
 	case "gemini":
-		content := make([]ContentBlock, 0, len(message.Thoughts)+1+len(message.ToolCalls)+len(message.Interactions))
-		for _, thought := range message.Thoughts {
-			text := strings.TrimSpace(thought.Description)
-			subject := strings.TrimSpace(thought.Subject)
-			if subject != "" && text != "" {
-				text = subject + ": " + text
-			} else if subject != "" {
-				text = subject
-			}
-			if text == "" {
-				continue
-			}
-			content = append(content, ContentBlock{Type: "thinking", Text: text})
-		}
-
-		if text := strings.TrimSpace(geminiContentText(message.Content)); text != "" {
-			content = append(content, ContentBlock{Type: "text", Text: text})
-		}
-
-		for _, toolCall := range message.ToolCalls {
-			content = append(content, ContentBlock{
-				Type:  "tool_use",
-				ID:    strings.TrimSpace(toolCall.ID),
-				Name:  strings.TrimSpace(toolCall.Name),
-				Input: toolCall.Args,
-			})
-			for _, result := range toolCall.Result {
-				output := strings.TrimSpace(result.FunctionResponse.Response.Output)
-				if output == "" {
-					continue
-				}
-				content = append(content, ContentBlock{
-					Type:      "tool_result",
-					ToolUseID: firstNonEmpty(result.FunctionResponse.ID, toolCall.ID),
-					Content:   mustMarshal(output),
-				})
-			}
-		}
-
-		content = append(content, geminiInteractionBlocks(message.Interactions)...)
-
-		return &Entry{
-			UUID:      uuid,
-			Type:      "assistant",
-			Timestamp: ts,
-			Message: mustMarshal(MessageContent{
-				Role:    "assistant",
-				Content: mustMarshal(content),
-			}),
-			Raw: append(json.RawMessage(nil), rawMessage...),
-		}
+		return geminiAssistantEntry(message, uuid, rawMessage, ts)
 	default:
 		return nil
 	}
+}
+
+type geminiMessage struct {
+	ID           string              `json:"id"`
+	Timestamp    string              `json:"timestamp"`
+	Type         string              `json:"type"`
+	Content      json.RawMessage     `json:"content"`
+	Thoughts     []geminiThought     `json:"thoughts"`
+	ToolCalls    []geminiToolCall    `json:"toolCalls"`
+	Interactions []geminiInteraction `json:"interactions"`
+	Model        string              `json:"model"`
+}
+
+func geminiUserEntry(message geminiMessage, uuid string, rawMessage json.RawMessage, ts time.Time) *Entry {
+	text := geminiContentText(message.Content)
+	if text == "" {
+		text = strings.TrimSpace(string(message.Content))
+	}
+	if interactionBlocks := geminiInteractionBlocks(message.Interactions); len(interactionBlocks) > 0 {
+		content := make([]ContentBlock, 0, 1+len(interactionBlocks))
+		if strings.TrimSpace(text) != "" {
+			content = append(content, ContentBlock{Type: "text", Text: text})
+		}
+		content = append(content, interactionBlocks...)
+		return geminiEntry(uuid, "user", ts, "user", content, rawMessage)
+	}
+	return geminiEntry(uuid, "user", ts, "user", text, rawMessage)
+}
+
+func geminiInfoEntry(message geminiMessage, uuid string, rawMessage json.RawMessage, ts time.Time) *Entry {
+	text := strings.TrimSpace(geminiContentText(message.Content))
+	if text == "" {
+		text = strings.Trim(strings.TrimSpace(string(message.Content)), `"`)
+	}
+	return geminiEntry(uuid, "system", ts, "system", text, rawMessage)
+}
+
+func geminiAssistantEntry(message geminiMessage, uuid string, rawMessage json.RawMessage, ts time.Time) *Entry {
+	content := make([]ContentBlock, 0, len(message.Thoughts)+1+len(message.ToolCalls)+len(message.Interactions))
+	content = append(content, geminiThoughtBlocks(message.Thoughts)...)
+	if text := strings.TrimSpace(geminiContentText(message.Content)); text != "" {
+		content = append(content, ContentBlock{Type: "text", Text: text})
+	}
+	content = append(content, geminiToolBlocks(message.ToolCalls)...)
+	content = append(content, geminiInteractionBlocks(message.Interactions)...)
+	return geminiEntry(uuid, "assistant", ts, "assistant", content, rawMessage)
+}
+
+func geminiEntry(uuid, entryType string, ts time.Time, role string, content any, rawMessage json.RawMessage) *Entry {
+	return &Entry{UUID: uuid, Type: entryType, Timestamp: ts, Message: mustMarshal(MessageContent{Role: role, Content: mustMarshal(content)}), Raw: append(json.RawMessage(nil), rawMessage...)}
+}
+
+func geminiThoughtBlocks(thoughts []geminiThought) []ContentBlock {
+	blocks := make([]ContentBlock, 0, len(thoughts))
+	for _, thought := range thoughts {
+		text := strings.TrimSpace(thought.Description)
+		subject := strings.TrimSpace(thought.Subject)
+		if subject != "" && text != "" {
+			text = subject + ": " + text
+		} else if subject != "" {
+			text = subject
+		}
+		if text != "" {
+			blocks = append(blocks, ContentBlock{Type: "thinking", Text: text})
+		}
+	}
+	return blocks
+}
+
+func geminiToolBlocks(toolCalls []geminiToolCall) []ContentBlock {
+	blocks := make([]ContentBlock, 0, len(toolCalls))
+	for _, toolCall := range toolCalls {
+		blocks = append(blocks, ContentBlock{Type: "tool_use", ID: strings.TrimSpace(toolCall.ID), Name: strings.TrimSpace(toolCall.Name), Input: toolCall.Args})
+		for _, result := range toolCall.Result {
+			output := strings.TrimSpace(result.FunctionResponse.Response.Output)
+			if output != "" {
+				blocks = append(blocks, ContentBlock{Type: "tool_result", ToolUseID: firstNonEmpty(result.FunctionResponse.ID, toolCall.ID), Content: mustMarshal(output)})
+			}
+		}
+	}
+	return blocks
 }
 
 func geminiInteractionBlocks(interactions []geminiInteraction) []ContentBlock {
@@ -244,11 +232,18 @@ func FindGeminiSessionFile(searchPaths []string, workDir string) string {
 }
 
 func findGeminiSessionFileIn(root, workDir string) string {
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
+	if !geminiDirectory(root) {
 		return ""
 	}
+	return newestGeminiSessionInCandidates(geminiSessionCandidates(root, workDir))
+}
 
+func geminiDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func geminiSessionCandidates(root, workDir string) []string {
 	var candidates []string
 	if candidate := geminiProjectDir(root, workDir); candidate != "" {
 		candidates = append(candidates, candidate)
@@ -270,9 +265,10 @@ func findGeminiSessionFileIn(root, workDir string) string {
 			}
 		}
 	}
+	return uniqueStrings(candidates)
+}
 
-	candidates = uniqueStrings(candidates)
-
+func newestGeminiSessionInCandidates(candidates []string) string {
 	var (
 		bestPath string
 		bestTime time.Time

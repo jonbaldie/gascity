@@ -41,5 +41,5 @@ const (
 // SleepCapabilityProvider is an optional extension for providers that can
 // report idle sleep capability for the routed backend of a specific session.
 type SleepCapabilityProvider interface {
-	SleepCapability(name string) SessionSleepCapability
+	SleepCapability(_ string) SessionSleepCapability
 }

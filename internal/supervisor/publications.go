@@ -36,36 +36,46 @@ func LoadCityPublicationRefs(path, cityPath string) (map[string]PublishedService
 	if strings.TrimSpace(path) == "" {
 		return nil, false, nil
 	}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, false, nil
+	store, found, err := loadPublicationStore(path)
+	if err != nil || !found {
+		return nil, found, err
 	}
-	if err != nil {
-		return nil, true, err
-	}
-
-	var store PublicationStore
-	if err := json.Unmarshal(data, &store); err != nil {
-		return nil, true, fmt.Errorf("decode publication store: %w", err)
-	}
-	if store.Version != PublicationStoreVersion {
-		return nil, true, fmt.Errorf("unsupported publication store version %d", store.Version)
-	}
-
-	cityKey := filepath.Clean(cityPath)
-	var city PublicationCityRef
-	found := false
-	for rawKey, candidate := range store.Cities {
-		if filepath.Clean(rawKey) == cityKey {
-			city = candidate
-			found = true
-			break
-		}
-	}
+	city, found := publicationCityRef(store, cityPath)
 	if !found {
 		return map[string]PublishedServiceRef{}, true, nil
 	}
+	return normalizedPublishedServiceRefs(city), true, nil
+}
 
+func loadPublicationStore(path string) (PublicationStore, bool, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return PublicationStore{}, false, nil
+	}
+	if err != nil {
+		return PublicationStore{}, true, err
+	}
+	var store PublicationStore
+	if err := json.Unmarshal(data, &store); err != nil {
+		return PublicationStore{}, true, fmt.Errorf("decode publication store: %w", err)
+	}
+	if store.Version != PublicationStoreVersion {
+		return PublicationStore{}, true, fmt.Errorf("unsupported publication store version %d", store.Version)
+	}
+	return store, true, nil
+}
+
+func publicationCityRef(store PublicationStore, cityPath string) (PublicationCityRef, bool) {
+	cityKey := filepath.Clean(cityPath)
+	for rawKey, candidate := range store.Cities {
+		if filepath.Clean(rawKey) == cityKey {
+			return candidate, true
+		}
+	}
+	return PublicationCityRef{}, false
+}
+
+func normalizedPublishedServiceRefs(city PublicationCityRef) map[string]PublishedServiceRef {
 	refs := make(map[string]PublishedServiceRef, len(city.Services))
 	for _, item := range city.Services {
 		name := strings.TrimSpace(item.ServiceName)
@@ -77,5 +87,5 @@ func LoadCityPublicationRefs(path, cityPath string) (map[string]PublishedService
 		item.URL = strings.TrimSpace(item.URL)
 		refs[name] = item
 	}
-	return refs, true, nil
+	return refs
 }

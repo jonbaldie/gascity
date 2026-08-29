@@ -20,9 +20,17 @@ import (
 //
 // Port of yepanywhere's CodexSessionReader.convertEntriesToMessages.
 func ReadCodexFile(path string, _ int) (*Session, error) {
-	f, err := os.Open(path)
+	entries, diagnostics, err := readCodexEntries(path)
 	if err != nil {
 		return nil, err
+	}
+	return &Session{ID: codexSessionID(path), Messages: convertCodexEntries(entries), Diagnostics: diagnostics}, nil
+}
+
+func readCodexEntries(path string) ([]codexEntry, SessionDiagnostics, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, SessionDiagnostics{}, err
 	}
 	defer f.Close() //nolint:errcheck
 
@@ -50,106 +58,81 @@ func ReadCodexFile(path string, _ int) (*Session, error) {
 		entries = append(entries, codexEntry{raw: raw, line: string(line)})
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("scanning codex session file: %w", err)
+		return nil, SessionDiagnostics{}, fmt.Errorf("scanning codex session file: %w", err)
 	}
 	diagnostics.MalformedTail = lastNonEmptyLineMalformed
+	return entries, diagnostics, nil
+}
 
-	// Check if response_item entries contain user messages (preferred source).
-	hasResponseItemUser := false
-	for _, e := range entries {
-		if e.raw.Type == "response_item" {
-			var ri codexResponseItem
-			if json.Unmarshal(e.raw.Payload, &ri) == nil && ri.Type == "message" && ri.Role == "user" {
-				hasResponseItemUser = true
-				break
-			}
-		}
-	}
-
-	var messages []*Entry
-	idx := 0
-	var lastUUID string
-
+func convertCodexEntries(entries []codexEntry) []*Entry {
+	conversion := codexConversion{hasResponseItemUser: codexEntriesHaveResponseItemUser(entries)}
 	for _, e := range entries {
 		ts, _ := time.Parse(time.RFC3339Nano, e.raw.Timestamp)
+		conversion.append(codexEntryFor(e, conversion.idx, ts, conversion.hasResponseItemUser))
+	}
+	return conversion.messages
+}
 
-		switch e.raw.Type {
-		case "response_item":
-			entry := convertResponseItem(e.raw.Payload, e.line, idx, ts)
-			if entry != nil {
-				entry.ParentUUID = lastUUID
-				lastUUID = entry.UUID
-				messages = append(messages, entry)
-				idx++
-			}
-
-		case "event_msg":
-			var em codexEventMsg
-			if json.Unmarshal(e.raw.Payload, &em) != nil {
-				continue
-			}
-			switch em.Type {
-			case "user_message":
-				if hasResponseItemUser {
-					continue // prefer response_item user messages
-				}
-				entry := &Entry{
-					UUID:      fmt.Sprintf("codex-event-%d", idx),
-					Type:      "user",
-					Timestamp: ts,
-					Message:   mustMarshal(MessageContent{Role: "user", Content: mustMarshal(em.Message)}),
-					Raw:       json.RawMessage(e.line),
-				}
-				entry.ParentUUID = lastUUID
-				lastUUID = entry.UUID
-				messages = append(messages, entry)
-				idx++
-
-			case "agent_message":
-				// Skip — response_item has the complete text.
-				// Only include if no response_items exist.
-				if hasResponseItemUser {
-					continue
-				}
-				entry := &Entry{
-					UUID:      fmt.Sprintf("codex-event-%d", idx),
-					Type:      "assistant",
-					Timestamp: ts,
-					Message: mustMarshal(MessageContent{
-						Role:    "assistant",
-						Content: mustMarshal([]ContentBlock{{Type: "text", Text: em.Message}}),
-					}),
-					Raw: json.RawMessage(e.line),
-				}
-				entry.ParentUUID = lastUUID
-				lastUUID = entry.UUID
-				messages = append(messages, entry)
-				idx++
-
-			case "agent_reasoning":
-				entry := &Entry{
-					UUID:      fmt.Sprintf("codex-event-%d", idx),
-					Type:      "assistant",
-					Timestamp: ts,
-					Message: mustMarshal(MessageContent{
-						Role:    "assistant",
-						Content: mustMarshal([]ContentBlock{{Type: "thinking", Text: em.Text}}),
-					}),
-					Raw: json.RawMessage(e.line),
-				}
-				entry.ParentUUID = lastUUID
-				lastUUID = entry.UUID
-				messages = append(messages, entry)
-				idx++
-			}
+func codexEntriesHaveResponseItemUser(entries []codexEntry) bool {
+	for _, entry := range entries {
+		if entry.raw.Type != "response_item" {
+			continue
+		}
+		var item codexResponseItem
+		if json.Unmarshal(entry.raw.Payload, &item) == nil && item.Type == "message" && item.Role == "user" {
+			return true
 		}
 	}
+	return false
+}
 
-	return &Session{
-		ID:          codexSessionID(path),
-		Messages:    messages,
-		Diagnostics: diagnostics,
-	}, nil
+type codexConversion struct {
+	messages            []*Entry
+	idx                 int
+	lastUUID            string
+	hasResponseItemUser bool
+}
+
+func (c *codexConversion) append(entry *Entry) {
+	if entry == nil {
+		return
+	}
+	entry.ParentUUID = c.lastUUID
+	c.lastUUID = entry.UUID
+	c.messages = append(c.messages, entry)
+	c.idx++
+}
+
+func codexEntryFor(entry codexEntry, idx int, ts time.Time, hasResponseItemUser bool) *Entry {
+	switch entry.raw.Type {
+	case "response_item":
+		return convertResponseItem(entry.raw.Payload, entry.line, idx, ts)
+	case "event_msg":
+		return codexEventEntry(entry.raw.Payload, entry.line, idx, ts, hasResponseItemUser)
+	default:
+		return nil
+	}
+}
+
+func codexEventEntry(payload json.RawMessage, rawLine string, idx int, ts time.Time, hasResponseItemUser bool) *Entry {
+	var event codexEventMsg
+	if json.Unmarshal(payload, &event) != nil {
+		return nil
+	}
+	if hasResponseItemUser && (event.Type == "user_message" || event.Type == "agent_message") {
+		return nil
+	}
+	uuid := fmt.Sprintf("codex-event-%d", idx)
+	switch event.Type {
+	case "user_message":
+		return &Entry{UUID: uuid, Type: "user", Timestamp: ts, Message: mustMarshal(MessageContent{Role: "user", Content: mustMarshal(event.Message)}), Raw: json.RawMessage(rawLine)}
+	case "agent_message":
+		return &Entry{UUID: uuid, Type: "assistant", Timestamp: ts, Message: mustMarshal(MessageContent{Role: "assistant", Content: mustMarshal([]ContentBlock{{Type: "text", Text: event.Message}})}), Raw: json.RawMessage(rawLine)}
+	case "agent_reasoning":
+		return &Entry{UUID: uuid, Type: "assistant", Timestamp: ts, Message: mustMarshal(MessageContent{Role: "assistant", Content: mustMarshal([]ContentBlock{{Type: "thinking", Text: event.Text}})}), Raw: json.RawMessage(rawLine)}
+	default:
+		return nil
+	}
 }
 
 func convertResponseItem(payload json.RawMessage, rawLine string, idx int, ts time.Time) *Entry {
@@ -162,28 +145,7 @@ func convertResponseItem(payload json.RawMessage, rawLine string, idx int, ts ti
 
 	switch ri.Type {
 	case "message":
-		if ri.Role == "developer" {
-			return nil
-		}
-		// Concatenate all text blocks.
-		var fullText string
-		for _, c := range ri.Content {
-			fullText += c.Text
-		}
-		entryType := ri.Role
-		if entryType == "" {
-			entryType = "assistant"
-		}
-		return &Entry{
-			UUID:      uuid,
-			Type:      entryType,
-			Timestamp: ts,
-			Message: mustMarshal(MessageContent{
-				Role:    ri.Role,
-				Content: mustMarshal([]ContentBlock{{Type: "text", Text: fullText}}),
-			}),
-			Raw: json.RawMessage(rawLine),
-		}
+		return codexMessageEntry(ri, uuid, rawLine, ts)
 
 	case "reasoning":
 		var summaryText string
@@ -227,30 +189,48 @@ func convertResponseItem(payload json.RawMessage, rawLine string, idx int, ts ti
 		}
 
 	case "interaction":
-		requestID := firstNonEmpty(ri.RequestID, ri.ID)
-		return &Entry{
-			UUID:      uuid,
-			Type:      "assistant",
-			Timestamp: ts,
-			Message: mustMarshal(MessageContent{
-				Role: "assistant",
-				Content: mustMarshal([]ContentBlock{{
-					Type:      "interaction",
-					RequestID: requestID,
-					Kind:      ri.Kind,
-					State:     ri.State,
-					Text:      ri.Text,
-					Prompt:    ri.Prompt,
-					Options:   append([]string(nil), ri.Options...),
-					Action:    ri.Action,
-					Metadata:  cloneRawJSON(ri.Metadata),
-				}}),
-			}),
-			Raw: json.RawMessage(rawLine),
-		}
+		return codexInteractionEntry(ri, uuid, rawLine, ts)
 	}
 
 	return nil
+}
+
+func codexMessageEntry(ri codexResponseItem, uuid, rawLine string, ts time.Time) *Entry {
+	if ri.Role == "developer" {
+		return nil
+	}
+	var fullText string
+	for _, content := range ri.Content {
+		fullText += content.Text
+	}
+	entryType := ri.Role
+	if entryType == "" {
+		entryType = "assistant"
+	}
+	return &Entry{UUID: uuid, Type: entryType, Timestamp: ts, Message: mustMarshal(MessageContent{Role: ri.Role, Content: mustMarshal([]ContentBlock{{Type: "text", Text: fullText}})}), Raw: json.RawMessage(rawLine)}
+}
+
+func codexInteractionEntry(ri codexResponseItem, uuid, rawLine string, ts time.Time) *Entry {
+	return &Entry{
+		UUID:      uuid,
+		Type:      "assistant",
+		Timestamp: ts,
+		Message: mustMarshal(MessageContent{
+			Role: "assistant",
+			Content: mustMarshal([]ContentBlock{{
+				Type:      "interaction",
+				RequestID: firstNonEmpty(ri.RequestID, ri.ID),
+				Kind:      ri.Kind,
+				State:     ri.State,
+				Text:      ri.Text,
+				Prompt:    ri.Prompt,
+				Options:   append([]string(nil), ri.Options...),
+				Action:    ri.Action,
+				Metadata:  cloneRawJSON(ri.Metadata),
+			}}),
+		}),
+		Raw: json.RawMessage(rawLine),
+	}
 }
 
 func codexSessionID(path string) string {
@@ -293,22 +273,27 @@ type codexEventMsg struct {
 }
 
 type codexResponseItem struct {
-	Type      string             `json:"type"` // message, reasoning, function_call, function_call_output, interaction
-	Role      string             `json:"role,omitempty"`
-	Content   []codexTextContent `json:"content,omitempty"`
-	Summary   []codexTextContent `json:"summary,omitempty"`
-	CallID    string             `json:"call_id,omitempty"`
-	Name      string             `json:"name,omitempty"`
-	Output    string             `json:"output,omitempty"`
-	RequestID string             `json:"request_id,omitempty"`
-	ID        string             `json:"id,omitempty"`
-	Kind      string             `json:"kind,omitempty"`
-	State     string             `json:"state,omitempty"`
-	Text      string             `json:"text,omitempty"`
-	Prompt    string             `json:"prompt,omitempty"`
-	Options   []string           `json:"options,omitempty"`
-	Action    string             `json:"action,omitempty"`
-	Metadata  json.RawMessage    `json:"metadata,omitempty"`
+	Type    string             `json:"type"` // message, reasoning, function_call, function_call_output, interaction
+	Role    string             `json:"role,omitempty"`
+	Content []codexTextContent `json:"content,omitempty"`
+	Summary []codexTextContent `json:"summary,omitempty"`
+	CallID  string             `json:"call_id,omitempty"`
+	Name    string             `json:"name,omitempty"`
+	Output  string             `json:"output,omitempty"`
+	CodexInteractionFields
+}
+
+// CodexInteractionFields contains fields emitted for Codex interaction items.
+type CodexInteractionFields struct {
+	RequestID string          `json:"request_id,omitempty"`
+	ID        string          `json:"id,omitempty"`
+	Kind      string          `json:"kind,omitempty"`
+	State     string          `json:"state,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Prompt    string          `json:"prompt,omitempty"`
+	Options   []string        `json:"options,omitempty"`
+	Action    string          `json:"action,omitempty"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
 }
 
 type codexTextContent struct {

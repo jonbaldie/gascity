@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+type refreshedBead struct {
+	id   string
+	bead Bead
+}
+
 // Create passes through to the backing store and updates the cache.
 func (c *CachingStore) Create(b Bead) (Bead, error) {
 	created, err := c.backing.Create(b)
@@ -111,23 +116,29 @@ func (c *CachingStore) CloseAll(ids []string, metadata map[string]string) (int, 
 		return n, err
 	}
 
-	type refreshedBead struct {
-		id   string
-		bead Bead
-	}
+	refreshed, refreshFailed, refreshErr := c.refreshClosedBeads(ids)
+	notifications := c.applyClosedBeadRefresh(ids, refreshed, refreshFailed, refreshErr)
+	c.notifyChanges(notifications)
+	return n, errors.Join(err, refreshErr)
+}
+
+func (c *CachingStore) refreshClosedBeads(ids []string) ([]refreshedBead, map[string]struct{}, error) {
 	refreshed := make([]refreshedBead, 0, len(ids))
-	var refreshErr error
 	refreshFailed := make(map[string]struct{})
+	var refreshErr error
 	for _, id := range ids {
-		fresh, getErr := c.backing.Get(id)
-		if getErr != nil {
+		fresh, err := c.backing.Get(id)
+		if err != nil {
 			refreshFailed[id] = struct{}{}
-			refreshErr = errors.Join(refreshErr, fmt.Errorf("refresh bead after close-all %s: %w", id, getErr))
+			refreshErr = errors.Join(refreshErr, fmt.Errorf("refresh bead after close-all %s: %w", id, err))
 			continue
 		}
 		refreshed = append(refreshed, refreshedBead{id: id, bead: fresh})
 	}
+	return refreshed, refreshFailed, refreshErr
+}
 
+func (c *CachingStore) applyClosedBeadRefresh(ids []string, refreshed []refreshedBead, refreshFailed map[string]struct{}, refreshErr error) []cacheNotification {
 	notifications := make([]cacheNotification, 0, len(refreshed))
 	c.mu.Lock()
 	c.noteMutationLocked(ids...)
@@ -155,8 +166,7 @@ func (c *CachingStore) CloseAll(ids []string, metadata map[string]string) (int, 
 	c.markFreshLocked(time.Now())
 	c.updateStatsLocked()
 	c.mu.Unlock()
-	c.notifyChanges(notifications)
-	return n, errors.Join(err, refreshErr)
+	return notifications
 }
 
 // SetMetadata sets a single metadata key-value on a bead.
@@ -280,64 +290,32 @@ func (c *CachingStore) Delete(id string) error {
 }
 
 func applyUpdateOptsToBead(bead Bead, opts UpdateOpts) Bead {
-	if opts.Title != nil {
-		bead.Title = *opts.Title
-	}
-	if opts.Status != nil {
-		bead.Status = *opts.Status
-	}
-	if opts.Type != nil {
-		bead.Type = *opts.Type
-	}
-	if opts.Priority != nil {
-		bead.Priority = cloneIntPtr(opts.Priority)
-	}
-	if opts.Description != nil {
-		bead.Description = *opts.Description
-	}
-	if opts.ParentID != nil {
-		bead.ParentID = *opts.ParentID
-	}
-	if opts.Assignee != nil {
-		bead.Assignee = *opts.Assignee
-	}
-	if len(opts.Metadata) > 0 {
-		if bead.Metadata == nil {
-			bead.Metadata = make(map[string]string, len(opts.Metadata))
-		}
-		for key, value := range opts.Metadata {
-			bead.Metadata[key] = value
-		}
-	}
-	if len(opts.Labels) > 0 || len(opts.RemoveLabels) > 0 {
-		remove := make(map[string]struct{}, len(opts.RemoveLabels))
-		for _, label := range opts.RemoveLabels {
-			remove[label] = struct{}{}
-		}
-
-		labels := make([]string, 0, len(bead.Labels)+len(opts.Labels))
-		seen := make(map[string]struct{}, len(bead.Labels)+len(opts.Labels))
-		for _, label := range bead.Labels {
-			if _, drop := remove[label]; drop {
-				continue
-			}
-			if _, exists := seen[label]; exists {
-				continue
-			}
-			labels = append(labels, label)
-			seen[label] = struct{}{}
-		}
-		for _, label := range opts.Labels {
-			if _, drop := remove[label]; drop {
-				continue
-			}
-			if _, exists := seen[label]; exists {
-				continue
-			}
-			labels = append(labels, label)
-			seen[label] = struct{}{}
-		}
-		bead.Labels = labels
-	}
+	applyUpdateFields(&bead, opts)
+	applyUpdateMetadata(&bead, opts)
+	bead.Labels = applyCachingUpdateLabels(bead.Labels, opts)
 	return bead
+}
+
+func applyCachingUpdateLabels(existing []string, opts UpdateOpts) []string {
+	if len(opts.Labels) == 0 && len(opts.RemoveLabels) == 0 {
+		return existing
+	}
+	remove := make(map[string]struct{}, len(opts.RemoveLabels))
+	for _, label := range opts.RemoveLabels {
+		remove[label] = struct{}{}
+	}
+
+	labels := make([]string, 0, len(existing)+len(opts.Labels))
+	seen := make(map[string]struct{}, len(existing)+len(opts.Labels))
+	for _, label := range append(append([]string(nil), existing...), opts.Labels...) {
+		if _, drop := remove[label]; drop {
+			continue
+		}
+		if _, exists := seen[label]; exists {
+			continue
+		}
+		labels = append(labels, label)
+		seen[label] = struct{}{}
+	}
+	return labels
 }

@@ -18,6 +18,10 @@ func sessionOrigin(bead beads.Bead) string {
 	if isManualSessionBead(bead) {
 		return "manual"
 	}
+	return inferredSessionOrigin(bead)
+}
+
+func inferredSessionOrigin(bead beads.Bead) string {
 	if strings.TrimSpace(bead.Metadata[poolManagedMetadataKey]) == boolMetadata(true) {
 		return "ephemeral"
 	}

@@ -34,14 +34,21 @@ func humaResolveError(err error) error {
 
 func humaSessionManagerError(err error) error {
 	switch {
-	case errors.Is(err, session.ErrInvalidSessionName):
+	case isInvalidSessionError(err):
 		return huma.Error400BadRequest("invalid: " + err.Error())
-	case errors.Is(err, session.ErrSessionNameExists):
+	case isSessionConflictError(err):
 		return huma.Error409Conflict("conflict: " + err.Error())
-	case errors.Is(err, session.ErrInvalidSessionAlias):
-		return huma.Error400BadRequest("invalid: " + err.Error())
-	case errors.Is(err, session.ErrSessionAliasExists):
-		return huma.Error409Conflict("conflict: " + err.Error())
+	case humaInteractionError(err) != nil:
+		return humaInteractionError(err)
+	case errors.Is(err, session.ErrIllegalTransition):
+		return huma.Error409Conflict("illegal_transition: " + err.Error())
+	default:
+		return humaStoreError(err)
+	}
+}
+
+func humaInteractionError(err error) error {
+	switch {
 	case errors.Is(err, session.ErrInteractionUnsupported):
 		return huma.Error501NotImplemented("unsupported: " + err.Error())
 	case errors.Is(err, session.ErrPendingInteraction):
@@ -50,14 +57,8 @@ func humaSessionManagerError(err error) error {
 		return huma.Error409Conflict("no_pending: " + err.Error())
 	case errors.Is(err, session.ErrInteractionMismatch):
 		return huma.Error409Conflict("invalid_interaction: " + err.Error())
-	case errors.Is(err, session.ErrSessionClosed), errors.Is(err, session.ErrResumeRequired):
-		return huma.Error409Conflict("conflict: " + err.Error())
-	case errors.Is(err, session.ErrNotSession):
-		return huma.Error400BadRequest("invalid: " + err.Error())
-	case errors.Is(err, session.ErrIllegalTransition):
-		return huma.Error409Conflict("illegal_transition: " + err.Error())
 	default:
-		return humaStoreError(err)
+		return nil
 	}
 }
 

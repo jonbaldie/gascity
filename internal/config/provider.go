@@ -38,19 +38,6 @@ type OptionChoice struct {
 // Built-in presets are returned by BuiltinProviders(). Users can override
 // or define new providers via [providers.xxx] in city.toml.
 type ProviderSpec struct {
-	// Base names the parent provider this spec inherits from. Supported
-	// forms:
-	//   "<name>"          - custom first (self-excluded), then built-in
-	//   "builtin:<name>"  - force built-in lookup
-	//   "provider:<name>" - force custom lookup
-	//   ""                - explicit standalone opt-out
-	//   nil               - field absent; no explicit declaration
-	Base *string `toml:"base,omitempty"`
-	// ArgsAppend accumulates extra args after each layer's Args replacement.
-	ArgsAppend []string `toml:"args_append,omitempty"`
-	// OptionsSchemaMerge controls OptionsSchema merge mode across the
-	// chain: "replace" (default) or "by_key".
-	OptionsSchemaMerge string `toml:"options_schema_merge,omitempty" jsonschema:"enum=replace,enum=by_key"`
 	// DisplayName is the human-readable name shown in UI and logs.
 	DisplayName string `toml:"display_name,omitempty"`
 	// Command is the executable to run for this provider.
@@ -63,31 +50,12 @@ type ProviderSpec struct {
 	PromptFlag string `toml:"prompt_flag,omitempty"`
 	// ReadyDelayMs is milliseconds to wait after launch before the provider is considered ready.
 	ReadyDelayMs int `toml:"ready_delay_ms,omitempty" jsonschema:"minimum=0"`
-	// ReadyPromptPrefix is the string prefix that indicates the provider is ready for input.
-	ReadyPromptPrefix string `toml:"ready_prompt_prefix,omitempty"`
-	// ProcessNames lists process names to look for when checking if the provider is running.
-	ProcessNames []string `toml:"process_names,omitempty"`
-	// EmitsPermissionWarning is tri-state: nil = inherit, &true = enable,
-	// &false = explicit disable.
-	EmitsPermissionWarning *bool `toml:"emits_permission_warning,omitempty"`
 	// Env sets additional environment variables for the provider process.
 	Env map[string]string `toml:"env,omitempty"`
-	// PathCheck overrides the binary name used for PATH detection.
-	// When set, lookupProvider and detectProviderName use this instead
-	// of Command for exec.LookPath checks. Useful when Command is a
-	// shell wrapper (e.g. sh -c '...') but we need to verify the real
-	// binary is installed.
-	PathCheck string `toml:"path_check,omitempty"`
 	// SupportsACP indicates the binary speaks the Agent Client Protocol
 	// (JSON-RPC 2.0 over stdio). When an agent sets session = "acp",
 	// its resolved provider must have SupportsACP = true.
 	SupportsACP *bool `toml:"supports_acp,omitempty"`
-	// SupportsHooks indicates the provider has an executable hook mechanism
-	// (settings.json, plugins, etc.) for lifecycle events.
-	SupportsHooks *bool `toml:"supports_hooks,omitempty"`
-	// InstructionsFile is the filename the provider reads for project instructions
-	// (e.g., "CLAUDE.md", "AGENTS.md"). Empty defaults to "AGENTS.md".
-	InstructionsFile string `toml:"instructions_file,omitempty"`
 	// ResumeFlag is the CLI flag for resuming a session by ID.
 	// Empty means the provider does not support resume.
 	// Examples: "--resume" (claude), "resume" (codex)
@@ -96,6 +64,34 @@ type ProviderSpec struct {
 	//   "flag"       → command --resume <key>              (default)
 	//   "subcommand" → command resume <key>
 	ResumeStyle string `toml:"resume_style,omitempty"`
+	// ReadyPromptPrefix is the string prefix that indicates the provider is ready for input.
+	ReadyPromptPrefix string `toml:"ready_prompt_prefix,omitempty"`
+	// PathCheck overrides the binary name used for PATH detection.
+	// When set, lookupProvider and detectProviderName use this instead
+	// of Command for exec.LookPath checks. Useful when Command is a
+	// shell wrapper (e.g. sh -c '...') but we need to verify the real
+	// binary is installed.
+	PathCheck string `toml:"path_check,omitempty"`
+	// ACPCommand overrides Command when the session transport is ACP.
+	ACPCommand string `toml:"acp_command,omitempty"`
+	// ACPArgs overrides Args when the session transport is ACP.
+	ACPArgs []string `toml:"acp_args,omitempty"`
+	ProviderSpecAdvanced
+}
+
+// ProviderSpecAdvanced contains optional provider settings that are resolved
+// after the common command and session fields.
+type ProviderSpecAdvanced struct {
+	// Base names the parent provider this spec inherits from. Supported
+	// forms:
+	//   "<name>"          - custom first (self-excluded), then built-in
+	//   "builtin:<name>"  - force built-in lookup
+	//   "provider:<name>" - force custom lookup
+	//   ""                - explicit standalone opt-out
+	//   nil               - field absent; no explicit declaration
+	Base *string `toml:"base,omitempty"`
+	// ProcessNames lists process names to look for when checking if the provider is running.
+	ProcessNames []string `toml:"process_names,omitempty"`
 	// ResumeCommand is the full shell command to run when resuming a session.
 	// Supports {{.SessionKey}} template variable. When set, takes precedence
 	// over ResumeFlag/ResumeStyle. Example:
@@ -105,39 +101,31 @@ type ProviderSpec struct {
 	// Enables the Generate & Pass strategy for session key management.
 	// Example: "--session-id" (claude)
 	SessionIDFlag string `toml:"session_id_flag,omitempty"`
+	// OptionsSchema declares the configurable options this provider supports.
+	OptionsSchema []ProviderOption `toml:"options_schema,omitempty" json:"-"`
+	// OptionDefaults overrides the Default value in OptionsSchema entries.
+	OptionDefaults map[string]string `toml:"option_defaults,omitempty"`
+	// ArgsAppend accumulates extra args after each layer's Args replacement.
+	ArgsAppend []string `toml:"args_append,omitempty"`
+	// OptionsSchemaMerge controls OptionsSchema merge mode across the
+	// chain: "replace" (default) or "by_key".
+	OptionsSchemaMerge string `toml:"options_schema_merge,omitempty" jsonschema:"enum=replace,enum=by_key"`
+	// EmitsPermissionWarning is tri-state: nil = inherit, &true = enable,
+	// &false = explicit disable.
+	EmitsPermissionWarning *bool `toml:"emits_permission_warning,omitempty"`
+	// SupportsHooks indicates the provider has an executable hook mechanism
+	// (settings.json, plugins, etc.) for lifecycle events.
+	SupportsHooks *bool `toml:"supports_hooks,omitempty"`
+	// InstructionsFile is the filename the provider reads for project instructions
+	// (e.g., "CLAUDE.md", "AGENTS.md"). Empty defaults to "AGENTS.md".
+	InstructionsFile string `toml:"instructions_file,omitempty"`
 	// PermissionModes maps permission mode names to CLI flags.
 	// Example: {"unrestricted": "--dangerously-skip-permissions", "plan": "--permission-mode plan"}
-	// This is a config-only lookup table consumed by external clients
-	// (e.g., Mission Control) to populate permission mode dropdowns.
-	// Launch-time flag substitution is planned for a follow-up PR —
-	// currently no runtime code reads this field.
 	PermissionModes map[string]string `toml:"permission_modes,omitempty"`
-	// OptionDefaults overrides the Default value in OptionsSchema entries
-	// without redefining the schema itself. Keys are option keys (e.g.,
-	// "permission_mode"), values are choice values (e.g., "unrestricted").
-	// city.toml users set this to customize provider behavior without
-	// touching Args or OptionsSchema.
-	OptionDefaults map[string]string `toml:"option_defaults,omitempty"`
-	// OptionsSchema declares the configurable options this provider supports.
-	// Each option maps to CLI args via its Choices[].FlagArgs field.
-	// Serialized via a dedicated DTO (not directly to JSON) so FlagArgs stays server-side.
-	OptionsSchema []ProviderOption `toml:"options_schema,omitempty" json:"-"`
 	// PrintArgs are CLI arguments that enable one-shot non-interactive mode.
-	// The provider prints its response to stdout and exits. When empty, the
-	// provider does not support one-shot invocation.
-	// Examples: ["-p"] (claude, gemini), ["exec"] (codex)
 	PrintArgs []string `toml:"print_args,omitempty"`
 	// TitleModel is the OptionsSchema model key used for title generation.
-	// Resolved via the "model" option in OptionsSchema to get FlagArgs.
-	// Defaults to the cheapest/fastest model for each provider.
-	// Examples: "haiku" (claude), "o4-mini" (codex), "gemini-2.5-flash" (gemini)
 	TitleModel string `toml:"title_model,omitempty"`
-	// ACPCommand overrides Command when the session transport is ACP.
-	// When empty, Command is used for both tmux and ACP transports.
-	ACPCommand string `toml:"acp_command,omitempty"`
-	// ACPArgs overrides Args when the session transport is ACP.
-	// When nil, Args is used for both tmux and ACP transports.
-	ACPArgs []string `toml:"acp_args,omitempty"`
 }
 
 // Reserved prefixes for the Base field.
@@ -164,47 +152,54 @@ type ChainEntry struct {
 // ResolvedProvider is the fully-merged, ready-to-use provider config.
 // All fields are populated after resolution (built-in + city override + agent override).
 type ResolvedProvider struct {
-	Name string
-	// Kind is the canonical builtin provider name when this provider derives
-	// from a builtin (e.g. "claude" even if Name is "my-fast-claude"). Empty
-	// when the provider is fully custom with no builtin base.
-	//
-	// Deprecated: use BuiltinAncestor. Kept during transition.
-	Kind string
-	// BuiltinAncestor is the nearest built-in provider in the resolved
-	// chain, derived from hop identity during the chain walk.
+	Command       string
+	Args          []string
+	PromptMode    string
+	PromptFlag    string
+	ResumeFlag    string
+	ResumeStyle   string
+	ResumeCommand string
+	SessionIDFlag string
+	PrintArgs     []string
+	ResolvedProviderTransport
+	ResolvedProviderOptions
+	ResolvedProviderState
+}
+
+// ResolvedProviderTransport contains the provider identity and transport
+// settings used when creating a session.
+type ResolvedProviderTransport struct {
+	Name            string
+	SupportsACP     bool
+	ACPCommand      string
+	ACPArgs         []string
+	Kind            string
 	BuiltinAncestor string
+}
+
+// ResolvedProviderOptions contains the resolved option schema and defaults
+// used for provider launch and title generation.
+type ResolvedProviderOptions struct {
+	TitleModel        string
+	OptionsSchema     []ProviderOption
+	EffectiveDefaults map[string]string
+}
+
+// ResolvedProviderState contains the resolved provider fields that are not
+// part of the common command and session surface.
+type ResolvedProviderState struct {
 	// Chain records the resolved ancestry from leaf (index 0) to root.
 	Chain []HopIdentity
 	// Provenance records per-field and per-map-key layer attribution.
 	Provenance             ProviderProvenance
-	Command                string
-	Args                   []string
-	PromptMode             string
-	PromptFlag             string
 	ReadyDelayMs           int
 	ReadyPromptPrefix      string
 	ProcessNames           []string
 	EmitsPermissionWarning bool
 	Env                    map[string]string
-	SupportsACP            bool
 	SupportsHooks          bool
 	InstructionsFile       string
-	ResumeFlag             string
-	ResumeStyle            string
-	ResumeCommand          string
-	SessionIDFlag          string
 	PermissionModes        map[string]string
-	OptionsSchema          []ProviderOption
-	PrintArgs              []string
-	TitleModel             string
-	ACPCommand             string
-	ACPArgs                []string
-	// EffectiveDefaults is the fully-merged option default map.
-	// Computed from: schema Default -> provider OptionDefaults -> agent OptionDefaults.
-	// Used by ResolveDefaultArgs() to produce CLI flags and by the API to
-	// tell MC what pre-selections to show.
-	EffectiveDefaults map[string]string
 }
 
 // CommandString returns the full command line: command followed by args.
@@ -235,7 +230,7 @@ func (rp *ResolvedProvider) ACPCommandString() string {
 
 // DefaultSessionTransport returns the transport used for provider-backed
 // sessions when no template-level session override exists.
-func (rp *ResolvedProvider) DefaultSessionTransport() string {
+func (rp *ResolvedProviderTransport) DefaultSessionTransport() string {
 	if rp == nil || !rp.SupportsACP {
 		return ""
 	}
@@ -254,7 +249,7 @@ func (rp *ResolvedProvider) DefaultSessionTransport() string {
 
 // ProviderSessionCreateTransport returns the transport to use when creating a
 // provider-backed session without any template-level session override.
-func (rp *ResolvedProvider) ProviderSessionCreateTransport() string {
+func (rp *ResolvedProviderTransport) ProviderSessionCreateTransport() string {
 	if rp == nil || !rp.SupportsACP {
 		return ""
 	}
@@ -283,7 +278,7 @@ func ResolveSessionCreateTransport(agentSession string, resolved *ResolvedProvid
 // TitleModelFlagArgs resolves the TitleModel key against the "model"
 // OptionsSchema entry. Returns the CLI flag args for the title model,
 // or nil if TitleModel is empty or not found in the schema.
-func (rp *ResolvedProvider) TitleModelFlagArgs() []string {
+func (rp *ResolvedProviderOptions) TitleModelFlagArgs() []string {
 	if rp.TitleModel == "" {
 		return nil
 	}
@@ -305,7 +300,7 @@ func (rp *ResolvedProvider) TitleModelFlagArgs() []string {
 // FlagArgs are emitted. Options with no effective default (or whose
 // default is "") are skipped.
 // Args are emitted in schema declaration order for deterministic output.
-func (rp *ResolvedProvider) ResolveDefaultArgs() []string {
+func (rp *ResolvedProviderOptions) ResolveDefaultArgs() []string {
 	var args []string
 	for _, opt := range rp.OptionsSchema {
 		value := rp.EffectiveDefaults[opt.Key]
@@ -322,7 +317,7 @@ func (rp *ResolvedProvider) ResolveDefaultArgs() []string {
 
 // pathCheckBinary returns the binary name to use for PATH detection.
 // If PathCheck is set, it is used; otherwise Command is used directly.
-func (ps *ProviderSpec) pathCheckBinary() string {
+func pathCheckBinary(ps ProviderSpec) string {
 	if ps.PathCheck != "" {
 		return ps.PathCheck
 	}
@@ -359,34 +354,33 @@ func BuiltinProviders() map[string]ProviderSpec {
 
 func providerSpecFromWorker(spec workerbuiltin.BuiltinProviderSpec) ProviderSpec {
 	return ProviderSpec{
-		Base:                   nil,
-		ArgsAppend:             nil,
-		OptionsSchemaMerge:     "",
-		DisplayName:            spec.DisplayName,
-		Command:                spec.Command,
-		Args:                   cloneStrings(spec.Args),
-		PromptMode:             spec.PromptMode,
-		PromptFlag:             spec.PromptFlag,
-		ReadyDelayMs:           spec.ReadyDelayMs,
-		ReadyPromptPrefix:      spec.ReadyPromptPrefix,
-		ProcessNames:           cloneStrings(spec.ProcessNames),
-		EmitsPermissionWarning: boolPtr(spec.EmitsPermissionWarning),
-		Env:                    cloneStringMap(spec.Env),
-		PathCheck:              spec.PathCheck,
-		SupportsACP:            boolPtr(spec.SupportsACP),
-		SupportsHooks:          boolPtr(spec.SupportsHooks),
-		InstructionsFile:       spec.InstructionsFile,
-		ResumeFlag:             spec.ResumeFlag,
-		ResumeStyle:            spec.ResumeStyle,
-		ResumeCommand:          spec.ResumeCommand,
-		SessionIDFlag:          spec.SessionIDFlag,
-		PermissionModes:        cloneStringMap(spec.PermissionModes),
-		OptionDefaults:         cloneStringMap(spec.OptionDefaults),
-		OptionsSchema:          providerOptionsFromWorker(spec.OptionsSchema),
-		PrintArgs:              cloneStrings(spec.PrintArgs),
-		TitleModel:             spec.TitleModel,
-		ACPCommand:             spec.ACPCommand,
-		ACPArgs:                cloneStrings(spec.ACPArgs),
+		DisplayName:       spec.DisplayName,
+		Command:           spec.Command,
+		Args:              cloneStrings(spec.Args),
+		PromptMode:        spec.PromptMode,
+		PromptFlag:        spec.PromptFlag,
+		ReadyDelayMs:      spec.ReadyDelayMs,
+		Env:               cloneStringMap(spec.Env),
+		SupportsACP:       boolPtr(spec.SupportsACP),
+		ResumeFlag:        spec.ResumeFlag,
+		ResumeStyle:       spec.ResumeStyle,
+		ReadyPromptPrefix: spec.ReadyPromptPrefix,
+		PathCheck:         spec.PathCheck,
+		ACPCommand:        spec.ACPCommand,
+		ACPArgs:           cloneStrings(spec.ACPArgs),
+		ProviderSpecAdvanced: ProviderSpecAdvanced{
+			ProcessNames:           cloneStrings(spec.ProcessNames),
+			ResumeCommand:          spec.ResumeCommand,
+			SessionIDFlag:          spec.SessionIDFlag,
+			OptionsSchema:          providerOptionsFromWorker(spec.OptionsSchema),
+			OptionDefaults:         cloneStringMap(spec.OptionDefaults),
+			EmitsPermissionWarning: boolPtr(spec.EmitsPermissionWarning),
+			SupportsHooks:          boolPtr(spec.SupportsHooks),
+			InstructionsFile:       spec.InstructionsFile,
+			PermissionModes:        cloneStringMap(spec.PermissionModes),
+			PrintArgs:              cloneStrings(spec.PrintArgs),
+			TitleModel:             spec.TitleModel,
+		},
 	}
 }
 

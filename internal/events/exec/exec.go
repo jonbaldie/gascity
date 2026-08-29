@@ -104,9 +104,11 @@ func (p *Provider) Watch(ctx context.Context, afterSeq uint64) (events.Watcher, 
 		return nil, fmt.Errorf("exec events provider: start watch: %w", err)
 	}
 	return &execWatcher{
-		cmd:     cmd,
-		scanner: bufio.NewScanner(stdout),
-		ctx:     ctx,
+		state: &execWatcherState{
+			cmd:     cmd,
+			scanner: bufio.NewScanner(stdout),
+			ctx:     ctx,
+		},
 	}, nil
 }
 
@@ -176,6 +178,10 @@ func unmarshalEvents(data string) ([]events.Event, error) {
 
 // execWatcher reads NDJSON events from a long-running subprocess.
 type execWatcher struct {
+	state *execWatcherState
+}
+
+type execWatcherState struct {
 	cmd     *exec.Cmd
 	scanner *bufio.Scanner
 	ctx     context.Context
@@ -183,18 +189,18 @@ type execWatcher struct {
 
 // Next reads the next event from the subprocess stdout.
 func (w *execWatcher) Next() (events.Event, error) {
-	if !w.scanner.Scan() {
-		if err := w.scanner.Err(); err != nil {
+	if !w.state.scanner.Scan() {
+		if err := w.state.scanner.Err(); err != nil {
 			return events.Event{}, err
 		}
 		// EOF — subprocess exited.
-		if err := w.ctx.Err(); err != nil {
+		if err := w.state.ctx.Err(); err != nil {
 			return events.Event{}, err
 		}
 		return events.Event{}, fmt.Errorf("exec events watcher: subprocess exited")
 	}
 	var e events.Event
-	if err := json.Unmarshal(w.scanner.Bytes(), &e); err != nil {
+	if err := json.Unmarshal(w.state.scanner.Bytes(), &e); err != nil {
 		return events.Event{}, fmt.Errorf("exec events watcher: unmarshal: %w", err)
 	}
 	return e, nil
@@ -202,10 +208,10 @@ func (w *execWatcher) Next() (events.Event, error) {
 
 // Close kills the subprocess and waits for it to exit.
 func (w *execWatcher) Close() error {
-	if w.cmd.Process != nil {
-		_ = w.cmd.Process.Kill()
+	if w.state.cmd.Process != nil {
+		_ = w.state.cmd.Process.Kill()
 	}
-	return w.cmd.Wait()
+	return w.state.cmd.Wait()
 }
 
 // Compile-time interface check.

@@ -136,29 +136,28 @@ func doPackList(stdout, stderr io.Writer) int {
 	lock, _ := config.ReadLock(cityPath)
 
 	for name, src := range cfg.Packs {
-		cached := "not cached"
-		cachePath := config.PackCachePath(cityPath, name, src)
-		fs := fsys.OSFS{}
-		if _, statErr := fs.ReadFile(filepath.Join(cachePath, "pack.toml")); statErr == nil {
-			cached = "cached"
-		}
-
-		ref := src.Ref
-		if ref == "" {
-			ref = "HEAD"
-		}
-
-		line := fmt.Sprintf("%-20s %-40s ref=%-12s %s", name, src.Source, ref, cached)
-
-		if lt, ok := lock.Packs[name]; ok && lt.Commit != "" {
-			commit := lt.Commit
-			if len(commit) > 12 {
-				commit = commit[:12]
-			}
-			line += fmt.Sprintf("  commit=%s", commit)
-		}
-
-		fmt.Fprintln(stdout, line) //nolint:errcheck
+		fmt.Fprintln(stdout, packListLine(cityPath, name, src, lock)) //nolint:errcheck
 	}
 	return 0
+}
+
+func packListLine(cityPath, name string, src config.PackSource, lock *config.PackLock) string {
+	cached := "not cached"
+	cachePath := config.PackCachePath(cityPath, name, src)
+	if _, statErr := (fsys.OSFS{}).ReadFile(filepath.Join(cachePath, "pack.toml")); statErr == nil {
+		cached = "cached"
+	}
+	ref := src.Ref
+	if ref == "" {
+		ref = "HEAD"
+	}
+	line := fmt.Sprintf("%-20s %-40s ref=%-12s %s", name, src.Source, ref, cached)
+	if lt, ok := lock.Packs[name]; ok && lt.Commit != "" {
+		commit := lt.Commit
+		if len(commit) > 12 {
+			commit = commit[:12]
+		}
+		line += fmt.Sprintf("  commit=%s", commit)
+	}
+	return line
 }

@@ -33,72 +33,105 @@ func (d *Doctor) Register(c Check) {
 func (d *Doctor) Run(ctx *CheckContext, w io.Writer, fix bool) *Report {
 	r := &Report{}
 	for _, c := range d.checks {
-		result := c.Run(ctx)
-
-		// Attempt fix if requested and the check supports it.
-		if fix && result.Status != StatusOK && c.CanFix() {
-			if err := c.Fix(ctx); err == nil {
-				// Re-run to verify the fix worked.
-				result = c.Run(ctx)
-				if result.Status == StatusOK {
-					result.Fixed = true
-				} else {
-					result.FixAttempted = true
-				}
-			} else {
-				result.FixError = err.Error()
-				result.FixAttempted = true
-			}
-		}
-
+		result := runCheck(c, ctx, fix)
 		printResult(w, result, ctx.Verbose)
-
-		switch {
-		case result.Fixed:
-			r.Fixed++
-			r.Passed++ // Fixed counts as passed.
-		case result.Status == StatusOK:
-			r.Passed++
-		case result.Status == StatusWarning:
-			r.Warned++
-		case result.Status == StatusError:
-			r.Failed++
-		}
+		addResultToReport(r, result)
 	}
 	return r
 }
 
+func runCheck(c Check, ctx *CheckContext, fix bool) *CheckResult {
+	result := c.Run(ctx)
+	if !fix || result.Status == StatusOK || !c.CanFix() {
+		return result
+	}
+	return fixCheck(c, ctx, result)
+}
+
+func fixCheck(c Check, ctx *CheckContext, result *CheckResult) *CheckResult {
+	if err := c.Fix(ctx); err != nil {
+		result.FixError = err.Error()
+		result.FixAttempted = true
+		return result
+	}
+	result = c.Run(ctx)
+	if result.Status == StatusOK {
+		result.Fixed = true
+		return result
+	}
+	result.FixAttempted = true
+	return result
+}
+
+func addResultToReport(report *Report, result *CheckResult) {
+	switch {
+	case result.Fixed:
+		report.Fixed++
+		report.Passed++ // Fixed counts as passed.
+	case result.Status == StatusOK:
+		report.Passed++
+	case result.Status == StatusWarning:
+		report.Warned++
+	case result.Status == StatusError:
+		report.Failed++
+	}
+}
+
 // printResult writes a single check result line to w.
 func printResult(w io.Writer, r *CheckResult, verbose bool) {
-	var icon string
-	switch {
-	case r.Fixed:
-		icon = "✓" // Fixed shows as pass.
-	case r.Status == StatusOK:
-		icon = "✓"
-	case r.Status == StatusWarning:
-		icon = "⚠"
-	case r.Status == StatusError:
-		icon = "✗"
-	}
+	fmt.Fprintf(w, "  %s %s — %s%s\n", resultIcon(r), r.Name, r.Message, resultSuffix(r)) //nolint:errcheck // best-effort output
+	printResultDetails(w, r, verbose)
+	printFixOutcome(w, r)
+}
 
-	suffix := ""
-	if r.Fixed {
-		suffix = " (fixed)"
+func resultIcon(r *CheckResult) string {
+	switch {
+	case r.Fixed, r.Status == StatusOK:
+		return "✓"
+	case r.Status == StatusWarning:
+		return "⚠"
+	case r.Status == StatusError:
+		return "✗"
+	default:
+		return ""
 	}
-	fmt.Fprintf(w, "  %s %s — %s%s\n", icon, r.Name, r.Message, suffix) //nolint:errcheck // best-effort output
+}
+
+func resultSuffix(r *CheckResult) string {
+	if r.Fixed {
+		return " (fixed)"
+	}
+	return ""
+}
+
+func printResultDetails(w io.Writer, r *CheckResult, verbose bool) {
 	if verbose {
 		for _, d := range r.Details {
 			fmt.Fprintf(w, "      %s\n", d) //nolint:errcheck // best-effort output
 		}
 	}
-	if r.FixError != "" && r.Status != StatusOK && !r.Fixed {
-		fmt.Fprintf(w, "      fix failed: %s\n", r.FixError) //nolint:errcheck // best-effort output
-	} else if r.FixAttempted && r.Status != StatusOK && !r.Fixed {
-		fmt.Fprintf(w, "      fix attempted; check still failing\n") //nolint:errcheck // best-effort output
+}
+
+func printFixOutcome(w io.Writer, r *CheckResult) {
+	if !shouldPrintFixOutcome(r) {
+		return
 	}
-	if r.FixHint != "" && r.Status != StatusOK && !r.Fixed {
+	printFixFailure(w, r)
+	if r.FixHint != "" {
 		fmt.Fprintf(w, "      hint: %s\n", r.FixHint) //nolint:errcheck // best-effort output
+	}
+}
+
+func shouldPrintFixOutcome(r *CheckResult) bool {
+	return r.Status != StatusOK && !r.Fixed
+}
+
+func printFixFailure(w io.Writer, r *CheckResult) {
+	switch {
+	case r.FixError != "":
+		fmt.Fprintf(w, "      fix failed: %s\n", r.FixError) //nolint:errcheck // best-effort output
+	case r.FixAttempted:
+		fmt.Fprintf(w, "      fix attempted; check still failing\n") //nolint:errcheck // best-effort output
 	}
 }
 

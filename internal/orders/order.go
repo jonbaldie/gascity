@@ -54,6 +54,10 @@ type Order struct {
 // ScopedName returns a rig-qualified key for label scoping.
 // City-level: "dolt-health". Rig-level: "dolt-health:rig:demo-repo".
 func (a *Order) ScopedName() string {
+	return scopedOrderName(a)
+}
+
+func scopedOrderName(a *Order) string {
 	if a.Rig == "" {
 		return a.Name
 	}
@@ -102,6 +106,10 @@ type orderFile struct {
 
 // IsEnabled reports whether the order is enabled. Defaults to true if not set.
 func (a *Order) IsEnabled() bool {
+	return isOrderEnabled(a)
+}
+
+func isOrderEnabled(a *Order) bool {
 	if a.Enabled == nil {
 		return true
 	}
@@ -111,18 +119,26 @@ func (a *Order) IsEnabled() bool {
 // IsExec reports whether this order uses exec (script) dispatch
 // rather than formula (wisp) dispatch.
 func (a *Order) IsExec() bool {
+	return isExecOrder(a)
+}
+
+func isExecOrder(a *Order) bool {
 	return a.Exec != ""
 }
 
 // TimeoutOrDefault returns the order's configured timeout, or the
 // default: 300s for exec orders, 30s for formula orders.
 func (a *Order) TimeoutOrDefault() time.Duration {
+	return orderTimeoutOrDefault(a)
+}
+
+func orderTimeoutOrDefault(a *Order) time.Duration {
 	if a.Timeout != "" {
 		if d, err := time.ParseDuration(a.Timeout); err == nil {
 			return d
 		}
 	}
-	if a.IsExec() {
+	if isExecOrder(a) {
 		return 300 * time.Second
 	}
 	return 30 * time.Second
@@ -139,49 +155,77 @@ func Parse(data []byte) (Order, error) {
 
 // Validate checks an Order for structural correctness based on its trigger type.
 func Validate(a Order) error {
-	// formula XOR exec — exactly one required.
+	if err := validateExecution(a); err != nil {
+		return err
+	}
+	if err := validateOrderTimeout(a); err != nil {
+		return err
+	}
+	return validateTrigger(a)
+}
+
+func validateExecution(a Order) error {
 	if a.Formula == "" && a.Exec == "" {
 		return fmt.Errorf("order %q: formula or exec is required", a.Name)
 	}
 	if a.Formula != "" && a.Exec != "" {
 		return fmt.Errorf("order %q: formula and exec are mutually exclusive", a.Name)
 	}
-	// Exec orders must not have a pool (no agent pipeline).
 	if a.Exec != "" && a.Pool != "" {
 		return fmt.Errorf("order %q: exec orders cannot have a pool", a.Name)
 	}
-	// Validate timeout if set.
-	if a.Timeout != "" {
-		if _, err := time.ParseDuration(a.Timeout); err != nil {
-			return fmt.Errorf("order %q: invalid timeout %q: %w", a.Name, a.Timeout, err)
-		}
+	return nil
+}
+
+func validateOrderTimeout(a Order) error {
+	if a.Timeout == "" {
+		return nil
 	}
+	if _, err := time.ParseDuration(a.Timeout); err != nil {
+		return fmt.Errorf("order %q: invalid timeout %q: %w", a.Name, a.Timeout, err)
+	}
+	return nil
+}
+
+func validateTrigger(a Order) error {
 	switch a.Trigger {
 	case "cooldown":
-		if a.Interval == "" {
-			return fmt.Errorf("order %q: cooldown trigger requires interval", a.Name)
-		}
-		if _, err := time.ParseDuration(a.Interval); err != nil {
-			return fmt.Errorf("order %q: invalid interval %q: %w", a.Name, a.Interval, err)
-		}
+		return validateCooldownTrigger(a)
 	case "cron":
-		if a.Schedule == "" {
-			return fmt.Errorf("order %q: cron trigger requires schedule", a.Name)
-		}
+		return validateRequiredTriggerField(a, a.Schedule, "cron")
 	case "condition":
-		if a.Check == "" {
-			return fmt.Errorf("order %q: condition trigger requires check command", a.Name)
-		}
+		return validateRequiredTriggerField(a, a.Check, "condition")
 	case "event":
-		if a.On == "" {
-			return fmt.Errorf("order %q: event trigger requires on (event type)", a.Name)
-		}
+		return validateRequiredTriggerField(a, a.On, "event")
 	case "manual":
-		// No additional fields required.
+		return nil
 	case "":
 		return fmt.Errorf("order %q: trigger is required", a.Name)
 	default:
 		return fmt.Errorf("order %q: unknown trigger type %q", a.Name, a.Trigger)
 	}
+}
+
+func validateCooldownTrigger(a Order) error {
+	if a.Interval == "" {
+		return fmt.Errorf("order %q: cooldown trigger requires interval", a.Name)
+	}
+	if _, err := time.ParseDuration(a.Interval); err != nil {
+		return fmt.Errorf("order %q: invalid interval %q: %w", a.Name, a.Interval, err)
+	}
 	return nil
+}
+
+func validateRequiredTriggerField(a Order, value, trigger string) error {
+	if value != "" {
+		return nil
+	}
+	switch trigger {
+	case "cron":
+		return fmt.Errorf("order %q: cron trigger requires schedule", a.Name)
+	case "condition":
+		return fmt.Errorf("order %q: condition trigger requires check command", a.Name)
+	default:
+		return fmt.Errorf("order %q: event trigger requires on (event type)", a.Name)
+	}
 }

@@ -56,6 +56,10 @@ func applyOverride(a *Order, ov *Override) {
 	if ov.Enabled != nil {
 		a.Enabled = ov.Enabled
 	}
+	applyOverrideStrings(a, ov)
+}
+
+func applyOverrideStrings(a *Order, ov *Override) {
 	if ov.Trigger != nil {
 		a.Trigger = *ov.Trigger
 	}

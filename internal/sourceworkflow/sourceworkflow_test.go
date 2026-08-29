@@ -283,7 +283,7 @@ func TestListLiveRootsTreatsLegacyRootAsStoreScoped(t *testing.T) {
 }
 
 type parentLastCloseStore struct {
-	*beads.MemStore
+	beads.Store
 }
 
 func (s *parentLastCloseStore) CloseAll(ids []string, metadata map[string]string) (int, error) {
@@ -305,11 +305,11 @@ func (s *parentLastCloseStore) CloseAll(ids []string, metadata map[string]string
 			return 0, fmt.Errorf("parent %s closed before child %s", bead.ParentID, bead.ID)
 		}
 	}
-	return s.MemStore.CloseAll(ids, metadata)
+	return s.Store.CloseAll(ids, metadata)
 }
 
 func TestCloseWorkflowSubtreeClosesDeepestChildrenFirst(t *testing.T) {
-	store := &parentLastCloseStore{MemStore: beads.NewMemStore()}
+	store := &parentLastCloseStore{Store: beads.NewMemStore()}
 
 	root, err := store.Create(beads.Bead{Title: "root", Type: "task"})
 	if err != nil {

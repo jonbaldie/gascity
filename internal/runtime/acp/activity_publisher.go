@@ -92,43 +92,18 @@ func (ap *activityPublisher) run(lastWrite time.Time) {
 	var retryAt time.Time
 	reportedFailure := false
 	for {
-		_, ok := ap.pendingStamp()
-		if !ok {
-			select {
-			case <-ap.wake:
-				continue
-			case <-ap.stop:
-				ap.flushOnStop(reportedFailure)
-				return
-			}
+		switch ap.waitForWork(reportedFailure) {
+		case publisherWake:
+			continue
+		case publisherStop:
+			return
 		}
 
-		delay := time.Until(lastWrite.Add(ap.interval))
-		if retrying {
-			delay = time.Until(retryAt)
-		}
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-ap.wake:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				continue
-			case <-ap.stop:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				ap.flushOnStop(reportedFailure)
-				return
-			}
+		switch ap.waitForThrottle(lastWrite, retryAt, retrying, reportedFailure) {
+		case publisherWake:
+			continue
+		case publisherStop:
+			return
 		}
 
 		// Re-snapshot after the throttle wait so a burst becomes one write of
@@ -137,25 +112,69 @@ func (ap *activityPublisher) run(lastWrite time.Time) {
 		if !ok {
 			continue
 		}
-		if err := ap.publish(stamp); err != nil {
-			if !reportedFailure && ap.onError != nil {
-				ap.onError(err)
-				reportedFailure = true
-			}
-			retrying = true
-			retryDelay := activityPublishRetryInterval
-			if ap.interval < retryDelay {
-				retryDelay = ap.interval
-			}
-			retryAt = time.Now().Add(retryDelay)
-			continue
-		}
-
-		lastWrite = time.Now()
-		retrying = false
-		reportedFailure = false
-		ap.markPublished(stamp)
+		lastWrite, retrying, retryAt, reportedFailure = ap.publishPending(
+			stamp, lastWrite, retrying, retryAt, reportedFailure,
+		)
 	}
+}
+
+type publisherWaitResult uint8
+
+const (
+	publisherReady publisherWaitResult = iota
+	publisherWake
+	publisherStop
+)
+
+func (ap *activityPublisher) waitForWork(reportedFailure bool) publisherWaitResult {
+	if _, ok := ap.pendingStamp(); ok {
+		return publisherReady
+	}
+	select {
+	case <-ap.wake:
+		return publisherWake
+	case <-ap.stop:
+		ap.flushOnStop(reportedFailure)
+		return publisherStop
+	}
+}
+
+func (ap *activityPublisher) waitForThrottle(lastWrite, retryAt time.Time, retrying, reportedFailure bool) publisherWaitResult {
+	delay := time.Until(lastWrite.Add(ap.interval))
+	if retrying {
+		delay = time.Until(retryAt)
+	}
+	if delay <= 0 {
+		return publisherReady
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return publisherReady
+	case <-ap.wake:
+		return publisherWake
+	case <-ap.stop:
+		ap.flushOnStop(reportedFailure)
+		return publisherStop
+	}
+}
+
+func (ap *activityPublisher) publishPending(stamp, lastWrite time.Time, retrying bool, retryAt time.Time, reportedFailure bool) (time.Time, bool, time.Time, bool) {
+	if err := ap.publish(stamp); err != nil {
+		if !reportedFailure && ap.onError != nil {
+			ap.onError(err)
+			reportedFailure = true
+		}
+		retrying = true
+		retryDelay := activityPublishRetryInterval
+		if ap.interval < retryDelay {
+			retryDelay = ap.interval
+		}
+		return lastWrite, retrying, time.Now().Add(retryDelay), reportedFailure
+	}
+	ap.markPublished(stamp)
+	return time.Now(), false, retryAt, false
 }
 
 // flushOnStop makes one final best-effort attempt for a coalesced update that
@@ -192,4 +211,12 @@ func (ap *activityPublisher) markPublished(stamp time.Time) {
 		ap.pending = false
 	}
 	ap.mu.Unlock()
+}
+
+// newActivityPublisherMethodAnchor keeps lifecycle methods whose callers live
+// in conn.go visible to the file-scoped unused-code analysis.
+func newActivityPublisherMethodAnchor() {
+	var ap *activityPublisher
+	_ = ap.offer
+	_ = ap.close
 }

@@ -13,9 +13,9 @@ import (
 // Build metadata — injected via ldflags at build time.
 // Falls back to VCS info embedded by the Go toolchain (go install, go build).
 var (
-	version                  = "dev"
-	commit                   = "unknown"
-	date                     = "unknown"
+	buildVersionOverride     = "dev"
+	buildCommitOverride      = "unknown"
+	buildDateOverride        = "unknown"
 	goPseudoVersionSuffixRes = []*regexp.Regexp{
 		regexp.MustCompile(`^(.*)\.0\.\d{14}-[0-9a-f]{12,}$`),
 		regexp.MustCompile(`^(.*)-0\.\d{14}-[0-9a-f]{12,}$`),
@@ -23,9 +23,9 @@ var (
 	}
 )
 
-func init() {
+func buildMetadata() (string, string, string) {
 	info, ok := debug.ReadBuildInfo()
-	version, commit, date = resolveBuildMetadata(version, commit, date, ok, info)
+	return resolveBuildMetadata(buildVersionOverride, buildCommitOverride, buildDateOverride, ok, info)
 }
 
 func resolveBuildMetadata(
@@ -39,11 +39,24 @@ func resolveBuildMetadata(
 	if !ok || info == nil {
 		return currentVersion, currentCommit, currentDate
 	}
-	if currentVersion == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		currentVersion = normalizeVersion(info.Main.Version)
+	currentVersion = moduleBuildVersion(currentVersion, info)
+	currentCommit, currentDate, dirty := resolveVCSMetadata(currentCommit, currentDate, info.Settings)
+	if dirty && currentCommit != "unknown" {
+		currentCommit += "-dirty"
 	}
+	return currentVersion, currentCommit, currentDate
+}
+
+func moduleBuildVersion(currentVersion string, info *debug.BuildInfo) string {
+	if currentVersion == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return normalizeVersion(info.Main.Version)
+	}
+	return currentVersion
+}
+
+func resolveVCSMetadata(currentCommit, currentDate string, settings []debug.BuildSetting) (string, string, bool) {
 	var dirty bool
-	for _, s := range info.Settings {
+	for _, s := range settings {
 		switch s.Key {
 		case "vcs.revision":
 			if currentCommit == "unknown" && s.Value != "" {
@@ -57,10 +70,7 @@ func resolveBuildMetadata(
 			dirty = s.Value == "true"
 		}
 	}
-	if dirty && currentCommit != "unknown" {
-		currentCommit += "-dirty"
-	}
-	return currentVersion, currentCommit, currentDate
+	return currentCommit, currentDate, dirty
 }
 
 func normalizeVersion(v string) string {
@@ -86,6 +96,7 @@ func normalizeVersion(v string) string {
 
 func newVersionCmd(stdout io.Writer) *cobra.Command {
 	var longOutput bool
+	buildVersion, buildCommit, buildDate := buildMetadata()
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print gc version",
@@ -95,10 +106,10 @@ Use --long to include git commit and build date metadata.`,
 		Args: cobra.NoArgs,
 		Run: func(_ *cobra.Command, _ []string) {
 			if longOutput {
-				fmt.Fprintf(stdout, "%s (commit: %s, built: %s)\n", version, commit, date) //nolint:errcheck // best-effort stdout
+				fmt.Fprintf(stdout, "%s (commit: %s, built: %s)\n", buildVersion, buildCommit, buildDate) //nolint:errcheck // best-effort stdout
 				return
 			}
-			fmt.Fprintf(stdout, "%s\n", version) //nolint:errcheck // best-effort stdout
+			fmt.Fprintf(stdout, "%s\n", buildVersion) //nolint:errcheck // best-effort stdout
 		},
 	}
 	cmd.Flags().BoolVarP(&longOutput, "long", "l", false, "Include git commit and build date metadata")

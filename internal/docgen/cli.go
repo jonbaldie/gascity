@@ -99,46 +99,42 @@ func skipCLIDocCommand(cmd *cobra.Command) bool {
 // renderCommand renders a single command section.
 func renderCommand(w io.Writer, cmd *cobra.Command) error {
 	fullPath := cmd.CommandPath()
-
-	// H2 heading.
 	if _, err := fmt.Fprintf(w, "## %s\n\n", fullPath); err != nil {
 		return err
 	}
-
-	// Description — Long if present, else Short.
-	desc := cmd.Long
-	if desc == "" {
-		desc = cmd.Short
+	if err := renderCommandDescription(w, cmd); err != nil {
+		return err
 	}
-	if desc != "" {
-		if _, err := fmt.Fprintf(w, "%s\n\n", escapeMDXText(strings.TrimSpace(desc))); err != nil {
-			return err
-		}
-	}
-
-	// Synopsis.
 	if _, err := fmt.Fprintf(w, "```\n%s\n```\n\n", cmd.UseLine()); err != nil {
 		return err
 	}
-
-	// Example.
-	if cmd.Example != "" {
-		if _, err := fmt.Fprintf(w, "**Example:**\n\n```\n%s\n```\n\n", strings.TrimSpace(cmd.Example)); err != nil {
-			return err
-		}
+	if err := renderCommandExample(w, cmd.Example); err != nil {
+		return err
 	}
-
-	// Local flags table (non-hidden, non-inherited).
 	if err := renderFlagsTable(w, cmd.LocalNonPersistentFlags()); err != nil {
 		return err
 	}
+	return renderSubcommandsTable(w, cmd)
+}
 
-	// Subcommands table.
-	if err := renderSubcommandsTable(w, cmd); err != nil {
-		return err
+func renderCommandDescription(w io.Writer, cmd *cobra.Command) error {
+	description := cmd.Long
+	if description == "" {
+		description = cmd.Short
 	}
+	if description == "" {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "%s\n\n", escapeMDXText(strings.TrimSpace(description)))
+	return err
+}
 
-	return nil
+func renderCommandExample(w io.Writer, example string) error {
+	if example == "" {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "**Example:**\n\n```\n%s\n```\n\n", strings.TrimSpace(example))
+	return err
 }
 
 // renderGlobalFlags renders the global (persistent) flags section.

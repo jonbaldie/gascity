@@ -68,23 +68,38 @@ func (e *InvalidCanonicalConfigError) Unwrap() error {
 
 // ResolveDoltConnectionTarget returns the effective Dolt target for a scope.
 func ResolveDoltConnectionTarget(fs fsys.FS, cityRoot, scopeRoot string) (DoltConnectionTarget, error) {
-	cfgPath := filepath.Join(scopeRoot, ".beads", "config.yaml")
-	cfg, ok, err := ReadConfigState(fs, cfgPath)
+	cfg, err := resolveScopeConnectionConfig(fs, cityRoot, scopeRoot)
 	if err != nil {
 		return DoltConnectionTarget{}, err
 	}
+	target, err := connectionTargetWithDatabase(fs, scopeRoot, cfg)
+	if err != nil {
+		return DoltConnectionTarget{}, err
+	}
+	return resolveConnectionTargetEndpoint(fs, cityRoot, scopeRoot, target, cfg)
+}
+
+func resolveScopeConnectionConfig(fs fsys.FS, cityRoot, scopeRoot string) (ConfigState, error) {
+	cfgPath := filepath.Join(scopeRoot, ".beads", "config.yaml")
+	cfg, ok, err := ReadConfigState(fs, cfgPath)
+	if err != nil {
+		return ConfigState{}, err
+	}
 	if ok {
 		if err := ValidateCanonicalConfigState(fs, cityRoot, scopeRoot, cfg); err != nil {
-			return DoltConnectionTarget{}, err
+			return ConfigState{}, err
 		}
 	} else {
 		cfg = ConfigState{}
 	}
 	cfg = deriveLegacyConnectionConfig(fs, cityRoot, scopeRoot, cfg)
 	if err := ValidateConnectionConfigState(fs, cityRoot, scopeRoot, cfg); err != nil {
-		return DoltConnectionTarget{}, err
+		return ConfigState{}, err
 	}
+	return cfg, nil
+}
 
+func connectionTargetWithDatabase(fs fsys.FS, scopeRoot string, cfg ConfigState) (DoltConnectionTarget, error) {
 	target := DoltConnectionTarget{
 		EndpointOrigin: cfg.EndpointOrigin,
 		EndpointStatus: cfg.EndpointStatus,
@@ -96,7 +111,10 @@ func ResolveDoltConnectionTarget(fs fsys.FS, cityRoot, scopeRoot string) (DoltCo
 	} else if ok && strings.TrimSpace(db) != "" {
 		target.Database = strings.TrimSpace(db)
 	}
+	return target, nil
+}
 
+func resolveConnectionTargetEndpoint(fs fsys.FS, cityRoot, scopeRoot string, target DoltConnectionTarget, cfg ConfigState) (DoltConnectionTarget, error) {
 	switch cfg.EndpointOrigin {
 	case EndpointOriginManagedCity:
 		port, err := readManagedRuntimePort(fs, cityRoot)
@@ -111,7 +129,7 @@ func ResolveDoltConnectionTarget(fs fsys.FS, cityRoot, scopeRoot string) (DoltCo
 	case EndpointOriginInheritedCity:
 		return resolveInheritedCityConnectionTarget(fs, cityRoot, target, cfg)
 	default:
-		return DoltConnectionTarget{}, fmt.Errorf("unsupported endpoint origin %q for %s", cfg.EndpointOrigin, cfgPath)
+		return DoltConnectionTarget{}, fmt.Errorf("unsupported endpoint origin %q for %s", cfg.EndpointOrigin, filepath.Join(scopeRoot, ".beads", "config.yaml"))
 	}
 }
 
@@ -120,52 +138,67 @@ func ValidateCanonicalConfigState(fs fsys.FS, cityRoot, scopeRoot string, cfg Co
 	if err := ValidateConnectionConfigState(fs, cityRoot, scopeRoot, cfg); err != nil {
 		return err
 	}
-
 	if sameScope(scopeRoot, cityRoot) {
-		switch cfg.EndpointOrigin {
-		case "":
-			return nil
-		case EndpointOriginCityCanonical:
-			if strings.TrimSpace(cfg.DoltHost) == "" || strings.TrimSpace(cfg.DoltPort) == "" {
-				return fmt.Errorf("canonical %s config requires both dolt.host and dolt.port", cfg.EndpointOrigin)
-			}
-		}
-		return nil
+		return validateCanonicalCityConfig(cfg)
 	}
+	return validateCanonicalRigConfig(fs, cityRoot, cfg)
+}
 
+func validateCanonicalCityConfig(cfg ConfigState) error {
+	switch cfg.EndpointOrigin {
+	case "":
+		return nil
+	case EndpointOriginCityCanonical:
+		if missingEndpointParts(cfg) {
+			return fmt.Errorf("canonical %s config requires both dolt.host and dolt.port", cfg.EndpointOrigin)
+		}
+	}
+	return nil
+}
+
+func validateCanonicalRigConfig(fs fsys.FS, cityRoot string, cfg ConfigState) error {
 	switch cfg.EndpointOrigin {
 	case "":
 		return nil
 	case EndpointOriginExplicit:
-		if strings.TrimSpace(cfg.DoltHost) == "" || strings.TrimSpace(cfg.DoltPort) == "" {
+		if missingEndpointParts(cfg) {
 			return fmt.Errorf("canonical explicit rig config requires both dolt.host and dolt.port")
 		}
 	case EndpointOriginInheritedCity:
-		cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
-		if err != nil {
-			return err
-		}
-		if cityResolved.Kind != ScopeConfigAuthoritative {
-			return nil
-		}
-		cityState := cityResolved.State
-		switch cityState.EndpointOrigin {
-		case EndpointOriginManagedCity:
-			if configTracksEndpoint(cfg) {
-				return fmt.Errorf("inherited rig under managed city must not track dolt.host, dolt.port, or dolt.user")
-			}
-		case EndpointOriginCityCanonical:
-			if strings.TrimSpace(cfg.DoltHost) == "" || strings.TrimSpace(cfg.DoltPort) == "" {
-				return fmt.Errorf("canonical inherited rig config requires both dolt.host and dolt.port")
-			}
-			if !sameExternalEndpoint(cityState, cfg) {
-				return fmt.Errorf("canonical inherited rig config must mirror the city endpoint")
-			}
-		default:
-			return fmt.Errorf("invalid city endpoint origin %q for inherited rig config", cityState.EndpointOrigin)
-		}
+		return validateCanonicalInheritedRigConfig(fs, cityRoot, cfg)
 	}
 	return nil
+}
+
+func validateCanonicalInheritedRigConfig(fs fsys.FS, cityRoot string, cfg ConfigState) error {
+	cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
+	if err != nil {
+		return err
+	}
+	if cityResolved.Kind != ScopeConfigAuthoritative {
+		return nil
+	}
+	cityState := cityResolved.State
+	switch cityState.EndpointOrigin {
+	case EndpointOriginManagedCity:
+		if configTracksEndpoint(cfg) {
+			return fmt.Errorf("inherited rig under managed city must not track dolt.host, dolt.port, or dolt.user")
+		}
+	case EndpointOriginCityCanonical:
+		if missingEndpointParts(cfg) {
+			return fmt.Errorf("canonical inherited rig config requires both dolt.host and dolt.port")
+		}
+		if !sameExternalEndpoint(cityState, cfg) {
+			return fmt.Errorf("canonical inherited rig config must mirror the city endpoint")
+		}
+	default:
+		return fmt.Errorf("invalid city endpoint origin %q for inherited rig config", cityState.EndpointOrigin)
+	}
+	return nil
+}
+
+func missingEndpointParts(cfg ConfigState) bool {
+	return strings.TrimSpace(cfg.DoltHost) == "" || strings.TrimSpace(cfg.DoltPort) == ""
 }
 
 // ResolveAuthoritativeConfigState returns a normalized authoritative scope config when present.
@@ -183,91 +216,122 @@ func ResolveAuthoritativeConfigState(fs fsys.FS, cityRoot, scopeRoot, issuePrefi
 	rawHost := strings.TrimSpace(existing.DoltHost)
 	host := canonicalExternalHost(existing.DoltHost, port)
 	if sameScope(scopeRoot, cityRoot) {
-		switch existing.EndpointOrigin {
-		case EndpointOriginManagedCity:
-			existing.EndpointStatus = EndpointStatusVerified
-			existing.DoltHost = ""
-			existing.DoltPort = ""
-			existing.DoltUser = ""
-			return existing, true, nil
-		case EndpointOriginCityCanonical:
-			existing.DoltHost = host
-			existing.DoltPort = port
-			if existing.EndpointStatus == "" {
-				existing.EndpointStatus = EndpointStatusUnverified
-			}
-			return existing, true, nil
-		case "":
-			if host == "" && port == "" {
-				return ConfigState{}, false, nil
-			}
-			existing.EndpointOrigin = EndpointOriginCityCanonical
-			existing.EndpointStatus = EndpointStatusUnverified
-			existing.DoltHost = host
-			existing.DoltPort = port
-			return existing, true, nil
-		default:
-			return ConfigState{}, false, nil
-		}
+		return resolveAuthoritativeCityConfigState(existing, host, port)
 	}
+	return resolveAuthoritativeRigConfigState(fs, cityRoot, issuePrefix, existing, rawHost, host, port)
+}
 
+func resolveAuthoritativeRigConfigState(fs fsys.FS, cityRoot, issuePrefix string, existing ConfigState, rawHost, host, port string) (ConfigState, bool, error) {
 	switch existing.EndpointOrigin {
 	case EndpointOriginExplicit:
-		existing.DoltHost = host
-		existing.DoltPort = port
+		return normalizedExplicitRigConfig(existing, host, port)
+	case EndpointOriginInheritedCity:
+		return resolveAuthoritativeInheritedRigConfig(fs, cityRoot, issuePrefix, existing, host, port)
+	case "":
+		return resolveAuthoritativeLegacyRigConfig(fs, cityRoot, issuePrefix, existing, rawHost, host, port)
+	}
+	return ConfigState{}, false, nil
+}
+
+func normalizedExplicitRigConfig(existing ConfigState, host, port string) (ConfigState, bool, error) {
+	existing.DoltHost = host
+	existing.DoltPort = port
+	if existing.EndpointStatus == "" {
+		existing.EndpointStatus = EndpointStatusUnverified
+	}
+	return existing, true, nil
+}
+
+func resolveAuthoritativeInheritedRigConfig(fs fsys.FS, cityRoot, issuePrefix string, existing ConfigState, host, port string) (ConfigState, bool, error) {
+	cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
+	if err != nil {
+		return ConfigState{}, false, err
+	}
+	if cityResolved.Kind == ScopeConfigAuthoritative {
+		return inheritedAuthoritativeRigConfigState(issuePrefix, cityResolved.State), true, nil
+	}
+	existing.DoltHost = host
+	existing.DoltPort = port
+	if host == "" && port == "" {
+		existing.DoltUser = ""
 		if existing.EndpointStatus == "" {
-			existing.EndpointStatus = EndpointStatusUnverified
+			existing.EndpointStatus = EndpointStatusVerified
 		}
 		return existing, true, nil
-	case EndpointOriginInheritedCity:
+	}
+	if existing.EndpointStatus == "" {
+		existing.EndpointStatus = EndpointStatusUnverified
+	}
+	return existing, true, nil
+}
+
+func resolveAuthoritativeLegacyRigConfig(fs fsys.FS, cityRoot, issuePrefix string, existing ConfigState, rawHost, host, port string) (ConfigState, bool, error) {
+	if endpointPartsEmpty(rawHost, port) {
+		return ConfigState{}, false, nil
+	}
+	if hostMissingWithPort(rawHost, port) {
 		cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
 		if err != nil {
 			return ConfigState{}, false, err
 		}
-		if cityResolved.Kind == ScopeConfigAuthoritative {
-			return inheritedAuthoritativeRigConfigState(issuePrefix, cityResolved.State), true, nil
+		if canonicalCityResolution(cityResolved) {
+			return ConfigState{}, false, nil
 		}
+		return ConfigState{IssuePrefix: issuePrefix, EndpointOrigin: EndpointOriginInheritedCity, EndpointStatus: EndpointStatusVerified}, true, nil
+	}
+	cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
+	if err != nil {
+		return ConfigState{}, false, err
+	}
+	if canonicalCityResolution(cityResolved) && sameExternalEndpoint(cityResolved.State, existing) {
+		return inheritedAuthoritativeRigConfigState(issuePrefix, cityResolved.State), true, nil
+	}
+	existing.EndpointOrigin = EndpointOriginExplicit
+	existing.EndpointStatus = EndpointStatusUnverified
+	existing.DoltHost = host
+	existing.DoltPort = port
+	return existing, true, nil
+}
+
+func endpointPartsEmpty(host, port string) bool {
+	return host == "" && port == ""
+}
+
+func hostMissingWithPort(host, port string) bool {
+	return host == "" && port != ""
+}
+
+func canonicalCityResolution(resolution ScopeConfigResolution) bool {
+	return resolution.Kind == ScopeConfigAuthoritative && resolution.State.EndpointOrigin == EndpointOriginCityCanonical
+}
+
+func resolveAuthoritativeCityConfigState(existing ConfigState, host, port string) (ConfigState, bool, error) {
+	switch existing.EndpointOrigin {
+	case EndpointOriginManagedCity:
+		existing.EndpointStatus = EndpointStatusVerified
+		existing.DoltHost = ""
+		existing.DoltPort = ""
+		existing.DoltUser = ""
+		return existing, true, nil
+	case EndpointOriginCityCanonical:
 		existing.DoltHost = host
 		existing.DoltPort = port
-		if host == "" && port == "" {
-			existing.DoltUser = ""
-			if existing.EndpointStatus == "" {
-				existing.EndpointStatus = EndpointStatusVerified
-			}
-			return existing, true, nil
-		}
 		if existing.EndpointStatus == "" {
 			existing.EndpointStatus = EndpointStatusUnverified
 		}
 		return existing, true, nil
 	case "":
-		if rawHost == "" && port == "" {
+		if host == "" && port == "" {
 			return ConfigState{}, false, nil
 		}
-		if rawHost == "" && port != "" {
-			cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
-			if err != nil {
-				return ConfigState{}, false, err
-			}
-			if cityResolved.Kind == ScopeConfigAuthoritative && cityResolved.State.EndpointOrigin == EndpointOriginCityCanonical {
-				return ConfigState{}, false, nil
-			}
-			return ConfigState{IssuePrefix: issuePrefix, EndpointOrigin: EndpointOriginInheritedCity, EndpointStatus: EndpointStatusVerified}, true, nil
-		}
-		cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
-		if err != nil {
-			return ConfigState{}, false, err
-		}
-		if cityResolved.Kind == ScopeConfigAuthoritative && cityResolved.State.EndpointOrigin == EndpointOriginCityCanonical && sameExternalEndpoint(cityResolved.State, existing) {
-			return inheritedAuthoritativeRigConfigState(issuePrefix, cityResolved.State), true, nil
-		}
-		existing.EndpointOrigin = EndpointOriginExplicit
+		existing.EndpointOrigin = EndpointOriginCityCanonical
 		existing.EndpointStatus = EndpointStatusUnverified
 		existing.DoltHost = host
 		existing.DoltPort = port
 		return existing, true, nil
+	default:
+		return ConfigState{}, false, nil
 	}
-	return ConfigState{}, false, nil
 }
 
 // ScopeUsesExplicitEndpoint reports whether a scope owns an explicit endpoint.
@@ -361,23 +425,31 @@ func inheritedAuthoritativeRigConfigState(prefix string, cityState ConfigState) 
 func ValidateConnectionConfigState(fs fsys.FS, cityRoot, scopeRoot string, cfg ConfigState) error {
 	hasTrackedEndpoint := configTracksEndpoint(cfg)
 	if sameScope(scopeRoot, cityRoot) {
-		switch cfg.EndpointOrigin {
-		case EndpointOriginManagedCity:
-			if hasTrackedEndpoint {
-				return fmt.Errorf("managed city config must not track dolt.host, dolt.port, or dolt.user")
-			}
-		case EndpointOriginCityCanonical:
-			if strings.TrimSpace(cfg.DoltPort) == "" {
-				return fmt.Errorf("city_canonical config requires dolt.port")
-			}
-			if err := validateExternalHostValue(cfg.DoltHost, cfg.DoltPort); err != nil {
-				return err
-			}
-		case EndpointOriginInheritedCity, EndpointOriginExplicit:
-			return fmt.Errorf("%s endpoint origin is invalid for city scope", cfg.EndpointOrigin)
-		}
-		return nil
+		return validateCityConnectionConfig(cfg, hasTrackedEndpoint)
 	}
+	return validateRigConnectionConfig(fs, cityRoot, cfg, hasTrackedEndpoint)
+}
+
+func validateCityConnectionConfig(cfg ConfigState, hasTrackedEndpoint bool) error {
+	switch cfg.EndpointOrigin {
+	case EndpointOriginManagedCity:
+		if hasTrackedEndpoint {
+			return fmt.Errorf("managed city config must not track dolt.host, dolt.port, or dolt.user")
+		}
+	case EndpointOriginCityCanonical:
+		if strings.TrimSpace(cfg.DoltPort) == "" {
+			return fmt.Errorf("city_canonical config requires dolt.port")
+		}
+		if err := validateExternalHostValue(cfg.DoltHost, cfg.DoltPort); err != nil {
+			return err
+		}
+	case EndpointOriginInheritedCity, EndpointOriginExplicit:
+		return fmt.Errorf("%s endpoint origin is invalid for city scope", cfg.EndpointOrigin)
+	}
+	return nil
+}
+
+func validateRigConnectionConfig(fs fsys.FS, cityRoot string, cfg ConfigState, hasTrackedEndpoint bool) error {
 	switch cfg.EndpointOrigin {
 	case EndpointOriginManagedCity, EndpointOriginCityCanonical:
 		return fmt.Errorf("%s endpoint origin is invalid for rig scope", cfg.EndpointOrigin)
@@ -389,81 +461,107 @@ func ValidateConnectionConfigState(fs fsys.FS, cityRoot, scopeRoot string, cfg C
 			return err
 		}
 	case EndpointOriginInheritedCity:
-		cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
-		if err != nil {
+		return validateInheritedRigConnectionConfig(fs, cityRoot, cfg, hasTrackedEndpoint)
+	}
+	return nil
+}
+
+func validateInheritedRigConnectionConfig(fs fsys.FS, cityRoot string, cfg ConfigState, hasTrackedEndpoint bool) error {
+	cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
+	if err != nil {
+		return err
+	}
+	if cityResolved.Kind != ScopeConfigAuthoritative {
+		return nil
+	}
+	cityState := cityResolved.State
+	switch cityState.EndpointOrigin {
+	case EndpointOriginManagedCity:
+		if hasTrackedEndpoint {
+			return fmt.Errorf("inherited rig under managed city must not track dolt.host, dolt.port, or dolt.user")
+		}
+	case EndpointOriginCityCanonical:
+		if err := validateExternalHostValue(cfg.DoltHost, cfg.DoltPort); err != nil {
 			return err
 		}
-		if cityResolved.Kind != ScopeConfigAuthoritative {
-			return nil
-		}
-		cityState := cityResolved.State
-		switch cityState.EndpointOrigin {
-		case EndpointOriginManagedCity:
-			if hasTrackedEndpoint {
-				return fmt.Errorf("inherited rig under managed city must not track dolt.host, dolt.port, or dolt.user")
-			}
-		case EndpointOriginCityCanonical:
-			if err := validateExternalHostValue(cfg.DoltHost, cfg.DoltPort); err != nil {
-				return err
-			}
-			return nil
-		case EndpointOriginInheritedCity, EndpointOriginExplicit:
-			return fmt.Errorf("invalid city endpoint origin %q for inherited rig config", cityState.EndpointOrigin)
-		}
+	case EndpointOriginInheritedCity, EndpointOriginExplicit:
+		return fmt.Errorf("invalid city endpoint origin %q for inherited rig config", cityState.EndpointOrigin)
 	}
 	return nil
 }
 
 func deriveLegacyConnectionConfig(fs fsys.FS, cityRoot, scopeRoot string, cfg ConfigState) ConfigState {
-	if cfg.EndpointOrigin != "" && cfg.EndpointStatus != "" {
+	if legacyConfigComplete(cfg) {
 		return cfg
 	}
 	derived := cfg
 	hasExternalEndpoint := strings.TrimSpace(cfg.DoltHost) != "" || strings.TrimSpace(cfg.DoltPort) != ""
 	scopeIsCity := sameScope(scopeRoot, cityRoot)
+	derived.EndpointOrigin = deriveLegacyOrigin(fs, cityRoot, cfg, derived.EndpointOrigin, scopeIsCity, hasExternalEndpoint)
+	derived.EndpointStatus = deriveLegacyStatus(fs, cityRoot, derived, hasExternalEndpoint)
+	return clearInvalidInheritedPort(fs, cityRoot, scopeIsCity, cfg, derived)
+}
 
-	if derived.EndpointOrigin == "" {
-		switch {
-		case scopeIsCity && hasExternalEndpoint:
-			derived.EndpointOrigin = EndpointOriginCityCanonical
-		case scopeIsCity:
-			derived.EndpointOrigin = EndpointOriginManagedCity
-		case hasExternalEndpoint:
-			derived.EndpointOrigin = deriveRigLegacyExternalOrigin(fs, cityRoot, cfg)
-		default:
-			derived.EndpointOrigin = EndpointOriginInheritedCity
+func legacyConfigComplete(cfg ConfigState) bool {
+	return cfg.EndpointOrigin != "" && cfg.EndpointStatus != ""
+}
+
+func deriveLegacyOrigin(fs fsys.FS, cityRoot string, cfg ConfigState, origin EndpointOrigin, scopeIsCity, hasExternalEndpoint bool) EndpointOrigin {
+	if origin != "" {
+		return origin
+	}
+	switch {
+	case scopeIsCity && hasExternalEndpoint:
+		return EndpointOriginCityCanonical
+	case scopeIsCity:
+		return EndpointOriginManagedCity
+	case hasExternalEndpoint:
+		return deriveRigLegacyExternalOrigin(fs, cityRoot, cfg)
+	default:
+		return EndpointOriginInheritedCity
+	}
+}
+
+func deriveLegacyStatus(fs fsys.FS, cityRoot string, cfg ConfigState, hasExternalEndpoint bool) EndpointStatus {
+	if cfg.EndpointStatus != "" {
+		return cfg.EndpointStatus
+	}
+	switch cfg.EndpointOrigin {
+	case EndpointOriginManagedCity:
+		return EndpointStatusVerified
+	case EndpointOriginInheritedCity:
+		if hasExternalEndpoint {
+			return inheritedLegacyEndpointStatus(fs, cityRoot)
+		}
+		return EndpointStatusVerified
+	default:
+		return EndpointStatusUnverified
+	}
+}
+
+func inheritedLegacyEndpointStatus(fs fsys.FS, cityRoot string) EndpointStatus {
+	cityCfg, ok, err := ReadConfigState(fs, filepath.Join(cityRoot, ".beads", "config.yaml"))
+	if err == nil && ok {
+		cityCfg = deriveLegacyConnectionConfig(fs, cityRoot, cityRoot, cityCfg)
+		if cityCfg.EndpointStatus != "" {
+			return cityCfg.EndpointStatus
 		}
 	}
-	if derived.EndpointStatus == "" {
-		switch derived.EndpointOrigin {
-		case EndpointOriginManagedCity:
-			derived.EndpointStatus = EndpointStatusVerified
-		case EndpointOriginInheritedCity:
-			if hasExternalEndpoint {
-				if cityCfg, ok, err := ReadConfigState(fs, filepath.Join(cityRoot, ".beads", "config.yaml")); err == nil && ok {
-					cityCfg = deriveLegacyConnectionConfig(fs, cityRoot, cityRoot, cityCfg)
-					if cityCfg.EndpointStatus != "" {
-						derived.EndpointStatus = cityCfg.EndpointStatus
-						break
-					}
-				}
-				derived.EndpointStatus = EndpointStatusUnverified
-			} else {
-				derived.EndpointStatus = EndpointStatusVerified
-			}
-		default:
-			derived.EndpointStatus = EndpointStatusUnverified
-		}
+	return EndpointStatusUnverified
+}
+
+func clearInvalidInheritedPort(fs fsys.FS, cityRoot string, scopeIsCity bool, original, derived ConfigState) ConfigState {
+	if scopeIsCity || derived.EndpointOrigin != EndpointOriginInheritedCity || !hostMissingWithPort(strings.TrimSpace(original.DoltHost), strings.TrimSpace(original.DoltPort)) {
+		return derived
 	}
-	if !scopeIsCity && derived.EndpointOrigin == EndpointOriginInheritedCity && strings.TrimSpace(cfg.DoltHost) == "" && strings.TrimSpace(cfg.DoltPort) != "" {
-		cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
-		if err != nil || cityResolved.Kind != ScopeConfigAuthoritative || cityResolved.State.EndpointOrigin != EndpointOriginCityCanonical {
-			derived.DoltHost = ""
-			derived.DoltPort = ""
-			derived.DoltUser = ""
-			derived.EndpointStatus = EndpointStatusVerified
-		}
+	cityResolved, err := ResolveScopeConfigState(fs, cityRoot, cityRoot, "")
+	if err == nil && canonicalCityResolution(cityResolved) {
+		return derived
 	}
+	derived.DoltHost = ""
+	derived.DoltPort = ""
+	derived.DoltUser = ""
+	derived.EndpointStatus = EndpointStatusVerified
 	return derived
 }
 

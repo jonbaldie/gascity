@@ -31,6 +31,16 @@ type sessionIndex struct {
 	entries map[string]*sessionEntry // bead ID → entry
 }
 
+var (
+	_ = (*sessionIndex).populateIndex
+	_ = (*sessionIndex).snapshot
+	_ = (*sessionIndex).byTemplate
+	_ = (*sessionIndex).occupancy
+	_ = (*sessionIndex).update
+	_ = (*sessionIndex).remove
+	_ = (*sessionIndex).get
+)
+
 // newSessionIndex creates an empty session index.
 func newSessionIndex() *sessionIndex {
 	return &sessionIndex{entries: make(map[string]*sessionEntry)}

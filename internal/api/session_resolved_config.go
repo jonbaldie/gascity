@@ -9,22 +9,24 @@ import (
 	"github.com/gastownhall/gascity/internal/worker"
 )
 
-func resolvedSessionConfigForProvider(
-	alias, explicitName, template, title, transport string,
-	metadata map[string]string,
-	resolved *config.ResolvedProvider,
-	command, workDir string,
-	mcpServers []runtime.MCPServerConfig,
-) (worker.ResolvedSessionConfig, error) {
-	if resolved == nil {
+type resolvedSessionConfigInput struct {
+	Alias, ExplicitName, Template, Title, Transport string
+	Metadata                                        map[string]string
+	Resolved                                        *config.ResolvedProvider
+	Command, WorkDir                                string
+	MCPServers                                      []runtime.MCPServerConfig
+}
+
+func resolvedSessionConfigForProvider(input resolvedSessionConfigInput) (worker.ResolvedSessionConfig, error) {
+	if input.Resolved == nil {
 		return worker.ResolvedSessionConfig{}, fmt.Errorf("%w: resolved provider is required", worker.ErrHandleConfig)
 	}
-	if transport == "acp" {
+	if input.Transport == "acp" {
 		var err error
-		metadata, err = session.WithStoredMCPMetadata(
-			metadata,
-			firstNonEmptyString(metadata[session.MCPIdentityMetadataKey], metadata["agent_name"]),
-			mcpServers,
+		input.Metadata, err = session.WithStoredMCPMetadata(
+			input.Metadata,
+			firstNonEmptyString(input.Metadata[session.MCPIdentityMetadataKey], input.Metadata["agent_name"]),
+			input.MCPServers,
 		)
 		if err != nil {
 			return worker.ResolvedSessionConfig{}, err
@@ -32,29 +34,29 @@ func resolvedSessionConfigForProvider(
 	}
 	// Use the ACP-specific command when the session uses ACP transport,
 	// falling back to the default command for tmux sessions.
-	resolvedCommand := resolved.CommandString()
-	if transport == "acp" {
-		resolvedCommand = resolved.ACPCommandString()
+	resolvedCommand := input.Resolved.CommandString()
+	if input.Transport == "acp" {
+		resolvedCommand = input.Resolved.ACPCommandString()
 	}
 	return worker.NormalizeResolvedSessionConfig(worker.ResolvedSessionConfig{
-		Alias:        alias,
-		ExplicitName: explicitName,
-		Template:     template,
-		Title:        title,
-		Transport:    transport,
-		Metadata:     metadata,
+		Alias:        input.Alias,
+		ExplicitName: input.ExplicitName,
+		Template:     input.Template,
+		Title:        input.Title,
+		Transport:    input.Transport,
+		Metadata:     input.Metadata,
 		Runtime: worker.ResolvedRuntime{
-			Command:    firstNonEmptyString(command, resolvedCommand, resolved.Name),
-			WorkDir:    workDir,
-			Provider:   resolved.Name,
-			SessionEnv: resolved.Env,
+			Command:    firstNonEmptyString(input.Command, resolvedCommand, input.Resolved.Name),
+			WorkDir:    input.WorkDir,
+			Provider:   input.Resolved.Name,
+			SessionEnv: input.Resolved.Env,
 			Resume: session.ProviderResume{
-				ResumeFlag:    resolved.ResumeFlag,
-				ResumeStyle:   resolved.ResumeStyle,
-				ResumeCommand: resolved.ResumeCommand,
-				SessionIDFlag: resolved.SessionIDFlag,
+				ResumeFlag:    input.Resolved.ResumeFlag,
+				ResumeStyle:   input.Resolved.ResumeStyle,
+				ResumeCommand: input.Resolved.ResumeCommand,
+				SessionIDFlag: input.Resolved.SessionIDFlag,
 			},
-			Hints: sessionCreateHints(resolved, mcpServers),
+			Hints: sessionCreateHints(input.Resolved, input.MCPServers),
 		},
 	})
 }

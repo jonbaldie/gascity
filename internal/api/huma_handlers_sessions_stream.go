@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/sse"
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/worker"
 )
@@ -20,30 +21,24 @@ func (s *Server) resolveSessionStream(ctx context.Context, input *SessionStreamI
 	if store == nil {
 		return nil, huma.Error503ServiceUnavailable("no bead store configured")
 	}
+	return s.resolveSessionStreamForStore(ctx, input, store)
+}
 
+func (s *Server) resolveSessionStreamForStore(ctx context.Context, input *SessionStreamInput, store beads.Store) (*sessionStreamState, error) {
 	id, err := s.resolveSessionIDAllowClosedWithConfig(store, input.ID)
 	if err != nil {
 		return nil, humaResolveError(err)
 	}
 
-	mgr := s.sessionManager(store)
-	info, err := mgr.Get(id)
-	if err != nil {
-		return nil, humaSessionManagerError(err)
-	}
-	handle, err := s.workerHandleForSession(store, id)
+	info, handle, err := s.resolveSessionStreamSession(store, id)
 	if err != nil {
 		return nil, humaSessionManagerError(err)
 	}
 
-	historyReq := worker.HistoryRequest{}
-	if input.Format == "raw" && !info.Closed {
-		historyReq.TailCompactions = 1
-	}
-	history, historyErr := handle.History(worker.WithoutOperationEvents(ctx), historyReq)
-	hasHistory := historyErr == nil && history != nil
-	if historyErr != nil && !errors.Is(historyErr, worker.ErrHistoryUnavailable) {
-		return nil, huma.Error500InternalServerError("reading session history: " + historyErr.Error())
+	historyReq := sessionStreamHistoryRequest(input, info)
+	history, hasHistory, err := resolveSessionStreamHistory(ctx, handle, historyReq)
+	if err != nil {
+		return nil, err
 	}
 
 	state, stateErr := handle.State(ctx)
@@ -56,13 +51,41 @@ func (s *Server) resolveSessionStream(ctx context.Context, input *SessionStreamI
 	}
 
 	return &sessionStreamState{
-		info:       info,
-		handle:     handle,
-		history:    history,
-		historyReq: historyReq,
-		hasHistory: hasHistory,
-		running:    running,
+		Info:       info,
+		Handle:     handle,
+		History:    history,
+		HistoryReq: historyReq,
+		HasHistory: hasHistory,
+		Running:    running,
 	}, nil
+}
+
+func (s *Server) resolveSessionStreamSession(store beads.Store, id string) (session.Info, worker.Handle, error) {
+	info, err := s.sessionManager(store).Get(id)
+	if err != nil {
+		return session.Info{}, nil, err
+	}
+	handle, err := s.workerHandleForSession(store, id)
+	if err != nil {
+		return session.Info{}, nil, err
+	}
+	return info, handle, nil
+}
+
+func sessionStreamHistoryRequest(input *SessionStreamInput, info session.Info) worker.HistoryRequest {
+	request := worker.HistoryRequest{}
+	if input.Format == "raw" && !info.Closed {
+		request.TailCompactions = 1
+	}
+	return request
+}
+
+func resolveSessionStreamHistory(ctx context.Context, handle worker.HistoryHandle, request worker.HistoryRequest) (*worker.HistorySnapshot, bool, error) {
+	history, err := handle.History(worker.WithoutOperationEvents(ctx), request)
+	if err != nil && !errors.Is(err, worker.ErrHistoryUnavailable) {
+		return nil, false, huma.Error500InternalServerError("reading session history: " + err.Error())
+	}
+	return history, err == nil && history != nil, nil
 }
 
 // checkSessionStream is the precheck for GET /v0/session/{id}/stream.
@@ -82,65 +105,84 @@ func (s *Server) streamSession(hctx huma.Context, input *SessionStreamInput, sen
 	reqCtx := hctx.Context()
 	state := input.resolved
 	if state == nil {
-		var err error
-		state, err = s.resolveSessionStream(reqCtx, input)
-		if err != nil {
-			// Invariant violation: precheck passed, body resolve failed.
-			// Session vanished between precheck and streaming start, or a
-			// race we didn't anticipate. Headers are already committed so
-			// we can't return an HTTP error — log so the next debugger has
-			// a starting point instead of a mute disconnect.
-			log.Printf("api: session-stream: resolve failed after precheck city=%s id=%s: %v",
-				input.CityName, input.ID, err)
+		if !s.resolveSessionStreamBody(reqCtx, input) {
 			return
 		}
+		state = input.resolved
 	}
-	info := state.info
-	handle := state.handle
-	history := state.history
-	historyReq := state.historyReq
-	hasHistory := state.hasHistory
-	running := state.running
-	format := input.Format
+	s.setSessionStreamHeaders(hctx, state)
+	s.streamSessionBody(reqCtx, input.Format, send, state)
+}
 
-	// Custom session state headers.
-	if info.State != "" {
-		hctx.SetHeader("GC-Session-State", string(info.State))
+func (s *Server) resolveSessionStreamBody(ctx context.Context, input *SessionStreamInput) bool {
+	state, err := s.resolveSessionStream(ctx, input)
+	if err != nil {
+		// Invariant violation: precheck passed, body resolve failed.
+		// Session vanished between precheck and streaming start, or a
+		// race we didn't anticipate. Headers are already committed so
+		// we can't return an HTTP error — log so the next debugger has
+		// a starting point instead of a mute disconnect.
+		log.Printf("api: session-stream: resolve failed after precheck city=%s id=%s: %v",
+			input.CityName, input.ID, err)
+		return false
 	}
-	if !running {
+	input.resolved = state
+	return true
+}
+
+func (s *Server) setSessionStreamHeaders(hctx huma.Context, state *sessionStreamState) {
+	if state.Info.State != "" {
+		hctx.SetHeader("GC-Session-State", string(state.Info.State))
+	}
+	if !state.Running {
 		hctx.SetHeader("GC-Session-Status", "stopped")
 	}
+}
 
-	if info.Closed {
-		if format == "raw" {
-			s.emitClosedSessionSnapshotRawHuma(send, info, history)
-		} else {
-			s.emitClosedSessionSnapshotHuma(send, info, history)
-		}
+func (s *Server) streamSessionBody(ctx context.Context, format string, send sse.Sender, state *sessionStreamState) {
+	if state.Info.Closed {
+		s.streamClosedSessionSnapshot(format, send, state.Info, state.History)
 		return
 	}
-	switch {
-	case hasHistory:
-		if format == "raw" {
-			s.streamSessionTranscriptLogRawHuma(reqCtx, send, info, handle, history, historyReq)
-		} else {
-			s.streamSessionTranscriptLogHuma(reqCtx, send, info, handle, history)
-		}
-	case format == "raw":
-		if running {
-			s.streamSessionPeekRawHuma(reqCtx, send, info)
-		} else {
-			_ = send(sse.Message{ID: 1, Data: SessionStreamRawMessageEvent{
-				ID:       info.ID,
-				Template: info.Template,
-				Provider: info.Provider,
-				Format:   "raw",
-				Messages: []SessionRawMessageFrame{},
-			}})
-		}
-	default:
-		s.streamSessionPeekHuma(reqCtx, send, info)
+	if state.HasHistory {
+		s.streamSessionHistory(ctx, format, send, state)
+		return
 	}
+	if format == "raw" {
+		s.streamSessionRawWithoutHistory(ctx, send, state)
+		return
+	}
+	s.streamSessionPeekHuma(ctx, send, state.Info)
+}
+
+func (s *Server) streamClosedSessionSnapshot(format string, send sse.Sender, info session.Info, history *worker.HistorySnapshot) {
+	if format == "raw" {
+		s.emitClosedSessionSnapshotRawHuma(send, info, history)
+		return
+	}
+	s.emitClosedSessionSnapshotHuma(send, info, history)
+}
+
+func (s *Server) streamSessionHistory(ctx context.Context, format string, send sse.Sender, state *sessionStreamState) {
+	if format == "raw" {
+		s.streamSessionTranscriptLogRawHuma(ctx, send, state.Info, state.Handle, state.History, state.HistoryReq)
+		return
+	}
+	s.streamSessionTranscriptLogHuma(ctx, send, state.Info, state.Handle, state.History)
+}
+
+func (s *Server) streamSessionRawWithoutHistory(ctx context.Context, send sse.Sender, state *sessionStreamState) {
+	if state.Running {
+		s.streamSessionPeekRawHuma(ctx, send, state.Info)
+		return
+	}
+	_ = send(sse.Message{ID: 1, Data: SessionStreamRawMessageEvent{
+		ID:       state.Info.ID,
+		Template: state.Info.Template,
+		Provider: state.Info.Provider,
+		Format:   "raw",
+		Messages: []SessionRawMessageFrame{},
+	}})
 }
 
 func (s *Server) emitClosedSessionSnapshotHuma(send sse.Sender, info session.Info, history *worker.HistorySnapshot) {

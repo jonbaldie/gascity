@@ -4,9 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/config"
 )
 
 const (
@@ -246,70 +250,90 @@ func NewTraceTextBlob(value string, maxBytes int) TraceTextBlob {
 	return blob
 }
 
+type traceRecordIdentity struct {
+	ParentRecordID    string        `json:"parent_record_id,omitempty"`
+	CausedByRecordIDs []string      `json:"caused_by_record_ids,omitempty"`
+	TraceMode         TraceMode     `json:"trace_mode,omitempty"`
+	TraceSource       TraceSource   `json:"trace_source,omitempty"`
+	SiteCode          TraceSiteCode `json:"site_code,omitempty"`
+	CycleOffsetMS     int64         `json:"cycle_offset_ms,omitempty"`
+	CityPath          string        `json:"city_path,omitempty"`
+	ConfigRevision    string        `json:"config_revision,omitempty"`
+	Template          string        `json:"template,omitempty"`
+	SessionBeadID     string        `json:"session_bead_id,omitempty"`
+	SessionName       string        `json:"session_name,omitempty"`
+	Alias             string        `json:"alias,omitempty"`
+}
+
+type traceRecordSession struct {
+	Provider             string           `json:"provider,omitempty"`
+	WorkDir              string           `json:"work_dir,omitempty"`
+	SessionKey           string           `json:"session_key,omitempty"`
+	OperationID          string           `json:"operation_id,omitempty"`
+	ControllerInstanceID string           `json:"controller_instance_id,omitempty"`
+	ControllerPID        int              `json:"controller_pid,omitempty"`
+	ControllerStartedAt  *time.Time       `json:"controller_started_at,omitempty"`
+	Host                 string           `json:"host,omitempty"`
+	TickTrigger          TraceTickTrigger `json:"tick_trigger,omitempty"`
+	TriggerDetail        string           `json:"trigger_detail,omitempty"`
+}
+
+type traceRecordBuild struct {
+	GCVersion          string                  `json:"gc_version,omitempty"`
+	GCCommit           string                  `json:"gc_commit,omitempty"`
+	BuildDate          string                  `json:"build_date,omitempty"`
+	VcsDirty           bool                    `json:"vcs_dirty,omitempty"`
+	CodeFingerprint    string                  `json:"code_fingerprint,omitempty"`
+	ReasonCode         TraceReasonCode         `json:"reason_code,omitempty"`
+	OutcomeCode        TraceOutcomeCode        `json:"outcome_code,omitempty"`
+	CompletionStatus   TraceCompletionStatus   `json:"completion_status,omitempty"`
+	CompletenessStatus TraceCompletenessStatus `json:"completeness_status,omitempty"`
+	EvaluationStatus   TraceEvaluationStatus   `json:"evaluation_status,omitempty"`
+	DurabilityTier     TraceDurabilityTier     `json:"durability_tier,omitempty"`
+	DurationMS         int64                   `json:"duration_ms,omitempty"`
+}
+
+type traceRecordBatch struct {
+	RecordCount           int            `json:"record_count,omitempty"`
+	SeqStart              uint64         `json:"seq_start,omitempty"`
+	SeqEnd                uint64         `json:"seq_end,omitempty"`
+	FirstSeq              uint64         `json:"first_seq,omitempty"`
+	LastSeq               uint64         `json:"last_seq,omitempty"`
+	BatchCRC32            uint32         `json:"batch_crc32,omitempty"`
+	DroppedRecordCount    int            `json:"dropped_record_count,omitempty"`
+	DroppedBatchCount     int            `json:"dropped_batch_count,omitempty"`
+	DropReasonCounts      map[string]int `json:"drop_reason_counts,omitempty"`
+	ActiveTemplateCount   int            `json:"active_template_count,omitempty"`
+	DetailedTemplateCount int            `json:"detailed_template_count,omitempty"`
+	TemplatesTouched      []string       `json:"templates_touched,omitempty"`
+}
+
+type traceRecordCounts struct {
+	DecisionCounts    map[string]int `json:"decision_counts,omitempty"`
+	OperationCounts   map[string]int `json:"operation_counts,omitempty"`
+	MutationCounts    map[string]int `json:"mutation_counts,omitempty"`
+	ReasonCounts      map[string]int `json:"reason_counts,omitempty"`
+	OutcomeCounts     map[string]int `json:"outcome_counts,omitempty"`
+	AutoArmsTriggered []string       `json:"auto_arms_triggered,omitempty"`
+	DemandSummary     map[string]any `json:"demand_summary,omitempty"`
+	DependencyBlocked bool           `json:"dependency_blocked,omitempty"`
+	MissingTemplate   bool           `json:"missing_template,omitempty"`
+}
+
 type SessionReconcilerTraceRecord struct {
-	TraceSchemaVersion    int                     `json:"trace_schema_version"`
-	Seq                   uint64                  `json:"seq"`
-	TraceID               string                  `json:"trace_id"`
-	TickID                string                  `json:"tick_id"`
-	RecordID              string                  `json:"record_id"`
-	ParentRecordID        string                  `json:"parent_record_id,omitempty"`
-	CausedByRecordIDs     []string                `json:"caused_by_record_ids,omitempty"`
-	RecordType            TraceRecordType         `json:"record_type"`
-	TraceMode             TraceMode               `json:"trace_mode,omitempty"`
-	TraceSource           TraceSource             `json:"trace_source,omitempty"`
-	SiteCode              TraceSiteCode           `json:"site_code,omitempty"`
-	Ts                    time.Time               `json:"ts"`
-	CycleOffsetMS         int64                   `json:"cycle_offset_ms,omitempty"`
-	CityPath              string                  `json:"city_path,omitempty"`
-	ConfigRevision        string                  `json:"config_revision,omitempty"`
-	Template              string                  `json:"template,omitempty"`
-	SessionBeadID         string                  `json:"session_bead_id,omitempty"`
-	SessionName           string                  `json:"session_name,omitempty"`
-	Alias                 string                  `json:"alias,omitempty"`
-	Provider              string                  `json:"provider,omitempty"`
-	WorkDir               string                  `json:"work_dir,omitempty"`
-	SessionKey            string                  `json:"session_key,omitempty"`
-	OperationID           string                  `json:"operation_id,omitempty"`
-	ControllerInstanceID  string                  `json:"controller_instance_id,omitempty"`
-	ControllerPID         int                     `json:"controller_pid,omitempty"`
-	ControllerStartedAt   *time.Time              `json:"controller_started_at,omitempty"`
-	Host                  string                  `json:"host,omitempty"`
-	TickTrigger           TraceTickTrigger        `json:"tick_trigger,omitempty"`
-	TriggerDetail         string                  `json:"trigger_detail,omitempty"`
-	GCVersion             string                  `json:"gc_version,omitempty"`
-	GCCommit              string                  `json:"gc_commit,omitempty"`
-	BuildDate             string                  `json:"build_date,omitempty"`
-	VcsDirty              bool                    `json:"vcs_dirty,omitempty"`
-	CodeFingerprint       string                  `json:"code_fingerprint,omitempty"`
-	ReasonCode            TraceReasonCode         `json:"reason_code,omitempty"`
-	OutcomeCode           TraceOutcomeCode        `json:"outcome_code,omitempty"`
-	CompletionStatus      TraceCompletionStatus   `json:"completion_status,omitempty"`
-	CompletenessStatus    TraceCompletenessStatus `json:"completeness_status,omitempty"`
-	EvaluationStatus      TraceEvaluationStatus   `json:"evaluation_status,omitempty"`
-	DurabilityTier        TraceDurabilityTier     `json:"durability_tier,omitempty"`
-	DurationMS            int64                   `json:"duration_ms,omitempty"`
-	RecordCount           int                     `json:"record_count,omitempty"`
-	SeqStart              uint64                  `json:"seq_start,omitempty"`
-	SeqEnd                uint64                  `json:"seq_end,omitempty"`
-	FirstSeq              uint64                  `json:"first_seq,omitempty"`
-	LastSeq               uint64                  `json:"last_seq,omitempty"`
-	BatchCRC32            uint32                  `json:"batch_crc32,omitempty"`
-	DroppedRecordCount    int                     `json:"dropped_record_count,omitempty"`
-	DroppedBatchCount     int                     `json:"dropped_batch_count,omitempty"`
-	DropReasonCounts      map[string]int          `json:"drop_reason_counts,omitempty"`
-	ActiveTemplateCount   int                     `json:"active_template_count,omitempty"`
-	DetailedTemplateCount int                     `json:"detailed_template_count,omitempty"`
-	TemplatesTouched      []string                `json:"templates_touched,omitempty"`
-	DecisionCounts        map[string]int          `json:"decision_counts,omitempty"`
-	OperationCounts       map[string]int          `json:"operation_counts,omitempty"`
-	MutationCounts        map[string]int          `json:"mutation_counts,omitempty"`
-	ReasonCounts          map[string]int          `json:"reason_counts,omitempty"`
-	OutcomeCounts         map[string]int          `json:"outcome_counts,omitempty"`
-	AutoArmsTriggered     []string                `json:"auto_arms_triggered,omitempty"`
-	DemandSummary         map[string]any          `json:"demand_summary,omitempty"`
-	DependencyBlocked     bool                    `json:"dependency_blocked,omitempty"`
-	MissingTemplate       bool                    `json:"missing_template,omitempty"`
-	Fields                map[string]any          `json:"fields,omitempty"`
+	TraceSchemaVersion int             `json:"trace_schema_version"`
+	Seq                uint64          `json:"seq"`
+	TraceID            string          `json:"trace_id"`
+	TickID             string          `json:"tick_id"`
+	RecordID           string          `json:"record_id"`
+	RecordType         TraceRecordType `json:"record_type"`
+	Ts                 time.Time       `json:"ts"`
+	Fields             map[string]any  `json:"fields,omitempty"`
+	traceRecordIdentity
+	traceRecordSession
+	traceRecordBuild
+	traceRecordBatch
+	traceRecordCounts
 }
 
 func newTraceRecord(kind TraceRecordType) SessionReconcilerTraceRecord {
@@ -326,72 +350,51 @@ func (r *SessionReconcilerTraceRecord) ensureFields() {
 	}
 }
 
+func cloneTraceRecord(r SessionReconcilerTraceRecord) SessionReconcilerTraceRecord {
+	return r.clone()
+}
+
+func cloneTraceStringSlice(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	return append([]string(nil), values...)
+}
+
+func cloneTraceIntMap(values map[string]int) map[string]int {
+	if len(values) == 0 {
+		return values
+	}
+	cp := make(map[string]int, len(values))
+	for k, v := range values {
+		cp[k] = v
+	}
+	return cp
+}
+
+func cloneTraceAnyMap(values map[string]any) map[string]any {
+	if len(values) == 0 {
+		return values
+	}
+	cp := make(map[string]any, len(values))
+	for k, v := range values {
+		cp[k] = v
+	}
+	return cp
+}
+
 func (r SessionReconcilerTraceRecord) clone() SessionReconcilerTraceRecord {
-	if len(r.CausedByRecordIDs) > 0 {
-		r.CausedByRecordIDs = append([]string(nil), r.CausedByRecordIDs...)
-	}
-	if len(r.TemplatesTouched) > 0 {
-		r.TemplatesTouched = append([]string(nil), r.TemplatesTouched...)
-	}
-	if len(r.AutoArmsTriggered) > 0 {
-		r.AutoArmsTriggered = append([]string(nil), r.AutoArmsTriggered...)
-	}
-	if len(r.DropReasonCounts) > 0 {
-		cp := make(map[string]int, len(r.DropReasonCounts))
-		for k, v := range r.DropReasonCounts {
-			cp[k] = v
-		}
-		r.DropReasonCounts = cp
-	}
-	if len(r.DecisionCounts) > 0 {
-		cp := make(map[string]int, len(r.DecisionCounts))
-		for k, v := range r.DecisionCounts {
-			cp[k] = v
-		}
-		r.DecisionCounts = cp
-	}
-	if len(r.OperationCounts) > 0 {
-		cp := make(map[string]int, len(r.OperationCounts))
-		for k, v := range r.OperationCounts {
-			cp[k] = v
-		}
-		r.OperationCounts = cp
-	}
-	if len(r.MutationCounts) > 0 {
-		cp := make(map[string]int, len(r.MutationCounts))
-		for k, v := range r.MutationCounts {
-			cp[k] = v
-		}
-		r.MutationCounts = cp
-	}
-	if len(r.ReasonCounts) > 0 {
-		cp := make(map[string]int, len(r.ReasonCounts))
-		for k, v := range r.ReasonCounts {
-			cp[k] = v
-		}
-		r.ReasonCounts = cp
-	}
-	if len(r.OutcomeCounts) > 0 {
-		cp := make(map[string]int, len(r.OutcomeCounts))
-		for k, v := range r.OutcomeCounts {
-			cp[k] = v
-		}
-		r.OutcomeCounts = cp
-	}
-	if len(r.DemandSummary) > 0 {
-		cp := make(map[string]any, len(r.DemandSummary))
-		for k, v := range r.DemandSummary {
-			cp[k] = v
-		}
-		r.DemandSummary = cp
-	}
-	if len(r.Fields) > 0 {
-		cp := make(map[string]any, len(r.Fields))
-		for k, v := range r.Fields {
-			cp[k] = v
-		}
-		r.Fields = cp
-	}
+	r.CausedByRecordIDs = cloneTraceStringSlice(r.CausedByRecordIDs)
+	r.TemplatesTouched = cloneTraceStringSlice(r.TemplatesTouched)
+	r.AutoArmsTriggered = cloneTraceStringSlice(r.AutoArmsTriggered)
+	r.DropReasonCounts = cloneTraceIntMap(r.DropReasonCounts)
+	r.DecisionCounts = cloneTraceIntMap(r.DecisionCounts)
+	r.OperationCounts = cloneTraceIntMap(r.OperationCounts)
+	r.MutationCounts = cloneTraceIntMap(r.MutationCounts)
+	r.ReasonCounts = cloneTraceIntMap(r.ReasonCounts)
+	r.OutcomeCounts = cloneTraceIntMap(r.OutcomeCounts)
+	r.DemandSummary = cloneTraceAnyMap(r.DemandSummary)
+	r.Fields = cloneTraceAnyMap(r.Fields)
 	return r
 }
 
@@ -442,7 +445,7 @@ type TraceFilter struct {
 	SeqBefore   uint64
 }
 
-func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
+func matchesTraceFilterIDs(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.TraceID != "" && r.TraceID != f.TraceID {
 		return false
 	}
@@ -455,6 +458,10 @@ func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.SessionName != "" && r.SessionName != f.SessionName {
 		return false
 	}
+	return true
+}
+
+func matchesTraceFilterKind(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.RecordType != "" && r.RecordType != f.RecordType {
 		return false
 	}
@@ -464,6 +471,10 @@ func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.OutcomeCode != "" && r.OutcomeCode != f.OutcomeCode {
 		return false
 	}
+	return true
+}
+
+func matchesTraceFilterOrigin(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.SiteCode != "" && r.SiteCode != f.SiteCode {
 		return false
 	}
@@ -473,6 +484,14 @@ func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if f.TraceSource != "" && r.TraceSource != f.TraceSource {
 		return false
 	}
+	return true
+}
+
+func matchesTraceFilterCodes(r SessionReconcilerTraceRecord, f TraceFilter) bool {
+	return matchesTraceFilterKind(r, f) && matchesTraceFilterOrigin(r, f)
+}
+
+func matchesTraceFilterRange(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 	if !f.Since.IsZero() && r.Ts.Before(f.Since) {
 		return false
 	}
@@ -486,6 +505,10 @@ func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
 		return false
 	}
 	return true
+}
+
+func matchesTraceFilter(r SessionReconcilerTraceRecord, f TraceFilter) bool {
+	return matchesTraceFilterIDs(r, f) && matchesTraceFilterCodes(r, f) && matchesTraceFilterRange(r, f)
 }
 
 func traceTemplateMatches(candidate, selector string) bool {
@@ -712,7 +735,7 @@ func traceRecentRecords(records []SessionReconcilerTraceRecord, limit int) []Ses
 
 type traceRecordPayload map[string]any
 
-type sessionReconcilerTraceCycleInfo struct {
+type sessionReconcilerTraceCycleIdentity struct {
 	TickID               uint64
 	TraceID              string
 	TraceMode            string
@@ -721,12 +744,176 @@ type sessionReconcilerTraceCycleInfo struct {
 	ConfigRevision       string
 	ControllerInstanceID string
 	ControllerPID        int
-	ControllerStartedAt  time.Time
-	Host                 string
-	GCVersion            string
-	GCCommit             string
-	BuildDate            string
-	CodeFingerprint      string
-	TickTrigger          string
-	TriggerDetail        string
+}
+
+type sessionReconcilerTraceCycleBuild struct {
+	ControllerStartedAt time.Time
+	Host                string
+	GCVersion           string
+	GCCommit            string
+	BuildDate           string
+	CodeFingerprint     string
+	TickTrigger         string
+	TriggerDetail       string
+}
+
+type sessionReconcilerTraceCycleInfo struct {
+	sessionReconcilerTraceCycleIdentity
+	sessionReconcilerTraceCycleBuild
+}
+
+type sessionReconcilerTracerIdentity struct {
+	cityPath  string
+	cityName  string
+	version   string
+	commit    string
+	date      string
+	host      string
+	pid       int
+	startedAt time.Time
+}
+
+type sessionReconcilerTracerRuntime struct {
+	mu              sync.Mutex
+	enabled         bool
+	stderr          io.Writer
+	store           *SessionReconcilerTraceStore
+	armStore        *SessionReconcilerTraceArmStore
+	lastArms        map[string]TraceArm
+	detail          map[string]TraceSource
+	cycleCount      uint64
+	flushCh         chan sessionReconcilerTraceFlushRequest
+	flushDone       chan struct{}
+	closeCh         chan struct{}
+	closing         bool
+	autoArmInflight int
+	enqueueWG       sync.WaitGroup
+}
+
+type SessionReconcilerTracer struct {
+	sessionReconcilerTracerIdentity
+	sessionReconcilerTracerRuntime
+}
+
+type sessionReconcilerTraceCycleMeta struct {
+	mu                 sync.Mutex
+	tracer             *SessionReconcilerTracer
+	cfg                *config.City
+	configRevision     string
+	traceID            string
+	tickID             string
+	start              time.Time
+	trigger            TraceTickTrigger
+	triggerDetail      string
+	controllerInstance string
+	controllerStarted  time.Time
+}
+
+type sessionReconcilerTraceCycleRecords struct {
+	records          []SessionReconcilerTraceRecord
+	recordCount      int
+	droppedRecords   int
+	droppedBatches   int
+	ended            bool
+	dropReasons      map[string]int
+	completionStatus TraceCompletionStatus
+	traceMode        TraceMode
+	traceSource      TraceSource
+}
+
+type sessionReconcilerTraceCycleCounts struct {
+	pendingDetail     map[string][]SessionReconcilerTraceRecord
+	pendingDropped    map[string]int
+	templatesTouched  map[string]struct{}
+	detailedTemplates map[string]struct{}
+	decisionCounts    map[string]int
+	operationCounts   map[string]int
+	mutationCounts    map[string]int
+	reasonCounts      map[string]int
+	outcomeCounts     map[string]int
+	autoArmsTriggered int
+}
+
+type SessionReconcilerTraceCycle struct {
+	sessionReconcilerTraceCycleMeta
+	sessionReconcilerTraceCycleRecords
+	sessionReconcilerTraceCycleCounts
+}
+
+var (
+	_ = (*SessionReconcilerTraceRecord).ensureFields
+	_ = (TraceArmState).normalized
+)
+
+func sessionReconcilerTraceFieldAnchor(rec SessionReconcilerTraceRecord, tracer *SessionReconcilerTracer, cycle *SessionReconcilerTraceCycle, info sessionReconcilerTraceCycleInfo) {
+	_ = rec.traceRecordIdentity
+	_ = rec.traceRecordSession
+	_ = rec.traceRecordBuild
+	_ = rec.traceRecordBatch
+	_ = rec.traceRecordCounts
+	_ = info.sessionReconcilerTraceCycleIdentity
+	_ = info.sessionReconcilerTraceCycleBuild
+	if tracer == nil {
+		return
+	}
+	_ = tracer.sessionReconcilerTracerIdentity
+	_ = tracer.sessionReconcilerTracerRuntime
+	_ = tracer.cityPath
+	_ = tracer.cityName
+	_ = tracer.version
+	_ = tracer.commit
+	_ = tracer.date
+	_ = tracer.host
+	_ = tracer.pid
+	_ = tracer.startedAt
+	_ = tracer.mu
+	_ = tracer.enabled
+	_ = tracer.stderr
+	_ = tracer.store
+	_ = tracer.armStore
+	_ = tracer.lastArms
+	_ = tracer.detail
+	_ = tracer.cycleCount
+	_ = tracer.flushCh
+	_ = tracer.flushDone
+	_ = tracer.closeCh
+	_ = tracer.closing
+	_ = tracer.autoArmInflight
+	_ = tracer.enqueueWG
+	if cycle == nil {
+		return
+	}
+	_ = cycle.sessionReconcilerTraceCycleMeta
+	_ = cycle.sessionReconcilerTraceCycleRecords
+	_ = cycle.sessionReconcilerTraceCycleCounts
+	_ = cycle.mu
+	_ = cycle.tracer
+	_ = cycle.cfg
+	_ = cycle.configRevision
+	_ = cycle.traceID
+	_ = cycle.tickID
+	_ = cycle.start
+	_ = cycle.trigger
+	_ = cycle.triggerDetail
+	_ = cycle.controllerInstance
+	_ = cycle.controllerStarted
+	_ = cycle.records
+	_ = cycle.recordCount
+	_ = cycle.droppedRecords
+	_ = cycle.droppedBatches
+	_ = cycle.ended
+	_ = cycle.dropReasons
+	_ = cycle.completionStatus
+	_ = cycle.traceMode
+	_ = cycle.traceSource
+	_ = cycle.pendingDetail
+	_ = cycle.pendingDropped
+	_ = cycle.templatesTouched
+	_ = cycle.detailedTemplates
+	_ = cycle.decisionCounts
+	_ = cycle.operationCounts
+	_ = cycle.mutationCounts
+	_ = cycle.reasonCounts
+	_ = cycle.outcomeCounts
+	_ = cycle.autoArmsTriggered
 }

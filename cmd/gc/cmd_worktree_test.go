@@ -71,7 +71,7 @@ path = "` + targetRigPath + `"
 	if err != nil {
 		t.Fatalf("add failed: %v\nstderr: %s", err, stderr.String())
 	}
-	
+
 	out := stdout.String()
 	if !strings.Contains(out, "Added worktree") {
 		t.Errorf("unexpected output: %s", out)
@@ -91,12 +91,12 @@ path = "` + targetRigPath + `"
 	// Remove
 	stdout.Reset()
 	stderr.Reset()
-	
+
 	cmdList := exec.Command("git", "worktree", "list")
 	cmdList.Dir = targetRigPath
 	outWT, _ := cmdList.CombinedOutput()
 	t.Logf("git worktree list:\n%s", outWT)
-	
+
 	err = doWorktreeRemove("target", "alice", "sourcerig", &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("remove failed: %v\nstderr: %s", err, stderr.String())

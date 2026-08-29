@@ -1,12 +1,14 @@
 package extmsg
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
 )
@@ -18,128 +20,221 @@ const (
 )
 
 type transcriptService struct {
+	*transcriptRecordService
+	*transcriptMembershipService
+	*transcriptHydrationService
+}
+
+type transcriptRecordService struct {
 	store beads.Store
 	locks *bindingLockPool
 }
 
-func newTranscriptService(store beads.Store, locks *bindingLockPool) *transcriptService {
-	return &transcriptService{store: store, locks: locks}
+type transcriptMembershipService struct {
+	*membershipMutationService
+	*membershipQueryService
 }
 
-func (s *transcriptService) Append(ctx context.Context, input AppendTranscriptInput) (ConversationTranscriptRecord, error) {
-	if err := checkContext(ctx); err != nil {
-		return ConversationTranscriptRecord{}, err
+type membershipMutationService struct {
+	store   beads.Store
+	locks   *bindingLockPool
+	records *transcriptRecordService
+	query   *membershipQueryService
+}
+
+type membershipQueryService struct {
+	store   beads.Store
+	locks   *bindingLockPool
+	records *transcriptRecordService
+}
+
+type transcriptHydrationService struct {
+	store   beads.Store
+	locks   *bindingLockPool
+	records *transcriptRecordService
+}
+
+func newTranscriptService(store beads.Store, locks *bindingLockPool) *transcriptService {
+	records := &transcriptRecordService{store: store, locks: locks}
+	queries := &membershipQueryService{store: store, locks: locks, records: records}
+	return &transcriptService{
+		transcriptRecordService: records,
+		transcriptMembershipService: &transcriptMembershipService{
+			membershipMutationService: &membershipMutationService{store: store, locks: locks, records: records, query: queries},
+			membershipQueryService:    queries,
+		},
+		transcriptHydrationService: &transcriptHydrationService{store: store, locks: locks, records: records},
 	}
-	ref, err := validateConversationRef(input.Conversation)
+}
+
+func (s *transcriptRecordService) Append(ctx context.Context, input AppendTranscriptInput) (ConversationTranscriptRecord, error) {
+	request, err := validateAppendTranscriptInput(ctx, input)
 	if err != nil {
 		return ConversationTranscriptRecord{}, err
 	}
-	if err := authorizeMutation(input.Caller, ref); err != nil {
-		return ConversationTranscriptRecord{}, err
-	}
-	kind := TranscriptMessageKind(strings.ToLower(strings.TrimSpace(string(input.Kind))))
-	switch kind {
-	case TranscriptMessageInbound, TranscriptMessageOutbound:
-	default:
-		return ConversationTranscriptRecord{}, fmt.Errorf("%w: invalid transcript kind %q", ErrInvalidInput, input.Kind)
-	}
-	provenance := TranscriptProvenance(strings.ToLower(strings.TrimSpace(string(input.Provenance))))
-	switch provenance {
-	case "":
-		provenance = TranscriptProvenanceLive
-	case TranscriptProvenanceLive, TranscriptProvenanceHydrated:
-	default:
-		return ConversationTranscriptRecord{}, fmt.Errorf("%w: invalid provenance %q", ErrInvalidInput, input.Provenance)
-	}
-	createdAt := zeroNow(input.CreatedAt)
-	providerMessageID := strings.TrimSpace(input.ProviderMessageID)
-	text := strings.TrimSpace(input.Text)
 	var out ConversationTranscriptRecord
-	err = withBindingLock(s.locks, ref, func() error {
-		state, err := s.ensureStateLocked(ref)
-		if err != nil {
-			return err
-		}
-		if provenance == TranscriptProvenanceHydrated {
-			if state.HydrationStatus != HydrationPending {
-				return fmt.Errorf("%w: conversation is not pending hydration", ErrInvalidInput)
-			}
-		} else if state.HydrationStatus == HydrationPending {
-			return ErrHydrationPending
-		}
-		if providerMessageID != "" {
-			existing, err := s.findTranscriptByProviderMessageLocked(ref, providerMessageID)
-			if err != nil {
-				return err
-			}
-			if existing != nil {
-				out = *existing
-				return nil
-			}
-		}
-		actorJSON, err := marshalOptionalJSON(input.Actor)
-		if err != nil {
-			return err
-		}
-		attachmentsJSON, err := marshalOptionalJSON(input.Attachments)
-		if err != nil {
-			return err
-		}
-		sequence := state.NextSequence
-		fields := encodeMetadataFields(input.Metadata, map[string]string{
-			"schema_version":         strconv.Itoa(schemaVersion),
-			"scope_id":               ref.ScopeID,
-			"provider":               ref.Provider,
-			"account_id":             ref.AccountID,
-			"conversation_id":        ref.ConversationID,
-			"parent_conversation_id": ref.ParentConversationID,
-			"conversation_kind":      string(ref.Kind),
-			"sequence":               strconv.FormatInt(sequence, 10),
-			"kind":                   string(kind),
-			"provenance":             string(provenance),
-			"provider_message_id":    providerMessageID,
-			"explicit_target":        normalizeHandle(input.ExplicitTarget),
-			"reply_to_message_id":    strings.TrimSpace(input.ReplyToMessageID),
-			"source_session_id":      strings.TrimSpace(input.SourceSessionID),
-			"created_at":             formatTime(createdAt),
-			"actor_json":             actorJSON,
-			"attachments_json":       attachmentsJSON,
-		})
-		labels := []string{
-			labelTranscriptBase,
-			transcriptConversationLabel(ref),
-			transcriptBucketLabel(ref, transcriptBucket(sequence)),
-		}
-		if providerMessageID != "" {
-			labels = append(labels, transcriptProviderMessageLabel(ref, providerMessageID))
-		}
-		created, err := s.store.Create(beads.Bead{
-			Title:       fmt.Sprintf("%s#%d", conversationTitle(ref), sequence),
-			Type:        "task",
-			Description: text,
-			Labels:      append([]string{"gc:extmsg-transcript"}, labels...),
-			Metadata:    fields,
-		})
-		if err != nil {
-			return fmt.Errorf("create transcript entry: %w", err)
-		}
-		next := sequence + 1
-		updates := map[string]string{
-			"next_sequence": strconv.FormatInt(next, 10),
-		}
-		if state.EarliestAvailableSequence <= 0 {
-			updates["earliest_available_sequence"] = "1"
-		}
-		if err := s.store.SetMetadataBatch(state.ID, updates); err != nil {
-			return fmt.Errorf("update transcript state: %w", err)
-		}
-		out, err = decodeTranscriptBead(created)
-		return err
+	err = withBindingLock(s.locks, request.ref, func() error {
+		var appendErr error
+		out, appendErr = appendTranscriptLocked(s, input, request)
+		return appendErr
 	})
 	return out, err
 }
 
-func (s *transcriptService) List(ctx context.Context, input ListTranscriptInput) ([]ConversationTranscriptRecord, error) {
+type appendTranscriptRequest struct {
+	ref               ConversationRef
+	kind              TranscriptMessageKind
+	provenance        TranscriptProvenance
+	createdAt         time.Time
+	providerMessageID string
+	text              string
+}
+
+func validateAppendTranscriptInput(ctx context.Context, input AppendTranscriptInput) (appendTranscriptRequest, error) {
+	if err := checkContext(ctx); err != nil {
+		return appendTranscriptRequest{}, err
+	}
+	ref, err := validateConversationRef(input.Conversation)
+	if err != nil {
+		return appendTranscriptRequest{}, err
+	}
+	if err := authorizeMutation(input.Caller, ref); err != nil {
+		return appendTranscriptRequest{}, err
+	}
+	kind, err := normalizeTranscriptKind(input.Kind)
+	if err != nil {
+		return appendTranscriptRequest{}, err
+	}
+	provenance, err := normalizeTranscriptProvenance(input.Provenance)
+	if err != nil {
+		return appendTranscriptRequest{}, err
+	}
+	return appendTranscriptRequest{ref: ref, kind: kind, provenance: provenance, createdAt: zeroNow(input.CreatedAt), providerMessageID: strings.TrimSpace(input.ProviderMessageID), text: strings.TrimSpace(input.Text)}, nil
+}
+
+func normalizeTranscriptKind(value TranscriptMessageKind) (TranscriptMessageKind, error) {
+	kind := TranscriptMessageKind(strings.ToLower(strings.TrimSpace(string(value))))
+	if kind != TranscriptMessageInbound && kind != TranscriptMessageOutbound {
+		return "", fmt.Errorf("%w: invalid transcript kind %q", ErrInvalidInput, value)
+	}
+	return kind, nil
+}
+
+func normalizeTranscriptProvenance(value TranscriptProvenance) (TranscriptProvenance, error) {
+	provenance := TranscriptProvenance(strings.ToLower(strings.TrimSpace(string(value))))
+	switch provenance {
+	case "":
+		return TranscriptProvenanceLive, nil
+	case TranscriptProvenanceLive, TranscriptProvenanceHydrated:
+		return provenance, nil
+	default:
+		return "", fmt.Errorf("%w: invalid provenance %q", ErrInvalidInput, value)
+	}
+}
+
+func appendTranscriptLocked(s *transcriptRecordService, input AppendTranscriptInput, request appendTranscriptRequest) (ConversationTranscriptRecord, error) {
+	state, err := s.ensureStateLocked(request.ref)
+	if err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	if err := validateTranscriptHydration(state, request.provenance); err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	existing, err := findExistingTranscript(s, request.ref, request.providerMessageID)
+	if err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	if existing != nil {
+		return *existing, nil
+	}
+	return createTranscriptRecord(s, state, input, request)
+}
+
+func findExistingTranscript(s *transcriptRecordService, ref ConversationRef, providerMessageID string) (*ConversationTranscriptRecord, error) {
+	if providerMessageID == "" {
+		return nil, nil
+	}
+	return s.findTranscriptByProviderMessageLocked(ref, providerMessageID)
+}
+
+func validateTranscriptHydration(state ConversationTranscriptStateRecord, provenance TranscriptProvenance) error {
+	if provenance == TranscriptProvenanceHydrated && state.HydrationStatus != HydrationPending {
+		return fmt.Errorf("%w: conversation is not pending hydration", ErrInvalidInput)
+	}
+	if provenance != TranscriptProvenanceHydrated && state.HydrationStatus == HydrationPending {
+		return ErrHydrationPending
+	}
+	return nil
+}
+
+func createTranscriptRecord(s *transcriptRecordService, state ConversationTranscriptStateRecord, input AppendTranscriptInput, request appendTranscriptRequest) (ConversationTranscriptRecord, error) {
+	actorJSON, err := marshalOptionalJSON(input.Actor)
+	if err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	attachmentsJSON, err := marshalOptionalJSON(input.Attachments)
+	if err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	sequence := state.NextSequence
+	created, err := s.store.Create(beads.Bead{
+		Title:       fmt.Sprintf("%s#%d", conversationTitle(request.ref), sequence),
+		Type:        "task",
+		Description: request.text,
+		Labels:      transcriptLabels(request.ref, sequence, request.providerMessageID),
+		Metadata:    transcriptMetadata(input, request, sequence, actorJSON, attachmentsJSON),
+	})
+	if err != nil {
+		return ConversationTranscriptRecord{}, fmt.Errorf("create transcript entry: %w", err)
+	}
+	if err := updateTranscriptSequence(s, state, sequence); err != nil {
+		return ConversationTranscriptRecord{}, err
+	}
+	return decodeTranscriptBead(created)
+}
+
+func transcriptLabels(ref ConversationRef, sequence int64, providerMessageID string) []string {
+	labels := []string{"gc:extmsg-transcript", labelTranscriptBase, transcriptConversationLabel(ref), transcriptBucketLabel(ref, transcriptBucket(sequence))}
+	if providerMessageID != "" {
+		return append(labels, transcriptProviderMessageLabel(ref, providerMessageID))
+	}
+	return labels
+}
+
+func transcriptMetadata(input AppendTranscriptInput, request appendTranscriptRequest, sequence int64, actorJSON, attachmentsJSON string) map[string]string {
+	return encodeMetadataFields(input.Metadata, map[string]string{
+		"schema_version":         strconv.Itoa(schemaVersion),
+		"scope_id":               request.ref.ScopeID,
+		"provider":               request.ref.Provider,
+		"account_id":             request.ref.AccountID,
+		"conversation_id":        request.ref.ConversationID,
+		"parent_conversation_id": request.ref.ParentConversationID,
+		"conversation_kind":      string(request.ref.Kind),
+		"sequence":               strconv.FormatInt(sequence, 10),
+		"kind":                   string(request.kind),
+		"provenance":             string(request.provenance),
+		"provider_message_id":    request.providerMessageID,
+		"explicit_target":        normalizeHandle(input.ExplicitTarget),
+		"reply_to_message_id":    strings.TrimSpace(input.ReplyToMessageID),
+		"source_session_id":      strings.TrimSpace(input.SourceSessionID),
+		"created_at":             formatTime(request.createdAt),
+		"actor_json":             actorJSON,
+		"attachments_json":       attachmentsJSON,
+	})
+}
+
+func updateTranscriptSequence(s *transcriptRecordService, state ConversationTranscriptStateRecord, sequence int64) error {
+	updates := map[string]string{"next_sequence": strconv.FormatInt(sequence+1, 10)}
+	if state.EarliestAvailableSequence <= 0 {
+		updates["earliest_available_sequence"] = "1"
+	}
+	if err := s.store.SetMetadataBatch(state.ID, updates); err != nil {
+		return fmt.Errorf("update transcript state: %w", err)
+	}
+	return nil
+}
+
+func (s *transcriptRecordService) List(ctx context.Context, input ListTranscriptInput) ([]ConversationTranscriptRecord, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -171,7 +266,7 @@ func (s *transcriptService) List(ctx context.Context, input ListTranscriptInput)
 	return out, err
 }
 
-func (s *transcriptService) EnsureMembership(ctx context.Context, input EnsureMembershipInput) (ConversationMembershipRecord, error) {
+func (s *membershipMutationService) EnsureMembership(ctx context.Context, input EnsureMembershipInput) (ConversationMembershipRecord, error) {
 	if err := checkContext(ctx); err != nil {
 		return ConversationMembershipRecord{}, err
 	}
@@ -198,7 +293,7 @@ func (s *transcriptService) EnsureMembership(ctx context.Context, input EnsureMe
 	var out ConversationMembershipRecord
 	err = withBindingLock(s.locks, ref, func() error {
 		var lockedErr error
-		out, lockedErr = s.ensureMembershipLocked(EnsureMembershipInput{
+		out, lockedErr = ensureMembershipLocked(s, EnsureMembershipInput{
 			Caller:         input.Caller,
 			Conversation:   ref,
 			SessionID:      sessionID,
@@ -212,28 +307,14 @@ func (s *transcriptService) EnsureMembership(ctx context.Context, input EnsureMe
 	return out, err
 }
 
-func (s *transcriptService) UpdateMembership(ctx context.Context, input UpdateMembershipInput) (ConversationMembershipRecord, error) {
-	if err := checkContext(ctx); err != nil {
-		return ConversationMembershipRecord{}, err
-	}
-	if err := requireControllerCaller(input.Caller); err != nil {
-		return ConversationMembershipRecord{}, err
-	}
-	ref, err := validateConversationRef(input.Conversation)
-	if err != nil {
-		return ConversationMembershipRecord{}, err
-	}
-	sessionID := strings.TrimSpace(input.SessionID)
-	if sessionID == "" {
-		return ConversationMembershipRecord{}, fmt.Errorf("%w: session_id required", ErrInvalidInput)
-	}
-	policy, err := normalizeBackfillPolicy(input.BackfillPolicy)
+func (s *membershipMutationService) UpdateMembership(ctx context.Context, input UpdateMembershipInput) (ConversationMembershipRecord, error) {
+	ref, sessionID, policy, err := prepareMembershipUpdate(ctx, input)
 	if err != nil {
 		return ConversationMembershipRecord{}, err
 	}
 	var out ConversationMembershipRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		existing, err := s.findActiveMembershipLocked(ref, sessionID)
+		existing, err := s.query.findActiveMembershipLocked(ref, sessionID)
 		if err != nil {
 			return err
 		}
@@ -259,7 +340,29 @@ func (s *transcriptService) UpdateMembership(ctx context.Context, input UpdateMe
 	return out, err
 }
 
-func (s *transcriptService) RemoveMembership(ctx context.Context, input RemoveMembershipInput) error {
+func prepareMembershipUpdate(ctx context.Context, input UpdateMembershipInput) (ConversationRef, string, MembershipBackfillPolicy, error) {
+	if err := checkContext(ctx); err != nil {
+		return ConversationRef{}, "", "", err
+	}
+	if err := requireControllerCaller(input.Caller); err != nil {
+		return ConversationRef{}, "", "", err
+	}
+	ref, err := validateConversationRef(input.Conversation)
+	if err != nil {
+		return ConversationRef{}, "", "", err
+	}
+	sessionID := strings.TrimSpace(input.SessionID)
+	if sessionID == "" {
+		return ConversationRef{}, "", "", fmt.Errorf("%w: session_id required", ErrInvalidInput)
+	}
+	policy, err := normalizeBackfillPolicy(input.BackfillPolicy)
+	if err != nil {
+		return ConversationRef{}, "", "", err
+	}
+	return ref, sessionID, policy, nil
+}
+
+func (s *membershipMutationService) RemoveMembership(ctx context.Context, input RemoveMembershipInput) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
@@ -280,7 +383,7 @@ func (s *transcriptService) RemoveMembership(ctx context.Context, input RemoveMe
 	}
 	now := zeroNow(input.Now)
 	return withBindingLock(s.locks, ref, func() error {
-		return s.removeMembershipLocked(RemoveMembershipInput{
+		return removeMembershipLocked(s, RemoveMembershipInput{
 			Caller:       input.Caller,
 			Conversation: ref,
 			SessionID:    sessionID,
@@ -290,7 +393,7 @@ func (s *transcriptService) RemoveMembership(ctx context.Context, input RemoveMe
 	})
 }
 
-func (s *transcriptService) ensureMembershipLocked(input EnsureMembershipInput) (ConversationMembershipRecord, error) {
+func ensureMembershipLocked(s *membershipMutationService, input EnsureMembershipInput) (ConversationMembershipRecord, error) {
 	ref, err := validateConversationRef(input.Conversation)
 	if err != nil {
 		return ConversationMembershipRecord{}, err
@@ -308,48 +411,65 @@ func (s *transcriptService) ensureMembershipLocked(input EnsureMembershipInput) 
 		return ConversationMembershipRecord{}, err
 	}
 	now := zeroNow(input.Now)
-	state, err := s.ensureStateLocked(ref)
+	state, err := s.records.ensureStateLocked(ref)
 	if err != nil {
 		return ConversationMembershipRecord{}, err
 	}
-	existing, err := s.findActiveMembershipLocked(ref, sessionID)
+	existing, err := s.query.findActiveMembershipLocked(ref, sessionID)
 	if err != nil {
 		return ConversationMembershipRecord{}, err
 	}
 	if existing != nil {
-		owners, changed := addMembershipOwner(existing.Owners, owner)
-		manualPolicy := existing.ManualBackfill
-		if owner == MembershipOwnerManual {
-			manualPolicy = policy
-		}
-		effectivePolicy := effectiveMembershipBackfillPolicy(owners, manualPolicy)
-		if !changed && effectivePolicy == existing.BackfillPolicy {
-			return *existing, nil
-		}
-		fields := map[string]string{}
-		if changed {
-			fields["membership_owner_kinds"] = encodeMembershipOwners(owners)
-		}
-		if owner == MembershipOwnerManual && manualPolicy != existing.ManualBackfill {
-			fields["manual_backfill_policy"] = string(manualPolicy)
-		}
-		if effectivePolicy != existing.BackfillPolicy {
-			fields["membership_backfill_policy"] = string(effectivePolicy)
-		}
-		if err := s.store.SetMetadataBatch(existing.ID, fields); err != nil {
-			return ConversationMembershipRecord{}, fmt.Errorf("update membership owners: %w", err)
-		}
-		updated, err := s.store.Get(existing.ID)
-		if err != nil {
-			return ConversationMembershipRecord{}, fmt.Errorf("get membership %s: %w", existing.ID, err)
-		}
-		return decodeMembershipBead(updated)
+		return updateMembershipOwners(s, existing, owner, policy)
 	}
-	joinedSequence := state.NextSequence - 1
+	return createMembership(s, ref, sessionID, owner, policy, state.NextSequence, input.Metadata, now)
+}
+
+func updateMembershipOwners(s *membershipMutationService, existing *ConversationMembershipRecord, owner MembershipOwner, policy MembershipBackfillPolicy) (ConversationMembershipRecord, error) {
+	owners, changed := addMembershipOwner(existing.Owners, owner)
+	manualPolicy := updatedManualBackfillPolicy(existing, owner, policy)
+	effectivePolicy := effectiveMembershipBackfillPolicy(owners, manualPolicy)
+	if !changed && effectivePolicy == existing.BackfillPolicy {
+		return *existing, nil
+	}
+	fields := membershipOwnerMetadataFields(existing, owner, owners, manualPolicy, effectivePolicy, changed)
+	if err := s.store.SetMetadataBatch(existing.ID, fields); err != nil {
+		return ConversationMembershipRecord{}, fmt.Errorf("update membership owners: %w", err)
+	}
+	updated, err := s.store.Get(existing.ID)
+	if err != nil {
+		return ConversationMembershipRecord{}, fmt.Errorf("get membership %s: %w", existing.ID, err)
+	}
+	return decodeMembershipBead(updated)
+}
+
+func updatedManualBackfillPolicy(existing *ConversationMembershipRecord, owner MembershipOwner, policy MembershipBackfillPolicy) MembershipBackfillPolicy {
+	if owner == MembershipOwnerManual {
+		return policy
+	}
+	return existing.ManualBackfill
+}
+
+func membershipOwnerMetadataFields(existing *ConversationMembershipRecord, owner MembershipOwner, owners []MembershipOwner, manualPolicy, effectivePolicy MembershipBackfillPolicy, changed bool) map[string]string {
+	fields := map[string]string{}
+	if changed {
+		fields["membership_owner_kinds"] = encodeMembershipOwners(owners)
+	}
+	if owner == MembershipOwnerManual && manualPolicy != existing.ManualBackfill {
+		fields["manual_backfill_policy"] = string(manualPolicy)
+	}
+	if effectivePolicy != existing.BackfillPolicy {
+		fields["membership_backfill_policy"] = string(effectivePolicy)
+	}
+	return fields
+}
+
+func createMembership(s *membershipMutationService, ref ConversationRef, sessionID string, owner MembershipOwner, policy MembershipBackfillPolicy, nextSequence int64, metadata map[string]string, now time.Time) (ConversationMembershipRecord, error) {
+	joinedSequence := nextSequence - 1
 	if joinedSequence < 0 {
 		joinedSequence = 0
 	}
-	fields := encodeMetadataFields(input.Metadata, map[string]string{
+	fields := encodeMetadataFields(metadata, map[string]string{
 		"schema_version":             strconv.Itoa(schemaVersion),
 		"scope_id":                   ref.ScopeID,
 		"provider":                   ref.Provider,
@@ -377,27 +497,38 @@ func (s *transcriptService) ensureMembershipLocked(input EnsureMembershipInput) 
 	return decodeMembershipBead(created)
 }
 
-func (s *transcriptService) removeMembershipLocked(input RemoveMembershipInput) error {
-	ref, err := validateConversationRef(input.Conversation)
+func removeMembershipLocked(s *membershipMutationService, input RemoveMembershipInput) error {
+	ref, sessionID, owner, now, err := validateMembershipRemovalInput(input)
 	if err != nil {
 		return err
 	}
-	sessionID := strings.TrimSpace(input.SessionID)
-	if sessionID == "" {
-		return fmt.Errorf("%w: session_id required", ErrInvalidInput)
-	}
-	owner, err := normalizeMembershipOwner(input.Owner)
-	if err != nil {
-		return err
-	}
-	now := zeroNow(input.Now)
-	existing, err := s.findActiveMembershipLocked(ref, sessionID)
+	existing, err := s.query.findActiveMembershipLocked(ref, sessionID)
 	if err != nil {
 		return err
 	}
 	if existing == nil {
 		return nil
 	}
+	return removeOwnerFromMembership(s, existing, owner, now)
+}
+
+func validateMembershipRemovalInput(input RemoveMembershipInput) (ConversationRef, string, MembershipOwner, time.Time, error) {
+	ref, err := validateConversationRef(input.Conversation)
+	if err != nil {
+		return ConversationRef{}, "", "", time.Time{}, err
+	}
+	sessionID := strings.TrimSpace(input.SessionID)
+	if sessionID == "" {
+		return ConversationRef{}, "", "", time.Time{}, fmt.Errorf("%w: session_id required", ErrInvalidInput)
+	}
+	owner, err := normalizeMembershipOwner(input.Owner)
+	if err != nil {
+		return ConversationRef{}, "", "", time.Time{}, err
+	}
+	return ref, sessionID, owner, zeroNow(input.Now), nil
+}
+
+func removeOwnerFromMembership(s *membershipMutationService, existing *ConversationMembershipRecord, owner MembershipOwner, now time.Time) error {
 	owners := existing.Owners
 	if len(owners) == 0 {
 		owners = []MembershipOwner{owner}
@@ -407,23 +538,37 @@ func (s *transcriptService) removeMembershipLocked(input RemoveMembershipInput) 
 		return nil
 	}
 	if len(nextOwners) > 0 {
-		fields := map[string]string{
-			"membership_owner_kinds": encodeMembershipOwners(nextOwners),
-		}
-		nextManualPolicy := existing.ManualBackfill
-		if owner == MembershipOwnerManual {
-			nextManualPolicy = ""
-			fields["manual_backfill_policy"] = ""
-		}
-		nextPolicy := effectiveMembershipBackfillPolicy(nextOwners, nextManualPolicy)
-		if nextPolicy != existing.BackfillPolicy {
-			fields["membership_backfill_policy"] = string(nextPolicy)
-		}
-		if err := s.store.SetMetadataBatch(existing.ID, fields); err != nil {
-			return fmt.Errorf("update membership owners: %w", err)
-		}
-		return nil
+		return updateRemainingMembershipOwners(s, existing, owner, nextOwners)
 	}
+	return closeMembership(s, existing, now)
+}
+
+func updateRemainingMembershipOwners(s *membershipMutationService, existing *ConversationMembershipRecord, owner MembershipOwner, owners []MembershipOwner) error {
+	nextManualPolicy := remainingManualBackfillPolicy(existing, owner)
+	fields := map[string]string{
+		"membership_owner_kinds": encodeMembershipOwners(owners),
+	}
+	if owner == MembershipOwnerManual {
+		fields["manual_backfill_policy"] = ""
+	}
+	nextPolicy := effectiveMembershipBackfillPolicy(owners, nextManualPolicy)
+	if nextPolicy != existing.BackfillPolicy {
+		fields["membership_backfill_policy"] = string(nextPolicy)
+	}
+	if err := s.store.SetMetadataBatch(existing.ID, fields); err != nil {
+		return fmt.Errorf("update membership owners: %w", err)
+	}
+	return nil
+}
+
+func remainingManualBackfillPolicy(existing *ConversationMembershipRecord, owner MembershipOwner) MembershipBackfillPolicy {
+	if owner == MembershipOwnerManual {
+		return ""
+	}
+	return existing.ManualBackfill
+}
+
+func closeMembership(s *membershipMutationService, existing *ConversationMembershipRecord, now time.Time) error {
 	if err := s.store.SetMetadata(existing.ID, "closed_at", formatTime(now)); err != nil {
 		return fmt.Errorf("set membership closed_at: %w", err)
 	}
@@ -433,14 +578,8 @@ func (s *transcriptService) removeMembershipLocked(input RemoveMembershipInput) 
 	return nil
 }
 
-func (s *transcriptService) ListMemberships(ctx context.Context, caller Caller, ref ConversationRef) ([]ConversationMembershipRecord, error) {
-	if err := checkContext(ctx); err != nil {
-		return nil, err
-	}
-	if err := requireControllerCaller(caller); err != nil {
-		return nil, err
-	}
-	ref, err := validateConversationRef(ref)
+func (s *membershipQueryService) ListMemberships(ctx context.Context, caller Caller, ref ConversationRef) ([]ConversationMembershipRecord, error) {
+	ref, err := validateListMembershipsRequest(ctx, caller, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -448,17 +587,35 @@ func (s *transcriptService) ListMemberships(ctx context.Context, caller Caller, 
 	if err != nil {
 		return nil, fmt.Errorf("list memberships by conversation label: %w", err)
 	}
+	out, err := membershipsForConversation(items, ref)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b ConversationMembershipRecord) int {
+		return strings.Compare(a.SessionID, b.SessionID)
+	})
+	return out, nil
+}
+
+func validateListMembershipsRequest(ctx context.Context, caller Caller, ref ConversationRef) (ConversationRef, error) {
+	if err := checkContext(ctx); err != nil {
+		return ConversationRef{}, err
+	}
+	if err := requireControllerCaller(caller); err != nil {
+		return ConversationRef{}, err
+	}
+	return validateConversationRef(ref)
+}
+
+func membershipsForConversation(items []beads.Bead, ref ConversationRef) ([]ConversationMembershipRecord, error) {
 	out := make([]ConversationMembershipRecord, 0, len(items))
 	seen := make(map[string]ConversationMembershipRecord)
 	for _, item := range items {
-		if !hasLabel(item, "gc:extmsg-membership") || item.Status == "closed" {
-			continue
-		}
-		record, err := decodeMembershipBead(item)
+		record, include, err := membershipForConversation(item, ref)
 		if err != nil {
 			return nil, err
 		}
-		if !sameConversationRef(record.Conversation, ref) {
+		if !include {
 			continue
 		}
 		if existing, ok := seen[record.SessionID]; ok {
@@ -467,20 +624,25 @@ func (s *transcriptService) ListMemberships(ctx context.Context, caller Caller, 
 		seen[record.SessionID] = record
 		out = append(out, record)
 	}
-	slices.SortFunc(out, func(a, b ConversationMembershipRecord) int {
-		return strings.Compare(a.SessionID, b.SessionID)
-	})
 	return out, nil
 }
 
-func (s *transcriptService) ListConversationsBySession(ctx context.Context, caller Caller, sessionID string) ([]ConversationMembershipRecord, error) {
-	if err := checkContext(ctx); err != nil {
+func membershipForConversation(item beads.Bead, ref ConversationRef) (ConversationMembershipRecord, bool, error) {
+	if !hasLabel(item, "gc:extmsg-membership") || item.Status == "closed" {
+		return ConversationMembershipRecord{}, false, nil
+	}
+	record, err := decodeMembershipBead(item)
+	if err != nil {
+		return ConversationMembershipRecord{}, false, err
+	}
+	return record, sameConversationRef(record.Conversation, ref), nil
+}
+
+func (s *membershipQueryService) ListConversationsBySession(ctx context.Context, caller Caller, sessionID string) ([]ConversationMembershipRecord, error) {
+	sessionID, err := validateListConversationsRequest(ctx, caller, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	if err := requireControllerCaller(caller); err != nil {
-		return nil, err
-	}
-	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil, nil
 	}
@@ -488,114 +650,164 @@ func (s *transcriptService) ListConversationsBySession(ctx context.Context, call
 	if err != nil {
 		return nil, fmt.Errorf("list memberships by session label: %w", err)
 	}
-	out := make([]ConversationMembershipRecord, 0, len(items))
-	seen := make(map[string]bool)
-	for _, item := range items {
-		if !hasLabel(item, "gc:extmsg-membership") || item.Status == "closed" {
-			continue
-		}
-		record, err := decodeMembershipBead(item)
-		if err != nil {
-			return nil, err
-		}
-		if record.SessionID != sessionID {
-			continue
-		}
-		key := conversationLockKey(record.Conversation)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, record)
+	out, err := membershipsForSession(items, sessionID)
+	if err != nil {
+		return nil, err
 	}
 	sortConversationRefsFromMemberships(out)
 	return out, nil
 }
 
-func (s *transcriptService) ListBackfill(ctx context.Context, input ListBackfillInput) ([]ConversationTranscriptRecord, error) {
+func validateListConversationsRequest(ctx context.Context, caller Caller, sessionID string) (string, error) {
 	if err := checkContext(ctx); err != nil {
-		return nil, err
+		return "", err
 	}
-	if err := requireControllerCaller(input.Caller); err != nil {
-		return nil, err
+	if err := requireControllerCaller(caller); err != nil {
+		return "", err
 	}
-	ref, err := validateConversationRef(input.Conversation)
+	return strings.TrimSpace(sessionID), nil
+}
+
+func membershipsForSession(items []beads.Bead, sessionID string) ([]ConversationMembershipRecord, error) {
+	out := make([]ConversationMembershipRecord, 0, len(items))
+	seen := make(map[string]bool)
+	for _, item := range items {
+		record, include, err := membershipForSession(item, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if !include || seen[conversationLockKey(record.Conversation)] {
+			continue
+		}
+		seen[conversationLockKey(record.Conversation)] = true
+		out = append(out, record)
+	}
+	return out, nil
+}
+
+func membershipForSession(item beads.Bead, sessionID string) (ConversationMembershipRecord, bool, error) {
+	if !hasLabel(item, "gc:extmsg-membership") || item.Status == "closed" {
+		return ConversationMembershipRecord{}, false, nil
+	}
+	record, err := decodeMembershipBead(item)
+	if err != nil {
+		return ConversationMembershipRecord{}, false, err
+	}
+	return record, record.SessionID == sessionID, nil
+}
+
+func (s *membershipQueryService) ListBackfill(ctx context.Context, input ListBackfillInput) ([]ConversationTranscriptRecord, error) {
+	ref, sessionID, err := validateListBackfillInput(ctx, input)
 	if err != nil {
 		return nil, err
-	}
-	sessionID := strings.TrimSpace(input.SessionID)
-	if sessionID == "" {
-		return nil, fmt.Errorf("%w: session_id required", ErrInvalidInput)
 	}
 	limit := clampTranscriptLimit(input.Limit)
 	var out []ConversationTranscriptRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		state, err := s.ensureStateLocked(ref)
-		if err != nil {
-			return err
-		}
-		if state.HydrationStatus == HydrationPending {
-			return ErrHydrationPending
-		}
-		membership, err := s.findActiveMembershipLocked(ref, sessionID)
-		if err != nil {
-			return err
-		}
-		if membership == nil {
-			return ErrMembershipNotFound
-		}
-		after := membership.LastReadSequence
-		if after == 0 && membership.BackfillPolicy == MembershipBackfillSinceJoin {
-			after = membership.JoinedSequence
-		}
-		out, err = s.listTranscriptLocked(ref, after, limit)
-		return err
+		var listErr error
+		out, listErr = s.listBackfillLocked(ref, sessionID, limit)
+		return listErr
 	})
 	return out, err
 }
 
-func (s *transcriptService) Ack(ctx context.Context, input AckMembershipInput) error {
+func validateListBackfillInput(ctx context.Context, input ListBackfillInput) (ConversationRef, string, error) {
 	if err := checkContext(ctx); err != nil {
-		return err
+		return ConversationRef{}, "", err
 	}
 	if err := requireControllerCaller(input.Caller); err != nil {
-		return err
+		return ConversationRef{}, "", err
 	}
 	ref, err := validateConversationRef(input.Conversation)
 	if err != nil {
-		return err
+		return ConversationRef{}, "", err
 	}
 	sessionID := strings.TrimSpace(input.SessionID)
 	if sessionID == "" {
-		return fmt.Errorf("%w: session_id required", ErrInvalidInput)
+		return ConversationRef{}, "", fmt.Errorf("%w: session_id required", ErrInvalidInput)
 	}
-	if input.Sequence < 0 {
-		return fmt.Errorf("%w: sequence must be non-negative", ErrInvalidInput)
+	return ref, sessionID, nil
+}
+
+func (s *membershipQueryService) listBackfillLocked(ref ConversationRef, sessionID string, limit int) ([]ConversationTranscriptRecord, error) {
+	state, err := s.records.ensureStateLocked(ref)
+	if err != nil {
+		return nil, err
+	}
+	if state.HydrationStatus == HydrationPending {
+		return nil, ErrHydrationPending
+	}
+	membership, err := s.findActiveMembershipLocked(ref, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if membership == nil {
+		return nil, ErrMembershipNotFound
+	}
+	return s.records.listTranscriptLocked(ref, backfillAfterSequence(membership), limit)
+}
+
+func backfillAfterSequence(membership *ConversationMembershipRecord) int64 {
+	if membership.LastReadSequence == 0 && membership.BackfillPolicy == MembershipBackfillSinceJoin {
+		return membership.JoinedSequence
+	}
+	return membership.LastReadSequence
+}
+
+func (s *membershipMutationService) Ack(ctx context.Context, input AckMembershipInput) error {
+	ref, sessionID, err := validateAckMembershipInput(ctx, input)
+	if err != nil {
+		return err
 	}
 	return withBindingLock(s.locks, ref, func() error {
-		state, err := s.ensureStateLocked(ref)
-		if err != nil {
-			return err
-		}
-		maxSequence := state.NextSequence - 1
-		if input.Sequence > maxSequence {
-			return fmt.Errorf("%w: ack sequence %d exceeds head %d", ErrInvalidInput, input.Sequence, maxSequence)
-		}
-		membership, err := s.findActiveMembershipLocked(ref, sessionID)
-		if err != nil {
-			return err
-		}
-		if membership == nil {
-			return ErrMembershipNotFound
-		}
-		if input.Sequence <= membership.LastReadSequence {
-			return nil
-		}
-		return s.store.SetMetadata(membership.ID, "last_read_sequence", strconv.FormatInt(input.Sequence, 10))
+		return ackMembershipLocked(s, ref, sessionID, input.Sequence)
 	})
 }
 
-func (s *transcriptService) BeginHydration(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
+func validateAckMembershipInput(ctx context.Context, input AckMembershipInput) (ConversationRef, string, error) {
+	if err := checkContext(ctx); err != nil {
+		return ConversationRef{}, "", err
+	}
+	if err := requireControllerCaller(input.Caller); err != nil {
+		return ConversationRef{}, "", err
+	}
+	ref, err := validateConversationRef(input.Conversation)
+	if err != nil {
+		return ConversationRef{}, "", err
+	}
+	sessionID := strings.TrimSpace(input.SessionID)
+	if sessionID == "" {
+		return ConversationRef{}, "", fmt.Errorf("%w: session_id required", ErrInvalidInput)
+	}
+	if input.Sequence < 0 {
+		return ConversationRef{}, "", fmt.Errorf("%w: sequence must be non-negative", ErrInvalidInput)
+	}
+	return ref, sessionID, nil
+}
+
+func ackMembershipLocked(s *membershipMutationService, ref ConversationRef, sessionID string, sequence int64) error {
+	state, err := s.records.ensureStateLocked(ref)
+	if err != nil {
+		return err
+	}
+	maxSequence := state.NextSequence - 1
+	if sequence > maxSequence {
+		return fmt.Errorf("%w: ack sequence %d exceeds head %d", ErrInvalidInput, sequence, maxSequence)
+	}
+	membership, err := s.query.findActiveMembershipLocked(ref, sessionID)
+	if err != nil {
+		return err
+	}
+	if membership == nil {
+		return ErrMembershipNotFound
+	}
+	if sequence <= membership.LastReadSequence {
+		return nil
+	}
+	return s.store.SetMetadata(membership.ID, "last_read_sequence", strconv.FormatInt(sequence, 10))
+}
+
+func (s *transcriptHydrationService) BeginHydration(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
 	if err := checkContext(ctx); err != nil {
 		return ConversationTranscriptStateRecord{}, err
 	}
@@ -608,7 +820,7 @@ func (s *transcriptService) BeginHydration(ctx context.Context, caller Caller, r
 	}
 	var out ConversationTranscriptStateRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		state, err := s.ensureStateLocked(ref)
+		state, err := s.records.ensureStateLocked(ref)
 		if err != nil {
 			return err
 		}
@@ -631,15 +843,15 @@ func (s *transcriptService) BeginHydration(ctx context.Context, caller Caller, r
 	return out, err
 }
 
-func (s *transcriptService) CompleteHydration(ctx context.Context, caller Caller, ref ConversationRef) (ConversationTranscriptStateRecord, error) {
+func (s *transcriptHydrationService) CompleteHydration(ctx context.Context, caller Caller, ref ConversationRef) (ConversationTranscriptStateRecord, error) {
 	return s.updateHydrationState(ctx, caller, ref, HydrationComplete, nil)
 }
 
-func (s *transcriptService) MarkHydrationFailed(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
+func (s *transcriptHydrationService) MarkHydrationFailed(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
 	return s.updateHydrationState(ctx, caller, ref, HydrationFailed, metadata)
 }
 
-func (s *transcriptService) State(ctx context.Context, caller Caller, ref ConversationRef) (*ConversationTranscriptStateRecord, error) {
+func (s *transcriptHydrationService) State(ctx context.Context, caller Caller, ref ConversationRef) (*ConversationTranscriptStateRecord, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -652,7 +864,7 @@ func (s *transcriptService) State(ctx context.Context, caller Caller, ref Conver
 	}
 	var out *ConversationTranscriptStateRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		state, err := s.findStateLocked(ref)
+		state, err := s.records.findStateLocked(ref)
 		if err != nil {
 			return err
 		}
@@ -665,7 +877,7 @@ func (s *transcriptService) State(ctx context.Context, caller Caller, ref Conver
 	return out, err
 }
 
-func (s *transcriptService) updateHydrationState(ctx context.Context, caller Caller, ref ConversationRef, status HydrationStatus, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
+func (s *transcriptHydrationService) updateHydrationState(ctx context.Context, caller Caller, ref ConversationRef, status HydrationStatus, metadata map[string]string) (ConversationTranscriptStateRecord, error) {
 	if err := checkContext(ctx); err != nil {
 		return ConversationTranscriptStateRecord{}, err
 	}
@@ -683,7 +895,7 @@ func (s *transcriptService) updateHydrationState(ctx context.Context, caller Cal
 	}
 	var out ConversationTranscriptStateRecord
 	err = withBindingLock(s.locks, ref, func() error {
-		state, err := s.ensureStateLocked(ref)
+		state, err := s.records.ensureStateLocked(ref)
 		if err != nil {
 			return err
 		}
@@ -706,7 +918,7 @@ func (s *transcriptService) updateHydrationState(ctx context.Context, caller Cal
 	return out, err
 }
 
-func (s *transcriptService) ensureStateLocked(ref ConversationRef) (ConversationTranscriptStateRecord, error) {
+func (s *transcriptRecordService) ensureStateLocked(ref ConversationRef) (ConversationTranscriptStateRecord, error) {
 	state, err := s.findStateLocked(ref)
 	if err != nil {
 		return ConversationTranscriptStateRecord{}, err
@@ -739,7 +951,7 @@ func (s *transcriptService) ensureStateLocked(ref ConversationRef) (Conversation
 	return decodeTranscriptStateBead(created)
 }
 
-func (s *transcriptService) findStateLocked(ref ConversationRef) (*ConversationTranscriptStateRecord, error) {
+func (s *transcriptRecordService) findStateLocked(ref ConversationRef) (*ConversationTranscriptStateRecord, error) {
 	items, err := s.store.List(beads.ListQuery{Label: transcriptStateLabel(ref)})
 	if err != nil {
 		return nil, fmt.Errorf("list transcript state: %w", err)
@@ -765,7 +977,7 @@ func (s *transcriptService) findStateLocked(ref ConversationRef) (*ConversationT
 	return out, nil
 }
 
-func (s *transcriptService) findTranscriptByProviderMessageLocked(ref ConversationRef, providerMessageID string) (*ConversationTranscriptRecord, error) {
+func (s *transcriptRecordService) findTranscriptByProviderMessageLocked(ref ConversationRef, providerMessageID string) (*ConversationTranscriptRecord, error) {
 	items, err := s.store.List(beads.ListQuery{Label: transcriptProviderMessageLabel(ref, providerMessageID)})
 	if err != nil {
 		return nil, fmt.Errorf("list transcript by provider message label: %w", err)
@@ -791,7 +1003,7 @@ func (s *transcriptService) findTranscriptByProviderMessageLocked(ref Conversati
 	return out, nil
 }
 
-func (s *transcriptService) findActiveMembershipLocked(ref ConversationRef, sessionID string) (*ConversationMembershipRecord, error) {
+func (s *membershipQueryService) findActiveMembershipLocked(ref ConversationRef, sessionID string) (*ConversationMembershipRecord, error) {
 	items, err := s.store.List(beads.ListQuery{Label: membershipExactLabel(ref, sessionID)})
 	if err != nil {
 		return nil, fmt.Errorf("list membership by exact label: %w", err)
@@ -817,62 +1029,86 @@ func (s *transcriptService) findActiveMembershipLocked(ref ConversationRef, sess
 	return out, nil
 }
 
-func (s *transcriptService) listTranscriptLocked(ref ConversationRef, after int64, limit int) ([]ConversationTranscriptRecord, error) {
+func (s *transcriptRecordService) listTranscriptLocked(ref ConversationRef, after int64, limit int) ([]ConversationTranscriptRecord, error) {
 	state, err := s.ensureStateLocked(ref)
 	if err != nil {
 		return nil, err
 	}
+	startSeq, endSeq, ok := transcriptSequenceRange(state, after, limit)
+	if !ok {
+		return nil, nil
+	}
+	return s.listTranscriptBuckets(ref, after, limit, transcriptBucket(startSeq), transcriptBucket(endSeq))
+}
+
+func transcriptSequenceRange(state ConversationTranscriptStateRecord, after int64, limit int) (int64, int64, bool) {
 	if limit <= 0 {
-		return nil, nil
+		return 0, 0, false
 	}
-	startSeq := after + 1
-	if startSeq < state.EarliestAvailableSequence {
-		startSeq = state.EarliestAvailableSequence
-	}
+	startSeq := max(after+1, state.EarliestAvailableSequence)
 	endSeq := state.NextSequence - 1
-	if startSeq > endSeq {
-		return nil, nil
-	}
-	startBucket := transcriptBucket(startSeq)
-	endBucket := transcriptBucket(endSeq)
+	return startSeq, endSeq, startSeq <= endSeq
+}
+
+func (s *transcriptRecordService) listTranscriptBuckets(ref ConversationRef, after int64, limit int, startBucket, endBucket int64) ([]ConversationTranscriptRecord, error) {
 	records := make([]ConversationTranscriptRecord, 0, limit)
-	for bucket := startBucket; bucket <= endBucket && len(records) < limit; bucket++ {
-		items, err := s.store.List(beads.ListQuery{Label: transcriptBucketLabel(ref, bucket)})
+	for bucket := startBucket; bucket <= endBucket && hasTranscriptCapacity(records, limit); bucket++ {
+		bucketRecords, err := s.transcriptBucketRecords(ref, after, bucket)
 		if err != nil {
-			return nil, fmt.Errorf("list transcript bucket %d: %w", bucket, err)
+			return nil, err
 		}
-		bucketRecords := make([]ConversationTranscriptRecord, 0, len(items))
-		for _, item := range items {
-			if !hasLabel(item, "gc:extmsg-transcript") || item.Status == "closed" {
-				continue
-			}
-			record, err := decodeTranscriptBead(item)
-			if err != nil {
-				return nil, err
-			}
-			if !sameConversationRef(record.Conversation, ref) || record.Sequence <= after {
-				continue
-			}
-			bucketRecords = append(bucketRecords, record)
+		records = appendTranscriptRecords(records, bucketRecords, limit)
+	}
+	return records, nil
+}
+
+func hasTranscriptCapacity(records []ConversationTranscriptRecord, limit int) bool {
+	return len(records) < limit
+}
+
+func (s *transcriptRecordService) transcriptBucketRecords(ref ConversationRef, after, bucket int64) ([]ConversationTranscriptRecord, error) {
+	items, err := s.store.List(beads.ListQuery{Label: transcriptBucketLabel(ref, bucket)})
+	if err != nil {
+		return nil, fmt.Errorf("list transcript bucket %d: %w", bucket, err)
+	}
+	records := make([]ConversationTranscriptRecord, 0, len(items))
+	for _, item := range items {
+		record, include, err := transcriptRecordAfter(item, ref, after)
+		if err != nil {
+			return nil, err
 		}
-		slices.SortFunc(bucketRecords, func(a, b ConversationTranscriptRecord) int {
-			switch {
-			case a.Sequence < b.Sequence:
-				return -1
-			case a.Sequence > b.Sequence:
-				return 1
-			default:
-				return strings.Compare(a.ID, b.ID)
-			}
-		})
-		for _, record := range bucketRecords {
-			if len(records) >= limit {
-				break
-			}
+		if include {
 			records = append(records, record)
 		}
 	}
+	slices.SortFunc(records, compareTranscriptRecords)
 	return records, nil
+}
+
+func transcriptRecordAfter(item beads.Bead, ref ConversationRef, after int64) (ConversationTranscriptRecord, bool, error) {
+	if !hasLabel(item, "gc:extmsg-transcript") || item.Status == "closed" {
+		return ConversationTranscriptRecord{}, false, nil
+	}
+	record, err := decodeTranscriptBead(item)
+	if err != nil {
+		return ConversationTranscriptRecord{}, false, err
+	}
+	return record, sameConversationRef(record.Conversation, ref) && record.Sequence > after, nil
+}
+
+func appendTranscriptRecords(records, next []ConversationTranscriptRecord, limit int) []ConversationTranscriptRecord {
+	remaining := limit - len(records)
+	if len(next) > remaining {
+		next = next[:remaining]
+	}
+	return append(records, next...)
+}
+
+func compareTranscriptRecords(a, b ConversationTranscriptRecord) int {
+	if a.Sequence != b.Sequence {
+		return cmp.Compare(a.Sequence, b.Sequence)
+	}
+	return strings.Compare(a.ID, b.ID)
 }
 
 func decodeTranscriptBead(b beads.Bead) (ConversationTranscriptRecord, error) {

@@ -978,16 +978,18 @@ func TestResolveTemplateSessionBeadIDUsesTargetedLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := &agentBuildParams{
-		cityName:   "phase0-city",
-		cityPath:   t.TempDir(),
-		workspace:  &config.Workspace{Provider: "test-agent"},
-		providers:  map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
-		lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		beadStore:  store,
-		stderr:     io.Discard,
+		cityName:  "phase0-city",
+		cityPath:  t.TempDir(),
+		workspace: &config.Workspace{Provider: "test-agent"},
+		providers: map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:        fsys.OSFS{},
+		beadStore: store,
+		stderr:    io.Discard,
 	}
 	agentCfg := &config.Agent{
 		Name:     "worker",

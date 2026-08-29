@@ -52,31 +52,39 @@ func buildDepsMap(cfg *config.City) map[string][]string {
 
 func freshRestartSessionKey(tp TemplateParams, meta map[string]string) (string, bool) {
 	if tp.ResolvedProvider != nil {
-		if strings.TrimSpace(tp.ResolvedProvider.SessionIDFlag) != "" {
-			newKey, err := sessionpkg.GenerateSessionKey()
-			if err != nil {
-				return "", false
-			}
-			return newKey, true
+		if key, handled := restartSessionKeyFromFlags(
+			tp.ResolvedProvider.SessionIDFlag,
+			tp.ResolvedProvider.ResumeFlag,
+			tp.ResolvedProvider.ResumeCommand,
+			tp.ResolvedProvider.ResumeStyle,
+		); handled {
+			return key, true
 		}
-		if strings.TrimSpace(tp.ResolvedProvider.ResumeFlag) != "" ||
-			strings.TrimSpace(tp.ResolvedProvider.ResumeCommand) != "" ||
-			strings.TrimSpace(tp.ResolvedProvider.ResumeStyle) != "" {
+	}
+	if key, handled := restartSessionKeyFromFlags(
+		meta["session_id_flag"],
+		meta["resume_flag"],
+		meta["resume_command"],
+		meta["resume_style"],
+	); handled {
+		return key, true
+	}
+	return generatedRestartSessionKey()
+}
+
+func restartSessionKeyFromFlags(sessionIDFlag string, resumeFlags ...string) (string, bool) {
+	if strings.TrimSpace(sessionIDFlag) != "" {
+		return generatedRestartSessionKey()
+	}
+	for _, flag := range resumeFlags {
+		if strings.TrimSpace(flag) != "" {
 			return "", true
 		}
 	}
-	if strings.TrimSpace(meta["session_id_flag"]) != "" {
-		newKey, err := sessionpkg.GenerateSessionKey()
-		if err != nil {
-			return "", false
-		}
-		return newKey, true
-	}
-	if strings.TrimSpace(meta["resume_flag"]) != "" ||
-		strings.TrimSpace(meta["resume_command"]) != "" ||
-		strings.TrimSpace(meta["resume_style"]) != "" {
-		return "", true
-	}
+	return "", false
+}
+
+func generatedRestartSessionKey() (string, bool) {
 	newKey, err := sessionpkg.GenerateSessionKey()
 	if err != nil {
 		return "", false
@@ -174,130 +182,54 @@ func pendingCreateStartInFlight(session beads.Bead, clk clock.Clock, startupTime
 	return now.Before(started.Add(startupTimeout + staleKeyDetectDelay + 5*time.Second))
 }
 
-// reconcileSessionBeads performs bead-driven reconciliation using wake/sleep
-// semantics. For each session bead, it determines if the session should be
-// awake (has a matching entry in the desired state) and manages lifecycle
-// transitions using the Phase 2 building blocks.
-//
-// The function assumes session beads are already synced (syncSessionBeads
-// called before this function). When the bead reconciler is active,
-// syncSessionBeads does NOT close orphan/suspended beads (skipClose=true),
-// so the sessions slice may include beads with no matching desired entry.
-// These are handled by the orphan/suspended drain phase.
-//
-// desiredState maps sessionName → TemplateParams for all agents that should
-// be running. Built by buildDesiredState from config + scale_check results.
-//
-// configuredNames is the set of ALL configured agent session names (including
-// suspended agents). Used to distinguish "orphaned" (removed from config)
-// from "suspended" (still in config, not runnable) when closing beads.
-//
-// Returns the number of start attempts issued or enqueued this tick.
-//
-//nolint:unparam // compatibility wrapper retains the full production signature.
-func reconcileSessionBeads(
-	ctx context.Context,
-	sessions []beads.Bead,
-	desiredState map[string]TemplateParams,
-	configuredNames map[string]bool,
-	cfg *config.City,
-	sp runtime.Provider,
-	store beads.Store,
-	dops drainOps,
-	assignedWorkBeads []beads.Bead,
-	readyWaitSet map[string]bool,
-	dt *drainTracker,
-	poolDesired map[string]int,
-	storeQueryPartial bool,
-	workSet map[string]bool,
-	cityName string,
-	it idleTracker,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	driftDrainTimeout time.Duration,
-	stdout, stderr io.Writer,
-) int {
-	return reconcileSessionBeadsAtPath(
-		ctx, "", sessions, desiredState, configuredNames, cfg, sp, store, dops, assignedWorkBeads, nil, readyWaitSet, dt,
-		poolDesired, storeQueryPartial, workSet, cityName, it, clk, rec, startupTimeout, driftDrainTimeout, stdout, stderr,
-	)
+type reconcileSessionInputs struct {
+	ctx               context.Context
+	cityPath          string
+	sessions          []beads.Bead
+	desiredState      map[string]TemplateParams
+	configuredNames   map[string]bool
+	assignedWorkBeads []beads.Bead
+	rigStores         map[string]beads.Store
+	readyWaitSet      map[string]bool
+	poolDesired       map[string]int
+	storeQueryPartial bool
+	workSet           map[string]bool
+	cityName          string
 }
 
-// reconcileSessionBeadsAtPath runs the reconciler for a specific city
-// path. rigStores supplies the attached rig bead stores so live
-// cross-store ownership checks (sessionHasOpenAssignedWork) can see
-// work that lives outside the primary store. Pass nil when no rig
-// stores are attached; the reconciler will fall back to primary-store-
-// only queries.
-func reconcileSessionBeadsAtPath(
-	ctx context.Context,
-	cityPath string,
-	sessions []beads.Bead,
-	desiredState map[string]TemplateParams,
-	configuredNames map[string]bool,
-	cfg *config.City,
-	sp runtime.Provider,
-	store beads.Store,
-	dops drainOps,
-	assignedWorkBeads []beads.Bead,
-	rigStores map[string]beads.Store,
-	readyWaitSet map[string]bool,
-	dt *drainTracker,
-	poolDesired map[string]int,
-	storeQueryPartial bool,
-	workSet map[string]bool,
-	cityName string,
-	it idleTracker,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	driftDrainTimeout time.Duration,
-	stdout, stderr io.Writer,
-) int {
-	return reconcileSessionBeadsTraced(
-		ctx, cityPath, sessions, desiredState, configuredNames, cfg, sp, store, dops, assignedWorkBeads, rigStores, readyWaitSet, dt,
-		poolDesired, storeQueryPartial, workSet, cityName, it, clk, rec, startupTimeout, driftDrainTimeout, stdout, stderr, nil,
-	)
+type reconcileSessionServices struct {
+	cfg   *config.City
+	sp    runtime.Provider
+	store beads.Store
+	dops  drainOps
+	dt    *drainTracker
+	it    idleTracker
+	clk   clock.Clock
+	rec   events.Recorder
 }
 
-func reconcileSessionBeadsTraced(
-	ctx context.Context,
-	cityPath string,
-	sessions []beads.Bead,
-	desiredState map[string]TemplateParams,
-	configuredNames map[string]bool,
-	cfg *config.City,
-	sp runtime.Provider,
-	store beads.Store,
-	dops drainOps,
-	assignedWorkBeads []beads.Bead,
-	rigStores map[string]beads.Store,
-	readyWaitSet map[string]bool,
-	dt *drainTracker,
-	poolDesired map[string]int,
-	storeQueryPartial bool,
-	workSet map[string]bool,
-	cityName string,
-	it idleTracker,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	driftDrainTimeout time.Duration,
-	stdout, stderr io.Writer,
-	trace *sessionReconcilerTraceCycle,
-	startOptions ...startExecutionOption,
-) int {
-	deps := buildDepsMap(cfg)
-	if cityName == "" {
-		cityName = config.EffectiveCityName(cfg, "")
-	}
+type reconcileSessionOutput struct {
+	startupTimeout    time.Duration
+	driftDrainTimeout time.Duration
+	stdout            io.Writer
+	stderr            io.Writer
+}
 
-	// Phase 0: Heal expired timers on all sessions.
+type reconcileSessionRequest struct {
+	inputs       reconcileSessionInputs
+	services     reconcileSessionServices
+	output       reconcileSessionOutput
+	trace        *sessionReconcilerTraceCycle
+	startOptions []startExecutionOption
+}
+
+func prepareReconcilerSessions(request reconcileSessionRequest, deps map[string][]string, cityName string) ([]beads.Bead, map[string]*beads.Bead) {
+	sessions := request.inputs.sessions
+	clk := request.services.clk
 	for i := range sessions {
-		healExpiredTimers(&sessions[i], store, clk)
+		healExpiredTimers(&sessions[i], request.services.store, clk)
 	}
-	if cfg != nil {
+	if request.services.cfg != nil {
 		bySessionName := make(map[string]beads.Bead, len(sessions))
 		indexBySessionName := make(map[string]int, len(sessions))
 		for i, b := range sessions {
@@ -310,836 +242,931 @@ func reconcileSessionBeadsTraced(
 			}
 		}
 		sessions = retireDuplicateConfiguredNamedSessionBeads(
-			store, rigStores, sp, cfg, cityName, sessions, bySessionName, indexBySessionName, clk.Now().UTC(), stderr,
+			duplicateSessionRepair{
+				store: request.services.store, rigStores: request.inputs.rigStores, sp: request.services.sp,
+				cfg: request.services.cfg, cityName: cityName, bySessionName: bySessionName,
+				indexBySessionName: indexBySessionName, now: clk.Now().UTC(), stderr: request.output.stderr,
+			}, sessions,
 		)
 	}
-
-	// Topo-order sessions by template dependencies.
 	ordered := topoOrder(sessions, deps)
-
-	// Build session ID -> *beads.Bead lookup for advanceSessionDrains.
-	// These pointers intentionally alias into the ordered slice so that
-	// mutations in Phase 1 (healState, clearWakeFailures, etc.) are
-	// visible to Phase 2's advanceSessionDrains via this map.
 	beadByID := make(map[string]*beads.Bead, len(ordered))
 	for i := range ordered {
 		beadByID[ordered[i].ID] = &ordered[i]
 	}
+	return ordered, beadByID
+}
 
-	// Phase 1: Forward pass (topo order) — wake sessions, handle alive state.
-	var startCandidates []startCandidate
+func skipUnknownReconcilerSession(session beads.Bead, trace *sessionReconcilerTraceCycle, stderr io.Writer) bool {
+	if isKnownState(session) {
+		return false
+	}
+	fmt.Fprintf(stderr, "session reconciler: skipping %s with unknown state %q\n", //nolint:errcheck // best-effort stderr
+		session.Metadata["session_name"], session.Metadata["state"])
+	if trace != nil {
+		trace.recordDecision("reconciler.session.unknown_state", session.Metadata["template"], session.Metadata["session_name"], "unknown_state_skipped", "skipped", traceRecordPayload{
+			"state": session.Metadata["state"],
+		}, nil, "")
+	}
+	return true
+}
+
+func reconcileUndesiredSession(request reconcileSessionRequest, ordered []beads.Bead, session *beads.Bead, name string, tp TemplateParams) (TemplateParams, bool) {
+	inputs := request.inputs
+	services := request.services
+	providerAlive, err := workerSessionTargetRunningWithConfig(inputs.cityPath, services.store, services.sp, services.cfg, session.ID)
+	if err != nil {
+		providerAlive = false
+	}
+	healState(session, providerAlive, services.store, services.clk)
+	if preserveConfiguredNamedSessionBead(*session, services.cfg, inputs.cityName) {
+		return reconcilePreservedConfiguredSession(request, ordered, session, name, providerAlive, tp)
+	}
+	if pendingCreateSessionStillLeased(*session, services.cfg, services.clk) {
+		template := normalizedSessionTemplate(*session, services.cfg)
+		if template == "" {
+			template = session.Metadata["template"]
+		}
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.pending_create_preserved", template, name, "pending_create", "kept_open", traceRecordPayload{
+				"pending_create_claim": strings.TrimSpace(session.Metadata["pending_create_claim"]),
+				"provider_alive":       providerAlive,
+				"state":                session.Metadata["state"],
+			}, nil, "")
+		}
+		return tp, false
+	}
+	if reconcileUndesiredDrainAck(request, session, name, providerAlive) {
+		return tp, false
+	}
+	reconcileUndesiredOrphan(request, session, name, providerAlive)
+	return tp, false
+}
+
+func reconcilePreservedConfiguredSession(request reconcileSessionRequest, ordered []beads.Bead, session *beads.Bead, name string, providerAlive bool, tp TemplateParams) (TemplateParams, bool) {
+	inputs := request.inputs
+	services := request.services
+	template := normalizedSessionTemplate(*session, services.cfg)
+	if template == "" {
+		template = session.Metadata["template"]
+	}
+	preservedTP, err := resolvePreservedConfiguredNamedSessionTemplate(
+		inputs.cityPath, inputs.cityName, services.cfg, services.sp, services.store, ordered, *session, services.clk, request.output.stderr,
+	)
+	if err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: resolve preserved named session %s: %v\n", name, err) //nolint:errcheck
+	} else {
+		tp = preservedTP
+	}
+	if request.trace != nil {
+		kept := err == nil
+		request.trace.recordDecision("reconciler.session.preserve_configured_named", template, name, "preserve", map[bool]string{
+			true: "kept_open", false: "resolution_failed",
+		}[kept], traceRecordPayload{
+			"provider_alive": providerAlive,
+			"degraded":       err != nil,
+		}, nil, "")
+	}
+	return tp, err == nil
+}
+
+func reconcileUndesiredDrainAck(request reconcileSessionRequest, session *beads.Bead, name string, providerAlive bool) bool {
+	services := request.services
+	if services.dops == nil {
+		return false
+	}
+	acked, _ := readDrainAck(services.dops, name)
+	if !acked {
+		return false
+	}
+	stopped := !providerAlive
+	if providerAlive {
+		if err := workerKillSessionTargetWithConfig("", services.store, services.sp, services.cfg, name); err != nil {
+			fmt.Fprintf(request.output.stderr, "session reconciler: stopping drain-acked %s: %v\n", name, err) //nolint:errcheck
+		} else {
+			stopped = true
+			fmt.Fprintf(request.output.stdout, "Stopped drain-acked session '%s'\n", name) //nolint:errcheck
+		}
+	}
+	if !stopped {
+		return true
+	}
+	template := normalizedSessionTemplate(*session, services.cfg)
+	if template == "" {
+		template = session.Metadata["template"]
+	}
+	services.rec.Record(events.Event{Type: events.SessionStopped, Actor: "gc", Subject: template, Message: "drain acknowledged by agent"})
+	hasAssignedWork, assignedErr := sessionHasOpenAssignedWork(services.store, request.inputs.rigStores, *session)
+	if assignedErr != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: checking assigned work for drain-acked %s: %v\n", name, assignedErr) //nolint:errcheck
+		hasAssignedWork = true
+	}
+	if hasAssignedWork {
+		batch := sessionpkg.CompleteDrainPatch(services.clk.Now().UTC(), "idle", session.Metadata["wake_mode"] == "fresh")
+		_ = services.store.SetMetadataBatch(session.ID, batch)
+		applyReconcilerMetadataBatch(session, batch)
+		_ = services.dops.clearDrain(name)
+		clearReconcilerDrainTracker(services.dt, session.ID)
+		return true
+	}
+	_ = services.dops.clearDrain(name)
+	clearReconcilerDrainTracker(services.dt, session.ID)
+	closeSessionBeadIfUnassigned(services.store, request.inputs.rigStores, *session, "drained", services.clk.Now().UTC(), request.output.stderr)
+	return true
+}
+
+func reconcileUndesiredOrphan(request reconcileSessionRequest, session *beads.Bead, name string, providerAlive bool) {
+	inputs := request.inputs
+	services := request.services
+	if providerAlive {
+		if inputs.storeQueryPartial {
+			fmt.Fprintf(request.output.stdout, "Skipping drain for '%s': store query partial (transient failure)\n", name) //nolint:errcheck
+			return
+		}
+		reason := undesiredSessionReason(inputs.configuredNames, name)
+		if beginSessionDrain(*session, services.sp, services.dt, reason, services.clk, defaultDrainTimeout) {
+			if request.trace != nil {
+				template := normalizedSessionTemplate(*session, services.cfg)
+				if template == "" {
+					template = session.Metadata["template"]
+				}
+				request.trace.recordDecision("reconciler.session.orphan_or_suspended", template, name, reason, "drain", traceRecordPayload{
+					"store_query_partial": inputs.storeQueryPartial,
+					"provider_alive":      providerAlive,
+				}, nil, "")
+			}
+			fmt.Fprintf(request.output.stdout, "Draining session '%s': %s\n", name, reason) //nolint:errcheck
+		}
+		return
+	}
+	template := normalizedSessionTemplate(*session, services.cfg)
+	if template == "" {
+		template = session.Metadata["template"]
+	}
+	reason := undesiredSessionReason(inputs.configuredNames, name)
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.close_orphan", template, name, reason, "closed", nil, nil, "")
+	}
+	if !inputs.storeQueryPartial {
+		closeSessionBeadIfUnassigned(services.store, inputs.rigStores, *session, reason, services.clk.Now().UTC(), request.output.stderr)
+	}
+}
+
+func undesiredSessionReason(configuredNames map[string]bool, name string) string {
+	if configuredNames[name] {
+		return "suspended"
+	}
+	return "orphaned"
+}
+
+func applyReconcilerMetadataBatch(session *beads.Bead, batch map[string]string) {
+	if session.Metadata == nil {
+		session.Metadata = make(map[string]string, len(batch))
+	}
+	for key, value := range batch {
+		session.Metadata[key] = value
+	}
+}
+
+func clearReconcilerDrainTracker(dt *drainTracker, sessionID string) {
+	if dt != nil {
+		dt.clearIdleProbe(sessionID)
+		dt.remove(sessionID)
+	}
+}
+
+func observeReconcilerSession(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams) (worker.LiveObservation, bool) {
+	inputs := request.inputs
+	services := request.services
+	obs, err := workerObserveSessionTargetWithRuntimeHintsWithConfig(inputs.cityPath, services.store, services.sp, services.cfg, session.ID, tp.Hints.ProcessNames)
+	if err != nil {
+		obs = worker.LiveObservation{}
+	}
+	recordReconcilerZombie(request, session, tp, obs)
+	if obs.Alive && shouldRollbackPendingCreate(session) && !runningSessionMatchesPendingCreate(session, name, services.sp) {
+		reconcilePendingCreateRollback(request, session, name, tp)
+		return obs, true
+	}
+	return obs, false
+}
+
+func recordReconcilerZombie(request reconcileSessionRequest, session *beads.Bead, tp TemplateParams, obs worker.LiveObservation) {
+	if !obs.Running || obs.Alive {
+		return
+	}
+	inputs := request.inputs
+	services := request.services
+	output, err := workerSessionTargetPeekWithConfig(inputs.cityPath, services.store, services.sp, services.cfg, session.ID, 50, tp.Hints.ProcessNames)
+	if err != nil || output == "" {
+		return
+	}
+	services.rec.Record(events.Event{Type: events.SessionCrashed, Actor: "gc", Subject: tp.DisplayName(), Message: output})
+	telemetry.RecordAgentCrash(context.Background(), tp.DisplayName(), output)
+}
+
+func reconcilePendingCreateRollback(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams) {
+	services := request.services
+	fmt.Fprintf(request.output.stderr, "session reconciler: rolling back pending create %s: live runtime belongs to another session\n", name) //nolint:errcheck
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, name, "pending_create_rollback", "rollback", nil, nil, "")
+	}
+	rollbackPendingCreate(session, services.store, services.clk.Now().UTC(), request.output.stderr)
+}
+
+func reconcileDesiredDrainAck(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, alive bool) bool {
+	services := request.services
+	if services.dops == nil {
+		return false
+	}
+	acked, _ := readDrainAck(services.dops, name)
+	if !acked {
+		return false
+	}
+	if !alive && staleOrLegacyDrainAckBeforeStart(*session, services.sp, name) {
+		clearReconcilerDrainAckMetadata(services.sp, name)
+		return false
+	}
+	if staleReconcilerDrainAck(*session, services.sp, name) {
+		clearReconcilerDrainAckMetadata(services.sp, name)
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.drain_ack", tp.TemplateName, name, "stale_generation", "clear", nil, nil, "")
+		}
+		return true
+	}
+	_, reconcilerOwnedAck := reconcilerDrainAckMatchesSession(*session, services.sp, name)
+	if cancelPendingReconcilerDrainAck(request, session, name, tp) {
+		return true
+	}
+	reconcileStoppedDrainAck(request, session, name, tp, alive, reconcilerOwnedAck)
+	return true
+}
+
+func cancelPendingReconcilerDrainAck(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams) bool {
+	services := request.services
+	if !pendingInteractionKeepsAwake(*session, services.sp, name, services.clk) {
+		return false
+	}
+	if !cancelReconcilerAckedDrain(*session, services.sp, services.dt) && !cancelRecoveredReconcilerAckedDrain(*session, services.sp, name) {
+		return false
+	}
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.drain_ack", tp.TemplateName, name, "pending", "cancel_reconciler_ack", nil, nil, "")
+	}
+	return true
+}
+
+func reconcileStoppedDrainAck(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, alive, reconcilerOwnedAck bool) {
+	services := request.services
+	stopped := !alive
+	if alive {
+		stopped = stopReconcilerDrainAck(request, name, reconcilerOwnedAck, session.ID)
+	}
+	if stopped && services.store != nil && session.ID != "" {
+		finalizeReconcilerDrainAck(request, session, name, tp, reconcilerOwnedAck)
+	}
+}
+
+func stopReconcilerDrainAck(request reconcileSessionRequest, name string, reconcilerOwnedAck bool, sessionID string) bool {
+	services := request.services
+	if err := workerKillSessionTargetWithConfig("", services.store, services.sp, services.cfg, name); err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: stopping drain-acked %s: %v\n", name, err) //nolint:errcheck
+		if !reconcilerOwnedAck {
+			clearReconcilerDrainTracker(services.dt, sessionID)
+		}
+		return false
+	}
+	fmt.Fprintf(request.output.stdout, "Stopped drain-acked session '%s'\n", name) //nolint:errcheck
+	return true
+}
+
+func finalizeReconcilerDrainAck(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, reconcilerOwnedAck bool) {
+	services := request.services
+	_ = services.dops.clearDrain(name)
+	services.rec.Record(events.Event{Type: events.SessionStopped, Actor: "gc", Subject: tp.DisplayName(), Message: "drain acknowledged by agent"})
+	hasAssignedWork, err := sessionHasOpenAssignedWork(services.store, request.inputs.rigStores, *session)
+	if err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: checking assigned work for drain-acked %s: %v\n", name, err) //nolint:errcheck
+		hasAssignedWork = true
+	}
+	batch := sessionpkg.AcknowledgeDrainPatch(session.Metadata["wake_mode"] == "fresh")
+	if hasAssignedWork {
+		batch = sessionpkg.CompleteDrainPatch(services.clk.Now().UTC(), "idle", session.Metadata["wake_mode"] == "fresh")
+	}
+	_ = services.store.SetMetadataBatch(session.ID, batch)
+	applyReconcilerMetadataBatch(session, batch)
+	if !reconcilerOwnedAck {
+		clearReconcilerDrainTracker(services.dt, session.ID)
+	}
+}
+
+func reconcileDesiredSessionHealth(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, running, alive bool, policy resolvedSessionSleepPolicy) (bool, bool) {
+	services := request.services
+	stateBeforeHeal := sessionpkg.State(strings.TrimSpace(session.Metadata["state"]))
+	healState(session, alive, services.store, services.clk)
+	if recoverPendingIdleSleep(session, services.store, running, services.clk) {
+		alive = false
+	}
+	reconcileDetachedAt(session, services.store, policy, alive, services.sp, services.clk)
+	if reconcilerSessionHealthFailure(session, services.cfg, alive, services.dt, services.store, services.clk) {
+		return alive, true
+	}
+	clearReconcilerHealthCounters(session, alive, services.store, services.clk)
+	if reconcilePendingCreateHealth(request, session, name, tp, stateBeforeHeal, alive) {
+		return alive, true
+	}
+	return alive, false
+}
+
+func reconcilerSessionHealthFailure(session *beads.Bead, cfg *config.City, alive bool, dt *drainTracker, store beads.Store, clk clock.Clock) bool {
+	return checkStability(session, cfg, alive, dt, store, clk) || checkChurn(session, cfg, alive, dt, store, clk)
+}
+
+func clearReconcilerHealthCounters(session *beads.Bead, alive bool, store beads.Store, clk clock.Clock) {
+	if alive && stableLongEnough(*session, clk) {
+		clearWakeFailures(session, store)
+	}
+	if alive && productiveLongEnough(*session, clk) {
+		clearChurn(session, store)
+	}
+}
+
+func reconcilePendingCreateHealth(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, stateBeforeHeal sessionpkg.State, alive bool) bool {
+	if !alive || !shouldRollbackPendingCreate(session) {
+		return false
+	}
+	services := request.services
+	if stateBeforeHeal == sessionpkg.StateCreating && pendingCreateStartInFlight(*session, services.clk, request.output.startupTimeout) {
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, name, "pending_create_recovery_in_flight", "deferred", nil, nil, "")
+		}
+		return true
+	}
+	if !recoverRunningPendingCreate(session, tp, services.cfg, services.store, services.clk, request.trace) {
+		fmt.Fprintf(request.output.stderr, "session reconciler: recovering pending create %s: metadata repair incomplete\n", name) //nolint:errcheck
+	}
+	return false
+}
+
+func reconcileRestartRequestedSession(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, alive bool) bool {
+	services := request.services
+	if !reconcilerRestartRequested(services, session, name, alive) {
+		return false
+	}
+	if alive && services.dops != nil {
+		_ = clearRuntimeRestartRequest(services.dops, name)
+	}
+	newSessionKey, hasCapability := freshRestartSessionKey(tp, session.Metadata)
+	applyReconcilerRestartPatch(services.store, session, newSessionKey, hasCapability)
+	if alive {
+		stopReconcilerRestartRequested(request, name)
+	}
+	return true
+}
+
+func reconcilerRestartRequested(services reconcileSessionServices, session *beads.Bead, name string, alive bool) bool {
+	if alive && services.dops != nil {
+		requested, _ := readRestartRequested(services.dops, name)
+		if requested {
+			return true
+		}
+	}
+	return session.Metadata["restart_requested"] == "true"
+}
+
+func applyReconcilerRestartPatch(store beads.Store, session *beads.Bead, newSessionKey string, hasCapability bool) {
+	batch := sessionpkg.RestartRequestPatch(newSessionKey)
+	if hasCapability && newSessionKey == "" {
+		batch["session_key"] = ""
+	}
+	_ = store.SetMetadataBatch(session.ID, batch)
+	applyReconcilerMetadataBatch(session, batch)
+}
+
+func stopReconcilerRestartRequested(request reconcileSessionRequest, name string) {
+	services := request.services
+	if err := workerKillSessionTargetWithConfig("", services.store, services.sp, services.cfg, name); err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: stopping restart-requested %s: %v\n", name, err) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(request.output.stdout, "Stopped restart-requested session '%s'\n", name) //nolint:errcheck
+}
+
+type reconcilerSessionDriftInfo struct {
+	template    string
+	agentCfg    runtime.Config
+	storedHash  string
+	currentHash string
+}
+
+func loadReconcilerSessionDriftInfo(session beads.Bead, tp TemplateParams, cfg *config.City) (reconcilerSessionDriftInfo, bool) {
+	template := tp.TemplateName
+	if template == "" {
+		template = normalizedSessionTemplate(session, cfg)
+	}
+	storedHash := session.Metadata["started_config_hash"]
+	if template == "" || storedHash == "" || findAgentByTemplate(cfg, template) == nil {
+		return reconcilerSessionDriftInfo{}, false
+	}
+	agentCfg := templateParamsToConfig(tp)
+	applyReconcilerTemplateOverrides(&agentCfg, session, tp)
+	return reconcilerSessionDriftInfo{
+		template:    template,
+		agentCfg:    agentCfg,
+		storedHash:  storedHash,
+		currentHash: runtime.CoreFingerprint(agentCfg),
+	}, true
+}
+
+func applyReconcilerTemplateOverrides(agentCfg *runtime.Config, session beads.Bead, tp TemplateParams) {
+	provider := tp.ResolvedProvider
+	if provider == nil {
+		return
+	}
+	extra, ok := reconcilerExplicitOptions(session.Metadata["template_overrides"], provider)
+	if ok {
+		agentCfg.Command = replaceSchemaFlags(agentCfg.Command, provider.OptionsSchema, extra)
+	}
+}
+
+func reconcilerExplicitOptions(rawOverrides string, provider *config.ResolvedProvider) ([]string, bool) {
+	if rawOverrides == "" || len(provider.OptionsSchema) == 0 {
+		return nil, false
+	}
+	var overrides map[string]string
+	if err := json.Unmarshal([]byte(rawOverrides), &overrides); err != nil || len(overrides) == 0 {
+		return nil, false
+	}
+	fullOptions := make(map[string]string)
+	for key, value := range provider.EffectiveDefaults {
+		fullOptions[key] = value
+	}
+	for key, value := range overrides {
+		addReconcilerOverride(fullOptions, key, value)
+	}
+	extra, err := config.ResolveExplicitOptions(provider.OptionsSchema, fullOptions)
+	if err != nil || len(extra) == 0 {
+		return nil, false
+	}
+	return extra, true
+}
+
+func addReconcilerOverride(options map[string]string, key, value string) {
+	if key != "initial_message" {
+		options[key] = value
+	}
+}
+
+func reconcileLiveSessionConfig(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams) (bool, bool) {
+	services := request.services
+	info, ok := loadReconcilerSessionDriftInfo(*session, tp, services.cfg)
+	if !ok {
+		return true, false
+	}
+	if info.storedHash != info.currentHash {
+		return reconcileReconcilerCoreDrift(request, session, name, tp, info)
+	}
+	if isNamedSessionBead(*session) {
+		if err := clearNamedSessionConfigDriftDeferral(*session, services.store); err != nil {
+			fmt.Fprintf(request.output.stderr, "session reconciler: clearing config-drift deferral for %s: %v\n", name, err) //nolint:errcheck
+		}
+	}
+	reconcileLiveOnlySessionConfig(request, session, name, tp, info)
+	return true, false
+}
+
+func reconcileReconcilerCoreDrift(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, info reconcilerSessionDriftInfo) (bool, bool) {
+	logReconcilerCoreDrift(request, session, name, info)
+	if isNamedSessionBead(*session) {
+		return reconcileNamedLiveCoreDrift(request, session, name, tp, info)
+	}
+	reconcileOrdinarySessionConfigDrift(request, session, name, tp, info)
+	return true, true
+}
+
+func logReconcilerCoreDrift(request reconcileSessionRequest, session *beads.Bead, name string, info reconcilerSessionDriftInfo) {
+	fmt.Fprintf(request.output.stderr, "config-drift %s: stored=%s current=%s cmd=%q\n", name, info.storedHash[:12], info.currentHash[:12], info.agentCfg.Command) //nolint:errcheck
+	var storedBreakdown map[string]string
+	if raw := session.Metadata["core_hash_breakdown"]; raw != "" {
+		_ = json.Unmarshal([]byte(raw), &storedBreakdown)
+	}
+	runtime.LogCoreFingerprintDrift(request.output.stderr, name, storedBreakdown, info.agentCfg)
+}
+
+func reconcileNamedLiveCoreDrift(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, info reconcilerSessionDriftInfo) (bool, bool) {
+	services := request.services
+	activeReason, active, err := shouldDeferNamedSessionConfigDrift(*session, services.store, services.sp, name, services.clk, info.storedHash+":"+info.currentHash)
+	if err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: recording config-drift deferral for %s: %v\n", name, err) //nolint:errcheck
+	}
+	if active {
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", string(TraceOutcomeDeferredActive), traceRecordPayload{
+				"stored_hash": info.storedHash, "current_hash": info.currentHash, "active_reason": activeReason,
+			}, nil, "")
+		}
+		return true, true
+	}
+	resetConfiguredNamedSessionForConfigDrift(session, services.store, services.sp, name, true, "creating", request.output.stderr)
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "restart_in_place", traceRecordPayload{
+			"stored_hash": info.storedHash, "current_hash": info.currentHash,
+		}, nil, "")
+	}
+	services.rec.Record(events.Event{Type: events.SessionDraining, Actor: "gc", Subject: tp.DisplayName(), Message: "config drift detected"})
+	return false, false
+}
+
+func reconcileOrdinarySessionConfigDrift(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, info reconcilerSessionDriftInfo) {
+	services := request.services
+	if pendingInteractionKeepsAwake(*session, services.sp, name, services.clk) {
+		drainCancelled := false
+		if services.dt != nil {
+			drainCancelled = cancelSessionDrainForPending(*session, services.sp, services.dt)
+		}
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "pending", "deferred_pending", traceRecordPayload{
+				"stored_hash": info.storedHash, "current_hash": info.currentHash, "drain_canceled": drainCancelled,
+			}, nil, "")
+		}
+		return
+	}
+	if reconcilerSessionAttached(request, session, name) {
+		recordReconcilerAttachedDrift(request, name, tp, info)
+		return
+	}
+	ddt := reconcilerDriftDrainTimeout(request.output.driftDrainTimeout)
+	if beginSessionDrain(*session, services.sp, services.dt, "config-drift", services.clk, ddt) {
+		fmt.Fprintf(request.output.stdout, "Draining session '%s': config-drift\n", name) //nolint:errcheck
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "drain", traceRecordPayload{
+				"stored_hash": info.storedHash, "current_hash": info.currentHash,
+			}, nil, "")
+		}
+		services.rec.Record(events.Event{Type: events.SessionDraining, Actor: "gc", Subject: tp.DisplayName(), Message: "config drift detected"})
+	}
+}
+
+func reconcilerSessionAttached(request reconcileSessionRequest, session *beads.Bead, name string) bool {
+	services := request.services
+	attached, err := workerSessionTargetAttachedWithConfig(request.inputs.cityPath, services.store, services.sp, services.cfg, session.ID)
+	return (err == nil && attached) || services.sp.IsAttached(name)
+}
+
+func reconcilerDriftDrainTimeout(timeout time.Duration) time.Duration {
+	if timeout > 0 {
+		return timeout
+	}
+	return defaultDrainTimeout
+}
+
+func recordReconcilerAttachedDrift(request reconcileSessionRequest, name string, tp TemplateParams, info reconcilerSessionDriftInfo) {
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "deferred_attached", traceRecordPayload{
+			"stored_hash": info.storedHash, "current_hash": info.currentHash,
+		}, nil, "")
+	}
+}
+
+func reconcileLiveOnlySessionConfig(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, info reconcilerSessionDriftInfo) {
+	services := request.services
+	storedLive := session.Metadata["started_live_hash"]
+	currentLive := runtime.LiveFingerprint(info.agentCfg)
+	if storedLive == currentLive {
+		return
+	}
+	if storedLive == "" && len(info.agentCfg.SessionLive) == 0 {
+		_ = services.store.SetMetadataBatch(session.ID, map[string]string{"live_hash": currentLive, "started_live_hash": currentLive})
+		return
+	}
+	fmt.Fprintf(request.output.stdout, "Live config changed for '%s', re-applying...\n", tp.DisplayName()) //nolint:errcheck
+	if err := services.sp.RunLive(name, info.agentCfg); err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: RunLive %s: %v\n", name, err) //nolint:errcheck
+		return
+	}
+	_ = services.store.SetMetadataBatch(session.ID, map[string]string{"live_hash": currentLive, "started_live_hash": currentLive})
+	services.rec.Record(events.Event{Type: events.SessionUpdated, Actor: "gc", Subject: tp.DisplayName(), Message: "session_live re-applied"})
+}
+
+func reconcileNamedAsleepConfigDrift(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams) bool {
+	if !isNamedSessionBead(*session) {
+		return false
+	}
+	info, ok := loadReconcilerSessionDriftInfo(*session, tp, request.services.cfg)
+	if !ok || info.storedHash == info.currentHash {
+		return false
+	}
+	resetConfiguredNamedSessionForConfigDrift(session, request.services.store, request.services.sp, name, false, "asleep", request.output.stderr)
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "repair_in_place", traceRecordPayload{
+			"stored_hash": info.storedHash, "current_hash": info.currentHash,
+		}, nil, "")
+	}
+	return true
+}
+
+func reconcileIdleTimeout(request reconcileSessionRequest, session *beads.Bead, name string, tp TemplateParams, alive bool) (bool, bool) {
+	services := request.services
+	if services.it == nil || !alive || !services.it.checkIdle(name, services.sp, services.clk.Now()) {
+		return alive, false
+	}
+	if pendingInteractionKeepsAwake(*session, services.sp, name, services.clk) {
+		drainCancelled := false
+		if services.dt != nil {
+			drainCancelled = cancelSessionDrain(*session, services.sp, services.dt)
+		}
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.idle_timeout", tp.TemplateName, name, "pending", "deferred_pending", traceRecordPayload{
+				"drain_canceled": drainCancelled,
+			}, nil, "")
+		}
+		return alive, true
+	}
+	fmt.Fprintf(request.output.stderr, "session reconciler: idle timeout for %s\n", tp.DisplayName()) //nolint:errcheck // best-effort stderr
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.idle_timeout", tp.TemplateName, name, "idle_timeout", "stop", nil, nil, "")
+	}
+	if err := workerKillSessionTargetWithConfig("", services.store, services.sp, services.cfg, name); err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: stopping idle %s: %v\n", name, err) //nolint:errcheck // best-effort stderr
+		return alive, false
+	}
+	_ = services.sp.ClearScrollback(name)
+	services.rec.Record(events.Event{Type: events.SessionIdleKilled, Actor: "gc", Subject: tp.DisplayName()})
+	telemetry.RecordAgentIdleKill(context.Background(), tp.DisplayName())
+	batch := sessionpkg.SleepPatch(services.clk.Now(), "idle-timeout")
+	_ = services.store.SetMetadataBatch(session.ID, batch)
+	applyReconcilerMetadataBatch(session, batch)
+	return false, false
+}
+
+func prepareReconcilerSessionTarget(request reconcileSessionRequest, ordered []beads.Bead, session *beads.Bead) (wakeTarget, bool) {
+	if skipUnknownReconcilerSession(*session, request.trace, request.output.stderr) {
+		return wakeTarget{}, false
+	}
+	name := strings.TrimSpace(session.Metadata["session_name"])
+	tp, desired := request.inputs.desiredState[name]
+	if !desired {
+		tp, desired = reconcileUndesiredSession(request, ordered, session, name, tp)
+		if !desired {
+			return wakeTarget{}, false
+		}
+	}
+	obs, observationHandled := observeReconcilerSession(request, session, name, tp)
+	if observationHandled || reconcileDesiredDrainAck(request, session, name, tp, obs.Alive) {
+		return wakeTarget{}, false
+	}
+	policy := resolveSessionSleepPolicy(*session, request.services.cfg, request.services.sp)
+	alive, handled := reconcileDesiredSessionHealth(request, session, name, tp, obs.Running, obs.Alive, policy)
+	if handled || reconcileRestartRequestedSession(request, session, name, tp, alive) {
+		return wakeTarget{}, false
+	}
+	return wakeTarget{session: session, tp: tp, alive: alive}, true
+}
+
+func reconcileForwardTarget(request reconcileSessionRequest, ordered []beads.Bead, session *beads.Bead) (wakeTarget, bool) {
+	target, ok := prepareReconcilerSessionTarget(request, ordered, session)
+	if !ok {
+		return wakeTarget{}, false
+	}
+	name := target.session.Metadata["session_name"]
+	if target.alive {
+		var handled bool
+		target.alive, handled = reconcileLiveSessionConfig(request, target.session, name, target.tp)
+		if handled {
+			return wakeTarget{}, false
+		}
+	}
+	if !target.alive && reconcileNamedAsleepConfigDrift(request, target.session, name, target.tp) {
+		return wakeTarget{}, false
+	}
+	target.alive, ok = reconcileIdleTimeout(request, target.session, name, target.tp, target.alive)
+	if ok {
+		return wakeTarget{}, false
+	}
+	return target, true
+}
+
+func reconcileSessionForward(request reconcileSessionRequest, ordered []beads.Bead) []wakeTarget {
 	var wakeTargets []wakeTarget
 	for i := range ordered {
-		session := &ordered[i]
-
-		// Skip beads with unrecognized states. This enables forward-compatible
-		// rollback: if a newer version writes "draining" or "archived", the
-		// older reconciler ignores those beads rather than crashing.
-		if !isKnownState(*session) {
-			fmt.Fprintf(stderr, "session reconciler: skipping %s with unknown state %q\n", //nolint:errcheck // best-effort stderr
-				session.Metadata["session_name"], session.Metadata["state"])
-			if trace != nil {
-				trace.recordDecision("reconciler.session.unknown_state", session.Metadata["template"], session.Metadata["session_name"], "unknown_state_skipped", "skipped", traceRecordPayload{
-					"state": session.Metadata["state"],
-				}, nil, "")
-			}
-			continue
+		if target, ok := reconcileForwardTarget(request, ordered, &ordered[i]); ok {
+			wakeTargets = append(wakeTargets, target)
 		}
-
-		name := strings.TrimSpace(session.Metadata["session_name"])
-		tp, desired := desiredState[name]
-
-		// Orphan/suspended: bead exists but not in desired state.
-		// Handle BEFORE heal/stability to avoid false crash detection —
-		// a running session that leaves the desired set is not a crash.
-		if !desired {
-			providerAlive, err := workerSessionTargetRunningWithConfig(cityPath, store, sp, cfg, session.ID)
-			if err != nil {
-				providerAlive = false
-			}
-			// Heal state using provider liveness, not agent membership.
-			healState(session, providerAlive, store, clk)
-			switch {
-			case preserveConfiguredNamedSessionBead(*session, cfg, cityName):
-				template := normalizedSessionTemplate(*session, cfg)
-				if template == "" {
-					template = session.Metadata["template"]
-				}
-				preservedTP, err := resolvePreservedConfiguredNamedSessionTemplate(cityPath, cityName, cfg, sp, store, ordered, *session, clk, stderr)
-				switch {
-				case err != nil:
-					fmt.Fprintf(stderr, "session reconciler: resolve preserved named session %s: %v\n", name, err) //nolint:errcheck
-				default:
-					tp = preservedTP
-					desired = true
-				}
-				if trace != nil {
-					trace.recordDecision("reconciler.session.preserve_configured_named", template, name, "preserve", map[bool]string{
-						true:  "kept_open",
-						false: "resolution_failed",
-					}[desired], traceRecordPayload{
-						"provider_alive": providerAlive,
-						"degraded":       err != nil,
-					}, nil, "")
-				}
-			case pendingCreateSessionStillLeased(*session, cfg, clk):
-				template := normalizedSessionTemplate(*session, cfg)
-				if template == "" {
-					template = session.Metadata["template"]
-				}
-				if trace != nil {
-					trace.recordDecision("reconciler.session.pending_create_preserved", template, name, "pending_create", "kept_open", traceRecordPayload{
-						"pending_create_claim": strings.TrimSpace(session.Metadata["pending_create_claim"]),
-						"provider_alive":       providerAlive,
-						"state":                session.Metadata["state"],
-					}, nil, "")
-				}
-				continue
-			default:
-				if dops != nil {
-					if acked, _ := dops.isDrainAcked(name); acked {
-						stopped := !providerAlive
-						if providerAlive {
-							if err := workerKillSessionTargetWithConfig("", store, sp, cfg, name); err != nil {
-								fmt.Fprintf(stderr, "session reconciler: stopping drain-acked %s: %v\n", name, err) //nolint:errcheck
-							} else {
-								stopped = true
-								fmt.Fprintf(stdout, "Stopped drain-acked session '%s'\n", name) //nolint:errcheck
-							}
-						}
-						if stopped {
-							template := normalizedSessionTemplate(*session, cfg)
-							if template == "" {
-								template = session.Metadata["template"]
-							}
-							rec.Record(events.Event{
-								Type:    events.SessionStopped,
-								Actor:   "gc",
-								Subject: template,
-								Message: "drain acknowledged by agent",
-							})
-							hasAssignedWork, assignedErr := sessionHasOpenAssignedWork(store, rigStores, *session)
-							if assignedErr != nil {
-								fmt.Fprintf(stderr, "session reconciler: checking assigned work for drain-acked %s: %v\n", name, assignedErr) //nolint:errcheck
-								hasAssignedWork = true
-							}
-							if hasAssignedWork {
-								batch := sessionpkg.CompleteDrainPatch(clk.Now().UTC(), "idle", session.Metadata["wake_mode"] == "fresh")
-								_ = store.SetMetadataBatch(session.ID, batch)
-								if session.Metadata == nil {
-									session.Metadata = make(map[string]string, len(batch))
-								}
-								for key, value := range batch {
-									session.Metadata[key] = value
-								}
-								_ = dops.clearDrain(name)
-								if dt != nil {
-									dt.clearIdleProbe(session.ID)
-									dt.remove(session.ID)
-								}
-								continue
-							}
-							_ = dops.clearDrain(name)
-							if dt != nil {
-								dt.clearIdleProbe(session.ID)
-								dt.remove(session.ID)
-							}
-							closeSessionBeadIfUnassigned(store, rigStores, *session, "drained", clk.Now().UTC(), stderr)
-						}
-						continue
-					}
-				}
-				if providerAlive {
-					// When a store query failed (partial results),
-					// skip drain — the session may have work that we
-					// couldn't see due to the transient failure.
-					// Draining would send Ctrl-C and interrupt the
-					// running agent mid-tool-call.
-					if storeQueryPartial {
-						fmt.Fprintf(stdout, "Skipping drain for '%s': store query partial (transient failure)\n", name) //nolint:errcheck
-						continue
-					}
-					reason := "orphaned"
-					if configuredNames[name] {
-						reason = "suspended"
-					}
-					if beginSessionDrain(*session, sp, dt, reason, clk, defaultDrainTimeout) {
-						if trace != nil {
-							template := normalizedSessionTemplate(*session, cfg)
-							if template == "" {
-								template = session.Metadata["template"]
-							}
-							trace.recordDecision("reconciler.session.orphan_or_suspended", template, name, reason, "drain", traceRecordPayload{
-								"store_query_partial": storeQueryPartial,
-								"provider_alive":      providerAlive,
-							}, nil, "")
-						}
-						fmt.Fprintf(stdout, "Draining session '%s': %s\n", name, reason) //nolint:errcheck
-					}
-				} else {
-					// Not running and not desired — close the bead.
-					reason := "orphaned"
-					if configuredNames[name] {
-						reason = "suspended"
-					}
-					template := normalizedSessionTemplate(*session, cfg)
-					if template == "" {
-						template = session.Metadata["template"]
-					}
-					if trace != nil {
-						trace.recordDecision("reconciler.session.close_orphan", template, name, reason, "closed", nil, nil, "")
-					}
-					if storeQueryPartial {
-						continue
-					}
-					closeSessionBeadIfUnassigned(store, rigStores, *session, reason, clk.Now().UTC(), stderr)
-				}
-				continue
-			}
-		}
-
-		// Liveness includes zombie detection: tmux session exists AND
-		// the expected child process is alive (when ProcessNames configured).
-		obs, err := workerObserveSessionTargetWithRuntimeHintsWithConfig(cityPath, store, sp, cfg, session.ID, tp.Hints.ProcessNames)
-		if err != nil {
-			obs = worker.LiveObservation{}
-		}
-		running := obs.Running
-		alive := obs.Alive
-
-		// Zombie capture: session exists but process dead — grab scrollback for forensics.
-		if running && !alive {
-			if output, err := workerSessionTargetPeekWithConfig(cityPath, store, sp, cfg, session.ID, 50, tp.Hints.ProcessNames); err == nil && output != "" {
-				rec.Record(events.Event{
-					Type:    events.SessionCrashed,
-					Actor:   "gc",
-					Subject: tp.DisplayName(),
-					Message: output,
-				})
-				telemetry.RecordAgentCrash(context.Background(), tp.DisplayName(), output)
-			}
-		}
-		if alive && shouldRollbackPendingCreate(session) && !runningSessionMatchesPendingCreate(session, name, sp) {
-			fmt.Fprintf(stderr, "session reconciler: rolling back pending create %s: live runtime belongs to another session\n", name) //nolint:errcheck
-			if trace != nil {
-				trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, name, "pending_create_rollback", "rollback", nil, nil, "")
-			}
-			rollbackPendingCreate(session, store, clk.Now().UTC(), stderr)
-			continue
-		}
-
-		// Drain-ack: agent signaled it's done (gc runtime drain-ack).
-		// Honor the ack even if the agent exited before this tick; otherwise
-		// the session falls through to orphan handling and can block the next
-		// worker wave until the stale awake bead ages out.
-		if dops != nil {
-			if acked, _ := dops.isDrainAcked(name); acked {
-				if !alive && staleOrLegacyDrainAckBeforeStart(*session, sp, name) {
-					clearReconcilerDrainAckMetadata(sp, name)
-				} else {
-					if staleReconcilerDrainAck(*session, sp, name) {
-						clearReconcilerDrainAckMetadata(sp, name)
-						if trace != nil {
-							trace.recordDecision("reconciler.session.drain_ack", tp.TemplateName, name, "stale_generation", "clear", nil, nil, "")
-						}
-						continue
-					}
-					_, reconcilerOwnedAck := reconcilerDrainAckMatchesSession(*session, sp, name)
-					if pendingInteractionKeepsAwake(*session, sp, name, clk) &&
-						(cancelReconcilerAckedDrain(*session, sp, dt) || cancelRecoveredReconcilerAckedDrain(*session, sp, name)) {
-						if trace != nil {
-							trace.recordDecision("reconciler.session.drain_ack", tp.TemplateName, name, "pending", "cancel_reconciler_ack", nil, nil, "")
-						}
-						continue
-					}
-					stopped := !alive // already dead = effectively stopped
-					if alive {
-						if err := workerKillSessionTargetWithConfig("", store, sp, cfg, name); err != nil {
-							fmt.Fprintf(stderr, "session reconciler: stopping drain-acked %s: %v\n", name, err) //nolint:errcheck
-							if !reconcilerOwnedAck && dt != nil {
-								dt.clearIdleProbe(session.ID)
-								dt.remove(session.ID)
-							}
-						} else {
-							stopped = true
-							fmt.Fprintf(stdout, "Stopped drain-acked session '%s'\n", name) //nolint:errcheck
-						}
-					}
-					if stopped && store != nil && session.ID != "" {
-						_ = dops.clearDrain(name)
-						rec.Record(events.Event{
-							Type:    events.SessionStopped,
-							Actor:   "gc",
-							Subject: tp.DisplayName(),
-							Message: "drain acknowledged by agent",
-						})
-						// Drain-ack lands here right after the agent ran
-						// `bd close` on its last unit of work. The cached
-						// `ownershipWorkBeads` snapshot taken earlier in
-						// this tick predates that close, so it still shows
-						// the bead as open+assigned and falsely flipped
-						// pool workers into CompleteDrainPatch
-						// (state=asleep + sleep_reason=idle) instead of
-						// AcknowledgeDrainPatch (state=drained). That hid
-						// the bead from the close gate and stranded new
-						// queue work on a ghost slot. Re-query the store
-						// so the decision reflects reality.
-						hasAssignedWork, assignedErr := sessionHasOpenAssignedWork(store, rigStores, *session)
-						sleepReason := "idle"
-						if assignedErr != nil {
-							fmt.Fprintf(stderr, "session reconciler: checking assigned work for drain-acked %s: %v\n", name, assignedErr) //nolint:errcheck
-							hasAssignedWork = true
-						}
-						batch := sessionpkg.AcknowledgeDrainPatch(session.Metadata["wake_mode"] == "fresh")
-						if hasAssignedWork {
-							batch = sessionpkg.CompleteDrainPatch(clk.Now().UTC(), sleepReason, session.Metadata["wake_mode"] == "fresh")
-						}
-						_ = store.SetMetadataBatch(session.ID, batch)
-						if session.Metadata == nil {
-							session.Metadata = make(map[string]string, len(batch))
-						}
-						for key, value := range batch {
-							session.Metadata[key] = value
-						}
-						if !reconcilerOwnedAck && dt != nil {
-							dt.clearIdleProbe(session.ID)
-							dt.remove(session.ID)
-						}
-					}
-					continue
-				}
-			}
-		}
-
-		policy := resolveSessionSleepPolicy(*session, cfg, sp)
-
-		// Heal advisory state metadata.
-		stateBeforeHeal := sessionpkg.State(strings.TrimSpace(session.Metadata["state"]))
-		healState(session, alive, store, clk)
-		if recoverPendingIdleSleep(session, store, running, clk) {
-			alive = false
-		}
-		reconcileDetachedAt(session, store, policy, alive, sp, clk)
-
-		// Stability check: detect rapid exit (crash).
-		if checkStability(session, cfg, alive, dt, store, clk) {
-			continue // crash recorded, skip further processing
-		}
-
-		// Churn check: detect context exhaustion death spiral.
-		// Fires for sessions that survived past stabilityThreshold but
-		// died before churnProductivityThreshold — alive long enough to
-		// not be a rapid crash, but too short to be productive.
-		if checkChurn(session, cfg, alive, dt, store, clk) {
-			continue // churn recorded, skip further processing
-		}
-
-		// Clear wake failures for sessions that have been stable long enough.
-		if alive && stableLongEnough(*session, clk) {
-			clearWakeFailures(session, store)
-		}
-		// Clear churn counter for sessions that have been productive.
-		if alive && productiveLongEnough(*session, clk) {
-			clearChurn(session, store)
-		}
-		if alive && shouldRollbackPendingCreate(session) {
-			if stateBeforeHeal == sessionpkg.StateCreating && pendingCreateStartInFlight(*session, clk, startupTimeout) {
-				if trace != nil {
-					trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, name, "pending_create_recovery_in_flight", "deferred", nil, nil, "")
-				}
-				continue
-			}
-			if !recoverRunningPendingCreate(session, tp, cfg, store, clk, trace) {
-				fmt.Fprintf(stderr, "session reconciler: recovering pending create %s: metadata repair incomplete\n", name) //nolint:errcheck
-			}
-		}
-
-		// Restart-requested: agent asked for a fresh session
-		// (gc runtime request-restart / gc handoff). Rotate session_key
-		// to a fresh value and clear started_config_hash so the next wake
-		// builds a first-start command (--session-id <new_key>). Also set
-		// continuation_reset_pending so the next wake bumps the continuation
-		// epoch instead of silently reusing the prior continuation lineage.
-		// Then stop immediately; the next tick will re-create and re-wake.
-		//
-		// Check both tmux metadata (dops) and bead metadata. The bead
-		// metadata flag survives tmux session death, so this works even
-		// when the session is already dead.
-		{
-			tmuxRequested := false
-			if alive && dops != nil {
-				tmuxRequested, _ = dops.isRestartRequested(name)
-			}
-			beadRequested := session.Metadata["restart_requested"] == "true"
-			if tmuxRequested || beadRequested {
-				if tmuxRequested && dops != nil {
-					_ = dops.clearRestartRequested(name)
-				}
-				// Providers that can inject a fresh session ID get a
-				// rotated key here so the next wake starts a brand-new
-				// conversation. Providers without SessionIDFlag must
-				// clear any stored key and wake fresh without resume.
-				// Clearing started_config_hash forces firstStart=true in
-				// resolveSessionCommand. Clearing last_woke_at masks the
-				// intentional death from crash and churn trackers (both
-				// check last_woke_at first).
-				newSessionKey, hasCapability := freshRestartSessionKey(tp, session.Metadata)
-				batch := sessionpkg.RestartRequestPatch(newSessionKey)
-				if hasCapability && newSessionKey == "" {
-					batch["session_key"] = ""
-				}
-				_ = store.SetMetadataBatch(session.ID, batch)
-				if session.Metadata == nil {
-					session.Metadata = make(map[string]string, len(batch))
-				}
-				for key, value := range batch {
-					session.Metadata[key] = value
-				}
-				if alive {
-					if err := workerKillSessionTargetWithConfig("", store, sp, cfg, name); err != nil {
-						fmt.Fprintf(stderr, "session reconciler: stopping restart-requested %s: %v\n", name, err) //nolint:errcheck
-					} else {
-						fmt.Fprintf(stdout, "Stopped restart-requested session '%s'\n", name) //nolint:errcheck
-					}
-				}
-				continue
-			}
-		}
-
-		// Config drift: if alive and config changed, drain for restart.
-		// Live-only drift: re-apply session_live without restart.
-		if alive {
-			template := tp.TemplateName
-			if template == "" {
-				template = normalizedSessionTemplate(*session, cfg)
-			}
-			// Use started_config_hash for drift detection — it records
-			// what config the session actually started with. Before it's
-			// written (during the startup window), skip the drift check
-			// to avoid false-positive drains. Fixes #127.
-			storedHash := session.Metadata["started_config_hash"]
-			if template != "" && storedHash != "" {
-				cfgAgent := findAgentByTemplate(cfg, template)
-				if cfgAgent != nil {
-					agentCfg := templateParamsToConfig(tp)
-					// Apply template_overrides using the same resolution as
-					// prepareSessionStart: merge defaults + overrides, then
-					// replaceSchemaFlags to strip and re-add all schema flags.
-					if rawOvr := session.Metadata["template_overrides"]; rawOvr != "" {
-						if tp.ResolvedProvider != nil && len(tp.ResolvedProvider.OptionsSchema) > 0 {
-							var ovr map[string]string
-							if err := json.Unmarshal([]byte(rawOvr), &ovr); err == nil && len(ovr) > 0 {
-								fullOptions := make(map[string]string)
-								for k, v := range tp.ResolvedProvider.EffectiveDefaults {
-									fullOptions[k] = v
-								}
-								for k, v := range ovr {
-									if k == "initial_message" {
-										continue
-									}
-									fullOptions[k] = v
-								}
-								if extra, rErr := config.ResolveExplicitOptions(tp.ResolvedProvider.OptionsSchema, fullOptions); rErr == nil && len(extra) > 0 {
-									agentCfg.Command = replaceSchemaFlags(agentCfg.Command, tp.ResolvedProvider.OptionsSchema, extra)
-								}
-							}
-						}
-					}
-					currentHash := runtime.CoreFingerprint(agentCfg)
-					if storedHash != currentHash {
-						fmt.Fprintf(stderr, "config-drift %s: stored=%s current=%s cmd=%q\n", name, storedHash[:12], currentHash[:12], agentCfg.Command) //nolint:errcheck
-						// Diagnostic: log per-field breakdown to identify the drifting field.
-						var storedBreakdown map[string]string
-						if raw := session.Metadata["core_hash_breakdown"]; raw != "" {
-							_ = json.Unmarshal([]byte(raw), &storedBreakdown)
-						}
-						runtime.LogCoreFingerprintDrift(stderr, name, storedBreakdown, agentCfg)
-						restartedInPlace := false
-						if isNamedSessionBead(*session) {
-							// Defer config-drift restart for named sessions
-							// that are actively in use (pending interaction,
-							// tmux-attached, or recent activity). This prevents
-							// draining a working agent mid-task without graceful
-							// handoff. See gastownhall/gascity#119.
-							activeReason, active, deferErr := shouldDeferNamedSessionConfigDrift(*session, store, sp, name, clk, storedHash+":"+currentHash)
-							if deferErr != nil {
-								fmt.Fprintf(stderr, "session reconciler: recording config-drift deferral for %s: %v\n", name, deferErr) //nolint:errcheck
-							}
-							if active {
-								if trace != nil {
-									trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", string(TraceOutcomeDeferredActive), traceRecordPayload{
-										"stored_hash":   storedHash,
-										"current_hash":  currentHash,
-										"active_reason": activeReason,
-									}, nil, "")
-								}
-								continue
-							}
-							resetConfiguredNamedSessionForConfigDrift(session, store, sp, name, alive, "creating", stderr)
-							if trace != nil {
-								trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "restart_in_place", traceRecordPayload{
-									"stored_hash":  storedHash,
-									"current_hash": currentHash,
-								}, nil, "")
-							}
-							rec.Record(events.Event{
-								Type:    events.SessionDraining,
-								Actor:   "gc",
-								Subject: tp.DisplayName(),
-								Message: "config drift detected",
-							})
-							alive = false
-							restartedInPlace = true
-						}
-						if !restartedInPlace {
-							// Defer ordinary-session config-drift drain while a
-							// user is attached. Named-session config drift is
-							// deferred when actively in use (see above).
-							if pendingInteractionKeepsAwake(*session, sp, name, clk) {
-								drainCancelled := false
-								if dt != nil {
-									drainCancelled = cancelSessionDrainForPending(*session, sp, dt)
-								}
-								if trace != nil {
-									trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "pending", "deferred_pending", traceRecordPayload{
-										"stored_hash":    storedHash,
-										"current_hash":   currentHash,
-										"drain_canceled": drainCancelled,
-									}, nil, "")
-								}
-								continue
-							}
-							attached, err := workerSessionTargetAttachedWithConfig(cityPath, store, sp, cfg, session.ID)
-							if err == nil && attached {
-								if trace != nil {
-									trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "deferred_attached", traceRecordPayload{
-										"stored_hash":  storedHash,
-										"current_hash": currentHash,
-									}, nil, "")
-								}
-								continue
-							}
-							// Defer ordinary-session config-drift drain while a
-							// user is attached. Named-session config drift is
-							// non-deferrable and is handled above.
-							if sp.IsAttached(name) {
-								if trace != nil {
-									trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "deferred_attached", traceRecordPayload{
-										"stored_hash":  storedHash,
-										"current_hash": currentHash,
-									}, nil, "")
-								}
-								continue
-							}
-							ddt := driftDrainTimeout
-							if ddt <= 0 {
-								ddt = defaultDrainTimeout
-							}
-							if beginSessionDrain(*session, sp, dt, "config-drift", clk, ddt) {
-								fmt.Fprintf(stdout, "Draining session '%s': config-drift\n", name) //nolint:errcheck
-								if trace != nil {
-									trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "drain", traceRecordPayload{
-										"stored_hash":  storedHash,
-										"current_hash": currentHash,
-									}, nil, "")
-								}
-								rec.Record(events.Event{
-									Type:    events.SessionDraining,
-									Actor:   "gc",
-									Subject: tp.DisplayName(),
-									Message: "config drift detected",
-								})
-							}
-							continue
-						}
-					}
-
-					if isNamedSessionBead(*session) {
-						if err := clearNamedSessionConfigDriftDeferral(*session, store); err != nil {
-							fmt.Fprintf(stderr, "session reconciler: clearing config-drift deferral for %s: %v\n", name, err) //nolint:errcheck
-						}
-					}
-
-					// Core config matches — check live-only drift.
-					// Use started_live_hash exclusively, matching
-					// the started_config_hash pattern above.
-					storedLive := session.Metadata["started_live_hash"]
-					currentLive := runtime.LiveFingerprint(agentCfg)
-					if storedLive != currentLive {
-						if storedLive == "" && len(agentCfg.SessionLive) == 0 {
-							// No stored hash and no live config — silently
-							// backfill the hash without running anything.
-							_ = store.SetMetadataBatch(session.ID, map[string]string{
-								"live_hash":         currentLive,
-								"started_live_hash": currentLive,
-							})
-						} else {
-							fmt.Fprintf(stdout, "Live config changed for '%s', re-applying...\n", tp.DisplayName()) //nolint:errcheck
-							if err := sp.RunLive(name, agentCfg); err != nil {
-								fmt.Fprintf(stderr, "session reconciler: RunLive %s: %v\n", name, err) //nolint:errcheck
-							} else {
-								_ = store.SetMetadataBatch(session.ID, map[string]string{
-									"live_hash":         currentLive,
-									"started_live_hash": currentLive,
-								})
-								rec.Record(events.Event{
-									Type:    events.SessionUpdated,
-									Actor:   "gc",
-									Subject: tp.DisplayName(),
-									Message: "session_live re-applied",
-								})
-							}
-						}
-					}
-				}
-			}
-		}
-
-		if !alive && isNamedSessionBead(*session) {
-			template := tp.TemplateName
-			if template == "" {
-				template = normalizedSessionTemplate(*session, cfg)
-			}
-			storedHash := session.Metadata["started_config_hash"]
-			if template != "" && storedHash != "" {
-				if cfgAgent := findAgentByTemplate(cfg, template); cfgAgent != nil {
-					agentCfg := templateParamsToConfig(tp)
-					currentHash := runtime.CoreFingerprint(agentCfg)
-					if storedHash != currentHash {
-						resetConfiguredNamedSessionForConfigDrift(session, store, sp, name, false, "asleep", stderr)
-						if trace != nil {
-							trace.recordDecision("reconciler.session.config_drift", tp.TemplateName, name, "config_drift", "repair_in_place", traceRecordPayload{
-								"stored_hash":  storedHash,
-								"current_hash": currentHash,
-							}, nil, "")
-						}
-						continue
-					}
-				}
-			}
-		}
-
-		// Idle timeout: restart sessions idle longer than configured threshold.
-		if it != nil && alive && it.checkIdle(name, sp, clk.Now()) {
-			if pendingInteractionKeepsAwake(*session, sp, name, clk) {
-				drainCancelled := false
-				if dt != nil {
-					drainCancelled = cancelSessionDrain(*session, sp, dt)
-				}
-				if trace != nil {
-					trace.recordDecision("reconciler.session.idle_timeout", tp.TemplateName, name, "pending", "deferred_pending", traceRecordPayload{
-						"drain_canceled": drainCancelled,
-					}, nil, "")
-				}
-				continue
-			}
-			fmt.Fprintf(stderr, "session reconciler: idle timeout for %s\n", tp.DisplayName()) //nolint:errcheck // best-effort stderr
-			if trace != nil {
-				trace.recordDecision("reconciler.session.idle_timeout", tp.TemplateName, name, "idle_timeout", "stop", nil, nil, "")
-			}
-			if err := workerKillSessionTargetWithConfig("", store, sp, cfg, name); err != nil {
-				fmt.Fprintf(stderr, "session reconciler: stopping idle %s: %v\n", name, err) //nolint:errcheck // best-effort stderr
-			} else {
-				_ = sp.ClearScrollback(name)
-				rec.Record(events.Event{
-					Type:    events.SessionIdleKilled,
-					Actor:   "gc",
-					Subject: tp.DisplayName(),
-				})
-				telemetry.RecordAgentIdleKill(context.Background(), tp.DisplayName())
-				// Mark for immediate re-wake on this same tick by clearing
-				// last_woke_at and setting state to asleep. The wake logic
-				// below will pick it up.
-				batch := sessionpkg.SleepPatch(clk.Now(), "idle-timeout")
-				_ = store.SetMetadataBatch(session.ID, batch)
-				if session.Metadata == nil {
-					session.Metadata = make(map[string]string, len(batch))
-				}
-				for key, value := range batch {
-					session.Metadata[key] = value
-				}
-				alive = false
-			}
-			// Fall through to wakeReasons — it will re-wake immediately if config present
-		}
-
-		wakeTargets = append(wakeTargets, wakeTarget{session: session, tp: tp, alive: alive})
 	}
+	return wakeTargets
+}
 
-	// Use ComputeAwakeSet for the wake/sleep decision.
+func evaluateReconcilerWake(request reconcileSessionRequest, ordered []beads.Bead, wakeTargets []wakeTarget) (map[string]AwakeDecision, map[string]wakeEvaluation) {
+	inputs := request.inputs
+	services := request.services
 	awakeInput := buildAwakeInputFromReconciler(
-		cfg, ordered, poolDesired, workSet, readyWaitSet,
-		assignedWorkBeads, wakeTargets, sp, clk.Now(),
+		services.cfg, ordered, inputs.poolDesired, inputs.workSet, inputs.readyWaitSet,
+		inputs.assignedWorkBeads, wakeTargets, services.sp, services.clk.Now(),
 	)
-	awakeDecisions := ComputeAwakeSet(awakeInput)
-	wakeEvals := awakeSetToWakeEvals(awakeDecisions, awakeInput.SessionBeads)
-
-	// Resolve full sleep policies before idle probe selection. ComputeAwakeSet
-	// handles agent-level SleepAfterIdle but the workspace-level session_sleep
-	// policies (InteractiveResume, NonInteractive, etc.) require cfg + provider.
-	// This pass updates wakeEvals so selectIdleProbeTargets sees the correct
-	// ConfigSuppressed and Policy fields.
+	decisions := ComputeAwakeSet(awakeInput)
+	evals := awakeSetToWakeEvals(decisions, awakeInput.SessionBeads)
 	for _, target := range wakeTargets {
-		eval := wakeEvals[target.session.ID]
-		policy := resolveSessionSleepPolicy(*target.session, cfg, sp)
-		eval.Policy = policy
-		name := target.session.Metadata["session_name"]
-		decision := awakeDecisions[name]
-		if decision.ShouldWake && !pendingInteractionReady(sp, name) && target.session.Metadata["pin_awake"] != "true" && configWakeSuppressed(*target.session, policy, sp, clk) {
-			// Active demand (poolDesired > 0) overrides sleep suppression
-			// for non-interactive sessions (matching the old
-			// evaluateWakeReasons behavior). Interactive sessions honor
-			// their idle window regardless of demand — an idle chat
-			// session should still sleep to release resources.
-			// Explicit sleep_intent always wins — if the session has
-			// signaled it wants to sleep, honor that regardless of demand.
-			template := normalizedSessionTemplate(*target.session, cfg)
-			hasDemand := poolDesired[template] > 0
-			hasExplicitSleepIntent := target.session.Metadata["sleep_intent"] != ""
-			demandOverrides := hasDemand && policy.Class == config.SessionSleepNonInteractive && !hasExplicitSleepIntent
-			if !demandOverrides {
-				eval.ConfigSuppressed = true
-				eval.Reasons = nil // Clear reasons so Phase 2 does not cancel the drain.
-			}
-		}
-		wakeEvals[target.session.ID] = eval
+		applyReconcilerSleepPolicy(request, target, decisions, evals)
 	}
+	idleProbeTargets := selectIdleProbeTargets(wakeTargets, evals, services.dt)
+	launchIdleProbes(inputs.ctx, idleProbeTargets, wakeTargets, services.dt, services.sp, services.clk)
+	return decisions, evals
+}
 
-	idleProbeTargets := selectIdleProbeTargets(wakeTargets, wakeEvals, dt)
-	launchIdleProbes(ctx, idleProbeTargets, wakeTargets, dt, sp, clk)
+func applyReconcilerSleepPolicy(request reconcileSessionRequest, target wakeTarget, decisions map[string]AwakeDecision, evals map[string]wakeEvaluation) {
+	services := request.services
+	eval := evals[target.session.ID]
+	policy := resolveSessionSleepPolicy(*target.session, services.cfg, services.sp)
+	eval.Policy = policy
+	name := target.session.Metadata["session_name"]
+	decision := decisions[name]
+	if !decision.ShouldWake || pendingInteractionReady(services.sp, name) || target.session.Metadata["pin_awake"] == "true" || !configWakeSuppressed(*target.session, policy, services.sp, services.clk) {
+		evals[target.session.ID] = eval
+		return
+	}
+	template := normalizedSessionTemplate(*target.session, services.cfg)
+	hasDemand := request.inputs.poolDesired[template] > 0
+	hasExplicitSleepIntent := target.session.Metadata["sleep_intent"] != ""
+	demandOverrides := hasDemand && policy.Class == config.SessionSleepNonInteractive && !hasExplicitSleepIntent
+	if !demandOverrides {
+		eval.ConfigSuppressed = true
+		eval.Reasons = nil
+	}
+	evals[target.session.ID] = eval
+}
 
+func reconcileWakeTargets(request reconcileSessionRequest, wakeTargets []wakeTarget, decisions map[string]AwakeDecision, evals map[string]wakeEvaluation) []startCandidate {
+	var starts []startCandidate
 	for _, target := range wakeTargets {
-		name := target.session.Metadata["session_name"]
-		decision, hasDec := awakeDecisions[name]
-		shouldWake := hasDec && decision.ShouldWake
-
-		eval := wakeEvals[target.session.ID]
-		if shouldWake && eval.ConfigSuppressed {
-			shouldWake = false
-		}
-		persistSleepPolicyMetadata(target.session, store, eval.Policy, eval.ConfigSuppressed)
-
-		if shouldWake && !target.alive {
-			// Session should be awake but isn't — wake it.
-			if sessionIsQuarantined(*target.session, clk) {
-				continue // crash-loop protection
-			}
-			if pendingCreateStartInFlight(*target.session, clk, startupTimeout) {
-				if trace != nil {
-					trace.recordDecision("reconciler.session.wake", target.tp.TemplateName, name, "wake", "start_in_flight", traceRecordPayload{
-						"pending_create_claim": strings.TrimSpace(target.session.Metadata["pending_create_claim"]),
-						"last_woke_at":         target.session.Metadata["last_woke_at"],
-					}, nil, "")
-				}
-				continue
-			}
-			if trace != nil {
-				trace.recordDecision("reconciler.session.wake", target.tp.TemplateName, name, "wake", "start_candidate", traceRecordPayload{
-					"should_wake": shouldWake,
-				}, nil, "")
-			}
-			startCandidates = append(startCandidates, startCandidate{
-				session: target.session,
-				tp:      target.tp,
-				order:   len(startCandidates),
-			})
-		}
-
-		if shouldWake && target.alive {
-			// Session is correctly awake. Cancel any non-drift drain
-			// (handles scale-back-up: agent returns to desired set while draining).
-			cancelSessionDrain(*target.session, sp, dt)
-			clearCompletedIdleProbe(target.session.ID, dt)
-			if target.session.Metadata["sleep_intent"] == "idle-stop-pending" {
-				_ = store.SetMetadata(target.session.ID, "sleep_intent", "")
-				target.session.Metadata["sleep_intent"] = ""
-			}
-		}
-
-		if !shouldWake && target.alive {
-			// No reason to be awake — begin drain.
-			intent := target.session.Metadata["sleep_intent"]
-			var reason string
-			switch {
-			case intent == "idle-stop-pending":
-				reason = "idle"
-			case intent != "":
-				reason = intent
-			case hasDec && decision.Reason == "idle-sleep":
-				reason = "idle"
-			case eval.ConfigSuppressed:
-				reason = "idle"
-			default:
-				reason = "no-wake-reason"
-			}
-			if reason != "idle" {
-				clearCompletedIdleProbe(target.session.ID, dt)
-			}
-			if reason == "idle" && dt.get(target.session.ID) == nil {
-				if intent != "idle-stop-pending" && !shouldBeginIdleDrain(target.session, eval, dt, sp) {
-					continue
-				}
-				if intent != "idle-stop-pending" {
-					markIdleSleepPending(target.session, store)
-				}
-			}
-			if beginSessionDrain(*target.session, sp, dt, reason, clk, defaultDrainTimeout) {
-				fmt.Fprintf(stdout, "Draining session '%s': %s\n", target.session.Metadata["session_name"], reason) //nolint:errcheck
-				if trace != nil {
-					trace.recordDecision("reconciler.session.drain", target.tp.TemplateName, target.session.Metadata["session_name"], reason, "drain", traceRecordPayload{
-						"sleep_intent": intent,
-					}, nil, "")
-				}
-			}
-		}
-
-		// Pool-managed sessions whose runtime has exited and whose bead is in
-		// a terminal sleep state (drained, or asleep from a normal idle drain)
-		// must free their slot so a fresh worker can spawn for new queue work.
-		// Anything else (wait-hold, pending interaction, named/singleton) is
-		// preserved.
-		//
-		// A pre-tick ownership snapshot predates the agent's own `bd close`
-		// of its last unit of work, so this gate (and the drain-ack handler
-		// above) queries the live store — across the primary store AND any
-		// attached rig stores — via sessionHasOpenAssignedWork to avoid
-		// closing a session that still owns work. Only pool-managed sessions
-		// are disposable; singleton/named controller-managed identities must
-		// keep the same bead so later wake/restart happens in place instead
-		// of minting a fresh canonical owner.
-		hasAssignedWork := false
-		poolFreeable := !shouldWake && !target.alive && isPoolSessionSlotFreeable(*target.session) && isPoolManagedSessionBead(*target.session)
-		if poolFreeable {
-			var assignedErr error
-			hasAssignedWork, assignedErr = sessionHasOpenAssignedWork(store, rigStores, *target.session)
-			if assignedErr != nil {
-				fmt.Fprintf(stderr, "session reconciler: checking assigned work for drained %s: %v\n", target.session.Metadata["session_name"], assignedErr) //nolint:errcheck
-				hasAssignedWork = true
-			}
-		}
-		if poolFreeable && !hasAssignedWork {
-			// Close directly rather than via closeSessionBeadIfUnassigned.
-			// That helper also runs a live sessionHasOpenAssignedWork query
-			// and would redundantly re-query a store we just hit — skip the
-			// duplicate I/O and pass through the preserved sleep_reason as
-			// the close_reason below.
-			//
-			// Preserve the original sleep_reason (idle / idle-timeout / drained)
-			// on the closed bead for forensic fidelity; fall back to "drained"
-			// when the metadata is missing. Ops can then distinguish a natural
-			// idle-timeout recycle from an explicit drain in the closed record.
-			closeReason := strings.TrimSpace(target.session.Metadata["sleep_reason"])
-			if closeReason == "" {
-				closeReason = "drained"
-			}
-			closeBead(store, target.session.ID, closeReason, clk.Now().UTC(), stderr)
+		candidate, ok := reconcileWakeTarget(request, target, decisions, evals)
+		if ok {
+			candidate.order = len(starts)
+			starts = append(starts, candidate)
 		}
 	}
+	return starts
+}
+
+func prepareReconcilerWakeStart(request reconcileSessionRequest, target wakeTarget, name string) (startCandidate, bool) {
+	services := request.services
+	if sessionIsQuarantined(*target.session, services.clk) {
+		return startCandidate{}, false
+	}
+	if pendingCreateStartInFlight(*target.session, services.clk, request.output.startupTimeout) {
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.wake", target.tp.TemplateName, name, "wake", "start_in_flight", traceRecordPayload{
+				"pending_create_claim": strings.TrimSpace(target.session.Metadata["pending_create_claim"]),
+				"last_woke_at":         target.session.Metadata["last_woke_at"],
+			}, nil, "")
+		}
+		return startCandidate{}, false
+	}
+	if request.trace != nil {
+		request.trace.recordDecision("reconciler.session.wake", target.tp.TemplateName, name, "wake", "start_candidate", traceRecordPayload{
+			"should_wake": true,
+		}, nil, "")
+	}
+	return startCandidate{session: target.session, tp: target.tp}, true
+}
+
+func reconcileWakeTarget(request reconcileSessionRequest, target wakeTarget, decisions map[string]AwakeDecision, evals map[string]wakeEvaluation) (startCandidate, bool) {
+	services := request.services
+	name := target.session.Metadata["session_name"]
+	decision, hasDecision := decisions[name]
+	eval := evals[target.session.ID]
+	shouldWake := reconcilerShouldWake(hasDecision, decision, eval)
+	persistSleepPolicyMetadata(target.session, services.store, eval.Policy, eval.ConfigSuppressed)
+	if shouldWake && !target.alive {
+		return prepareReconcilerWakeStart(request, target, name)
+	}
+	if shouldWake {
+		reconcileAwakeReconcilerTarget(services, target)
+	}
+	if !shouldWake && target.alive && reconcileWakeDrain(request, target, decision, hasDecision, eval) {
+		return startCandidate{}, false
+	}
+	reconcileFreeablePoolSession(request, target, shouldWake)
+	return startCandidate{}, false
+}
+
+func reconcilerShouldWake(hasDecision bool, decision AwakeDecision, eval wakeEvaluation) bool {
+	return hasDecision && decision.ShouldWake && !eval.ConfigSuppressed
+}
+
+func reconcileAwakeReconcilerTarget(services reconcileSessionServices, target wakeTarget) {
+	if !target.alive {
+		return
+	}
+	cancelSessionDrain(*target.session, services.sp, services.dt)
+	clearCompletedIdleProbe(target.session.ID, services.dt)
+	if target.session.Metadata["sleep_intent"] == "idle-stop-pending" {
+		_ = services.store.SetMetadata(target.session.ID, "sleep_intent", "")
+		target.session.Metadata["sleep_intent"] = ""
+	}
+}
+
+func reconcileWakeDrain(request reconcileSessionRequest, target wakeTarget, decision AwakeDecision, hasDecision bool, eval wakeEvaluation) bool {
+	services := request.services
+	intent := target.session.Metadata["sleep_intent"]
+	reason := wakeDrainReason(intent, decision, hasDecision, eval)
+	if reason != "idle" {
+		clearCompletedIdleProbe(target.session.ID, services.dt)
+	}
+	if reason == "idle" && services.dt.get(target.session.ID) == nil {
+		if intent != "idle-stop-pending" && !shouldBeginIdleDrain(target.session, eval, services.dt, services.sp) {
+			return true
+		}
+		if intent != "idle-stop-pending" {
+			markIdleSleepPending(target.session, services.store)
+		}
+	}
+	if beginSessionDrain(*target.session, services.sp, services.dt, reason, services.clk, defaultDrainTimeout) {
+		fmt.Fprintf(request.output.stdout, "Draining session '%s': %s\n", target.session.Metadata["session_name"], reason) //nolint:errcheck
+		if request.trace != nil {
+			request.trace.recordDecision("reconciler.session.drain", target.tp.TemplateName, target.session.Metadata["session_name"], reason, "drain", traceRecordPayload{
+				"sleep_intent": intent,
+			}, nil, "")
+		}
+	}
+	return false
+}
+
+func wakeDrainReason(intent string, decision AwakeDecision, hasDecision bool, eval wakeEvaluation) string {
+	switch {
+	case intent == "idle-stop-pending":
+		return "idle"
+	case intent != "":
+		return intent
+	case hasDecision && decision.Reason == "idle-sleep":
+		return "idle"
+	case eval.ConfigSuppressed:
+		return "idle"
+	default:
+		return "no-wake-reason"
+	}
+}
+
+func reconcileFreeablePoolSession(request reconcileSessionRequest, target wakeTarget, shouldWake bool) {
+	if shouldWake || target.alive || !isPoolSessionSlotFreeable(*target.session) || !isPoolManagedSessionBead(*target.session) {
+		return
+	}
+	services := request.services
+	hasAssignedWork, err := sessionHasOpenAssignedWork(services.store, request.inputs.rigStores, *target.session)
+	if err != nil {
+		fmt.Fprintf(request.output.stderr, "session reconciler: checking assigned work for drained %s: %v\n", target.session.Metadata["session_name"], err) //nolint:errcheck
+		return
+	}
+	if hasAssignedWork {
+		return
+	}
+	closeReason := strings.TrimSpace(target.session.Metadata["sleep_reason"])
+	if closeReason == "" {
+		closeReason = "drained"
+	}
+	closeBead(services.store, target.session.ID, closeReason, services.clk.Now().UTC(), request.output.stderr)
+}
+
+func runSessionReconciler(request reconcileSessionRequest) int {
+	ctx := request.inputs.ctx
+	cityPath := request.inputs.cityPath
+	desiredState := request.inputs.desiredState
+	readyWaitSet := request.inputs.readyWaitSet
+	poolDesired := request.inputs.poolDesired
+	cityName := request.inputs.cityName
+	cfg := request.services.cfg
+	sp := request.services.sp
+	store := request.services.store
+	dt := request.services.dt
+	clk := request.services.clk
+	rec := request.services.rec
+	startupTimeout := request.output.startupTimeout
+	stdout := request.output.stdout
+	stderr := request.output.stderr
+	trace := request.trace
+	startOptions := request.startOptions
+	deps := buildDepsMap(cfg)
+	if cityName == "" {
+		cityName = config.EffectiveCityName(cfg, "")
+	}
+
+	ordered, beadByID := prepareReconcilerSessions(request, deps, cityName)
+
+	wakeTargets := reconcileSessionForward(request, ordered)
+
+	awakeDecisions, wakeEvals := evaluateReconcilerWake(request, ordered, wakeTargets)
+
+	startCandidates := reconcileWakeTargets(request, wakeTargets, awakeDecisions, wakeEvals)
 
 	plannedWakes := executePlannedStartsTraced(
-		ctx, startCandidates, cfg, desiredState, sp, store, cityName,
-		cityPath,
-		clk, rec, startupTimeout, stdout, stderr, trace,
+		ctx, startCandidates, cfg, desiredState,
+		plannedStartExecution{
+			environment: plannedStartEnvironment{
+				sp: sp, store: store, cityName: cityName, cityPath: cityPath,
+			},
+			reporting: plannedStartReporting{
+				clk: clk, rec: rec, startupTimeout: startupTimeout,
+				stdout: stdout, stderr: stderr, trace: trace,
+			},
+		},
 		startOptions...,
 	)
 
@@ -1147,7 +1174,18 @@ func reconcileSessionBeadsTraced(
 	sessionLookup := func(id string) *beads.Bead {
 		return beadByID[id]
 	}
-	advanceSessionDrainsWithSessionsTraced(dt, sp, store, sessionLookup, ordered, wakeEvals, cfg, poolDesired, nil, readyWaitSet, clk, trace)
+	advanceSessionDrainsWithSessionsTraced(dt, sessionDrainAdvanceRequest{
+		sp:            sp,
+		store:         store,
+		sessionLookup: sessionLookup,
+		sessions:      ordered,
+		wakeEvals:     wakeEvals,
+		cfg:           cfg,
+		poolDesired:   poolDesired,
+		readyWaitSet:  readyWaitSet,
+		clk:           clk,
+		trace:         trace,
+	})
 	clearMissingIdleProbes(dt, beadByID)
 
 	return plannedWakes
@@ -1368,21 +1406,27 @@ func namedSessionActiveUseReason(session beads.Bead, sp runtime.Provider, name s
 	if sp.IsAttached(name) {
 		return "attached", true
 	}
-	// Providers that cannot report activity for this routed session cannot
-	// prove a live named session is idle. Defer config-drift rather than
-	// stopping a potentially working headless agent mid-task.
-	sleepCapability := resolveSleepCapability(sp, name)
-	if sleepCapability == runtime.SessionSleepCapabilityDisabled ||
-		(sleepCapability == runtime.SessionSleepCapabilityTimedOnly && !sp.Capabilities().CanReportActivity) {
+	if namedSessionActivityUnknown(sp, name) {
 		return "activity_unknown", true
 	}
-	// Recent activity means the agent may still be in active use.
-	if clk != nil {
-		if lastActivity, err := sp.GetLastActivity(name); err == nil && !lastActivity.IsZero() && clk.Now().Sub(lastActivity) < namedSessionActivityThreshold {
-			return "recent_activity", true
-		}
+	if namedSessionRecentlyActive(sp, name, clk) {
+		return "recent_activity", true
 	}
 	return "", false
+}
+
+func namedSessionActivityUnknown(sp runtime.Provider, name string) bool {
+	sleepCapability := resolveSleepCapability(sp, name)
+	return sleepCapability == runtime.SessionSleepCapabilityDisabled ||
+		(sleepCapability == runtime.SessionSleepCapabilityTimedOnly && !sp.Capabilities().CanReportActivity)
+}
+
+func namedSessionRecentlyActive(sp runtime.Provider, name string, clk clock.Clock) bool {
+	if clk == nil {
+		return false
+	}
+	lastActivity, err := sp.GetLastActivity(name)
+	return err == nil && !lastActivity.IsZero() && clk.Now().Sub(lastActivity) < namedSessionActivityThreshold
 }
 
 func resetConfiguredNamedSessionForConfigDrift(
@@ -1397,14 +1441,32 @@ func resetConfiguredNamedSessionForConfigDrift(
 	if session == nil || store == nil {
 		return
 	}
+	nextState = defaultNamedSessionResetState(nextState)
+	stopNamedSessionForConfigDrift(store, sp, sessionName, alive, stderr)
+	batch := namedSessionConfigDriftResetBatch(nextState)
+	if !recordNamedSessionConfigDriftReset(session, store, sessionName, batch, stderr) {
+		return
+	}
+	applyNamedSessionConfigDriftReset(session, batch)
+}
+
+func defaultNamedSessionResetState(nextState string) string {
 	if nextState == "" {
-		nextState = "asleep"
+		return "asleep"
 	}
-	if alive && sp != nil && sessionName != "" {
-		if err := workerKillSessionTargetWithConfig("", store, sp, nil, sessionName); err != nil {
-			fmt.Fprintf(stderr, "session reconciler: stopping config-drift named session %s: %v\n", sessionName, err) //nolint:errcheck
-		}
+	return nextState
+}
+
+func stopNamedSessionForConfigDrift(store beads.Store, sp runtime.Provider, sessionName string, alive bool, stderr io.Writer) {
+	if !alive || sp == nil || sessionName == "" {
+		return
 	}
+	if err := workerKillSessionTargetWithConfig("", store, sp, nil, sessionName); err != nil {
+		fmt.Fprintf(stderr, "session reconciler: stopping config-drift named session %s: %v\n", sessionName, err) //nolint:errcheck
+	}
+}
+
+func namedSessionConfigDriftResetBatch(nextState string) map[string]string {
 	newSessionKey := ""
 	if newKey, err := sessionpkg.GenerateSessionKey(); err == nil {
 		newSessionKey = newKey
@@ -1412,10 +1474,18 @@ func resetConfiguredNamedSessionForConfigDrift(
 	batch := sessionpkg.ConfigDriftResetPatch(sessionpkg.State(nextState), newSessionKey)
 	batch[namedSessionConfigDriftDeferredAtMetadata] = ""
 	batch[namedSessionConfigDriftDeferredKeyMetadata] = ""
+	return batch
+}
+
+func recordNamedSessionConfigDriftReset(session *beads.Bead, store beads.Store, sessionName string, batch map[string]string, stderr io.Writer) bool {
 	if err := store.SetMetadataBatch(session.ID, batch); err != nil {
 		fmt.Fprintf(stderr, "session reconciler: recording config-drift repair for %s: %v\n", sessionName, err) //nolint:errcheck
-		return
+		return false
 	}
+	return true
+}
+
+func applyNamedSessionConfigDriftReset(session *beads.Bead, batch map[string]string) {
 	if session.Metadata == nil {
 		session.Metadata = make(map[string]string, len(batch))
 	}
@@ -1436,7 +1506,7 @@ func shouldBeginIdleDrain(
 	if eval.Policy.Class == config.SessionSleepNonInteractive {
 		return true
 	}
-	if eval.Policy.Capability != runtime.SessionSleepCapabilityFull || sp == nil {
+	if !supportsIdleDrainProbe(eval, sp) {
 		return false
 	}
 	probe, ok := dt.idleProbe(session.ID)
@@ -1447,11 +1517,16 @@ func shouldBeginIdleDrain(
 	if !probe.success {
 		return false
 	}
+	return idleDrainProbeCompleted(session, probe, sp)
+}
+
+func supportsIdleDrainProbe(eval wakeEvaluation, sp runtime.Provider) bool {
+	return sp != nil && eval.Policy.Capability == runtime.SessionSleepCapabilityFull
+}
+
+func idleDrainProbeCompleted(session *beads.Bead, probe idleProbeState, sp runtime.Provider) bool {
 	lastActivity, err := workerSessionTargetLastActivityWithConfig("", nil, sp, nil, session.Metadata["session_name"])
-	if err != nil {
-		return false
-	}
-	return lastActivity.IsZero() || !lastActivity.After(probe.completedAt)
+	return err == nil && (lastActivity.IsZero() || !lastActivity.After(probe.completedAt))
 }
 
 func selectIdleProbeTargets(
@@ -1463,58 +1538,77 @@ func selectIdleProbeTargets(
 	if dt == nil {
 		return targets
 	}
-	var candidates []string
-	// Snapshot drain/probe state under one lock. Do not call other
-	// drainTracker helpers while holding dt.mu.
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
-	activeProbes := 0
-	for _, probe := range dt.idleProbes {
-		if probe != nil && !probe.ready {
-			activeProbes++
-		}
-	}
+	activeProbes := activeIdleProbeCount(dt)
 	limit := maxIdleSleepProbesPerTick - activeProbes
 	if limit <= 0 {
 		return targets
 	}
-	for _, target := range wakeTargets {
-		if target.session == nil || !target.alive {
-			continue
-		}
-		if target.session.Metadata["sleep_intent"] != "" {
-			continue
-		}
-		if dt.drains[target.session.ID] != nil {
-			continue
-		}
-		if dt.idleProbes[target.session.ID] != nil {
-			continue
-		}
-		eval, ok := wakeEvals[target.session.ID]
-		if !ok || len(eval.Reasons) > 0 || !eval.ConfigSuppressed || !eval.Policy.enabled() {
-			continue
-		}
-		if eval.Policy.Class == config.SessionSleepNonInteractive {
-			continue
-		}
-		candidates = append(candidates, target.session.ID)
-	}
+	candidates := idleProbeCandidatesLocked(wakeTargets, wakeEvals, dt)
 	if len(candidates) == 0 {
 		if activeProbes == 0 {
-			dt.idleProbeCursor = 0
+			dt.IdleProbeCursor = 0
 		}
 		return targets
 	}
-	start := dt.idleProbeCursor % len(candidates)
 	if limit > len(candidates) {
 		limit = len(candidates)
 	}
+	start := dt.IdleProbeCursor % len(candidates)
 	for i := 0; i < limit; i++ {
 		targets[candidates[(start+i)%len(candidates)]] = true
 	}
-	dt.idleProbeCursor = (start + limit) % len(candidates)
+	dt.IdleProbeCursor = (start + limit) % len(candidates)
 	return targets
+}
+
+func activeIdleProbeCount(dt *drainTracker) int {
+	active := 0
+	for _, probe := range dt.idleProbes {
+		if probe != nil && !probe.ready {
+			active++
+		}
+	}
+	return active
+}
+
+func idleProbeCandidatesLocked(
+	wakeTargets []wakeTarget,
+	wakeEvals map[string]wakeEvaluation,
+	dt *drainTracker,
+) []string {
+	var candidates []string
+	for _, target := range wakeTargets {
+		if idleProbeCandidate(target, wakeEvals, dt) {
+			candidates = append(candidates, target.session.ID)
+		}
+	}
+	return candidates
+}
+
+func idleProbeCandidate(target wakeTarget, wakeEvals map[string]wakeEvaluation, dt *drainTracker) bool {
+	if !idleProbeTargetAvailable(target, dt) {
+		return false
+	}
+	beadID := target.session.ID
+	eval, ok := wakeEvals[beadID]
+	if !ok || !idleProbeEvaluationEligible(eval) {
+		return false
+	}
+	return eval.Policy.Class != config.SessionSleepNonInteractive
+}
+
+func idleProbeTargetAvailable(target wakeTarget, dt *drainTracker) bool {
+	if target.session == nil || !target.alive {
+		return false
+	}
+	beadID := target.session.ID
+	return target.session.Metadata["sleep_intent"] == "" && dt.drains[beadID] == nil && dt.idleProbes[beadID] == nil
+}
+
+func idleProbeEvaluationEligible(eval wakeEvaluation) bool {
+	return len(eval.Reasons) == 0 && eval.ConfigSuppressed && eval.Policy.enabled()
 }
 
 func launchIdleProbes(
@@ -1533,19 +1627,30 @@ func launchIdleProbes(
 		return
 	}
 	for _, target := range wakeTargets {
-		if target.session == nil || !idleProbeTargets[target.session.ID] {
-			continue
-		}
-		name := target.session.Metadata["session_name"]
-		probe := dt.startIdleProbe(target.session.ID)
-		if name == "" || probe == nil {
-			continue
-		}
-		go func(beadID, sessionName string, probe *idleProbeState) {
-			err := wp.WaitForIdle(ctx, sessionName, idleSleepProbeTimeout)
-			dt.finishIdleProbe(beadID, probe, err == nil, clk.Now().UTC())
-		}(target.session.ID, name, probe)
+		launchIdleProbe(ctx, target, idleProbeTargets, dt, wp, clk)
 	}
+}
+
+func launchIdleProbe(
+	ctx context.Context,
+	target wakeTarget,
+	idleProbeTargets map[string]bool,
+	dt *drainTracker,
+	wp runtime.IdleWaitProvider,
+	clk clock.Clock,
+) {
+	if target.session == nil || !idleProbeTargets[target.session.ID] {
+		return
+	}
+	name := target.session.Metadata["session_name"]
+	probe := dt.startIdleProbe(target.session.ID)
+	if name == "" || probe == nil {
+		return
+	}
+	go func(beadID, sessionName string, probe *idleProbeState) {
+		err := wp.WaitForIdle(ctx, sessionName, idleSleepProbeTimeout)
+		dt.finishIdleProbe(beadID, probe, err == nil, clk.Now().UTC())
+	}(target.session.ID, name, probe)
 }
 
 func clearCompletedIdleProbe(beadID string, dt *drainTracker) {

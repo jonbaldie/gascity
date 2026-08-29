@@ -13,11 +13,11 @@ import (
 type idleTracker interface {
 	// checkIdle returns true if the agent has been idle longer than its
 	// configured timeout. Queries sp.GetLastActivity().
-	checkIdle(sessionName string, sp runtime.Provider, now time.Time) bool
+	checkIdle(_ string, _ runtime.Provider, _ time.Time) bool
 
 	// setTimeout configures the idle timeout for a session name.
 	// Called during agent list construction. Duration of 0 disables.
-	setTimeout(sessionName string, timeout time.Duration)
+	setTimeout(_ string, _ time.Duration)
 }
 
 // memoryIdleTracker is the production implementation of idleTracker.
@@ -25,6 +25,11 @@ type memoryIdleTracker struct {
 	mu       sync.Mutex
 	timeouts map[string]time.Duration // session → idle timeout
 }
+
+var (
+	_ = (*memoryIdleTracker).setTimeout
+	_ = (*memoryIdleTracker).checkIdle
+)
 
 // newIdleTracker creates an idle tracker. Returns nil if disabled.
 // Callers check for nil before using.

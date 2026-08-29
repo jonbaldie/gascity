@@ -50,14 +50,7 @@ func (s *Server) watchWorkerOperationSignals(ctx context.Context, subjects ...st
 		return nil
 	}
 
-	watchSubjects := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		subject = strings.TrimSpace(subject)
-		if subject == "" {
-			continue
-		}
-		watchSubjects[subject] = struct{}{}
-	}
+	watchSubjects := workerOperationSubjects(subjects)
 	if len(watchSubjects) == 0 {
 		return nil
 	}
@@ -72,24 +65,40 @@ func (s *Server) watchWorkerOperationSignals(ctx context.Context, subjects ...st
 	}
 
 	signals := make(chan struct{}, 1)
-	go func() {
-		defer close(signals)
-		defer watcher.Close() //nolint:errcheck // best-effort cleanup
-		for {
-			event, err := watcher.Next()
-			if err != nil {
-				return
-			}
-			if !workerOperationEventMatchesSubjects(watchSubjects, event) {
-				continue
-			}
-			select {
-			case signals <- struct{}{}:
-			default:
-			}
-		}
-	}()
+	go watchWorkerOperationEvents(watcher, watchSubjects, signals)
 	return signals
+}
+
+func workerOperationSubjects(subjects []string) map[string]struct{} {
+	watchSubjects := make(map[string]struct{}, len(subjects))
+	for _, subject := range subjects {
+		subject = strings.TrimSpace(subject)
+		if subject != "" {
+			watchSubjects[subject] = struct{}{}
+		}
+	}
+	return watchSubjects
+}
+
+func watchWorkerOperationEvents(watcher events.Watcher, subjects map[string]struct{}, signals chan<- struct{}) {
+	defer close(signals)
+	defer watcher.Close() //nolint:errcheck // best-effort cleanup
+	for {
+		event, err := watcher.Next()
+		if err != nil {
+			return
+		}
+		if workerOperationEventMatchesSubjects(subjects, event) {
+			signalWorkerOperation(signals)
+		}
+	}
+}
+
+func signalWorkerOperation(signals chan<- struct{}) {
+	select {
+	case signals <- struct{}{}:
+	default:
+	}
 }
 
 func workerOperationEventMatchesSubjects(subjects map[string]struct{}, event events.Event) bool {

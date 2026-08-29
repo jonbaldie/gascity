@@ -2,20 +2,26 @@ package workspacesvc
 
 import "sync"
 
-var (
-	workflowFactoriesMu sync.RWMutex
-	workflowFactories   = map[string]WorkflowFactory{}
-)
+type workflowRegistry struct {
+	mu        sync.RWMutex
+	factories map[string]WorkflowFactory
+}
+
+var workflowFactories = sync.OnceValue(func() *workflowRegistry {
+	return &workflowRegistry{factories: make(map[string]WorkflowFactory)}
+})
 
 // RegisterWorkflowContract registers a built-in workflow service contract.
 func RegisterWorkflowContract(contract string, factory WorkflowFactory) {
-	workflowFactoriesMu.Lock()
-	defer workflowFactoriesMu.Unlock()
-	workflowFactories[contract] = factory
+	registry := workflowFactories()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	registry.factories[contract] = factory
 }
 
 func lookupWorkflowContract(contract string) WorkflowFactory {
-	workflowFactoriesMu.RLock()
-	defer workflowFactoriesMu.RUnlock()
-	return workflowFactories[contract]
+	registry := workflowFactories()
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	return registry.factories[contract]
 }

@@ -31,54 +31,76 @@ func stopManagedDoltProcessWithOptions(cityPath, port string, clearPublishedStat
 		return managedDoltStopReport{}, err
 	}
 	report := managedDoltStopReport{}
-	targetPID := 0
-	switch {
-	case info.ManagedPID > 0 && info.ManagedOwned && managedDoltProcessControllable(info.ManagedPID, layout):
-		targetPID = info.ManagedPID
-	case info.PortHolderPID > 0 && info.PortHolderOwned && managedDoltProcessControllable(info.PortHolderPID, layout):
-		targetPID = info.PortHolderPID
-	}
+	targetPID := managedDoltStopTarget(info, layout)
 	if targetPID <= 0 {
-		if err := clearManagedDoltRuntime(layout, port); err != nil {
+		if err := clearManagedDoltAfterStop(cityPath, layout, port, clearPublishedState); err != nil {
 			return report, err
-		}
-		if clearPublishedState {
-			if err := clearManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-				return report, err
-			}
 		}
 		return report, nil
 	}
 	report.HadPID = true
 	report.PID = targetPID
-	if managedStopPIDAlive(targetPID) {
-		if err := syscall.Kill(targetPID, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
-			return report, fmt.Errorf("signal %d with SIGTERM: %w", targetPID, err)
+	if err := stopManagedDoltPIDWithEscalation(targetPID, &report); err != nil {
+		return report, err
+	}
+	if err := clearManagedDoltAfterStop(cityPath, layout, port, clearPublishedState); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func managedDoltStopTarget(info managedDoltProcessInspection, layout managedDoltRuntimeLayout) int {
+	if info.ManagedPID > 0 && info.ManagedOwned && managedDoltProcessControllable(info.ManagedPID, layout) {
+		return info.ManagedPID
+	}
+	if info.PortHolderPID > 0 && info.PortHolderOwned && managedDoltProcessControllable(info.PortHolderPID, layout) {
+		return info.PortHolderPID
+	}
+	return 0
+}
+
+func clearManagedDoltAfterStop(cityPath string, layout managedDoltRuntimeLayout, port string, clearPublishedState bool) error {
+	if err := clearManagedDoltRuntime(layout, port); err != nil {
+		return err
+	}
+	if clearPublishedState {
+		return clearManagedDoltRuntimeStateIfOwned(cityPath)
+	}
+	return nil
+}
+
+func stopManagedDoltPIDWithEscalation(pid int, report *managedDoltStopReport) error {
+	if managedStopPIDAlive(pid) {
+		if err := signalManagedDoltPID(pid, syscall.SIGTERM, "SIGTERM"); err != nil {
+			return err
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for managedStopPIDAlive(targetPID) && time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-	}
-	if managedStopPIDAlive(targetPID) {
+	if !waitForManagedDoltPIDExit(pid, 5*time.Second) {
 		report.Forced = true
-		if err := syscall.Kill(targetPID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-			return report, fmt.Errorf("signal %d with SIGKILL: %w", targetPID, err)
+		if err := signalManagedDoltPID(pid, syscall.SIGKILL, "SIGKILL"); err != nil {
+			return err
 		}
 		time.Sleep(time.Second)
 	}
-	if managedStopPIDAlive(targetPID) {
-		return report, fmt.Errorf("pid %d still alive after forced stop", targetPID)
+	if managedStopPIDAlive(pid) {
+		return fmt.Errorf("pid %d still alive after forced stop", pid)
 	}
-	if err := clearManagedDoltRuntime(layout, port); err != nil {
-		return report, err
+	return nil
+}
+
+func signalManagedDoltPID(pid int, signal syscall.Signal, name string) error {
+	if err := syscall.Kill(pid, signal); err != nil && err != syscall.ESRCH {
+		return fmt.Errorf("signal %d with %s: %w", pid, name, err)
 	}
-	if clearPublishedState {
-		if err := clearManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-			return report, err
-		}
+	return nil
+}
+
+func waitForManagedDoltPIDExit(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for managedStopPIDAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(500 * time.Millisecond)
 	}
-	return report, nil
+	return !managedStopPIDAlive(pid)
 }
 
 func clearManagedDoltRuntime(layout managedDoltRuntimeLayout, portText string) error {

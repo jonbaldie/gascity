@@ -12,7 +12,7 @@ import (
 // humaHandleRigList is the Huma-typed handler for GET /v0/rigs.
 func (s *Server) humaHandleRigList(ctx context.Context, input *RigListInput) (*ListOutput[rigResponse], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
@@ -157,21 +157,27 @@ func (s *Server) humaHandleRigRestart(name string) (*RigActionResponse, error) {
 	sp := s.state.SessionProvider()
 	cityName := s.state.CityName()
 
-	// Verify rig exists.
-	rigFound := false
-	for _, rig := range cfg.Rigs {
-		if rig.Name == name {
-			rigFound = true
-			break
-		}
-	}
-	if !rigFound {
+	if !rigExists(cfg, name) {
 		return nil, huma.Error404NotFound("rig " + name + " not found")
 	}
 
 	// Best-effort kill: the agent set may change between config read and each
 	// Stop call (pool scaling, config reload). The reconciler is the
 	// convergence mechanism — survivors will be caught on its next tick.
+	killed, failed := s.stopRigAgents(cfg, sp, cityName, name)
+	return rigRestartResponse(name, killed, failed), nil
+}
+
+func rigExists(cfg *config.City, name string) bool {
+	for _, rig := range cfg.Rigs {
+		if rig.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) stopRigAgents(cfg *config.City, sp runtime.Provider, cityName, name string) ([]string, []string) {
 	killed := make([]string, 0)
 	failed := make([]string, 0)
 	for _, a := range cfg.Agents {
@@ -191,7 +197,10 @@ func (s *Server) humaHandleRigRestart(name string) (*RigActionResponse, error) {
 			}
 		}
 	}
+	return killed, failed
+}
 
+func rigRestartResponse(name string, killed, failed []string) *RigActionResponse {
 	resp := &RigActionResponse{}
 	resp.Body.Action = "restart"
 	resp.Body.Rig = name
@@ -213,5 +222,5 @@ func (s *Server) humaHandleRigRestart(name string) (*RigActionResponse, error) {
 	} else {
 		resp.Body.Status = "ok"
 	}
-	return resp, nil
+	return resp
 }

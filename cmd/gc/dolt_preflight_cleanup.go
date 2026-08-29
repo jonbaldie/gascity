@@ -39,29 +39,40 @@ var errManagedDoltOpenStateUnknown = errors.New("managed dolt open-file state un
 
 func removeStaleManagedDoltSockets() error {
 	for _, path := range staleManagedDoltSocketPaths() {
-		info, err := os.Lstat(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if err := removeStaleManagedDoltSocket(path); err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSocket == 0 {
-			continue
+	}
+	return nil
+}
+
+func removeStaleManagedDoltSocket(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
 		}
-		open, err := fileOpenedByAnyProcess(path)
-		if err != nil {
-			if errors.Is(err, errManagedDoltOpenStateUnknown) {
-				continue
-			}
-			return err
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	return removeUnopenedManagedDoltPath(path)
+}
+
+func removeUnopenedManagedDoltPath(path string) error {
+	open, err := fileOpenedByAnyProcess(path)
+	if err != nil {
+		if errors.Is(err, errManagedDoltOpenStateUnknown) {
+			return nil
 		}
-		if open {
-			continue
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+		return err
+	}
+	if open {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }
@@ -97,40 +108,55 @@ func quarantinePhantomManagedDoltDatabases(dataDir string, now time.Time) error 
 	quarantineRoot := filepath.Join(dataDir, ".quarantine")
 	stamp := now.UTC().Format("20060102T150405")
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		dbDir := filepath.Join(dataDir, entry.Name())
-		doltDir := filepath.Join(dbDir, ".dolt")
-		info, err := os.Stat(doltDir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+		if err := quarantinePhantomManagedDoltDatabase(dataDir, quarantineRoot, stamp, entry); err != nil {
 			return err
 		}
-		if !info.IsDir() {
-			continue
-		}
-		manifest := filepath.Join(doltDir, "noms", "manifest")
-		if _, err := os.Stat(manifest); err == nil {
-			continue
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.MkdirAll(quarantineRoot, 0o755); err != nil {
-			return err
-		}
-		dest, err := uniqueQuarantineDestination(quarantineRoot, stamp, entry.Name())
-		if err != nil {
-			return err
-		}
-		if err := os.Rename(dbDir, dest); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "gc dolt preflight: quarantined phantom database %s -> %s\n", dbDir, dest) //nolint:errcheck // best-effort warning
 	}
 	return nil
+}
+
+func quarantinePhantomManagedDoltDatabase(dataDir, quarantineRoot, stamp string, entry os.DirEntry) error {
+	dbDir, phantom, err := phantomManagedDoltDatabaseDir(dataDir, entry)
+	if err != nil || !phantom {
+		return err
+	}
+	if err := os.MkdirAll(quarantineRoot, 0o755); err != nil {
+		return err
+	}
+	dest, err := uniqueQuarantineDestination(quarantineRoot, stamp, entry.Name())
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(dbDir, dest); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "gc dolt preflight: quarantined phantom database %s -> %s\n", dbDir, dest) //nolint:errcheck // best-effort warning
+	return nil
+}
+
+func phantomManagedDoltDatabaseDir(dataDir string, entry os.DirEntry) (string, bool, error) {
+	if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		return "", false, nil
+	}
+	dbDir := filepath.Join(dataDir, entry.Name())
+	doltDir := filepath.Join(dbDir, ".dolt")
+	info, err := os.Stat(doltDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !info.IsDir() {
+		return "", false, nil
+	}
+	manifest := filepath.Join(doltDir, "noms", "manifest")
+	if _, err := os.Stat(manifest); err == nil {
+		return "", false, nil
+	} else if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	return dbDir, true, nil
 }
 
 func uniqueQuarantineDestination(root, stamp, name string) (string, error) {
@@ -160,31 +186,33 @@ func removeStaleManagedDoltLocks(dataDir string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		lockFile := filepath.Join(dataDir, entry.Name(), ".dolt", "noms", "LOCK")
-		if _, err := os.Stat(lockFile); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
-		}
-		open, err := fileOpenedByAnyProcess(lockFile)
-		if err != nil {
-			if errors.Is(err, errManagedDoltOpenStateUnknown) {
-				continue
-			}
-			return err
-		}
-		if open {
-			continue
-		}
-		if err := os.Remove(lockFile); err != nil && !os.IsNotExist(err) {
+		if err := removeStaleManagedDoltLock(dataDir, entry); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func removeStaleManagedDoltLock(dataDir string, entry os.DirEntry) error {
+	lockFile, exists, err := managedDoltLockPath(dataDir, entry)
+	if err != nil || !exists {
+		return err
+	}
+	return removeUnopenedManagedDoltPath(lockFile)
+}
+
+func managedDoltLockPath(dataDir string, entry os.DirEntry) (string, bool, error) {
+	if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		return "", false, nil
+	}
+	lockFile := filepath.Join(dataDir, entry.Name(), ".dolt", "noms", "LOCK")
+	if _, err := os.Stat(lockFile); err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return lockFile, true, nil
 }
 
 func fileOpenedByAnyProcess(path string) (bool, error) {
@@ -235,29 +263,38 @@ func fileOpenedByAnyProcessFromProc(path string) (bool, bool) {
 		if _, err := strconv.Atoi(entry.Name()); err != nil {
 			continue
 		}
-		fdDir := filepath.Join("/proc", entry.Name(), "fd")
-		fds, err := os.ReadDir(fdDir)
-		if err != nil {
-			continue
-		}
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-			if err != nil {
-				continue
-			}
-			target = strings.TrimSuffix(target, " (deleted)")
-			if samePath(target, path) {
-				return true, true
-			}
-			if len(socketInodes) > 0 && strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
-				inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
-				if _, ok := socketInodes[inode]; ok {
-					return true, true
-				}
-			}
+		if processHasOpenManagedDoltFile(filepath.Join("/proc", entry.Name(), "fd"), path, socketInodes) {
+			return true, true
 		}
 	}
 	return false, true
+}
+
+func processHasOpenManagedDoltFile(fdDir, path string, socketInodes map[string]struct{}) bool {
+	fds, err := os.ReadDir(fdDir)
+	if err != nil {
+		return false
+	}
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
+		if err != nil {
+			continue
+		}
+		target = strings.TrimSuffix(target, " (deleted)")
+		if samePath(target, path) || managedDoltSocketTargetMatches(target, socketInodes) {
+			return true
+		}
+	}
+	return false
+}
+
+func managedDoltSocketTargetMatches(target string, socketInodes map[string]struct{}) bool {
+	if len(socketInodes) == 0 || !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
+		return false
+	}
+	inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
+	_, ok := socketInodes[inode]
+	return ok
 }
 
 func unixSocketInodesForPath(path string) (map[string]struct{}, bool) {

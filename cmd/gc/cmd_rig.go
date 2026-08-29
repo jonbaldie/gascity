@@ -144,7 +144,17 @@ func cmdRigAdd(args []string, includes []string, nameOverride, prefixOverride st
 		fmt.Fprintf(stderr, "gc rig add: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	return doRigAdd(fsys.OSFS{}, cityPath, rigPath, includes, nameOverride, prefixOverride, startSuspended, adopt, stdout, stderr)
+	return runRigAdd(fsys.OSFS{}, rigAddRequest{
+		cityPath:       cityPath,
+		rigPath:        rigPath,
+		includes:       includes,
+		nameOverride:   nameOverride,
+		prefixOverride: prefixOverride,
+		startSuspended: startSuspended,
+		adopt:          adopt,
+		stdout:         stdout,
+		stderr:         stderr,
+	})
 }
 
 func resolveRigAddPath(cityPath, rigArg string) (string, error) {
@@ -165,341 +175,491 @@ func resolveRigAddPath(cityPath, rigArg string) (string, error) {
 	return filepath.Clean(filepath.Join(cityPath, rigArg)), nil
 }
 
-// doRigAdd is the pure logic for "gc rig add". Operations are ordered so that
+// runRigAdd is the pure logic for "gc rig add". Operations are ordered so that
 // city.toml is written last — if any earlier step fails, config is unchanged.
 // This prevents partial-state bugs where city.toml lists a rig but the rig's
 // infrastructure (beads, routes) was never created.
-func doRigAdd(fs fsys.FS, cityPath, rigPath string, includes []string, nameOverride, prefixOverride string, startSuspended, adopt bool, stdout, stderr io.Writer) int {
-	// Validate prefix format: hyphens break beadPrefix() which splits on
-	// the first '-' to extract the rig prefix from a bead ID.
-	if prefixOverride != "" && strings.Contains(prefixOverride, "-") {
-		fmt.Fprintf(stderr, "gc rig add: --prefix %q must not contain hyphens (conflicts with bead ID format)\n", prefixOverride) //nolint:errcheck // best-effort stderr
-		return 1
-	}
+type rigAddRequest struct {
+	cityPath       string
+	rigPath        string
+	includes       []string
+	nameOverride   string
+	prefixOverride string
+	startSuspended bool
+	adopt          bool
+	stdout         io.Writer
+	stderr         io.Writer
+}
 
-	// Trim and drop empty --include entries so `--include=` or `--include " "`
-	// doesn't persist a blank pack path that downstream resolution reads
-	// as the city root.
-	cleaned := includes[:0:0]
-	for _, inc := range includes {
+type rigAddPreparation struct {
+	rigAddRequest
+	name                  string
+	hasGit                bool
+	tomlPath              string
+	cfg                   *config.City
+	rootDefaultRigImports []config.BoundImport
+	defaultRigIncludes    []string
+	reAdd                 bool
+	reAddNeedsConfigWrite bool
+	existingRigIdx        int
+	existingRig           *config.Rig
+	prefix                string
+	cleanup               func()
+}
+
+func writeRigAddReAddSummary(p rigAddPreparation, w func(string)) {
+	w(fmt.Sprintf("Re-initializing rig '%s'...", p.name))
+	if p.startSuspended && p.startSuspended != p.existingRig.Suspended {
+		fmt.Fprintf(p.stderr, "gc rig add: warning: --start-suspended ignored (existing: suspended=%v); edit city.toml to change\n", p.existingRig.Suspended) //nolint:errcheck // best-effort stderr
+	}
+	if len(p.includes) > 0 && !slices.Equal(p.existingRig.Includes, p.includes) {
+		fmt.Fprintf(p.stderr, "gc rig add: warning: --include flags %v ignored (existing: %v); edit city.toml to change\n", p.includes, p.existingRig.Includes) //nolint:errcheck // best-effort stderr
+	}
+	if p.prefixOverride != "" && strings.ToLower(p.prefixOverride) != p.existingRig.EffectivePrefix() {
+		fmt.Fprintf(p.stderr, "gc rig add: warning: --prefix=%s ignored (existing: %s); edit city.toml to change\n", p.prefixOverride, p.existingRig.EffectivePrefix()) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func writeRigAddNewSummary(p rigAddPreparation, w func(string)) {
+	switch {
+	case len(p.includes) > 0:
+		w(fmt.Sprintf("  Include: %s", strings.Join(p.includes, ", ")))
+	default:
+		if len(p.rootDefaultRigImports) > 0 {
+			w(fmt.Sprintf("  Import: %s (default)", formatBoundImports(p.rootDefaultRigImports)))
+		}
+		if len(p.defaultRigIncludes) > 0 {
+			w(fmt.Sprintf("  Include: %s (default)", strings.Join(p.defaultRigIncludes, ", ")))
+		}
+	}
+}
+
+func writeRigAddSummary(p rigAddPreparation) {
+	w := func(s string) { fmt.Fprintln(p.stdout, s) } //nolint:errcheck // best-effort stdout
+	if p.reAdd {
+		writeRigAddReAddSummary(p, w)
+	} else {
+		w(fmt.Sprintf("Adding rig '%s'...", p.name))
+	}
+	if p.hasGit {
+		w(fmt.Sprintf("  Detected git repo at %s", p.rigPath))
+	}
+	w(fmt.Sprintf("  Prefix: %s", p.prefix))
+	if !p.reAdd {
+		writeRigAddNewSummary(p, w)
+	}
+}
+
+func initializeRigAddBeads(p rigAddPreparation) (bool, bool) {
+	if p.adopt {
+		if err := prepareRigAdoptProviderState(p.cityPath, p.rigPath); err != nil {
+			fmt.Fprintf(p.stderr, "gc rig add: prepare adopted rig store: %v\n", err) //nolint:errcheck // best-effort stderr
+			return false, false
+		}
+		fmt.Fprintln(p.stdout, "  Adopted existing beads database") //nolint:errcheck // best-effort stdout
+		return false, true
+	}
+	deferred, err := initDirIfReady(p.cityPath, p.rigPath, p.prefix)
+	if err != nil {
+		fmt.Fprintf(p.stderr, "gc rig add: %v\n", err) //nolint:errcheck // best-effort stderr
+		return false, false
+	}
+	if !deferred {
+		fmt.Fprintln(p.stdout, "  Initialized beads database") //nolint:errcheck // best-effort stdout
+		return false, true
+	}
+	if cityUsesBdStoreContract(p.cityPath) && os.Getenv("GC_DOLT") == "skip" {
+		fmt.Fprintln(p.stdout, "  Beads init deferred to controller") //nolint:errcheck // best-effort stdout
+		return true, true
+	}
+	if err := initAndHookDir(p.cityPath, p.rigPath, p.prefix); err != nil {
+		fmt.Fprintln(p.stdout, "  Beads init deferred to controller") //nolint:errcheck // best-effort stdout
+		return true, true
+	}
+	fmt.Fprintln(p.stdout, "  Initialized beads database") //nolint:errcheck // best-effort stdout
+	return true, true
+}
+
+func initializeRigAddInfrastructure(p rigAddPreparation) (bool, bool) {
+	writeRigAddSummary(p)
+	return initializeRigAddBeads(p)
+}
+
+func buildReAddedRigConfig(p rigAddPreparation) *config.City {
+	if !p.reAddNeedsConfigWrite {
+		return p.cfg
+	}
+	next := *p.cfg
+	next.Rigs = append([]config.Rig{}, p.cfg.Rigs...)
+	next.Rigs[p.existingRigIdx].Path = p.rigPath
+	return &next
+}
+
+func buildNewRigConfig(p rigAddPreparation) (*config.City, bool) {
+	storedPrefix := ""
+	if p.prefixOverride != "" {
+		storedPrefix = strings.ToLower(p.prefixOverride)
+	}
+	rig := config.Rig{
+		Name:      p.name,
+		Path:      p.rigPath,
+		Prefix:    storedPrefix,
+		Suspended: p.startSuspended,
+	}
+	switch {
+	case len(p.includes) > 0:
+		rig.Includes = slices.Clone(p.includes)
+	default:
+		if len(p.rootDefaultRigImports) > 0 {
+			rig.Imports = make(map[string]config.Import, len(p.rootDefaultRigImports))
+			for _, bound := range p.rootDefaultRigImports {
+				rig.Imports[bound.Binding] = bound.Import
+			}
+		}
+		if len(p.defaultRigIncludes) > 0 {
+			rig.Includes = slices.Clone(p.defaultRigIncludes)
+		}
+	}
+	next := *p.cfg
+	next.Rigs = append(append([]config.Rig{}, p.cfg.Rigs...), rig)
+	if err := config.ValidateRigs(next.Rigs, config.EffectiveHQPrefix(&next)); err != nil {
+		fmt.Fprintf(p.stderr, "gc rig add: %v\n", err) //nolint:errcheck // best-effort stderr
+		return nil, false
+	}
+	return &next, true
+}
+
+func buildRigAddNextConfig(p rigAddPreparation) (*config.City, bool) {
+	if p.reAdd {
+		return buildReAddedRigConfig(p), true
+	}
+	return buildNewRigConfig(p)
+}
+
+func normalizeRigAddRequest(req rigAddRequest) (rigAddRequest, bool) {
+	if req.prefixOverride != "" && strings.Contains(req.prefixOverride, "-") {
+		fmt.Fprintf(req.stderr, "gc rig add: --prefix %q must not contain hyphens (conflicts with bead ID format)\n", req.prefixOverride) //nolint:errcheck // best-effort stderr
+		return req, false
+	}
+	cleaned := req.includes[:0:0]
+	for _, inc := range req.includes {
 		if trimmed := strings.TrimSpace(inc); trimmed != "" {
 			cleaned = append(cleaned, trimmed)
 		}
 	}
-	includes = cleaned
+	req.includes = cleaned
+	return req, true
+}
 
-	fi, err := fs.Stat(rigPath)
+func ensureRigAddDirectory(fs fsys.FS, req rigAddRequest) bool {
+	fi, err := fs.Stat(req.rigPath)
 	if err != nil {
-		if adopt {
-			fmt.Fprintf(stderr, "gc rig add: --adopt requires an existing directory: %s\n", rigPath) //nolint:errcheck // best-effort stderr
-			return 1
+		if req.adopt {
+			fmt.Fprintf(req.stderr, "gc rig add: --adopt requires an existing directory: %s\n", req.rigPath) //nolint:errcheck // best-effort stderr
+			return false
 		}
-		if err := fs.MkdirAll(rigPath, 0o755); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: creating %s: %v\n", rigPath, err) //nolint:errcheck // best-effort stderr
-			return 1
+		if err := fs.MkdirAll(req.rigPath, 0o755); err != nil {
+			fmt.Fprintf(req.stderr, "gc rig add: creating %s: %v\n", req.rigPath, err) //nolint:errcheck // best-effort stderr
+			return false
 		}
 	} else if !fi.IsDir() {
-		fmt.Fprintf(stderr, "gc rig add: %s is not a directory\n", rigPath) //nolint:errcheck // best-effort stderr
-		return 1
+		fmt.Fprintf(req.stderr, "gc rig add: %s is not a directory\n", req.rigPath) //nolint:errcheck // best-effort stderr
+		return false
 	}
+	return true
+}
 
-	if adopt {
-		metaPath := filepath.Join(rigPath, ".beads", "metadata.json")
-		if _, err := fs.Stat(metaPath); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: --adopt requires .beads/metadata.json in %s\n", rigPath) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if _, ok := readBeadsPrefix(fs, rigPath); !ok {
-			fmt.Fprintf(stderr, "gc rig add: --adopt requires a valid issue_prefix in .beads/config.yaml in %s\n", rigPath) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+func validateRigAddAdoption(fs fsys.FS, req rigAddRequest) bool {
+	if !req.adopt {
+		return true
 	}
-
-	name := nameOverride
-	if name == "" {
-		name = filepath.Base(rigPath)
+	metaPath := filepath.Join(req.rigPath, ".beads", "metadata.json")
+	if _, err := fs.Stat(metaPath); err != nil {
+		fmt.Fprintf(req.stderr, "gc rig add: --adopt requires .beads/metadata.json in %s\n", req.rigPath) //nolint:errcheck // best-effort stderr
+		return false
 	}
+	if _, ok := readBeadsPrefix(fs, req.rigPath); !ok {
+		fmt.Fprintf(req.stderr, "gc rig add: --adopt requires a valid issue_prefix in .beads/config.yaml in %s\n", req.rigPath) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	return true
+}
 
-	_, gitErr := fs.Stat(filepath.Join(rigPath, ".git"))
-	hasGit := gitErr == nil
-
-	tomlPath := filepath.Join(cityPath, "city.toml")
-	cfg, err := loadCityConfigForEditFS(fs, tomlPath)
+func loadRigAddPreparation(fs fsys.FS, req rigAddRequest) (p rigAddPreparation, ok bool) {
+	p.rigAddRequest = req
+	p.cleanup = func() {}
+	p.name = req.nameOverride
+	if p.name == "" {
+		p.name = filepath.Base(req.rigPath)
+	}
+	_, gitErr := fs.Stat(filepath.Join(req.rigPath, ".git"))
+	p.hasGit = gitErr == nil
+	p.tomlPath = filepath.Join(req.cityPath, "city.toml")
+	cfg, err := loadCityConfigForEditFS(fs, p.tomlPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc rig add: loading config: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		fmt.Fprintf(req.stderr, "gc rig add: loading config: %v\n", err) //nolint:errcheck // best-effort stderr
+		return p, false
 	}
-	if cityUsesBdStoreContract(cityPath) && (cfg.Dolt.Host != "" || cfg.Dolt.Port != 0) {
-		cityDoltConfigs.Store(cityPath, cfg.Dolt)
-		defer cityDoltConfigs.Delete(cityPath)
+	p.cfg = cfg
+	if cityUsesBdStoreContract(req.cityPath) && (cfg.Dolt.Host != "" || cfg.Dolt.Port != 0) {
+		cityDoltConfigs.Store(req.cityPath, cfg.Dolt)
+		p.cleanup = func() { cityDoltConfigs.Delete(req.cityPath) }
 	}
-	rootDefaultRigImports, err := config.LoadRootPackDefaultRigImports(fs, cityPath)
+	rootDefaultRigImports, err := config.LoadRootPackDefaultRigImports(fs, req.cityPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc rig add: loading root pack defaults: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		p.cleanup()
+		fmt.Fprintf(req.stderr, "gc rig add: loading root pack defaults: %v\n", err) //nolint:errcheck // best-effort stderr
+		return p, false
 	}
-	defaultRigIncludes := append([]string{}, cfg.Workspace.DefaultRigIncludes...)
+	p.rootDefaultRigImports = rootDefaultRigImports
+	p.defaultRigIncludes = append([]string{}, cfg.Workspace.DefaultRigIncludes...)
+	return p, true
+}
 
-	var reAdd bool
-	var reAddNeedsConfigWrite bool
-	existingRigIdx := -1
-	var existingRig *config.Rig
-	for i, r := range cfg.Rigs {
-		if r.Name != name {
+func findRigAddExisting(p *rigAddPreparation) bool {
+	for i, r := range p.cfg.Rigs {
+		if r.Name != p.name {
 			continue
 		}
-		existingRigIdx = i
-		existingRig = &cfg.Rigs[i]
+		p.existingRigIdx = i
+		p.existingRig = &p.cfg.Rigs[i]
 		existPath := r.Path
 		if strings.TrimSpace(existPath) == "" {
-			reAdd = true
-			reAddNeedsConfigWrite = true
+			p.reAdd = true
+			p.reAddNeedsConfigWrite = true
 			break
 		}
 		if !filepath.IsAbs(existPath) {
-			existPath = filepath.Join(cityPath, existPath)
+			existPath = filepath.Join(p.cityPath, existPath)
 		}
-		if filepath.Clean(existPath) != filepath.Clean(rigPath) {
-			fmt.Fprintf(stderr, "gc rig add: rig %q already registered at %s (not %s)\n", name, r.Path, rigPath) //nolint:errcheck // best-effort stderr
-			return 1
+		if filepath.Clean(existPath) != filepath.Clean(p.rigPath) {
+			fmt.Fprintf(p.stderr, "gc rig add: rig %q already registered at %s (not %s)\n", p.name, r.Path, p.rigPath) //nolint:errcheck // best-effort stderr
+			return false
 		}
-		reAdd = true
+		p.reAdd = true
 		break
 	}
+	return true
+}
 
-	var prefix string
+func resolveRigAddPrefix(p *rigAddPreparation) {
 	switch {
-	case reAdd:
-		prefix = existingRig.EffectivePrefix()
-	case prefixOverride != "":
-		prefix = strings.ToLower(prefixOverride)
+	case p.reAdd:
+		p.prefix = p.existingRig.EffectivePrefix()
+	case p.prefixOverride != "":
+		p.prefix = strings.ToLower(p.prefixOverride)
 	default:
-		prefix = config.DeriveBeadsPrefix(name)
+		p.prefix = config.DeriveBeadsPrefix(p.name)
 	}
+}
 
-	if existingPrefix, ok := readBeadsPrefix(fs, rigPath); ok && existingPrefix != prefix {
-		switch {
-		case reAdd:
-			// On re-add, --prefix is ignored (we use the existing rig's
-			// configured prefix). Direct the user to edit city.toml.
-			fmt.Fprintf(stderr, "gc rig add: rig %q has bead prefix %q but city.toml has %q; "+ //nolint:errcheck // best-effort stderr
-				"edit city.toml to set prefix = %q, or remove %s/.beads to reinitialize\n",
-				name, existingPrefix, prefix, existingPrefix, rigPath)
-		case adopt:
-			// On --adopt, the user explicitly wants the existing store.
-			// "Remove .beads to reinitialize" is the wrong recovery here:
-			// nudge them toward matching the existing prefix instead.
-			fmt.Fprintf(stderr, "gc rig add: --adopt: rig %q already has bead prefix %q (requested %q); "+ //nolint:errcheck // best-effort stderr
-				"use --prefix %s (or omit --prefix) to match the existing store\n",
-				name, existingPrefix, prefix, existingPrefix)
-		default:
-			fmt.Fprintf(stderr, "gc rig add: rig %q already has bead prefix %q (requested %q); "+ //nolint:errcheck // best-effort stderr
-				"use --prefix %s to match, or remove %s/.beads to reinitialize\n",
-				name, existingPrefix, prefix, existingPrefix, rigPath)
-		}
-		return 1
-	}
-
-	// Guard: on a fresh add (not a re-add) without --adopt, refuse to run
-	// if .beads/ is already present. Without this, doRigAdd falls through
-	// to bd init against an existing Dolt store and typically dies with
-	// "bd init: signal: killed" after the probe times out — an unhelpful
-	// failure mode for the common "register existing store" workflow.
-	if !reAdd && !adopt {
-		beadsPath := filepath.Join(rigPath, ".beads")
-		fi, err := fs.Stat(beadsPath)
-		if err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(stderr, "gc rig add: checking %s: %v\n", beadsPath, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if err == nil && fi.IsDir() {
-			fmt.Fprintf(stderr, "gc rig add: %s/.beads already exists; "+ //nolint:errcheck // best-effort stderr
-				"use --adopt to register the existing store, or remove %s/.beads to reinitialize\n",
-				rigPath, rigPath)
-			return 1
-		}
-	}
-
-	// --- Phase 1: Infrastructure (all fallible, before touching city.toml) ---
-
-	w := func(s string) { fmt.Fprintln(stdout, s) } //nolint:errcheck // best-effort stdout
-	if reAdd {
-		w(fmt.Sprintf("Re-initializing rig '%s'...", name))
-		if startSuspended && startSuspended != existingRig.Suspended {
-			fmt.Fprintf(stderr, "gc rig add: warning: --start-suspended ignored (existing: suspended=%v); edit city.toml to change\n", existingRig.Suspended) //nolint:errcheck // best-effort stderr
-		}
-		if len(includes) > 0 && !slices.Equal(existingRig.Includes, includes) {
-			fmt.Fprintf(stderr, "gc rig add: warning: --include flags %v ignored (existing: %v); edit city.toml to change\n", includes, existingRig.Includes) //nolint:errcheck // best-effort stderr
-		}
-		if prefixOverride != "" && strings.ToLower(prefixOverride) != existingRig.EffectivePrefix() {
-			fmt.Fprintf(stderr, "gc rig add: warning: --prefix=%s ignored (existing: %s); edit city.toml to change\n", prefixOverride, existingRig.EffectivePrefix()) //nolint:errcheck // best-effort stderr
-		}
-	} else {
-		w(fmt.Sprintf("Adding rig '%s'...", name))
-	}
-	if hasGit {
-		w(fmt.Sprintf("  Detected git repo at %s", rigPath))
-	}
-	w(fmt.Sprintf("  Prefix: %s", prefix))
-	if !reAdd {
-		switch {
-		case len(includes) > 0:
-			w(fmt.Sprintf("  Include: %s", strings.Join(includes, ", ")))
-		default:
-			if len(rootDefaultRigImports) > 0 {
-				w(fmt.Sprintf("  Import: %s (default)", formatBoundImports(rootDefaultRigImports)))
-			}
-			if len(defaultRigIncludes) > 0 {
-				w(fmt.Sprintf("  Include: %s (default)", strings.Join(defaultRigIncludes, ", ")))
-			}
-		}
-	}
-
-	if adopt {
-		if err := prepareRigAdoptProviderState(cityPath, rigPath); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: prepare adopted rig store: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		w("  Adopted existing beads database")
-	}
-
-	deferred := false
-	if !adopt {
-		deferred, err = initDirIfReady(cityPath, rigPath, prefix)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc rig add: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if deferred {
-			if cityUsesBdStoreContract(cityPath) && os.Getenv("GC_DOLT") == "skip" {
-				w("  Beads init deferred to controller")
-			} else if err := initAndHookDir(cityPath, rigPath, prefix); err != nil {
-				w("  Beads init deferred to controller")
-			} else {
-				w("  Initialized beads database")
-			}
-		} else {
-			w("  Initialized beads database")
-		}
-	}
-
-	var nextCfg *config.City
-	if reAdd {
-		if reAddNeedsConfigWrite {
-			next := *cfg
-			next.Rigs = append([]config.Rig{}, cfg.Rigs...)
-			next.Rigs[existingRigIdx].Path = rigPath
-			nextCfg = &next
-		} else {
-			nextCfg = cfg
-		}
-	} else {
-		storedPrefix := ""
-		if prefixOverride != "" {
-			storedPrefix = strings.ToLower(prefixOverride)
-		}
-		rig := config.Rig{
-			Name:      name,
-			Path:      rigPath,
-			Prefix:    storedPrefix,
-			Suspended: startSuspended,
-		}
-		switch {
-		case len(includes) > 0:
-			rig.Includes = slices.Clone(includes)
-		default:
-			if len(rootDefaultRigImports) > 0 {
-				rig.Imports = make(map[string]config.Import, len(rootDefaultRigImports))
-				for _, bound := range rootDefaultRigImports {
-					rig.Imports[bound.Binding] = bound.Import
-				}
-			}
-			if len(defaultRigIncludes) > 0 {
-				rig.Includes = slices.Clone(defaultRigIncludes)
-			}
-		}
-		next := *cfg
-		next.Rigs = append(append([]config.Rig{}, cfg.Rigs...), rig)
-		if err := config.ValidateRigs(next.Rigs, config.EffectiveHQPrefix(&next)); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		nextCfg = &next
-	}
-
-	snapshots, err := snapshotRigAddTopologyFiles(fs, cityPath, nextCfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc rig add: snapshot canonical files: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if !reAdd || reAddNeedsConfigWrite {
-		if err := normalizeCanonicalBdScopeFiles(cityPath, nextCfg); err != nil {
-			writeRigAddRollbackError(fs, stderr, snapshots, "canonicalizing rig topology", err)
-			return 1
-		}
-
-		if err := writeCityConfigForEditFS(fs, tomlPath, nextCfg); err != nil {
-			writeRigAddRollbackError(fs, stderr, snapshots, "writing config", err)
-			return 1
-		}
-	}
-	cfg = nextCfg
-
-	allRigs := collectRigRoutes(cityPath, cfg)
-	if err := writeAllRigRoutes(allRigs); err != nil {
-		writeRigAddRollbackError(fs, stderr, snapshots, "writing routes", err)
-		return 1
-	}
-	w("  Generated routes.jsonl for cross-rig routing")
-
-	if adopt {
-		if err := installBeadHooks(rigPath); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: installing bead hooks: %v\n", err) //nolint:errcheck // best-effort stderr
-		}
-	}
-	if err := ensureGitignoreEntries(fs, rigPath, rigGitignoreEntries); err != nil {
-		fmt.Fprintf(stderr, "gc rig add: writing .gitignore: %v\n", err) //nolint:errcheck // best-effort stderr
-	}
-	if ih := cfg.Workspace.InstallAgentHooks; len(ih) > 0 {
-		resolver := func(name string) string { return config.BuiltinFamily(name, cfg.Providers) }
-		if err := hooks.InstallWithResolver(fs, cityPath, rigPath, ih, resolver); err != nil {
-			fmt.Fprintf(stderr, "gc rig add: installing agent hooks: %v\n", err) //nolint:errcheck // best-effort stderr
-		}
-	}
-
-	reloadedCfg, prov, _ := config.LoadWithIncludes(fsys.OSFS{}, tomlPath)
-	emitLoadCityConfigWarnings(stderr, prov)
-	if reloadedCfg != nil {
-		layers, ok := reloadedCfg.FormulaLayers.Rigs[name]
-		if !ok || len(layers) == 0 {
-			layers = reloadedCfg.FormulaLayers.City
-		}
-		if len(layers) > 0 {
-			if rfErr := ResolveFormulas(rigPath, layers); rfErr != nil {
-				fmt.Fprintf(stderr, "gc rig add: resolving formulas: %v\n", rfErr) //nolint:errcheck // best-effort stderr
-			}
-		}
-	}
-
-	if err := writeBeadsEnvGTRoot(fs, rigPath, cityPath); err != nil {
-		fmt.Fprintf(stderr, "gc rig add: warning: writing .beads/.env: %v\n", err) //nolint:errcheck // best-effort stderr
-	}
-
-	if err := rigReloadControllerConfig(cityPath); err == nil && deferred && cityUsesBdStoreContract(cityPath) {
-		if waitErr := rigWaitForStoreAccessible(cityPath, rigPath, rigDeferredStoreInitWait); waitErr != nil {
-			fmt.Fprintf(stderr, "gc rig add: warning: controller init still pending for rig %q: %v\n", name, waitErr) //nolint:errcheck // best-effort stderr
-		}
-	}
-
+func reportRigAddPrefixMismatch(p rigAddPreparation, existingPrefix string) {
 	switch {
-	case reAdd:
-		w("Rig re-initialized.")
-	case startSuspended:
-		w("Rig added (suspended — use 'gc rig resume' to activate).")
+	case p.reAdd:
+		fmt.Fprintf(p.stderr, "gc rig add: rig %q has bead prefix %q but city.toml has %q; "+ //nolint:errcheck // best-effort stderr
+			"edit city.toml to set prefix = %q, or remove %s/.beads to reinitialize\n",
+			p.name, existingPrefix, p.prefix, existingPrefix, p.rigPath)
+	case p.adopt:
+		fmt.Fprintf(p.stderr, "gc rig add: --adopt: rig %q already has bead prefix %q (requested %q); "+ //nolint:errcheck // best-effort stderr
+			"use --prefix %s (or omit --prefix) to match the existing store\n",
+			p.name, existingPrefix, p.prefix, existingPrefix)
 	default:
-		w("Rig added.")
+		fmt.Fprintf(p.stderr, "gc rig add: rig %q already has bead prefix %q (requested %q); "+ //nolint:errcheck // best-effort stderr
+			"use --prefix %s to match, or remove %s/.beads to reinitialize\n",
+			p.name, existingPrefix, p.prefix, existingPrefix, p.rigPath)
 	}
+}
+
+func validateRigAddBeadPrefix(fs fsys.FS, p rigAddPreparation) bool {
+	existingPrefix, ok := readBeadsPrefix(fs, p.rigPath)
+	if !ok || existingPrefix == p.prefix {
+		return true
+	}
+	reportRigAddPrefixMismatch(p, existingPrefix)
+	return false
+}
+
+func guardFreshRigAddStore(fs fsys.FS, p rigAddPreparation) bool {
+	if p.reAdd || p.adopt {
+		return true
+	}
+	beadsPath := filepath.Join(p.rigPath, ".beads")
+	fi, err := fs.Stat(beadsPath)
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(p.stderr, "gc rig add: checking %s: %v\n", beadsPath, err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	if err == nil && fi.IsDir() {
+		fmt.Fprintf(p.stderr, "gc rig add: %s/.beads already exists; "+ //nolint:errcheck // best-effort stderr
+			"use --adopt to register the existing store, or remove %s/.beads to reinitialize\n",
+			p.rigPath, p.rigPath)
+		return false
+	}
+	return true
+}
+
+func prepareRigAdd(fs fsys.FS, req rigAddRequest) (p rigAddPreparation, ok bool) {
+	if req, ok = normalizeRigAddRequest(req); !ok {
+		return p, false
+	}
+	if !ensureRigAddDirectory(fs, req) || !validateRigAddAdoption(fs, req) {
+		return p, false
+	}
+	p, ok = loadRigAddPreparation(fs, req)
+	if !ok {
+		return p, false
+	}
+	defer func() {
+		if !ok {
+			p.cleanup()
+		}
+	}()
+	if !findRigAddExisting(&p) {
+		return p, false
+	}
+	resolveRigAddPrefix(&p)
+	if !validateRigAddBeadPrefix(fs, p) || !guardFreshRigAddStore(fs, p) {
+		return p, false
+	}
+	return p, true
+}
+
+func runRigAdd(fs fsys.FS, req rigAddRequest) int {
+	prep, ok := prepareRigAdd(fs, req)
+	if !ok {
+		return 1
+	}
+	defer prep.cleanup()
+	deferred, ok := initializeRigAddInfrastructure(prep)
+	if !ok {
+		return 1
+	}
+	nextCfg, ok := buildRigAddNextConfig(prep)
+	if !ok {
+		return 1
+	}
+	return finishRigAdd(fs, rigAddCommitContext{
+		rigAddRequest:         prep.rigAddRequest,
+		cfg:                   prep.cfg,
+		nextCfg:               nextCfg,
+		tomlPath:              prep.tomlPath,
+		name:                  prep.name,
+		deferred:              deferred,
+		reAdd:                 prep.reAdd,
+		reAddNeedsConfigWrite: prep.reAddNeedsConfigWrite,
+	})
+}
+
+type rigAddCommitContext struct {
+	rigAddRequest
+	cfg                   *config.City
+	nextCfg               *config.City
+	tomlPath              string
+	name                  string
+	deferred              bool
+	reAdd                 bool
+	reAddNeedsConfigWrite bool
+}
+
+func finishRigAdd(fs fsys.FS, c rigAddCommitContext) int {
+	snapshots, ok := commitRigAddConfig(fs, c)
+	if !ok {
+		return 1
+	}
+	c.cfg = c.nextCfg
+	if !writeRigAddRoutes(fs, c, snapshots) {
+		return 1
+	}
+	installRigAddArtifacts(fs, c)
+	resolveRigAddFormulas(c)
+	finishRigAddRuntime(fs, c)
 	return 0
+}
+
+func commitRigAddConfig(fs fsys.FS, c rigAddCommitContext) ([]fileSnapshot, bool) {
+	snapshots, err := snapshotRigAddTopologyFiles(fs, c.cityPath, c.nextCfg)
+	if err != nil {
+		fmt.Fprintf(c.stderr, "gc rig add: snapshot canonical files: %v\n", err) //nolint:errcheck // best-effort stderr
+		return nil, false
+	}
+	if !c.reAdd || c.reAddNeedsConfigWrite {
+		if err := normalizeCanonicalBdScopeFiles(c.cityPath, c.nextCfg); err != nil {
+			writeRigAddRollbackError(fs, c.stderr, snapshots, "canonicalizing rig topology", err)
+			return nil, false
+		}
+
+		if err := writeCityConfigForEditFS(fs, c.tomlPath, c.nextCfg); err != nil {
+			writeRigAddRollbackError(fs, c.stderr, snapshots, "writing config", err)
+			return nil, false
+		}
+	}
+	return snapshots, true
+}
+
+func writeRigAddRoutes(fs fsys.FS, c rigAddCommitContext, snapshots []fileSnapshot) bool {
+	allRigs := collectRigRoutes(c.cityPath, c.cfg)
+	if err := writeAllRigRoutes(allRigs); err != nil {
+		writeRigAddRollbackError(fs, c.stderr, snapshots, "writing routes", err)
+		return false
+	}
+	fmt.Fprintln(c.stdout, "  Generated routes.jsonl for cross-rig routing") //nolint:errcheck // best-effort stdout
+	return true
+}
+
+func installRigAddArtifacts(fs fsys.FS, c rigAddCommitContext) {
+	if c.adopt {
+		if err := installBeadHooks(c.rigPath); err != nil {
+			fmt.Fprintf(c.stderr, "gc rig add: installing bead hooks: %v\n", err) //nolint:errcheck // best-effort stderr
+		}
+	}
+	if err := ensureGitignoreEntries(fs, c.rigPath, rigGitignoreEntries); err != nil {
+		fmt.Fprintf(c.stderr, "gc rig add: writing .gitignore: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+	if ih := c.cfg.Workspace.InstallAgentHooks; len(ih) > 0 {
+		resolver := func(name string) string { return config.BuiltinFamily(name, c.cfg.Providers) }
+		if err := hooks.InstallWithResolver(fs, c.cityPath, c.rigPath, ih, resolver); err != nil {
+			fmt.Fprintf(c.stderr, "gc rig add: installing agent hooks: %v\n", err) //nolint:errcheck // best-effort stderr
+		}
+	}
+}
+
+func resolveRigAddFormulas(c rigAddCommitContext) {
+	reloadedCfg, prov, _ := config.LoadWithIncludes(fsys.OSFS{}, c.tomlPath)
+	emitLoadCityConfigWarnings(c.stderr, prov)
+	if reloadedCfg == nil {
+		return
+	}
+	layers, ok := reloadedCfg.FormulaLayers.Rigs[c.name]
+	if !ok || len(layers) == 0 {
+		layers = reloadedCfg.FormulaLayers.City
+	}
+	if len(layers) == 0 {
+		return
+	}
+	if err := ResolveFormulas(c.rigPath, layers); err != nil {
+		fmt.Fprintf(c.stderr, "gc rig add: resolving formulas: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func finishRigAddRuntime(fs fsys.FS, c rigAddCommitContext) {
+	if err := writeBeadsEnvGTRoot(fs, c.rigPath, c.cityPath); err != nil {
+		fmt.Fprintf(c.stderr, "gc rig add: warning: writing .beads/.env: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+
+	if err := rigReloadControllerConfig(c.cityPath); err == nil && c.deferred && cityUsesBdStoreContract(c.cityPath) {
+		if waitErr := rigWaitForStoreAccessible(c.cityPath, c.rigPath, rigDeferredStoreInitWait); waitErr != nil {
+			fmt.Fprintf(c.stderr, "gc rig add: warning: controller init still pending for rig %q: %v\n", c.name, waitErr) //nolint:errcheck // best-effort stderr
+		}
+	}
+
+	switch {
+	case c.reAdd:
+		fmt.Fprintln(c.stdout, "Rig re-initialized.") //nolint:errcheck // best-effort stdout
+	case c.startSuspended:
+		fmt.Fprintln(c.stdout, "Rig added (suspended — use 'gc rig resume' to activate).") //nolint:errcheck // best-effort stdout
+	default:
+		fmt.Fprintln(c.stdout, "Rig added.") //nolint:errcheck // best-effort stdout
+	}
 }
 
 func formatBoundImports(imports []config.BoundImport) string {
@@ -536,8 +696,17 @@ func snapshotRigAddTopologyFiles(fs fsys.FS, cityPath string, cfg *config.City) 
 		return nil, err
 	}
 	snapshots = append(snapshots, cityPort)
+	rigSnapshots, err := snapshotRigAddRigFiles(fs, cityPath, cfg.Rigs)
+	if err != nil {
+		return nil, err
+	}
+	return append(snapshots, rigSnapshots...), nil
+}
+
+func snapshotRigAddRigFiles(fs fsys.FS, cityPath string, rigs []config.Rig) ([]fileSnapshot, error) {
+	snapshots := make([]fileSnapshot, 0, len(rigs)*3)
 	seen := map[string]struct{}{}
-	for _, rig := range cfg.Rigs {
+	for _, rig := range rigs {
 		rigPath := rig.Path
 		if !filepath.IsAbs(rigPath) {
 			rigPath = filepath.Join(cityPath, rigPath)
@@ -988,28 +1157,7 @@ func writeBeadsEnvGTRoot(fs fsys.FS, rigPath, cityPath string) error {
 		return fmt.Errorf("reading %s: %w", envPath, err)
 	}
 
-	// Parse existing lines, replacing GT_ROOT if found.
-	var lines []string
-	found := false
-	if len(existing) > 0 {
-		for _, line := range strings.Split(string(existing), "\n") {
-			if strings.HasPrefix(line, "GT_ROOT=") {
-				lines = append(lines, fmt.Sprintf("GT_ROOT=%s", cityPath))
-				found = true
-			} else {
-				lines = append(lines, line)
-			}
-		}
-	}
-	if !found {
-		// Remove trailing empty line before appending.
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		lines = append(lines, fmt.Sprintf("GT_ROOT=%s", cityPath))
-	}
-
-	content := strings.Join(lines, "\n")
+	content := replaceBeadsEnvGTRoot(existing, cityPath)
 	if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
@@ -1018,6 +1166,26 @@ func writeBeadsEnvGTRoot(fs fsys.FS, rigPath, cityPath string) error {
 		return fmt.Errorf("creating .beads dir: %w", err)
 	}
 	return fs.WriteFile(envPath, []byte(content), 0o644)
+}
+
+func replaceBeadsEnvGTRoot(existing []byte, cityPath string) string {
+	lines := make([]string, 0)
+	found := false
+	for _, line := range strings.Split(string(existing), "\n") {
+		if strings.HasPrefix(line, "GT_ROOT=") {
+			lines = append(lines, fmt.Sprintf("GT_ROOT=%s", cityPath))
+			found = true
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if !found {
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		lines = append(lines, fmt.Sprintf("GT_ROOT=%s", cityPath))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // readBeadsPrefix reads the issue_prefix from an existing .beads/config.yaml

@@ -172,65 +172,99 @@ func buildFormulaRuns(state State, formulaName, requestedScopeKind, requestedSco
 }
 
 func buildFormulaDetail(ctx context.Context, name string, paths []string, _ string, vars map[string]string, validateRuntimeVars bool) (*formulaDetailResponse, error) {
+	resolved, recipe, displayVars, err := prepareFormulaDetail(ctx, name, paths, vars, validateRuntimeVars)
+	if err != nil {
+		return nil, err
+	}
+
+	preview := buildFormulaPreview(recipe, displayVars)
+	edges := buildFormulaPreviewEdges(recipe, preview.included)
+	return newFormulaDetailResponse(resolved, preview, edges, displayVars), nil
+}
+
+type formulaPreview struct {
+	steps    []FormulaStepResponse
+	nodes    []formulaPreviewNodeResponse
+	included map[string]bool
+}
+
+func prepareFormulaDetail(ctx context.Context, name string, paths []string, vars map[string]string, validateRuntimeVars bool) (*formula.Formula, *formula.Recipe, map[string]string, error) {
 	if len(paths) == 0 {
-		return nil, fmt.Errorf("%w: %q not in search paths", errFormulaNotFound, name)
+		return nil, nil, nil, fmt.Errorf("%w: %q not in search paths", errFormulaNotFound, name)
 	}
 	parser := formula.NewParser(paths...)
 	resolved, err := loadResolvedWorkflowFormula(parser, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	recipe, err := formula.CompileWithoutRuntimeVarValidation(ctx, name, paths, vars)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if validateRuntimeVars {
 		if err := molecule.ValidateRecipeRuntimeVars(recipe, molecule.Options{Vars: vars}); err != nil {
-			return nil, fmt.Errorf("formula %q: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("formula %q: %w", name, err)
 		}
 	}
-	displayVars := formula.ApplyDefaults(resolved, vars)
+	return resolved, recipe, formula.ApplyDefaults(resolved, vars), nil
+}
 
-	rootID := ""
-	if root := recipe.RootStep(); root != nil {
-		rootID = root.ID
+func buildFormulaPreview(recipe *formula.Recipe, displayVars map[string]string) formulaPreview {
+	rootID := formulaPreviewRootID(recipe)
+	preview := formulaPreview{
+		steps:    make([]FormulaStepResponse, 0, len(recipe.Steps)),
+		nodes:    make([]formulaPreviewNodeResponse, 0, len(recipe.Steps)),
+		included: make(map[string]bool, len(recipe.Steps)),
 	}
-	steps := make([]FormulaStepResponse, 0, len(recipe.Steps))
-	nodes := make([]formulaPreviewNodeResponse, 0, len(recipe.Steps))
-	included := make(map[string]bool, len(recipe.Steps))
 	for _, step := range recipe.Steps {
 		if !includeFormulaPreviewStep(step, rootID) {
 			continue
 		}
-		included[step.ID] = true
-		kind := recipeStepKind(step)
+		preview.included[step.ID] = true
 		title := formula.Substitute(step.Title, displayVars)
-		item := FormulaStepResponse{
-			ID:       step.ID,
-			Title:    title,
-			Kind:     kind,
-			Type:     step.Type,
-			Assignee: step.Assignee,
-		}
-		if len(step.Labels) > 0 {
-			item.Labels = step.Labels
-		}
-		if len(step.Metadata) > 0 {
-			item.Metadata = step.Metadata
-		}
-		steps = append(steps, item)
-
-		node := formulaPreviewNodeResponse{
-			ID:    step.ID,
-			Title: title,
-			Kind:  kind,
-		}
-		if scopeRef := strings.TrimSpace(step.Metadata["gc.scope_ref"]); scopeRef != "" {
-			node.ScopeRef = scopeRef
-		}
-		nodes = append(nodes, node)
+		preview.steps = append(preview.steps, formulaPreviewStepResponse(step, title))
+		preview.nodes = append(preview.nodes, formulaPreviewNode(step, title))
 	}
+	return preview
+}
 
+func formulaPreviewRootID(recipe *formula.Recipe) string {
+	if root := recipe.RootStep(); root != nil {
+		return root.ID
+	}
+	return ""
+}
+
+func formulaPreviewStepResponse(step formula.RecipeStep, title string) FormulaStepResponse {
+	item := FormulaStepResponse{
+		ID:       step.ID,
+		Title:    title,
+		Kind:     recipeStepKind(step),
+		Type:     step.Type,
+		Assignee: step.Assignee,
+	}
+	if len(step.Labels) > 0 {
+		item.Labels = step.Labels
+	}
+	if len(step.Metadata) > 0 {
+		item.Metadata = step.Metadata
+	}
+	return item
+}
+
+func formulaPreviewNode(step formula.RecipeStep, title string) formulaPreviewNodeResponse {
+	node := formulaPreviewNodeResponse{
+		ID:    step.ID,
+		Title: title,
+		Kind:  recipeStepKind(step),
+	}
+	if scopeRef := strings.TrimSpace(step.Metadata["gc.scope_ref"]); scopeRef != "" {
+		node.ScopeRef = scopeRef
+	}
+	return node
+}
+
+func buildFormulaPreviewEdges(recipe *formula.Recipe, included map[string]bool) []formulaPreviewEdgeResponse {
 	edges := make([]formulaPreviewEdgeResponse, 0, len(recipe.Deps))
 	for _, dep := range recipe.Deps {
 		if dep.Type == "parent-child" || !included[dep.StepID] || !included[dep.DependsOnID] {
@@ -245,18 +279,21 @@ func buildFormulaDetail(ctx context.Context, name string, paths []string, _ stri
 		}
 		edges = append(edges, edge)
 	}
+	return edges
+}
 
+func newFormulaDetailResponse(resolved *formula.Formula, preview formulaPreview, edges []formulaPreviewEdgeResponse, displayVars map[string]string) *formulaDetailResponse {
 	resp := &formulaDetailResponse{
 		Name:        resolved.Formula,
 		Description: formula.Substitute(resolved.Description, displayVars),
 		Version:     formulaVersionString(resolved),
 		VarDefs:     formulaVarDefs(resolved.Vars),
-		Steps:       steps,
+		Steps:       preview.steps,
 		Deps:        edges,
 	}
-	resp.Preview.Nodes = nodes
+	resp.Preview.Nodes = preview.nodes
 	resp.Preview.Edges = edges
-	return resp, nil
+	return resp
 }
 
 func discoverFormulaNames(paths []string) []string {

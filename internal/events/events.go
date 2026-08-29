@@ -101,7 +101,7 @@ type Event struct {
 // Recorder records events. Safe for concurrent use. Best-effort.
 // This sub-interface is used by callers that only need to write events.
 type Recorder interface {
-	Record(e Event)
+	Record(_ Event)
 }
 
 // Provider is the full interface for event backends. It embeds Recorder
@@ -112,7 +112,7 @@ type Provider interface {
 	Recorder
 
 	// List returns events matching the filter.
-	List(filter Filter) ([]Event, error)
+	List(_ Filter) ([]Event, error)
 
 	// LatestSeq returns the highest sequence number, or 0 if empty.
 	LatestSeq() (uint64, error)
@@ -120,7 +120,7 @@ type Provider interface {
 	// Watch returns a Watcher that yields events with Seq > afterSeq.
 	// The watcher blocks on Next() until an event arrives or ctx is
 	// canceled. Callers must call Close() when done.
-	Watch(ctx context.Context, afterSeq uint64) (Watcher, error)
+	Watch(_ context.Context, _ uint64) (Watcher, error)
 
 	// Close releases any resources held by the provider.
 	Close() error

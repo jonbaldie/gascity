@@ -17,6 +17,13 @@ import (
 	"github.com/gastownhall/gascity/internal/session"
 )
 
+func TestHistoryRawEntryTextDecodesDoubleEncodedText(t *testing.T) {
+	raw := json.RawMessage(`{"message":"{\"content\":\"hello\"}"}`)
+	if got, want := historyRawEntryText(raw), "hello"; got != want {
+		t.Errorf("historyRawEntryText() = %q, want %q", got, want)
+	}
+}
+
 // writeSessionJSONL creates a JSONL session file at the slug path for
 // the given workDir.
 func writeSessionJSONL(t *testing.T, searchBase, workDir string, lines ...string) {

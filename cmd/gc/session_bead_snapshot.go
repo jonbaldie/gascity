@@ -18,6 +18,11 @@ type sessionBeadSnapshot struct {
 	sessionNameByTemplateHint map[string]string
 }
 
+var (
+	_ = (*sessionBeadSnapshot).add
+	_ = (*sessionBeadSnapshot).findByIDIncludingClosed
+)
+
 func loadSessionBeadSnapshot(store beads.Store) (*sessionBeadSnapshot, error) {
 	if store == nil {
 		return newSessionBeadSnapshot(nil), nil
@@ -39,59 +44,88 @@ func loadSessionBeadSnapshot(store beads.Store) (*sessionBeadSnapshot, error) {
 }
 
 func newSessionBeadSnapshot(beadsIn []beads.Bead) *sessionBeadSnapshot {
-	filtered := make([]beads.Bead, 0, len(beadsIn))
-	byID := make(map[string]beads.Bead)
-	sessionNameByAgentName := make(map[string]string)
-	sessionNameByTemplateHint := make(map[string]string)
-
+	builder := newSessionBeadSnapshotBuilder(len(beadsIn))
 	for _, b := range beadsIn {
-		if b.ID != "" {
-			byID[b.ID] = b
-		}
-		if b.Status == "closed" {
-			continue
-		}
-		filtered = append(filtered, b)
+		builder.add(b)
+	}
+	return builder.snapshot()
+}
 
-		sn := b.Metadata["session_name"]
-		if sn == "" {
-			continue
-		}
-		isCanonicalNamed := strings.TrimSpace(b.Metadata["configured_named_identity"]) != ""
-		if agentName := sessionBeadAgentName(b); agentName != "" {
-			if isPoolManagedSessionBead(b) && agentName == b.Metadata["template"] {
-				agentName = ""
-			}
-			if agentName == "" {
-				continue
-			}
-			// Canonical named session beads always win the index so
-			// resolveSessionName returns the correct session_name even
-			// when leaked pool-style beads exist for the same template.
-			if _, exists := sessionNameByAgentName[agentName]; !exists || isCanonicalNamed {
-				sessionNameByAgentName[agentName] = sn
-			}
-		}
-		if isPoolManagedSessionBead(b) {
-			continue
-		}
-		if template := b.Metadata["template"]; template != "" {
-			if _, exists := sessionNameByTemplateHint[template]; !exists || isCanonicalNamed {
-				sessionNameByTemplateHint[template] = sn
-			}
-		}
-		if commonName := b.Metadata["common_name"]; commonName != "" {
-			if _, exists := sessionNameByTemplateHint[commonName]; !exists {
-				sessionNameByTemplateHint[commonName] = sn
-			}
+type sessionBeadSnapshotBuilder struct {
+	filtered                  []beads.Bead
+	byID                      map[string]beads.Bead
+	sessionNameByAgentName    map[string]string
+	sessionNameByTemplateHint map[string]string
+}
+
+func newSessionBeadSnapshotBuilder(capacity int) *sessionBeadSnapshotBuilder {
+	return &sessionBeadSnapshotBuilder{
+		filtered:                  make([]beads.Bead, 0, capacity),
+		byID:                      make(map[string]beads.Bead),
+		sessionNameByAgentName:    make(map[string]string),
+		sessionNameByTemplateHint: make(map[string]string),
+	}
+}
+
+func (builder *sessionBeadSnapshotBuilder) add(b beads.Bead) {
+	if b.ID != "" {
+		builder.byID[b.ID] = b
+	}
+	if b.Status == "closed" {
+		return
+	}
+	builder.filtered = append(builder.filtered, b)
+	sn := b.Metadata["session_name"]
+	if sn == "" {
+		return
+	}
+	indexSessionBeadNames(builder, b, sn)
+}
+
+func indexSessionBeadNames(builder *sessionBeadSnapshotBuilder, b beads.Bead, sn string) {
+	isCanonicalNamed := strings.TrimSpace(b.Metadata["configured_named_identity"]) != ""
+	indexSessionBeadAgentName(builder, b, sn, isCanonicalNamed)
+	if isPoolManagedSessionBead(b) {
+		return
+	}
+	indexSessionBeadTemplateNames(builder, b, sn, isCanonicalNamed)
+}
+
+func indexSessionBeadAgentName(builder *sessionBeadSnapshotBuilder, b beads.Bead, sn string, isCanonicalNamed bool) {
+	agentName := sessionBeadAgentName(b)
+	if isPoolManagedSessionBead(b) && agentName == b.Metadata["template"] {
+		agentName = ""
+	}
+	if agentName == "" {
+		return
+	}
+	// Canonical named session beads always win the index so
+	// resolveSessionName returns the correct session_name even
+	// when leaked pool-style beads exist for the same template.
+	if _, exists := builder.sessionNameByAgentName[agentName]; !exists || isCanonicalNamed {
+		builder.sessionNameByAgentName[agentName] = sn
+	}
+}
+
+func indexSessionBeadTemplateNames(builder *sessionBeadSnapshotBuilder, b beads.Bead, sn string, isCanonicalNamed bool) {
+	if template := b.Metadata["template"]; template != "" {
+		if _, exists := builder.sessionNameByTemplateHint[template]; !exists || isCanonicalNamed {
+			builder.sessionNameByTemplateHint[template] = sn
 		}
 	}
+	if commonName := b.Metadata["common_name"]; commonName != "" {
+		if _, exists := builder.sessionNameByTemplateHint[commonName]; !exists {
+			builder.sessionNameByTemplateHint[commonName] = sn
+		}
+	}
+}
 
+func (builder *sessionBeadSnapshotBuilder) snapshot() *sessionBeadSnapshot {
 	return &sessionBeadSnapshot{
-		open:                      filtered,
-		recordByID:                byID,
-		sessionNameByAgentName:    sessionNameByAgentName,
-		sessionNameByTemplateHint: sessionNameByTemplateHint,
+		open:                      builder.filtered,
+		recordByID:                builder.byID,
+		sessionNameByAgentName:    builder.sessionNameByAgentName,
+		sessionNameByTemplateHint: builder.sessionNameByTemplateHint,
 	}
 }
 

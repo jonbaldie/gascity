@@ -46,95 +46,96 @@ func (a *HTTPAdapter) VerifyAndNormalizeInbound(_ context.Context, _ InboundPayl
 
 // Publish forwards a publish request to the adapter's callback URL.
 func (a *HTTPAdapter) Publish(ctx context.Context, req PublishRequest) (*PublishReceipt, error) {
+	return publishHTTP(a, ctx, req)
+}
+
+func publishHTTP(a *HTTPAdapter, ctx context.Context, req PublishRequest) (*PublishReceipt, error) {
 	if a.callbackURL == "" {
-		return &PublishReceipt{
-			Conversation: req.Conversation,
-			Delivered:    false,
-			FailureKind:  PublishFailureUnsupported,
-		}, nil
+		return publishFailureReceipt(req, PublishFailureUnsupported), nil
 	}
 
-	body, err := json.Marshal(req)
+	httpReq, err := newJSONPost(ctx, a.callbackURL+"/publish", req, "marshaling publish request")
 	if err != nil {
-		return nil, fmt.Errorf("marshaling publish request: %w", err)
+		return nil, err
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.callbackURL+"/publish", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("creating HTTP request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
-		return &PublishReceipt{
-			Conversation: req.Conversation,
-			Delivered:    false,
-			FailureKind:  PublishFailureTransient,
-		}, nil
+		return publishFailureReceipt(req, PublishFailureTransient), nil
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return &PublishReceipt{
-			Conversation: req.Conversation,
-			Delivered:    false,
-			FailureKind:  PublishFailureTransient,
-		}, nil
+		return publishFailureReceipt(req, PublishFailureTransient), nil
 	}
 
 	if resp.StatusCode >= 400 {
-		kind := PublishFailureTransient
-		switch {
-		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-			kind = PublishFailureAuth
-		case resp.StatusCode == http.StatusNotFound:
-			kind = PublishFailureNotFound
-		case resp.StatusCode == http.StatusTooManyRequests:
-			kind = PublishFailureRateLimited
-		case resp.StatusCode >= 400 && resp.StatusCode < 500:
-			kind = PublishFailurePermanent
-		}
-		return &PublishReceipt{
-			Conversation: req.Conversation,
-			Delivered:    false,
-			FailureKind:  kind,
-		}, nil
+		return publishFailureReceipt(req, publishFailureKind(resp.StatusCode)), nil
 	}
 
 	var receipt PublishReceipt
 	if err := json.Unmarshal(respBody, &receipt); err != nil {
 		// Malformed 2xx body — cannot confirm delivery.
-		return &PublishReceipt{
-			Conversation: req.Conversation,
-			Delivered:    false,
-			FailureKind:  PublishFailureTransient,
-		}, nil
+		return publishFailureReceipt(req, PublishFailureTransient), nil
 	}
 	return &receipt, nil
+}
+
+func newJSONPost(ctx context.Context, url string, payload any, marshalContext string) (*http.Request, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", marshalContext, err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("creating HTTP request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	return httpReq, nil
+}
+
+func publishFailureReceipt(req PublishRequest, kind PublishFailureKind) *PublishReceipt {
+	return &PublishReceipt{
+		Conversation: req.Conversation,
+		Delivered:    false,
+		FailureKind:  kind,
+	}
+}
+
+func publishFailureKind(statusCode int) PublishFailureKind {
+	switch {
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		return PublishFailureAuth
+	case statusCode == http.StatusNotFound:
+		return PublishFailureNotFound
+	case statusCode == http.StatusTooManyRequests:
+		return PublishFailureRateLimited
+	case statusCode >= 400 && statusCode < 500:
+		return PublishFailurePermanent
+	default:
+		return PublishFailureTransient
+	}
 }
 
 // EnsureChildConversation forwards a child conversation request to the
 // adapter's callback URL.
 func (a *HTTPAdapter) EnsureChildConversation(ctx context.Context, ref ConversationRef, label string) (*ConversationRef, error) {
+	return ensureChildConversationHTTP(a, ctx, ref, label)
+}
+
+func ensureChildConversationHTTP(a *HTTPAdapter, ctx context.Context, ref ConversationRef, label string) (*ConversationRef, error) {
 	if a.callbackURL == "" {
 		return nil, ErrAdapterUnsupported
 	}
 
-	body, err := json.Marshal(map[string]any{
+	httpReq, err := newJSONPost(ctx, a.callbackURL+"/child-conversation", map[string]any{
 		"conversation": ref,
 		"label":        label,
-	})
+	}, "marshaling request")
 	if err != nil {
-		return nil, fmt.Errorf("marshaling request: %w", err)
+		return nil, err
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.callbackURL+"/child-conversation", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("creating HTTP request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := a.client.Do(httpReq)
 	if err != nil {

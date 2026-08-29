@@ -12,6 +12,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/worker"
 )
@@ -40,191 +41,239 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body, ok := decodeSessionCreateRequest(w, r)
+	if !ok || !validateSessionCreateRequest(w, body) {
+		return
+	}
+	idemKey, bodyHash, handled := s.reserveSessionCreate(w, r, body)
+	if handled {
+		return
+	}
+	if body.Kind == "provider" {
+		s.createProviderSession(w, r, store, body, body.Name, idemKey, bodyHash)
+		return
+	}
+	s.createHTTPAgentSession(w, r, store, body, idemKey, bodyHash)
+}
+
+func decodeSessionCreateRequest(w http.ResponseWriter, r *http.Request) (sessionCreateRequest, bool) {
 	var body sessionCreateRequest
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
+		return sessionCreateRequest{}, false
 	}
 	if body.LegacySessionName != nil {
 		writeError(w, http.StatusBadRequest, "invalid", "session_name is no longer accepted; use alias")
-		return
+		return sessionCreateRequest{}, false
 	}
+	return body, true
+}
 
-	kind := body.Kind
-	name := body.Name
-	if name == "" {
+func validateSessionCreateRequest(w http.ResponseWriter, body sessionCreateRequest) bool {
+	if body.Name == "" {
 		writeError(w, http.StatusBadRequest, "invalid", "name is required")
-		return
+		return false
 	}
-	if kind != "agent" && kind != "provider" {
+	if body.Kind != "agent" && body.Kind != "provider" {
 		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be 'agent' or 'provider'")
-		return
+		return false
 	}
+	return true
+}
 
+func (s *Server) reserveSessionCreate(w http.ResponseWriter, r *http.Request, body sessionCreateRequest) (string, string, bool) {
 	idemKey := scopedIdemKey(r, r.Header.Get("Idempotency-Key"))
-	var bodyHash string
-	if idemKey != "" {
-		bodyHash = hashBody(body)
-		if s.idem.handleIdempotent(w, idemKey, bodyHash) {
-			return
+	if idemKey == "" {
+		return "", "", false
+	}
+	bodyHash := hashBody(body)
+	return idemKey, bodyHash, s.idem.handleIdempotent(w, idemKey, bodyHash)
+}
+
+type agentSessionCreatePlan struct {
+	resolved  *config.ResolvedProvider
+	transport string
+	template  string
+}
+
+func (s *Server) resolveAgentSessionCreate(w http.ResponseWriter, body sessionCreateRequest, idemKey string) (agentSessionCreatePlan, bool) {
+	resolved, _, transport, template, err := s.resolveSessionTemplateForCreate(body.Name)
+	if err != nil {
+		if errors.Is(err, errSessionTemplateNotFound) {
+			s.idem.unreserve(idemKey)
+			writeError(w, http.StatusNotFound, "agent_not_found", "agent '"+body.Name+"' not found")
+			return agentSessionCreatePlan{}, false
+		}
+		s.idem.unreserve(idemKey)
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return agentSessionCreatePlan{}, false
+	}
+	transport, err = validateSessionTransport(resolved, transport, s.state.SessionProvider())
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", err.Error())
+		return agentSessionCreatePlan{}, false
+	}
+	// Agent track stores a transport-aligned base command only.
+	// Do NOT inject OptionsSchema defaults or explicit overrides here.
+	// Options are stored as template_overrides and applied at start time
+	// by the session lifecycle via ResolveExplicitOptions.
+	if len(body.Options) > 0 {
+		if len(resolved.OptionsSchema) == 0 {
+			s.idem.unreserve(idemKey)
+			writeError(w, http.StatusBadRequest, "unknown_option", "agent '"+body.Name+"' does not accept options")
+			return agentSessionCreatePlan{}, false
+		}
+		// Validate options against the schema without applying defaults.
+		if _, err := config.ResolveExplicitOptions(resolved.OptionsSchema, body.Options); err != nil {
+			s.idem.unreserve(idemKey)
+			if errors.Is(err, config.ErrUnknownOption) {
+				writeError(w, http.StatusBadRequest, "unknown_option", err.Error())
+				return agentSessionCreatePlan{}, false
+			}
+			writeError(w, http.StatusBadRequest, "invalid_option_value", err.Error())
+			return agentSessionCreatePlan{}, false
 		}
 	}
+	return agentSessionCreatePlan{resolved: resolved, transport: transport, template: template}, true
+}
 
-	var resolved *config.ResolvedProvider
-	var workDir, transport, template string
-	var optMeta map[string]string
+type agentSessionCreateState struct {
+	alias       string
+	createCtx   agentCreateContext
+	resolvedCfg worker.ResolvedSessionConfig
+}
 
-	switch kind {
-	case "agent":
-		var err error
-		resolved, _, transport, template, err = s.resolveSessionTemplateForCreate(name)
-		if err != nil {
-			if errors.Is(err, errSessionTemplateNotFound) {
-				s.idem.unreserve(idemKey)
-				writeError(w, http.StatusNotFound, "agent_not_found", "agent '"+name+"' not found")
-				return
-			}
-			s.idem.unreserve(idemKey)
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
-			return
-		}
-		transport, err = validateSessionTransport(resolved, transport, s.state.SessionProvider())
-		if err != nil {
-			s.idem.unreserve(idemKey)
-			writeError(w, http.StatusServiceUnavailable, "provider_unavailable", err.Error())
-			return
-		}
-		// Agent track stores a transport-aligned base command only.
-		// Do NOT inject OptionsSchema defaults or explicit overrides here.
-		// Options are stored as template_overrides and applied at start time
-		// by the session lifecycle via ResolveExplicitOptions.
-		if len(body.Options) > 0 {
-			if len(resolved.OptionsSchema) == 0 {
-				s.idem.unreserve(idemKey)
-				writeError(w, http.StatusBadRequest, "unknown_option", "agent '"+name+"' does not accept options")
-				return
-			}
-			// Validate options against the schema without applying defaults.
-			if _, err := config.ResolveExplicitOptions(resolved.OptionsSchema, body.Options); err != nil {
-				s.idem.unreserve(idemKey)
-				if errors.Is(err, config.ErrUnknownOption) {
-					writeError(w, http.StatusBadRequest, "unknown_option", err.Error())
-					return
-				}
-				writeError(w, http.StatusBadRequest, "invalid_option_value", err.Error())
-				return
-			}
-		}
-
-	case "provider":
-		s.createProviderSession(w, r, store, body, name, idemKey, bodyHash)
+func (s *Server) createHTTPAgentSession(w http.ResponseWriter, r *http.Request, store beads.Store, body sessionCreateRequest, idemKey, bodyHash string) {
+	state, ok := s.prepareAgentSessionCreate(w, body, idemKey)
+	if !ok {
 		return
 	}
-
-	title := body.Title
-	if title == "" {
-		title = template
-	}
-
-	alias, err := session.ValidateAlias(body.Alias)
+	handle, err := s.newResolvedWorkerSessionHandle(store, state.resolvedCfg)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeSessionManagerError(w, err)
 		return
+	}
+	info, err := s.createHTTPAgentSessionInfo(r, store, handle, state)
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeSessionManagerError(w, err)
+		return
+	}
+	s.finishAgentSessionCreate(w, store, body, idemKey, bodyHash, info)
+}
+
+func (s *Server) prepareAgentSessionCreate(w http.ResponseWriter, body sessionCreateRequest, idemKey string) (agentSessionCreateState, bool) {
+	plan, ok := s.resolveAgentSessionCreate(w, body, idemKey)
+	if !ok {
+		return agentSessionCreateState{}, false
+	}
+	createCtx, ok := s.resolveAgentSessionCreateContext(w, plan.template, body.Alias, idemKey)
+	if !ok {
+		return agentSessionCreateState{}, false
+	}
+	resolvedCfg, ok := s.buildAgentSessionCreateConfig(w, body, plan, createCtx, idemKey)
+	if !ok {
+		return agentSessionCreateState{}, false
+	}
+	return agentSessionCreateState{alias: createCtx.Alias, createCtx: createCtx, resolvedCfg: resolvedCfg}, true
+}
+
+func (s *Server) resolveAgentSessionCreateContext(w http.ResponseWriter, template, requestedAlias, idemKey string) (agentCreateContext, bool) {
+	alias, err := session.ValidateAlias(requestedAlias)
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeSessionManagerError(w, err)
+		return agentCreateContext{}, false
 	}
 	createCtx, err := s.resolveAgentCreateContext(template, alias)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return agentCreateContext{}, false
 	}
-	alias = createCtx.Alias
-	workDir = createCtx.WorkDir
+	return createCtx, true
+}
 
-	mcpServers, err := s.sessionMCPServers(template, resolved.Name, createCtx.Identity, workDir, transport, kind)
+func (s *Server) buildAgentSessionCreateConfig(w http.ResponseWriter, body sessionCreateRequest, plan agentSessionCreatePlan, createCtx agentCreateContext, idemKey string) (worker.ResolvedSessionConfig, bool) {
+	workDir := createCtx.WorkDir
+	mcpServers, err := s.sessionMCPServers(plan.template, plan.resolved.Name, createCtx.Identity, workDir, plan.transport, body.Kind)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return worker.ResolvedSessionConfig{}, false
 	}
-
-	launchCommand, err := config.BuildProviderLaunchCommandWithoutOptions(s.state.CityPath(), resolved, transport)
+	launchCommand, err := config.BuildProviderLaunchCommandWithoutOptions(s.state.CityPath(), plan.resolved, plan.transport)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return worker.ResolvedSessionConfig{}, false
 	}
-	command := launchCommand.Command
+	extraMeta, err := agentSessionCreateMetadata(body.Options, body.Message, plan.transport, createCtx.Identity, mcpServers)
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return worker.ResolvedSessionConfig{}, false
+	}
+	// Agent sessions always use async (bead-only) creation. The reconciler
+	// starts the agent process on the next tick.
+	resolvedCfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{Alias: createCtx.Alias, ExplicitName: createCtx.ExplicitName, Template: plan.template, Title: providerSessionTitle(body.Title, plan.template), Transport: plan.transport, Metadata: extraMeta, Resolved: plan.resolved, Command: launchCommand.Command, WorkDir: workDir, MCPServers: mcpServers})
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeSessionManagerError(w, err)
+		return worker.ResolvedSessionConfig{}, false
+	}
+	return resolvedCfg, true
+}
 
+func agentSessionCreateMetadata(options map[string]string, message, transport, identity string, mcpServers []runtime.MCPServerConfig) (map[string]string, error) {
 	// Build template_overrides metadata. Includes schema overrides AND
 	// the initial message (as "initial_message" key). The reconciler
 	// handles both: schema overrides map to CLI flags, initial_message
 	// is appended to the prompt on first start only.
-	extraMeta := sessionTemplateOverridesMetadata(body.Options, body.Message)
+	extraMeta := sessionTemplateOverridesMetadata(options, message)
 	if extraMeta == nil {
 		extraMeta = make(map[string]string)
 	}
-	extraMeta["agent_name"] = createCtx.Identity
+	extraMeta["agent_name"] = identity
 	extraMeta["session_origin"] = "ephemeral"
-	if transport == "acp" {
-		extraMeta, err = session.WithStoredMCPMetadata(extraMeta, createCtx.Identity, mcpServers)
-		if err != nil {
-			s.idem.unreserve(idemKey)
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
-			return
-		}
+	if transport != "acp" {
+		return extraMeta, nil
 	}
+	return session.WithStoredMCPMetadata(extraMeta, identity, mcpServers)
+}
 
-	// Agent sessions always use async (bead-only) creation. The reconciler
-	// starts the agent process on the next tick. This avoids blocking the
-	// HTTP response for 10-30s while the agent boots in tmux, and lets MC
-	// show the session in the sidebar immediately via optimistic UI.
-	resolvedCfg, err := resolvedSessionConfigForProvider(alias, createCtx.ExplicitName, template, title, transport, extraMeta, resolved, command, workDir, mcpServers)
-	if err != nil {
-		s.idem.unreserve(idemKey)
-		writeSessionManagerError(w, err)
-		return
-	}
-	handle, err := s.newResolvedWorkerSessionHandle(store, resolvedCfg)
-	if err != nil {
-		s.idem.unreserve(idemKey)
-		writeSessionManagerError(w, err)
-		return
+func (s *Server) createHTTPAgentSessionInfo(r *http.Request, store beads.Store, handle worker.Handle, state agentSessionCreateState) (session.Info, error) {
+	reservationIDs := []string{state.alias, state.createCtx.ExplicitName}
+	reserveConcreteIdentity := state.createCtx.Agent.SupportsMultipleSessions() && strings.TrimSpace(state.createCtx.Identity) != ""
+	if reserveConcreteIdentity {
+		reservationIDs = append(reservationIDs, state.createCtx.Identity)
 	}
 	var info session.Info
-	reservationIDs := []string{alias, createCtx.ExplicitName}
-	reserveConcreteIdentity := createCtx.Agent.SupportsMultipleSessions() && strings.TrimSpace(createCtx.Identity) != ""
-	if reserveConcreteIdentity {
-		reservationIDs = append(reservationIDs, createCtx.Identity)
-	}
-	err = session.WithCitySessionIdentifierLocks(s.state.CityPath(), reservationIDs, func() error {
-		if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), alias, ""); err != nil {
+	err := session.WithCitySessionIdentifierLocks(s.state.CityPath(), reservationIDs, func() error {
+		if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), state.alias, ""); err != nil {
 			return err
 		}
-		if reserveConcreteIdentity && createCtx.Identity != alias {
-			if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), createCtx.Identity, ""); err != nil {
+		if reserveConcreteIdentity && state.createCtx.Identity != state.alias {
+			if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), state.createCtx.Identity, ""); err != nil {
 				return err
 			}
 		}
-		if err := session.EnsureSessionNameAvailableWithConfig(store, s.state.Config(), createCtx.ExplicitName, ""); err != nil {
+		if err := session.EnsureSessionNameAvailableWithConfig(store, s.state.Config(), state.createCtx.ExplicitName, ""); err != nil {
 			return err
 		}
 		var createErr error
 		info, createErr = handle.Create(r.Context(), worker.CreateModeDeferred)
 		return createErr
 	})
-	if err != nil {
-		s.idem.unreserve(idemKey)
-		writeSessionManagerError(w, err)
-		return
-	}
+	return info, err
+}
 
+func (s *Server) finishAgentSessionCreate(w http.ResponseWriter, store beads.Store, body sessionCreateRequest, idemKey, bodyHash string, info session.Info) {
 	// Persist kind, option metadata, and project_id on the bead.
-	// NOTE: template_overrides (options + initial_message) is already set via
-	// extraMeta in CreateAliasedBeadOnlyNamedWithMetadata above. Do NOT
-	// overwrite it here — the old code clobbered initial_message by writing
-	// only the options portion.
-	s.persistSessionMeta(store, info.ID, "agent", body.ProjectID, optMeta)
+	// template_overrides is already set during bead creation.
+	s.persistSessionMeta(store, info.ID, "agent", body.ProjectID, nil)
 	s.state.Poke() // wake reconciler to start the agent
 
 	// Auto-generate a title from the user's message if no explicit title was provided.
@@ -251,12 +300,69 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 // createProviderSession handles the "provider" kind session creation.
 // Resolves a bare provider (not an agent template) and creates a session.
 func (s *Server) createProviderSession(w http.ResponseWriter, r *http.Request, store beads.Store, body sessionCreateRequest, providerName, idemKey, bodyHash string) {
+	plan, ok := s.prepareHTTPProviderSession(w, body, providerName, idemKey)
+	if !ok {
+		return
+	}
+	info, ok := s.createHTTPProviderSession(w, r, store, plan, idemKey)
+	if !ok {
+		return
+	}
+	s.finishHTTPProviderSession(w, r, store, body, plan, idemKey, bodyHash, info)
+}
+
+type httpProviderSessionCreatePlan struct {
+	resolved    *config.ResolvedProvider
+	optMeta     map[string]string
+	template    string
+	title       string
+	workDir     string
+	alias       string
+	mcpIdentity string
+	transport   string
+	command     string
+	mcpServers  []runtime.MCPServerConfig
+	extraMeta   map[string]string
+	resolvedCfg worker.ResolvedSessionConfig
+}
+
+func (s *Server) prepareHTTPProviderSession(w http.ResponseWriter, body sessionCreateRequest, providerName, idemKey string) (httpProviderSessionCreatePlan, bool) {
 	cfg := s.state.Config()
 	if cfg == nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "city config not loaded yet")
-		return
+		return httpProviderSessionCreatePlan{}, false
 	}
+	resolved, optMeta, ok := s.resolveHTTPProviderDefinition(w, cfg, body, providerName, idemKey)
+	if !ok {
+		return httpProviderSessionCreatePlan{}, false
+	}
+	alias, ok := s.resolveHTTPProviderAlias(w, body.Alias, idemKey)
+	if !ok {
+		return httpProviderSessionCreatePlan{}, false
+	}
+	transport, ok := s.resolveHTTPProviderTransport(w, resolved, idemKey)
+	if !ok {
+		return httpProviderSessionCreatePlan{}, false
+	}
+	mcpIdentity, ok := s.resolveHTTPProviderMCPIdentity(w, providerName, alias, idemKey)
+	if !ok {
+		return httpProviderSessionCreatePlan{}, false
+	}
+	command, mcpServers, extraMeta, ok := s.prepareHTTPProviderRuntime(w, body, resolved, mcpIdentity, transport, idemKey)
+	if !ok {
+		return httpProviderSessionCreatePlan{}, false
+	}
+	resolvedCfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{Alias: alias, Template: providerName, Title: providerSessionTitle(body.Title, resolved.Name), Transport: transport, Metadata: extraMeta, Resolved: resolved, Command: command, WorkDir: s.state.CityPath(), MCPServers: mcpServers})
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeSessionManagerError(w, err)
+		return httpProviderSessionCreatePlan{}, false
+	}
+	return httpProviderSessionCreatePlan{resolved: resolved, optMeta: optMeta, template: providerName, title: providerSessionTitle(body.Title, resolved.Name), workDir: s.state.CityPath(), alias: alias, mcpIdentity: mcpIdentity, transport: transport, command: command, mcpServers: mcpServers, extraMeta: extraMeta, resolvedCfg: resolvedCfg}, true
+}
+
+func (s *Server) resolveHTTPProviderDefinition(w http.ResponseWriter, cfg *config.City, body sessionCreateRequest, providerName, idemKey string) (*config.ResolvedProvider, map[string]string, bool) {
 	resolved, err := config.ResolveProvider(
 		&config.Agent{Provider: providerName},
 		&cfg.Workspace,
@@ -267,117 +373,140 @@ func (s *Server) createProviderSession(w http.ResponseWriter, r *http.Request, s
 		s.idem.unreserve(idemKey)
 		if errors.Is(err, config.ErrProviderNotInPATH) {
 			writeError(w, http.StatusServiceUnavailable, "provider_unavailable", err.Error())
-			return
+			return nil, nil, false
 		}
 		if errors.Is(err, config.ErrProviderNotFound) {
 			writeError(w, http.StatusNotFound, "provider_not_found", "provider '"+providerName+"' not found")
-			return
+			return nil, nil, false
 		}
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return nil, nil, false
 	}
+	optMeta, ok := s.resolveHTTPProviderOptions(w, resolved, body.Options, providerName, idemKey)
+	if !ok {
+		return nil, nil, false
+	}
+	if !s.validateHTTPProviderAsync(w, body, idemKey) {
+		return nil, nil, false
+	}
+	return resolved, optMeta, true
+}
 
-	// Resolve options against the provider's schema.
-	var optMeta map[string]string
-	if len(body.Options) > 0 && len(resolved.OptionsSchema) == 0 {
+func (s *Server) resolveHTTPProviderOptions(w http.ResponseWriter, resolved *config.ResolvedProvider, options map[string]string, providerName, idemKey string) (map[string]string, bool) {
+	if len(options) > 0 && len(resolved.OptionsSchema) == 0 {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusBadRequest, "unknown_option", "provider '"+providerName+"' does not accept options")
-		return
+		return nil, false
 	}
-	if len(resolved.OptionsSchema) > 0 {
-		var optErr error
-		_, optMeta, optErr = config.ResolveOptions(resolved.OptionsSchema, body.Options, resolved.EffectiveDefaults)
-		if optErr != nil {
-			s.idem.unreserve(idemKey)
-			if errors.Is(optErr, config.ErrUnknownOption) {
-				writeError(w, http.StatusBadRequest, "unknown_option", optErr.Error())
-				return
-			}
-			writeError(w, http.StatusBadRequest, "invalid_option_value", optErr.Error())
-			return
-		}
+	if len(resolved.OptionsSchema) == 0 {
+		return nil, true
 	}
+	_, optMeta, optErr := config.ResolveOptions(resolved.OptionsSchema, options, resolved.EffectiveDefaults)
+	if optErr == nil {
+		return optMeta, true
+	}
+	s.idem.unreserve(idemKey)
+	if errors.Is(optErr, config.ErrUnknownOption) {
+		writeError(w, http.StatusBadRequest, "unknown_option", optErr.Error())
+		return nil, false
+	}
+	writeError(w, http.StatusBadRequest, "invalid_option_value", optErr.Error())
+	return nil, false
+}
 
-	template := providerName
-	title := body.Title
-	if title == "" {
-		title = resolved.Name
-	}
+func (s *Server) validateHTTPProviderAsync(w http.ResponseWriter, body sessionCreateRequest, idemKey string) bool {
 	if body.Async && strings.TrimSpace(body.Message) != "" {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusBadRequest, "invalid", "message is not supported with async session creation; create the session, then POST /v0/session/{id}/messages")
-		return
+		return false
 	}
 	if body.Async {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusBadRequest, "invalid", "async session creation is only supported for configured agent templates")
-		return
+		return false
 	}
+	return true
+}
 
-	workDir := s.state.CityPath()
-
-	alias, err := session.ValidateAlias(body.Alias)
+func (s *Server) resolveHTTPProviderAlias(w http.ResponseWriter, requestedAlias, idemKey string) (string, bool) {
+	alias, err := session.ValidateAlias(requestedAlias)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeSessionManagerError(w, err)
-		return
+		return "", false
 	}
-	mcpIdentity, err := providerSessionMCPIdentity(providerName, alias)
-	if err != nil {
-		s.idem.unreserve(idemKey)
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
+	return alias, true
+}
 
+func (s *Server) resolveHTTPProviderTransport(w http.ResponseWriter, resolved *config.ResolvedProvider, idemKey string) (string, bool) {
 	transport, err := providerSessionTransport(resolved, s.state.SessionProvider())
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", err.Error())
-		return
+		return "", false
 	}
+	return transport, true
+}
+
+func (s *Server) resolveHTTPProviderMCPIdentity(w http.ResponseWriter, providerName, alias, idemKey string) (string, bool) {
+	mcpIdentity, err := providerSessionMCPIdentity(providerName, alias)
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return "", false
+	}
+	return mcpIdentity, true
+}
+
+func (s *Server) prepareHTTPProviderRuntime(w http.ResponseWriter, body sessionCreateRequest, resolved *config.ResolvedProvider, mcpIdentity, transport, idemKey string) (string, []runtime.MCPServerConfig, map[string]string, bool) {
 	launchCommand, err := config.BuildProviderLaunchCommand(s.state.CityPath(), resolved, body.Options, transport)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		if errors.Is(err, config.ErrUnknownOption) {
 			writeError(w, http.StatusBadRequest, "unknown_option", err.Error())
-			return
+			return "", nil, nil, false
 		}
 		writeError(w, http.StatusBadRequest, "invalid_option_value", err.Error())
-		return
+		return "", nil, nil, false
 	}
-	command := launchCommand.Command
-	mcpServers, err := s.providerSessionMCPServers(providerName, mcpIdentity, workDir, transport)
+	mcpServers, err := s.providerSessionMCPServers(resolved.Name, mcpIdentity, s.state.CityPath(), transport)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return "", nil, nil, false
 	}
-	extraMeta := map[string]string{
-		"session_origin": "manual",
+	extraMeta := map[string]string{"session_origin": "manual"}
+	if transport != "acp" {
+		return launchCommand.Command, mcpServers, extraMeta, true
 	}
-	if transport == "acp" {
-		extraMeta, err = session.WithStoredMCPMetadata(extraMeta, mcpIdentity, mcpServers)
-		if err != nil {
-			s.idem.unreserve(idemKey)
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
-			return
-		}
+	extraMeta, err = session.WithStoredMCPMetadata(extraMeta, mcpIdentity, mcpServers)
+	if err != nil {
+		s.idem.unreserve(idemKey)
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return "", nil, nil, false
 	}
+	return launchCommand.Command, mcpServers, extraMeta, true
+}
 
-	resolvedCfg, err := resolvedSessionConfigForProvider(alias, "", template, title, transport, extraMeta, resolved, command, workDir, mcpServers)
+func (s *Server) createHTTPProviderSession(w http.ResponseWriter, r *http.Request, store beads.Store, plan httpProviderSessionCreatePlan, idemKey string) (session.Info, bool) {
+	handle, err := s.newResolvedWorkerSessionHandle(store, plan.resolvedCfg)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeSessionManagerError(w, err)
-		return
+		return session.Info{}, false
 	}
-	handle, err := s.newResolvedWorkerSessionHandle(store, resolvedCfg)
+	info, err := s.createHTTPProviderSessionInfo(r, store, handle, plan.alias)
 	if err != nil {
 		s.idem.unreserve(idemKey)
 		writeSessionManagerError(w, err)
-		return
+		return session.Info{}, false
 	}
+	return info, true
+}
+
+func (s *Server) createHTTPProviderSessionInfo(r *http.Request, store beads.Store, handle worker.Handle, alias string) (session.Info, error) {
 	var info session.Info
-	err = session.WithCitySessionAliasLock(s.state.CityPath(), alias, func() error {
+	err := session.WithCitySessionAliasLock(s.state.CityPath(), alias, func() error {
 		if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), alias, ""); err != nil {
 			return err
 		}
@@ -385,14 +514,12 @@ func (s *Server) createProviderSession(w http.ResponseWriter, r *http.Request, s
 		info, createErr = handle.Create(r.Context(), worker.CreateModeStarted)
 		return createErr
 	})
-	if err != nil {
-		s.idem.unreserve(idemKey)
-		writeSessionManagerError(w, err)
-		return
-	}
+	return info, err
+}
 
+func (s *Server) finishHTTPProviderSession(w http.ResponseWriter, r *http.Request, store beads.Store, body sessionCreateRequest, plan httpProviderSessionCreatePlan, idemKey, bodyHash string, info session.Info) {
 	// Persist kind, option metadata, and project_id on the bead.
-	s.persistSessionMeta(store, info.ID, "provider", body.ProjectID, optMeta)
+	s.persistSessionMeta(store, info.ID, "provider", body.ProjectID, plan.optMeta)
 	if body.Async {
 		s.state.Poke()
 	}
@@ -402,24 +529,33 @@ func (s *Server) createProviderSession(w http.ResponseWriter, r *http.Request, s
 	MaybeGenerateTitleAsync(store, info.ID, body.Title, body.Message, titleProvider, info.WorkDir, func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "session %s: "+format+"\n", append([]any{info.ID}, args...)...)
 	})
-
-	// Deliver initial message if provided.
-	if msg := strings.TrimSpace(body.Message); msg != "" {
-		if _, sendErr := s.submitMessageToSession(r.Context(), store, info.ID, msg, session.SubmitIntentDefault); sendErr != nil {
-			log.Printf("session %s: initial message delivery failed: %v", info.ID, sendErr)
-			rollbackErr := s.rollbackCreatedSession(store, info.ID)
-			s.idem.unreserve(idemKey)
-			if rollbackErr != nil {
-				writeError(w, http.StatusInternalServerError, "message_delivery_failed",
-					fmt.Sprintf("initial message delivery failed: %v (rollback failed: %v)", sendErr, rollbackErr))
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "message_delivery_failed",
-				fmt.Sprintf("initial message delivery failed: %v", sendErr))
-			return
-		}
+	if !s.deliverHTTPProviderInitialMessage(w, r, store, body.Message, info.ID, idemKey) {
+		return
 	}
+	s.writeHTTPProviderSessionResponse(w, store, info, idemKey, bodyHash)
+}
 
+func (s *Server) deliverHTTPProviderInitialMessage(w http.ResponseWriter, r *http.Request, store beads.Store, message, sessionID, idemKey string) bool {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return true
+	}
+	if _, sendErr := s.submitMessageToSession(r.Context(), store, sessionID, msg, session.SubmitIntentDefault); sendErr == nil {
+		return true
+	} else {
+		log.Printf("session %s: initial message delivery failed: %v", sessionID, sendErr)
+		rollbackErr := s.rollbackCreatedSession(store, sessionID)
+		s.idem.unreserve(idemKey)
+		if rollbackErr != nil {
+			writeError(w, http.StatusInternalServerError, "message_delivery_failed", fmt.Sprintf("initial message delivery failed: %v (rollback failed: %v)", sendErr, rollbackErr))
+			return false
+		}
+		writeError(w, http.StatusInternalServerError, "message_delivery_failed", fmt.Sprintf("initial message delivery failed: %v", sendErr))
+		return false
+	}
+}
+
+func (s *Server) writeHTTPProviderSessionResponse(w http.ResponseWriter, store beads.Store, info session.Info, idemKey, bodyHash string) {
 	resp := sessionToResponse(info, s.state.Config())
 	resp.Kind = "provider"
 	if catalog, catErr := s.workerSessionCatalog(store); catErr == nil {

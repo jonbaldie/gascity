@@ -63,50 +63,67 @@ func cacheKeyFor(name string, input any) string {
 // are not part of the request's cacheable identity.
 func collectCacheKeyParts(v reflect.Value, parts *[]string) {
 	v = reflect.Indirect(v)
-	if !v.IsValid() || v.Kind() != reflect.Struct {
+	if !isCacheKeyStruct(v) {
 		return
 	}
 	t := v.Type()
 	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		if !field.IsExported() {
-			continue
-		}
-		if field.Anonymous {
-			// Embedded mixin (BlockingParam, PaginationParam, etc.).
-			collectCacheKeyParts(v.Field(i), parts)
-			continue
-		}
-		if field.Name == "Body" {
-			// Request bodies are not part of the cache key.
-			continue
-		}
-		var tagName string
-		for _, kind := range []string{"path", "query", "header"} {
-			if tag := field.Tag.Get(kind); tag != "" {
-				tagName = kind + ":" + tag
-				break
-			}
-		}
-		if tagName == "" {
-			continue
-		}
-		fv := v.Field(i)
-		if fv.Kind() == reflect.Ptr {
-			if fv.IsNil() {
-				continue
-			}
-			fv = fv.Elem()
-		}
-		// Skip zero values so empty/default fields don't bloat the cache
-		// key. reflect.Value.IsZero is Kind-safe, so uint64 / float /
-		// time.Duration fields no longer panic the way the previous
-		// fv.Int() path did for uint kinds.
-		if fv.IsZero() {
-			continue
-		}
-		*parts = append(*parts, fmt.Sprintf("%s=%v", tagName, fv.Interface()))
+		appendCacheKeyField(v, t.Field(i), parts)
 	}
+}
+
+func isCacheKeyStruct(v reflect.Value) bool {
+	return v.IsValid() && v.Kind() == reflect.Struct
+}
+
+func appendCacheKeyField(v reflect.Value, field reflect.StructField, parts *[]string) {
+	if !field.IsExported() {
+		return
+	}
+	if field.Anonymous {
+		// Embedded mixin (BlockingParam, PaginationParam, etc.).
+		collectCacheKeyParts(v.FieldByIndex(field.Index), parts)
+		return
+	}
+	if field.Name == "Body" {
+		// Request bodies are not part of the cache key.
+		return
+	}
+	tagName, ok := cacheKeyTagName(field)
+	if !ok {
+		return
+	}
+	fv, ok := cacheKeyFieldValue(v.FieldByIndex(field.Index))
+	if !ok {
+		return
+	}
+	// Skip zero values so empty/default fields don't bloat the cache
+	// key. reflect.Value.IsZero is Kind-safe, so uint64 / float /
+	// time.Duration fields no longer panic the way the previous
+	// fv.Int() path did for uint kinds.
+	if fv.IsZero() {
+		return
+	}
+	*parts = append(*parts, fmt.Sprintf("%s=%v", tagName, fv.Interface()))
+}
+
+func cacheKeyTagName(field reflect.StructField) (string, bool) {
+	for _, kind := range []string{"path", "query", "header"} {
+		if tag := field.Tag.Get(kind); tag != "" {
+			return kind + ":" + tag, true
+		}
+	}
+	return "", false
+}
+
+func cacheKeyFieldValue(v reflect.Value) (reflect.Value, bool) {
+	if v.Kind() != reflect.Ptr {
+		return v, true
+	}
+	if v.IsNil() {
+		return reflect.Value{}, false
+	}
+	return v.Elem(), true
 }
 
 // cachedResponse returns the cached typed value for (key, index) if present

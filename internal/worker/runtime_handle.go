@@ -37,9 +37,25 @@ type RuntimeHandle struct {
 	transport    string
 	processNames []string
 	recorder     events.Recorder
+	*runtimeHandleLifecycle
+	*runtimeHandleState
+	*runtimeHandleMessaging
+	*runtimeHandleTranscriptOps
+	*runtimeHandleInteraction
+	*runtimeHandlePeek
+	*runtimeHandleObservation
+	*runtimeHandleEvents
 }
 
 var _ Handle = (*RuntimeHandle)(nil)
+
+// Keep the operation-event adapter methods discoverable to static analysis.
+var (
+	_ = (*runtimeHandleEvents).beginOperationEvent
+	_ = (*runtimeHandleEvents).populateOperationEventIdentity
+	_ = (*runtimeHandleEvents).operationEventRecordingEnabled
+	_ = (*runtimeHandleEvents).recordWorkerOperationEvent
+)
 
 // NewRuntimeHandle constructs a worker handle for a runtime-only session.
 func NewRuntimeHandle(cfg RuntimeHandleConfig) (*RuntimeHandle, error) {
@@ -53,18 +69,27 @@ func NewRuntimeHandle(cfg RuntimeHandleConfig) (*RuntimeHandle, error) {
 	if recorder == nil {
 		recorder = events.Discard
 	}
-	return &RuntimeHandle{
+	h := &RuntimeHandle{
 		provider:     cfg.Provider,
 		sessionName:  strings.TrimSpace(cfg.SessionName),
 		providerName: strings.TrimSpace(cfg.ProviderName),
 		transport:    strings.TrimSpace(cfg.Transport),
 		processNames: append([]string(nil), cfg.ProcessNames...),
 		recorder:     recorder,
-	}, nil
+	}
+	h.runtimeHandleLifecycle = &runtimeHandleLifecycle{owner: h}
+	h.runtimeHandleState = &runtimeHandleState{owner: h}
+	h.runtimeHandleMessaging = &runtimeHandleMessaging{owner: h}
+	h.runtimeHandleTranscriptOps = &runtimeHandleTranscriptOps{owner: h}
+	h.runtimeHandleInteraction = &runtimeHandleInteraction{owner: h}
+	h.runtimeHandlePeek = &runtimeHandlePeek{owner: h}
+	h.runtimeHandleObservation = &runtimeHandleObservation{owner: h}
+	h.runtimeHandleEvents = &runtimeHandleEvents{owner: h}
+	return h, nil
 }
 
 // Start reports unsupported for runtime-only handles that lack bead-backed state.
-func (h *RuntimeHandle) Start(ctx context.Context) (err error) {
+func runtimeHandleStart(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationStart)
 	defer func() { event.finish(err) }()
 
@@ -76,7 +101,7 @@ func (h *RuntimeHandle) Start(ctx context.Context) (err error) {
 }
 
 // StartResolved starts a runtime-only handle using the provided resolved command.
-func (h *RuntimeHandle) StartResolved(ctx context.Context, startCommand string, cfg runtime.Config) (err error) {
+func runtimeHandleStartResolved(h *RuntimeHandle, ctx context.Context, startCommand string, cfg runtime.Config) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationStartResolved)
 	defer func() { event.finish(err) }()
 
@@ -96,7 +121,7 @@ func (h *RuntimeHandle) StartResolved(ctx context.Context, startCommand string, 
 }
 
 // Attach attaches to the live runtime session if it is currently running.
-func (h *RuntimeHandle) Attach(ctx context.Context) (err error) {
+func runtimeHandleAttach(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationAttach)
 	defer func() { event.finish(err) }()
 
@@ -109,7 +134,7 @@ func (h *RuntimeHandle) Attach(ctx context.Context) (err error) {
 }
 
 // Create reports unsupported because runtime-only handles have no bead-backed creation path.
-func (h *RuntimeHandle) Create(ctx context.Context, _ CreateMode) (info sessionpkg.Info, err error) {
+func runtimeHandleCreate(h *RuntimeHandle, ctx context.Context, _ CreateMode) (info sessionpkg.Info, err error) {
 	event := h.beginOperationEvent(ctx, workerOperationCreate)
 	defer func() { event.finish(err) }()
 
@@ -118,7 +143,7 @@ func (h *RuntimeHandle) Create(ctx context.Context, _ CreateMode) (info sessionp
 }
 
 // Reset reports unsupported because runtime-only handles have no reset path.
-func (h *RuntimeHandle) Reset(ctx context.Context) (err error) {
+func runtimeHandleReset(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationReset)
 	defer func() { event.finish(err) }()
 
@@ -127,7 +152,7 @@ func (h *RuntimeHandle) Reset(ctx context.Context) (err error) {
 }
 
 // Stop asks the provider to stop the live runtime session.
-func (h *RuntimeHandle) Stop(ctx context.Context) (err error) {
+func runtimeHandleStop(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationStop)
 	defer func() { event.finish(err) }()
 
@@ -136,7 +161,7 @@ func (h *RuntimeHandle) Stop(ctx context.Context) (err error) {
 }
 
 // Kill asks the provider to stop the live runtime session immediately.
-func (h *RuntimeHandle) Kill(ctx context.Context) (err error) {
+func runtimeHandleKill(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationKill)
 	defer func() { event.finish(err) }()
 
@@ -145,7 +170,7 @@ func (h *RuntimeHandle) Kill(ctx context.Context) (err error) {
 }
 
 // Close asks the provider to close the live runtime session.
-func (h *RuntimeHandle) Close(ctx context.Context) (err error) {
+func runtimeHandleClose(h *RuntimeHandle, ctx context.Context) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationClose)
 	defer func() { event.finish(err) }()
 
@@ -154,7 +179,7 @@ func (h *RuntimeHandle) Close(ctx context.Context) (err error) {
 }
 
 // Rename reports unsupported because runtime-only handles have no persisted name update.
-func (h *RuntimeHandle) Rename(ctx context.Context, _ string) (err error) {
+func runtimeHandleRename(h *RuntimeHandle, ctx context.Context, _ string) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationRename)
 	defer func() { event.finish(err) }()
 
@@ -163,7 +188,7 @@ func (h *RuntimeHandle) Rename(ctx context.Context, _ string) (err error) {
 }
 
 // Peek returns recent runtime output lines for the live session.
-func (h *RuntimeHandle) Peek(_ context.Context, lines int) (string, error) {
+func runtimeHandlePeekOutput(h *RuntimeHandle, _ context.Context, lines int) (string, error) {
 	if !h.provider.IsRunning(h.sessionName) {
 		return "", fmt.Errorf("%w: %s", sessionpkg.ErrSessionInactive, h.sessionName)
 	}
@@ -171,7 +196,7 @@ func (h *RuntimeHandle) Peek(_ context.Context, lines int) (string, error) {
 }
 
 // State projects runtime-only observations into the canonical worker state view.
-func (h *RuntimeHandle) State(context.Context) (State, error) {
+func runtimeHandleStateView(h *RuntimeHandle, _ context.Context) (State, error) {
 	state := State{
 		SessionName: h.sessionName,
 		Provider:    h.providerName,
@@ -194,7 +219,7 @@ func (h *RuntimeHandle) State(context.Context) (State, error) {
 }
 
 // Message submits a runtime nudge as a synchronous worker message.
-func (h *RuntimeHandle) Message(ctx context.Context, req MessageRequest) (result MessageResult, err error) {
+func runtimeHandleMessage(h *RuntimeHandle, ctx context.Context, req MessageRequest) (result MessageResult, err error) {
 	event := h.beginOperationEvent(ctx, workerOperationMessage)
 	defer func() {
 		event.payload.Queued = boolPointer(result.Queued)
@@ -217,7 +242,7 @@ func (h *RuntimeHandle) Message(ctx context.Context, req MessageRequest) (result
 }
 
 // Interrupt asks the provider to interrupt the live runtime session.
-func (h *RuntimeHandle) Interrupt(ctx context.Context, _ InterruptRequest) (err error) {
+func runtimeHandleInterrupt(h *RuntimeHandle, ctx context.Context, _ InterruptRequest) (err error) {
 	event := h.beginOperationEvent(ctx, workerOperationInterrupt)
 	defer func() { event.finish(err) }()
 
@@ -226,7 +251,7 @@ func (h *RuntimeHandle) Interrupt(ctx context.Context, _ InterruptRequest) (err 
 }
 
 // Nudge submits a best-effort reminder to the live runtime session.
-func (h *RuntimeHandle) Nudge(ctx context.Context, req NudgeRequest) (result NudgeResult, err error) {
+func runtimeHandleNudge(h *RuntimeHandle, ctx context.Context, req NudgeRequest) (result NudgeResult, err error) {
 	event := h.beginOperationEvent(ctx, workerOperationNudge)
 	defer func() {
 		event.payload.Delivered = boolPointer(result.Delivered)
@@ -254,13 +279,13 @@ func (h *RuntimeHandle) Nudge(ctx context.Context, req NudgeRequest) (result Nud
 		result = NudgeResult{Delivered: true}
 		return result, nil
 	case NudgeDeliveryImmediate:
-		if err := h.nudgeNow(req.Text); err != nil {
+		if err := runtimeHandleNudgeNow(h, req.Text); err != nil {
 			return NudgeResult{}, err
 		}
 		result = NudgeResult{Delivered: true}
 		return result, nil
 	case NudgeDeliveryWaitIdle:
-		result, err = h.nudgeWaitIdle(ctx, req)
+		result, err = runtimeHandleNudgeWaitIdle(h, ctx, req)
 		return result, err
 	default:
 		err = fmt.Errorf("unsupported nudge delivery %q", req.Delivery)
@@ -269,27 +294,27 @@ func (h *RuntimeHandle) Nudge(ctx context.Context, req NudgeRequest) (result Nud
 }
 
 // Transcript reports unavailable because runtime-only handles have no transcript adapter.
-func (h *RuntimeHandle) Transcript(context.Context, TranscriptRequest) (*TranscriptResult, error) {
+func runtimeHandleTranscript(_ context.Context, _ TranscriptRequest) (*TranscriptResult, error) {
 	return nil, ErrHistoryUnavailable
 }
 
 // TranscriptPath reports unavailable because runtime-only handles have no transcript path.
-func (h *RuntimeHandle) TranscriptPath(context.Context) (string, error) {
+func runtimeHandleTranscriptPath(_ context.Context) (string, error) {
 	return "", ErrHistoryUnavailable
 }
 
 // AgentMappings reports unavailable because runtime-only handles have no agent transcripts.
-func (h *RuntimeHandle) AgentMappings(context.Context) ([]AgentMapping, error) {
+func runtimeHandleAgentMappings(_ context.Context) ([]AgentMapping, error) {
 	return nil, ErrHistoryUnavailable
 }
 
 // AgentTranscript reports unavailable because runtime-only handles have no agent transcripts.
-func (h *RuntimeHandle) AgentTranscript(context.Context, string) (*AgentTranscriptResult, error) {
+func runtimeHandleAgentTranscript(_ context.Context, _ string) (*AgentTranscriptResult, error) {
 	return nil, ErrHistoryUnavailable
 }
 
 // History reports unavailable because runtime-only handles have no transcript history.
-func (h *RuntimeHandle) History(ctx context.Context, _ HistoryRequest) (*HistorySnapshot, error) {
+func runtimeHandleHistory(h *RuntimeHandle, ctx context.Context, _ HistoryRequest) (*HistorySnapshot, error) {
 	event := h.beginOperationEvent(ctx, workerOperationHistory)
 	err := ErrHistoryUnavailable
 	defer func() { event.finish(err) }()
@@ -297,7 +322,7 @@ func (h *RuntimeHandle) History(ctx context.Context, _ HistoryRequest) (*History
 }
 
 // Pending returns the current blocking interaction for a runtime-only session if supported.
-func (h *RuntimeHandle) Pending(context.Context) (*PendingInteraction, error) {
+func runtimeHandlePending(h *RuntimeHandle, _ context.Context) (*PendingInteraction, error) {
 	ip, ok := h.provider.(runtime.InteractionProvider)
 	if !ok {
 		return nil, nil
@@ -319,7 +344,7 @@ func (h *RuntimeHandle) Pending(context.Context) (*PendingInteraction, error) {
 }
 
 // PendingStatus returns the pending interaction plus whether the provider supports it.
-func (h *RuntimeHandle) PendingStatus(ctx context.Context) (*PendingInteraction, bool, error) {
+func runtimeHandlePendingStatus(h *RuntimeHandle, ctx context.Context) (*PendingInteraction, bool, error) {
 	_, supported := h.provider.(runtime.InteractionProvider)
 	pending, err := h.Pending(ctx)
 	if err != nil {
@@ -330,7 +355,7 @@ func (h *RuntimeHandle) PendingStatus(ctx context.Context) (*PendingInteraction,
 
 // LiveObservation reports runtime presence metadata for a legacy runtime-only
 // worker target.
-func (h *RuntimeHandle) LiveObservation(_ context.Context) (LiveObservation, error) {
+func runtimeHandleLiveObservation(h *RuntimeHandle, _ context.Context) (LiveObservation, error) {
 	obs := LiveObservation{
 		Running:     h.provider.IsRunning(h.sessionName),
 		Alive:       false,
@@ -354,7 +379,7 @@ func (h *RuntimeHandle) LiveObservation(_ context.Context) (LiveObservation, err
 }
 
 // Respond resolves a blocking interaction through the runtime provider.
-func (h *RuntimeHandle) Respond(_ context.Context, req InteractionResponse) error {
+func runtimeHandleRespond(h *RuntimeHandle, _ context.Context, req InteractionResponse) error {
 	ip, ok := h.provider.(runtime.InteractionProvider)
 	if !ok {
 		return runtime.ErrInteractionUnsupported
@@ -369,7 +394,7 @@ func (h *RuntimeHandle) Respond(_ context.Context, req InteractionResponse) erro
 
 const runtimeHandleWaitIdleTimeout = 30 * time.Second
 
-func (h *RuntimeHandle) nudgeNow(message string) error {
+func runtimeHandleNudgeNow(h *RuntimeHandle, message string) error {
 	content := runtime.TextContent(message)
 	if immediate, ok := h.provider.(runtime.ImmediateNudgeProvider); ok {
 		return immediate.NudgeNow(h.sessionName, content)
@@ -377,15 +402,12 @@ func (h *RuntimeHandle) nudgeNow(message string) error {
 	return h.provider.Nudge(h.sessionName, content)
 }
 
-func (h *RuntimeHandle) nudgeWaitIdle(ctx context.Context, req NudgeRequest) (NudgeResult, error) {
+func runtimeHandleNudgeWaitIdle(h *RuntimeHandle, ctx context.Context, req NudgeRequest) (NudgeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if h.transport == "acp" {
-		if err := h.provider.Nudge(h.sessionName, runtime.TextContent(req.Text)); err != nil {
-			return NudgeResult{}, err
-		}
-		return NudgeResult{Delivered: true}, nil
+		return runtimeHandleNudgeACP(h, req.Text)
 	}
 	if h.providerName != "claude" {
 		return NudgeResult{Delivered: false}, nil
@@ -394,22 +416,38 @@ func (h *RuntimeHandle) nudgeWaitIdle(ctx context.Context, req NudgeRequest) (Nu
 	if !ok {
 		return NudgeResult{Delivered: false}, nil
 	}
-	if err := waiter.WaitForIdle(ctx, h.sessionName, runtimeHandleWaitIdleTimeout); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return NudgeResult{Delivered: false}, err
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return NudgeResult{Delivered: false}, ctxErr
-			}
-			return NudgeResult{Delivered: false}, nil
-		}
+	ready, err := waitForRuntimeIdle(ctx, waiter, h.sessionName)
+	if err != nil {
+		return NudgeResult{Delivered: false}, err
+	}
+	if !ready {
 		return NudgeResult{Delivered: false}, nil
 	}
-	if err := h.nudgeNow(formatRuntimeWaitIdleReminder(req.Source, req.Text)); err != nil {
+	if err := runtimeHandleNudgeNow(h, formatRuntimeWaitIdleReminder(req.Source, req.Text)); err != nil {
 		return NudgeResult{}, err
 	}
 	return NudgeResult{Delivered: true}, nil
+}
+
+func runtimeHandleNudgeACP(h *RuntimeHandle, message string) (NudgeResult, error) {
+	if err := h.provider.Nudge(h.sessionName, runtime.TextContent(message)); err != nil {
+		return NudgeResult{}, err
+	}
+	return NudgeResult{Delivered: true}, nil
+}
+
+func waitForRuntimeIdle(ctx context.Context, waiter runtime.IdleWaitProvider, sessionName string) (bool, error) {
+	err := waiter.WaitForIdle(ctx, sessionName, runtimeHandleWaitIdleTimeout)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return false, err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, ctx.Err()
+	}
+	return false, nil
 }
 
 func formatRuntimeWaitIdleReminder(source, message string) string {
@@ -426,29 +464,32 @@ func formatRuntimeWaitIdleReminder(source, message string) string {
 	return sb.String()
 }
 
-func (h *RuntimeHandle) beginOperationEvent(ctx context.Context, op workerOperation) *operationEvent {
-	return newOperationEvent(ctx, h, op, h.providerName, h.transport, "")
+type runtimeHandleEvents struct{ owner *RuntimeHandle }
+
+func (h *runtimeHandleEvents) beginOperationEvent(ctx context.Context, op workerOperation) *operationEvent {
+	return newOperationEvent(ctx, h, op, h.owner.providerName, h.owner.transport, "")
 }
 
-func (h *RuntimeHandle) populateOperationEventIdentity(payload *operationEventPayload) {
+func (h *runtimeHandleEvents) populateOperationEventIdentity(payload *operationEventPayload) {
 	if payload == nil {
 		return
 	}
+	owner := h.owner
 	if strings.TrimSpace(payload.SessionName) == "" {
-		payload.SessionName = h.sessionName
+		payload.SessionName = owner.sessionName
 	}
 	if strings.TrimSpace(payload.Provider) == "" {
-		payload.Provider = h.providerName
+		payload.Provider = owner.providerName
 	}
 	if strings.TrimSpace(payload.Transport) == "" {
-		payload.Transport = h.transport
+		payload.Transport = owner.transport
 	}
 }
 
-func (h *RuntimeHandle) operationEventRecordingEnabled() bool {
-	return h != nil && h.recorder != nil && h.recorder != events.Discard
+func (h *runtimeHandleEvents) operationEventRecordingEnabled() bool {
+	return h != nil && h.owner != nil && h.owner.recorder != nil && h.owner.recorder != events.Discard
 }
 
-func (h *RuntimeHandle) recordWorkerOperationEvent(payload operationEventPayload) {
-	recordOperationEvent(h.recorder, payload)
+func (h *runtimeHandleEvents) recordWorkerOperationEvent(payload operationEventPayload) {
+	recordOperationEvent(h.owner.recorder, payload)
 }

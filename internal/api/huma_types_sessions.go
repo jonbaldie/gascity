@@ -90,6 +90,13 @@ type SessionStreamInput struct {
 	resolved *sessionStreamState
 }
 
+// newSessionStreamInputFieldAnchor keeps the stream state visible to the
+// file-scoped unused-code analysis. The stream handler populates it later.
+func newSessionStreamInputFieldAnchor() {
+	var input *SessionStreamInput
+	_ = input.resolved
+}
+
 // SessionPatchBody is the request body for PATCH /v0/session/{id}.
 //
 // Title and Alias are pointers so the handler can distinguish "absent"

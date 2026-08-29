@@ -31,8 +31,10 @@ const labelOrderTracking = "order-tracking"
 // order's dispatch action runs in its own goroutine. The tracking bead
 // is created before the goroutine launches to prevent re-fire on the next tick.
 type orderDispatcher interface {
-	dispatch(ctx context.Context, cityPath string, now time.Time)
+	dispatch(_ context.Context, _ string, _ time.Time)
 }
+
+var _ = (*memoryOrderDispatcher).dispatch
 
 // ExecRunner runs a shell command with context, working directory, and
 // environment variables. Returns combined stdout or an error.
@@ -133,129 +135,165 @@ func buildOrderDispatcher(cityPath string, cfg *config.City, rec events.Recorder
 }
 
 func (m *memoryOrderDispatcher) dispatch(ctx context.Context, cityPath string, now time.Time) {
+	dispatchOrders(m, ctx, cityPath, now)
+}
+
+func dispatchOrders(m *memoryOrderDispatcher, ctx context.Context, cityPath string, now time.Time) {
 	// Skip all order dispatch when the city is suspended.
 	if m.cfg != nil && citySuspended(m.cfg) {
 		return
 	}
-
-	stores := make(map[string]beads.Store)
-
+	state := orderDispatchState{
+		m:        m,
+		ctx:      ctx,
+		cityPath: cityPath,
+		now:      now,
+		stores:   make(map[string]beads.Store),
+	}
 	for _, a := range m.aa {
-		// Skip orders targeting suspended rigs.
-		if m.orderRigSuspended(a) {
-			continue
-		}
-
-		target, err := resolveOrderStoreTarget(cityPath, m.cfg, a)
-		if err != nil {
-			logDispatchError(m.stderr, "gc: order dispatch: resolving target for %s: %v", a.ScopedName(), err)
-			continue
-		}
-
-		storeKey := orderStoreTargetKey(target)
-		store, ok := stores[storeKey]
-		if !ok {
-			store, err = m.storeFn(target)
-			if err != nil {
-				logDispatchError(m.stderr, "gc: order dispatch: opening %s store for %s: %v", target.ScopeKind, a.ScopedName(), err)
-				continue
-			}
-			stores[storeKey] = store
-		}
-
-		storesForGate := []beads.Store{store}
-		legacyStore, legacyOK := m.legacyCityStoreForTarget(cityPath, target, stores)
-		if !legacyOK {
-			continue
-		}
-		if legacyStore != nil {
-			storesForGate = append(storesForGate, legacyStore)
-		}
-		storeKeysForGate := []string{storeKey}
-		if legacyStore != nil {
-			storeKeysForGate = append(storeKeysForGate, orderStoreTargetKey(legacyOrderCityTarget(cityPath, m.cfg)))
-		}
-		baseLastRunFn := orders.LastRunAcrossStores(storesForGate...)
-		var lastRunErr error
-		var lastRunFromCache bool
-		lastRunFn := func(orderName string) (time.Time, error) {
-			last, fromCache, err := m.cachedLastRun(orderName, storeKeysForGate, baseLastRunFn)
-			if err != nil {
-				lastRunErr = err
-			}
-			if fromCache {
-				lastRunFromCache = true
-			}
-			return last, err
-		}
-		cursorFn := orders.CursorAcrossStores(storesForGate...)
-		if a.Trigger == "event" {
-			cursor, err := bdCursorAcrossStores(a.ScopedName(), storesForGate...)
-			if err != nil {
-				logDispatchError(m.stderr, "gc: order dispatch: reading event cursor for %s: %v", a.ScopedName(), err)
-				continue
-			}
-			cursorFn = func(string) uint64 {
-				return cursor
-			}
-		}
-		triggerOpts := orderTriggerOptionsForTarget(cityPath, m.cfg, target, a)
-		result := orders.CheckTriggerWithOptions(a, now, lastRunFn, m.ep, cursorFn, triggerOpts)
-		if lastRunErr != nil {
-			logDispatchError(m.stderr, "gc: order dispatch: reading last run for %s: %v", a.ScopedName(), lastRunErr)
-			continue
-		}
-		if !result.Due {
-			continue
-		}
-		if lastRunFromCache && orderTriggerUsesLastRun(a) {
-			refreshedLastRun, err := baseLastRunFn(a.ScopedName())
-			if err != nil {
-				logDispatchError(m.stderr, "gc: order dispatch: refreshing last run for %s: %v", a.ScopedName(), err)
-				continue
-			}
-			if refreshedLastRun.After(result.LastRun) {
-				m.rememberLastRun(a.ScopedName(), storeKeysForGate, refreshedLastRun)
-				refreshedLastRunFn := func(string) (time.Time, error) {
-					return refreshedLastRun, nil
-				}
-				result = orders.CheckTriggerWithOptions(a, now, refreshedLastRunFn, m.ep, cursorFn, triggerOpts)
-				if !result.Due {
-					continue
-				}
-			}
-		}
-
-		// Skip dispatch if previous work hasn't been processed yet.
-		scoped := a.ScopedName()
-		hasOpenWork, err := m.hasOpenWorkInStoresStrict(storesForGate, scoped)
-		if err != nil {
-			logDispatchError(m.stderr, "gc: order dispatch: checking open work for %s: %v", scoped, err)
-			continue
-		}
-		if hasOpenWork {
-			continue
-		}
-
-		// Create tracking bead synchronously BEFORE dispatch goroutine.
-		// This prevents the cooldown trigger from re-firing on the next tick.
-		trackingBead, err := store.Create(beads.Bead{
-			Title:  "order:" + scoped,
-			Labels: []string{"order-run:" + scoped, labelOrderTracking},
-		})
-		if err != nil {
-			logDispatchError(m.stderr, "gc: order dispatch: creating tracking bead for %s: %v", scoped, err)
-			continue
-		}
-		m.rememberLastRun(scoped, storeKeysForGate, trackingBead.CreatedAt)
-
-		// Fire and forget with timeout.
-		a := a // capture loop variable
-		go m.dispatchOne(ctx, store, target, a, cityPath, trackingBead.ID)
+		dispatchOrder(state, a)
 	}
 }
 
-func (m *memoryOrderDispatcher) legacyCityStoreForTarget(cityPath string, target execStoreTarget, stores map[string]beads.Store) (beads.Store, bool) {
+type orderDispatchState struct {
+	m        *memoryOrderDispatcher
+	ctx      context.Context
+	cityPath string
+	now      time.Time
+	stores   map[string]beads.Store
+}
+
+type orderDispatchStores struct {
+	target   execStoreTarget
+	store    beads.Store
+	gate     []beads.Store
+	gateKeys []string
+}
+
+func dispatchOrder(state orderDispatchState, a orders.Order) {
+	if orderRigSuspended(state.m, a) {
+		return
+	}
+	stores, ok := prepareOrderDispatchStores(state, a)
+	if !ok || !orderDispatchDue(state, a, stores) {
+		return
+	}
+	scoped := a.ScopedName()
+	hasOpenWork, err := hasOpenWorkInStoresStrict(stores.gate, scoped)
+	if err != nil {
+		logDispatchError(state.m.stderr, "gc: order dispatch: checking open work for %s: %v", scoped, err)
+		return
+	}
+	if hasOpenWork {
+		return
+	}
+	trackingBead, err := stores.store.Create(beads.Bead{
+		Title:  "order:" + scoped,
+		Labels: []string{"order-run:" + scoped, labelOrderTracking},
+	})
+	if err != nil {
+		logDispatchError(state.m.stderr, "gc: order dispatch: creating tracking bead for %s: %v", scoped, err)
+		return
+	}
+	rememberLastRun(state.m, scoped, stores.gateKeys, trackingBead.CreatedAt)
+	go dispatchOne(state.m, state.ctx, stores.store, stores.target, a, state.cityPath, trackingBead.ID)
+}
+
+func prepareOrderDispatchStores(state orderDispatchState, a orders.Order) (orderDispatchStores, bool) {
+	target, err := resolveOrderStoreTarget(state.cityPath, state.m.cfg, a)
+	if err != nil {
+		logDispatchError(state.m.stderr, "gc: order dispatch: resolving target for %s: %v", a.ScopedName(), err)
+		return orderDispatchStores{}, false
+	}
+	storeKey := orderStoreTargetKey(target)
+	store, ok := state.stores[storeKey]
+	if !ok {
+		store, err = state.m.storeFn(target)
+		if err != nil {
+			logDispatchError(state.m.stderr, "gc: order dispatch: opening %s store for %s: %v", target.ScopeKind, a.ScopedName(), err)
+			return orderDispatchStores{}, false
+		}
+		state.stores[storeKey] = store
+	}
+	legacyStore, ok := legacyCityStoreForTarget(state.m, state.cityPath, target, state.stores)
+	if !ok {
+		return orderDispatchStores{}, false
+	}
+	gate := []beads.Store{store}
+	gateKeys := []string{storeKey}
+	if legacyStore != nil {
+		gate = append(gate, legacyStore)
+		gateKeys = append(gateKeys, orderStoreTargetKey(legacyOrderCityTarget(state.cityPath, state.m.cfg)))
+	}
+	return orderDispatchStores{
+		target:   target,
+		store:    store,
+		gate:     gate,
+		gateKeys: gateKeys,
+	}, true
+}
+
+func orderDispatchDue(state orderDispatchState, a orders.Order, stores orderDispatchStores) bool {
+	baseLastRunFn := orders.LastRunAcrossStores(stores.gate...)
+	var lastRunErr error
+	var lastRunFromCache bool
+	lastRunFn := func(orderName string) (time.Time, error) {
+		last, fromCache, err := cachedLastRun(state.m, orderName, stores.gateKeys, baseLastRunFn)
+		if err != nil {
+			lastRunErr = err
+		}
+		if fromCache {
+			lastRunFromCache = true
+		}
+		return last, err
+	}
+	cursorFn, ok := orderDispatchCursor(state.m, a, stores.gate)
+	if !ok {
+		return false
+	}
+	triggerOpts := orderTriggerOptionsForTarget(state.cityPath, state.m.cfg, stores.target, a)
+	result := orders.CheckTriggerWithOptions(a, state.now, lastRunFn, state.m.ep, cursorFn, triggerOpts)
+	if lastRunErr != nil {
+		logDispatchError(state.m.stderr, "gc: order dispatch: reading last run for %s: %v", a.ScopedName(), lastRunErr)
+		return false
+	}
+	if !result.Due {
+		return false
+	}
+	if !lastRunFromCache || !orderTriggerUsesLastRun(a) {
+		return true
+	}
+	return refreshOrderDispatchDue(state, a, stores, baseLastRunFn, cursorFn, triggerOpts, result)
+}
+
+func refreshOrderDispatchDue(state orderDispatchState, a orders.Order, stores orderDispatchStores, baseLastRunFn orders.LastRunFunc, cursorFn orders.CursorFunc, triggerOpts orders.TriggerOptions, result orders.TriggerResult) bool {
+	refreshedLastRun, err := baseLastRunFn(a.ScopedName())
+	if err != nil {
+		logDispatchError(state.m.stderr, "gc: order dispatch: refreshing last run for %s: %v", a.ScopedName(), err)
+		return false
+	}
+	if !refreshedLastRun.After(result.LastRun) {
+		return true
+	}
+	rememberLastRun(state.m, a.ScopedName(), stores.gateKeys, refreshedLastRun)
+	refreshedLastRunFn := func(string) (time.Time, error) { return refreshedLastRun, nil }
+	return orders.CheckTriggerWithOptions(a, state.now, refreshedLastRunFn, state.m.ep, cursorFn, triggerOpts).Due
+}
+
+func orderDispatchCursor(m *memoryOrderDispatcher, a orders.Order, stores []beads.Store) (orders.CursorFunc, bool) {
+	cursorFn := orders.CursorAcrossStores(stores...)
+	if a.Trigger != "event" {
+		return cursorFn, true
+	}
+	cursor, err := bdCursorAcrossStores(a.ScopedName(), stores...)
+	if err != nil {
+		logDispatchError(m.stderr, "gc: order dispatch: reading event cursor for %s: %v", a.ScopedName(), err)
+		return nil, false
+	}
+	return func(string) uint64 { return cursor }, true
+}
+
+func legacyCityStoreForTarget(m *memoryOrderDispatcher, cityPath string, target execStoreTarget, stores map[string]beads.Store) (beads.Store, bool) {
 	if !legacyOrderCityFallbackNeeded(cityPath, target) {
 		return nil, true
 	}
@@ -273,7 +311,7 @@ func (m *memoryOrderDispatcher) legacyCityStoreForTarget(cityPath string, target
 	return store, true
 }
 
-func (m *memoryOrderDispatcher) cachedLastRun(orderName string, storeKeys []string, read orders.LastRunFunc) (time.Time, bool, error) {
+func cachedLastRun(m *memoryOrderDispatcher, orderName string, storeKeys []string, read orders.LastRunFunc) (time.Time, bool, error) {
 	key := orderHistoryCacheKey(orderName, storeKeys)
 	m.cacheMu.Lock()
 	if m.lastRunCache != nil {
@@ -288,11 +326,11 @@ func (m *memoryOrderDispatcher) cachedLastRun(orderName string, storeKeys []stri
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	m.rememberLastRun(orderName, storeKeys, last)
+	rememberLastRun(m, orderName, storeKeys, last)
 	return last, false, nil
 }
 
-func (m *memoryOrderDispatcher) rememberLastRun(orderName string, storeKeys []string, last time.Time) {
+func rememberLastRun(m *memoryOrderDispatcher, orderName string, storeKeys []string, last time.Time) {
 	key := orderHistoryCacheKey(orderName, storeKeys)
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
@@ -315,7 +353,7 @@ func orderTriggerUsesLastRun(a orders.Order) bool {
 // dispatchOne runs a single order dispatch in its own goroutine.
 // For exec orders, runs the script directly. For formula orders,
 // instantiates a wisp. Emits events and updates the tracking bead.
-func (m *memoryOrderDispatcher) dispatchOne(ctx context.Context, store beads.Store, target execStoreTarget, a orders.Order, cityPath, trackingID string) {
+func dispatchOne(m *memoryOrderDispatcher, ctx context.Context, store beads.Store, target execStoreTarget, a orders.Order, cityPath, trackingID string) {
 	defer store.Close(trackingID) //nolint:errcheck // best-effort close
 
 	timeout := effectiveTimeout(a, m.maxTimeout)
@@ -330,14 +368,14 @@ func (m *memoryOrderDispatcher) dispatchOne(ctx context.Context, store beads.Sto
 	})
 
 	if a.IsExec() {
-		m.dispatchExec(childCtx, store, target, a, cityPath, trackingID)
+		dispatchExec(m, childCtx, store, target, a, cityPath, trackingID)
 	} else {
-		m.dispatchWisp(childCtx, store, a, cityPath, trackingID)
+		dispatchWisp(m, childCtx, store, a, cityPath, trackingID)
 	}
 }
 
 // dispatchExec runs an exec order's shell command.
-func (m *memoryOrderDispatcher) dispatchExec(ctx context.Context, store beads.Store, target execStoreTarget, a orders.Order, cityPath, trackingID string) {
+func dispatchExec(m *memoryOrderDispatcher, ctx context.Context, store beads.Store, target execStoreTarget, a orders.Order, cityPath, trackingID string) {
 	scoped := a.ScopedName()
 	labels := []string{"exec"}
 
@@ -370,103 +408,38 @@ func (m *memoryOrderDispatcher) dispatchExec(ctx context.Context, store beads.St
 }
 
 // dispatchWisp instantiates a wisp from the order's formula.
-func (m *memoryOrderDispatcher) dispatchWisp(ctx context.Context, store beads.Store, a orders.Order, cityPath, trackingID string) {
+func dispatchWisp(m *memoryOrderDispatcher, ctx context.Context, store beads.Store, a orders.Order, cityPath, trackingID string) {
 	scoped := a.ScopedName()
-
 	if err := ctx.Err(); err != nil {
-		m.rec.Record(events.Event{
-			Type:    events.OrderFailed,
-			Actor:   "controller",
-			Subject: scoped,
-			Message: err.Error(),
-		})
+		recordOrderFailure(m, scoped, err)
 		store.Update(trackingID, beads.UpdateOpts{Labels: []string{"wisp", "wisp-canceled"}}) //nolint:errcheck // best-effort
 		return
 	}
 
-	// Capture event head before wisp creation for event triggers.
-	var headSeq uint64
-	if a.Trigger == "event" && m.ep != nil {
-		headSeq, _ = m.ep.LatestSeq()
-	}
-
-	var searchPaths []string
-	if a.FormulaLayer != "" {
-		searchPaths = []string{a.FormulaLayer}
-	}
-	recipe, err := formula.CompileWithoutRuntimeVarValidation(ctx, a.Formula, searchPaths, nil)
+	headSeq := orderEventHead(m, a)
+	recipe, err := compileOrderRecipe(ctx, a)
 	if err != nil {
-		m.rec.Record(events.Event{
-			Type:    events.OrderFailed,
-			Actor:   "controller",
-			Subject: scoped,
-			Message: err.Error(),
-		})
-		m.markTrackingFailure(store, trackingID, scoped, a, headSeq)
+		failWispDispatch(m, store, trackingID, scoped, a, headSeq, err)
 		return
 	}
 	if err := molecule.ValidateRecipeRuntimeVars(recipe, molecule.Options{}); err != nil {
-		m.rec.Record(events.Event{
-			Type:    events.OrderFailed,
-			Actor:   "controller",
-			Subject: scoped,
-			Message: err.Error(),
-		})
-		m.markTrackingFailure(store, trackingID, scoped, a, headSeq)
+		failWispDispatch(m, store, trackingID, scoped, a, headSeq, err)
 		return
 	}
 
-	var pool string
-	if a.Pool != "" {
-		pool, err = qualifyOrderPool(a, m.cfg)
-		if err != nil {
-			logDispatchError(m.stderr, "gc: order %s: %v", scoped, err)
-			m.rec.Record(events.Event{
-				Type:    events.OrderFailed,
-				Actor:   "controller",
-				Subject: scoped,
-				Message: err.Error(),
-			})
-			m.markTrackingFailure(store, trackingID, scoped, a, headSeq)
-			return
-		}
-	}
-
-	// Decorate graph workflow recipes with routing metadata so child step
-	// beads get gc.routed_to set before instantiation.
-	if a.Pool != "" {
-		if err := applyGraphRouting(recipe, nil, pool, nil, "", "", "", "", store, m.cityName, cityPath, m.cfg); err != nil {
-			logDispatchError(m.stderr, "gc: order %s: routing decoration failed: %v", scoped, err)
-			// Non-fatal — molecule still works, just without step-level routing.
-		}
-	}
-
-	cookResult, err := molecule.Instantiate(ctx, store, recipe, molecule.Options{})
+	pool, err := orderDispatchPool(a, m.cfg)
 	if err != nil {
-		m.rec.Record(events.Event{
-			Type:    events.OrderFailed,
-			Actor:   "controller",
-			Subject: scoped,
-			Message: err.Error(),
-		})
-		m.markTrackingFailure(store, trackingID, scoped, a, headSeq)
+		logDispatchError(m.stderr, "gc: order %s: %v", scoped, err)
+		failWispDispatch(m, store, trackingID, scoped, a, headSeq, err)
 		return
 	}
-	rootID := cookResult.RootID
 
-	// Stamp the created wisp through the store contract rather than a raw
-	// bd subprocess so controller dispatch stays provider-aware.
-	update := beads.UpdateOpts{Labels: []string{"order-run:" + scoped}}
-	if a.Trigger == "event" && m.ep != nil {
-		update.Labels = append(update.Labels,
-			fmt.Sprintf("order:%s", scoped),
-			fmt.Sprintf("seq:%d", headSeq),
-		)
+	rootID, err := instantiateOrderWisp(ctx, store, recipe, m, a, pool, cityPath, scoped)
+	if err != nil {
+		failWispDispatch(m, store, trackingID, scoped, a, headSeq, err)
+		return
 	}
-	if a.Pool != "" {
-		update.Metadata = map[string]string{"gc.routed_to": pool}
-	}
-	if err := store.Update(rootID, update); err != nil {
+	if err := stampOrderWisp(store, rootID, a, scoped, headSeq, pool, m.ep); err != nil {
 		// Label failure is critical for duplicate-dispatch prevention.
 		// Log and emit an event so operators can investigate.
 		logDispatchError(m.stderr, "gc: order %s: failed to label wisp %s: %v", scoped, rootID, err)
@@ -476,7 +449,7 @@ func (m *memoryOrderDispatcher) dispatchWisp(ctx context.Context, store beads.St
 			Subject: scoped,
 			Message: fmt.Sprintf("wisp %s created but label failed: %v", rootID, err),
 		})
-		m.markTrackingFailure(store, trackingID, scoped, a, headSeq)
+		markTrackingFailure(m, store, trackingID, scoped, a, headSeq)
 		return
 	}
 
@@ -490,26 +463,97 @@ func (m *memoryOrderDispatcher) dispatchWisp(ctx context.Context, store beads.St
 	store.Update(trackingID, beads.UpdateOpts{Labels: []string{"wisp"}}) //nolint:errcheck // best-effort
 }
 
+func recordOrderFailure(m *memoryOrderDispatcher, scoped string, err error) {
+	m.rec.Record(events.Event{
+		Type:    events.OrderFailed,
+		Actor:   "controller",
+		Subject: scoped,
+		Message: err.Error(),
+	})
+}
+
+func failWispDispatch(m *memoryOrderDispatcher, store beads.Store, trackingID, scoped string, a orders.Order, headSeq uint64, err error) {
+	recordOrderFailure(m, scoped, err)
+	markTrackingFailure(m, store, trackingID, scoped, a, headSeq)
+}
+
+func orderEventHead(m *memoryOrderDispatcher, a orders.Order) uint64 {
+	if a.Trigger != "event" || m.ep == nil {
+		return 0
+	}
+	headSeq, _ := m.ep.LatestSeq()
+	return headSeq
+}
+
+func compileOrderRecipe(ctx context.Context, a orders.Order) (*formula.Recipe, error) {
+	var searchPaths []string
+	if a.FormulaLayer != "" {
+		searchPaths = []string{a.FormulaLayer}
+	}
+	return formula.CompileWithoutRuntimeVarValidation(ctx, a.Formula, searchPaths, nil)
+}
+
+func orderDispatchPool(a orders.Order, cfg *config.City) (string, error) {
+	if a.Pool == "" {
+		return "", nil
+	}
+	return qualifyOrderPool(a, cfg)
+}
+
+func instantiateOrderWisp(ctx context.Context, store beads.Store, recipe *formula.Recipe, m *memoryOrderDispatcher, a orders.Order, pool, cityPath, scoped string) (string, error) {
+	if a.Pool != "" {
+		if err := applyGraphRouting(graphRoutingRequest{
+			recipe:   recipe,
+			routedTo: pool,
+			store:    store,
+			cityName: m.cityName,
+			cityPath: cityPath,
+			cfg:      m.cfg,
+		}); err != nil {
+			logDispatchError(m.stderr, "gc: order %s: routing decoration failed: %v", scoped, err)
+		}
+	}
+	cookResult, err := molecule.Instantiate(ctx, store, recipe, molecule.Options{})
+	if err != nil {
+		return "", err
+	}
+	return cookResult.RootID, nil
+}
+
+func stampOrderWisp(store beads.Store, rootID string, a orders.Order, scoped string, headSeq uint64, pool string, ep events.Provider) error {
+	update := beads.UpdateOpts{Labels: []string{"order-run:" + scoped}}
+	if a.Trigger == "event" && ep != nil {
+		update.Labels = append(update.Labels,
+			fmt.Sprintf("order:%s", scoped),
+			fmt.Sprintf("seq:%d", headSeq),
+		)
+	}
+	if a.Pool != "" {
+		update.Metadata = map[string]string{"gc.routed_to": pool}
+	}
+	return store.Update(rootID, update)
+}
+
 // orderRigSuspended reports whether the order targets a suspended rig.
 // It derives the effective target rig from the qualified pool (after
 // rig-prefix resolution) using the canonical ParseQualifiedName parser,
 // then checks whether that rig is suspended.
-func (m *memoryOrderDispatcher) orderRigSuspended(a orders.Order) bool {
+func orderRigSuspended(m *memoryOrderDispatcher, a orders.Order) bool {
 	if m.cfg == nil {
 		return false
 	}
 	qualified, err := qualifyOrderPool(a, m.cfg)
 	if err != nil {
-		return m.rigSuspendedByName(a.Rig)
+		return rigSuspendedByName(m, a.Rig)
 	}
 	rigName, _ := config.ParseQualifiedName(qualified)
 	if rigName == "" {
 		rigName = a.Rig
 	}
-	return m.rigSuspendedByName(rigName)
+	return rigSuspendedByName(m, rigName)
 }
 
-func (m *memoryOrderDispatcher) markTrackingFailure(store beads.Store, trackingID, scoped string, a orders.Order, headSeq uint64) {
+func markTrackingFailure(m *memoryOrderDispatcher, store beads.Store, trackingID, scoped string, a orders.Order, headSeq uint64) {
 	labels := []string{"wisp", "wisp-failed"}
 	if a.Trigger == "event" && headSeq > 0 {
 		labels = append(labels,
@@ -522,7 +566,7 @@ func (m *memoryOrderDispatcher) markTrackingFailure(store beads.Store, trackingI
 	}
 }
 
-func (m *memoryOrderDispatcher) rigSuspendedByName(rigName string) bool {
+func rigSuspendedByName(m *memoryOrderDispatcher, rigName string) bool {
 	if rigName == "" {
 		return false
 	}
@@ -537,7 +581,7 @@ func (m *memoryOrderDispatcher) rigSuspendedByName(rigName string) bool {
 // hasOpenWorkStrict reports whether any non-closed work or tracking bead
 // exists for this order. Open tracking beads represent in-flight dispatch and
 // must block condition/event orders that do not consult LastRun.
-func (m *memoryOrderDispatcher) hasOpenWorkStrict(store beads.Store, scopedName string) (bool, error) {
+func hasOpenWorkStrict(store beads.Store, scopedName string) (bool, error) {
 	results, err := store.List(beads.ListQuery{
 		Label: "order-run:" + scopedName,
 		Sort:  beads.SortCreatedDesc,
@@ -553,12 +597,12 @@ func (m *memoryOrderDispatcher) hasOpenWorkStrict(store beads.Store, scopedName 
 	return false, nil
 }
 
-func (m *memoryOrderDispatcher) hasOpenWorkInStoresStrict(stores []beads.Store, scopedName string) (bool, error) {
+func hasOpenWorkInStoresStrict(stores []beads.Store, scopedName string) (bool, error) {
 	for _, store := range stores {
 		if store == nil {
 			continue
 		}
-		hasOpen, err := m.hasOpenWorkStrict(store, scopedName)
+		hasOpen, err := hasOpenWorkStrict(store, scopedName)
 		if err != nil {
 			return false, err
 		}
@@ -680,68 +724,94 @@ func qualifyPool(pool, rig string, cfg *config.City, sourceDirHint string) (stri
 		return pool, nil
 	}
 	if cfg == nil {
-		if rig == "" {
-			return pool, nil
-		}
-		return rig + "/" + pool, nil
+		return qualifyUnconfiguredPool(pool, rig), nil
 	}
-
-	qualified := pool
 	scope := "city order"
 	if rig != "" {
 		scope = fmt.Sprintf("rig %q", rig)
 	}
-
-	var exactQualified []string
-	var sourceScopedMatches []string
-	var localBareMatches []string
-	var bareMatches []string
-	cleanHint := ""
-	if sourceDirHint != "" {
-		cleanHint = filepath.Clean(sourceDirHint)
+	matches := collectPoolMatches(pool, rig, sourceDirHint, cfg.Agents)
+	qualified, err := resolvePoolMatch(pool, scope, matches)
+	if err != nil {
+		return "", err
 	}
-	for i := range cfg.Agents {
-		a := &cfg.Agents[i]
-		if a.Dir != rig {
-			continue
-		}
-		switch {
-		case strings.Contains(pool, ".") && a.BindingQualifiedName() == pool:
-			exactQualified = appendUniquePoolTarget(exactQualified, a.BindingQualifiedName())
-		case a.Name == pool:
-			bareMatches = appendUniquePoolTarget(bareMatches, a.BindingQualifiedName())
-			if a.BindingName == "" {
-				localBareMatches = appendUniquePoolTarget(localBareMatches, a.BindingQualifiedName())
-			}
-			if cleanHint != "" && filepath.Clean(a.SourceDir) == cleanHint {
-				sourceScopedMatches = appendUniquePoolTarget(sourceScopedMatches, a.BindingQualifiedName())
-			}
-		}
-	}
-
-	switch {
-	case len(exactQualified) == 1:
-		qualified = exactQualified[0]
-	case len(exactQualified) > 1:
-		return "", fmt.Errorf("ambiguous pool %q for %s: matches %s", pool, scope, strings.Join(exactQualified, ", "))
-	case len(sourceScopedMatches) == 1:
-		qualified = sourceScopedMatches[0]
-	case len(sourceScopedMatches) > 1:
-		return "", fmt.Errorf("ambiguous pool %q for %s: matches %s", pool, scope, strings.Join(sourceScopedMatches, ", "))
-	case len(localBareMatches) == 1:
-		qualified = localBareMatches[0]
-	case len(localBareMatches) > 1:
-		return "", fmt.Errorf("ambiguous pool %q for %s: matches %s", pool, scope, strings.Join(localBareMatches, ", "))
-	case len(bareMatches) == 1:
-		qualified = bareMatches[0]
-	case len(bareMatches) > 1:
-		return "", fmt.Errorf("ambiguous pool %q for %s: matches %s", pool, scope, strings.Join(bareMatches, ", "))
-	}
-
 	if rig == "" {
 		return qualified, nil
 	}
 	return rig + "/" + qualified, nil
+}
+
+func qualifyUnconfiguredPool(pool, rig string) string {
+	if rig == "" {
+		return pool
+	}
+	return rig + "/" + pool
+}
+
+type poolMatches struct {
+	exactQualified []string
+	sourceScoped   []string
+	localBare      []string
+	bare           []string
+}
+
+func collectPoolMatches(pool, rig, sourceDirHint string, agents []config.Agent) poolMatches {
+	cleanHint := ""
+	if sourceDirHint != "" {
+		cleanHint = filepath.Clean(sourceDirHint)
+	}
+	var matches poolMatches
+	for i := range agents {
+		a := &agents[i]
+		if a.Dir != rig {
+			continue
+		}
+		matches = appendPoolAgentMatch(matches, pool, cleanHint, a)
+	}
+	return matches
+}
+
+func appendPoolAgentMatch(matches poolMatches, pool, cleanHint string, a *config.Agent) poolMatches {
+	switch {
+	case strings.Contains(pool, ".") && a.BindingQualifiedName() == pool:
+		matches.exactQualified = appendUniquePoolTarget(matches.exactQualified, a.BindingQualifiedName())
+	case a.Name == pool:
+		matches.bare = appendUniquePoolTarget(matches.bare, a.BindingQualifiedName())
+		if a.BindingName == "" {
+			matches.localBare = appendUniquePoolTarget(matches.localBare, a.BindingQualifiedName())
+		}
+		if cleanHint != "" && filepath.Clean(a.SourceDir) == cleanHint {
+			matches.sourceScoped = appendUniquePoolTarget(matches.sourceScoped, a.BindingQualifiedName())
+		}
+	}
+	return matches
+}
+
+func resolvePoolMatch(pool, scope string, matches poolMatches) (string, error) {
+	switch {
+	case len(matches.exactQualified) == 1:
+		return matches.exactQualified[0], nil
+	case len(matches.exactQualified) > 1:
+		return "", ambiguousPoolError(pool, scope, matches.exactQualified)
+	case len(matches.sourceScoped) == 1:
+		return matches.sourceScoped[0], nil
+	case len(matches.sourceScoped) > 1:
+		return "", ambiguousPoolError(pool, scope, matches.sourceScoped)
+	case len(matches.localBare) == 1:
+		return matches.localBare[0], nil
+	case len(matches.localBare) > 1:
+		return "", ambiguousPoolError(pool, scope, matches.localBare)
+	case len(matches.bare) == 1:
+		return matches.bare[0], nil
+	case len(matches.bare) > 1:
+		return "", ambiguousPoolError(pool, scope, matches.bare)
+	default:
+		return pool, nil
+	}
+}
+
+func ambiguousPoolError(pool, scope string, matches []string) error {
+	return fmt.Errorf("ambiguous pool %q for %s: matches %s", pool, scope, strings.Join(matches, ", "))
 }
 
 func appendUniquePoolTarget(values []string, want string) []string {

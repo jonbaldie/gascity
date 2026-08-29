@@ -176,45 +176,15 @@ func doConvoyCreateWithOptions(store beads.Store, cfg *config.City, cityPath str
 		return 1
 	}
 
-	b := beads.Bead{Title: name, Type: "convoy"}
-	if opts.Owned {
-		b.Labels = []string{"owned"}
-	}
-	applyConvoyFields(&b, opts.Fields)
-
-	convoy, err := store.Create(b)
+	convoy, err := createConvoyBead(store, name, opts, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc convoy create: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	// Ensure metadata is persisted on all backends. MemStore carries Metadata
-	// through Create, but BdStore/exec.Store may not. setConvoyFields uses
-	// SetMetadata which works across all backends.
-	if err := setConvoyFields(store, convoy.ID, opts.Fields); err != nil {
-		fmt.Fprintf(stderr, "gc convoy create: warning: setting fields: %v\n", err) //nolint:errcheck // best-effort stderr
-		// Non-fatal: convoy already created and event will be emitted.
-	}
-
 	for _, id := range issueIDs {
-		// Resolve the correct store for this child bead. Children may
-		// live in a rig store (different from the city root store where
-		// the convoy was created).
-		childStore := store
-		if cfg != nil {
-			if rd := rigDirForBead(cfg, id); rd != "" {
-				if rs, err := openStoreAtForCity(rd, cityPath); err == nil {
-					childStore = rs
-				}
-			}
-		}
-		if _, err := childStore.Get(id); err != nil {
-			fmt.Fprintf(stderr, "gc convoy create: issue %s: %v\n", id, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		parentID := convoy.ID
-		if err := childStore.Update(id, beads.UpdateOpts{ParentID: &parentID}); err != nil {
-			fmt.Fprintf(stderr, "gc convoy create: setting parent on %s: %v\n", id, err) //nolint:errcheck // best-effort stderr
+		if err := attachConvoyIssue(store, cfg, cityPath, convoy.ID, id); err != nil {
+			fmt.Fprintf(stderr, "gc convoy create: %v\n", err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
 	}
@@ -226,12 +196,62 @@ func doConvoyCreateWithOptions(store beads.Store, cfg *config.City, cityPath str
 		Message: name,
 	})
 
-	if len(issueIDs) > 0 {
-		fmt.Fprintf(stdout, "Created convoy %s %q tracking %d issue(s)\n", convoy.ID, name, len(issueIDs)) //nolint:errcheck // best-effort stdout
-	} else {
-		fmt.Fprintf(stdout, "Created convoy %s %q\n", convoy.ID, name) //nolint:errcheck // best-effort stdout
-	}
+	writeConvoyCreateResult(stdout, convoy.ID, name, len(issueIDs))
 	return 0
+}
+
+func createConvoyBead(store beads.Store, name string, opts convoyCreateOptions, stderr io.Writer) (beads.Bead, error) {
+	b := beads.Bead{Title: name, Type: "convoy"}
+	if opts.Owned {
+		b.Labels = []string{"owned"}
+	}
+	applyConvoyFields(&b, opts.Fields)
+	convoy, err := store.Create(b)
+	if err != nil {
+		return beads.Bead{}, err
+	}
+	// Ensure metadata is persisted on all backends. MemStore carries Metadata
+	// through Create, but BdStore/exec.Store may not. setConvoyFields uses
+	// SetMetadata which works across all backends.
+	if err := setConvoyFields(store, convoy.ID, opts.Fields); err != nil {
+		fmt.Fprintf(stderr, "gc convoy create: warning: setting fields: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+	return convoy, nil
+}
+
+func attachConvoyIssue(store beads.Store, cfg *config.City, cityPath, convoyID, issueID string) error {
+	childStore := convoyChildStore(store, cfg, cityPath, issueID)
+	if _, err := childStore.Get(issueID); err != nil {
+		return fmt.Errorf("issue %s: %w", issueID, err)
+	}
+	parentID := convoyID
+	if err := childStore.Update(issueID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
+		return fmt.Errorf("setting parent on %s: %w", issueID, err)
+	}
+	return nil
+}
+
+func convoyChildStore(store beads.Store, cfg *config.City, cityPath, issueID string) beads.Store {
+	if cfg == nil {
+		return store
+	}
+	rigDir := rigDirForBead(cfg, issueID)
+	if rigDir == "" {
+		return store
+	}
+	childStore, err := openStoreAtForCity(rigDir, cityPath)
+	if err != nil {
+		return store
+	}
+	return childStore
+}
+
+func writeConvoyCreateResult(stdout io.Writer, convoyID, name string, issueCount int) {
+	if issueCount > 0 {
+		fmt.Fprintf(stdout, "Created convoy %s %q tracking %d issue(s)\n", convoyID, name, issueCount) //nolint:errcheck // best-effort stdout
+		return
+	}
+	fmt.Fprintf(stdout, "Created convoy %s %q\n", convoyID, name) //nolint:errcheck // best-effort stdout
 }
 
 func newConvoyListCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -262,40 +282,15 @@ func cmdConvoyList(stdout, stderr io.Writer) int {
 }
 
 func convoyStoreCandidates(cfg *config.City, cityPath, beadID string) []string {
-	if rawBeadsProviderForScope(cityPath, cityPath) == "file" && !fileStoreUsesScopedRoots(cityPath) {
-		legacyCityOnly := true
-		if cfg != nil {
-			for _, rig := range cfg.Rigs {
-				if strings.TrimSpace(rig.Path) == "" {
-					continue
-				}
-				scopeRoot := resolveStoreScopeRoot(cityPath, rig.Path)
-				if rawBeadsProviderForScope(scopeRoot, cityPath) != "file" || (!samePath(scopeRoot, cityPath) && scopeUsesFileStoreContract(scopeRoot)) {
-					legacyCityOnly = false
-					break
-				}
-			}
-		}
-		if legacyCityOnly {
-			return []string{cityPath}
-		}
+	if legacyConvoyStoreLayout(cfg, cityPath) {
+		return []string{cityPath}
 	}
 	capacity := 2
 	if cfg != nil {
 		capacity += len(cfg.Rigs)
 	}
 	candidates := make([]string, 0, capacity)
-	add := func(dir string) {
-		if dir == "" {
-			return
-		}
-		for _, existing := range candidates {
-			if existing == dir {
-				return
-			}
-		}
-		candidates = append(candidates, dir)
-	}
+	add := func(dir string) { candidates = appendUniquePath(candidates, dir) }
 	if cfg != nil {
 		if rd := rigDirForBead(cfg, beadID); rd != "" {
 			add(resolveStoreScopeRoot(cityPath, rd))
@@ -311,6 +306,37 @@ func convoyStoreCandidates(cfg *config.City, cityPath, beadID string) []string {
 		}
 	}
 	return candidates
+}
+
+func legacyConvoyStoreLayout(cfg *config.City, cityPath string) bool {
+	if rawBeadsProviderForScope(cityPath, cityPath) != "file" || fileStoreUsesScopedRoots(cityPath) {
+		return false
+	}
+	if cfg == nil {
+		return true
+	}
+	for _, rig := range cfg.Rigs {
+		if strings.TrimSpace(rig.Path) == "" {
+			continue
+		}
+		scopeRoot := resolveStoreScopeRoot(cityPath, rig.Path)
+		if rawBeadsProviderForScope(scopeRoot, cityPath) != "file" || (!samePath(scopeRoot, cityPath) && scopeUsesFileStoreContract(scopeRoot)) {
+			return false
+		}
+	}
+	return true
+}
+
+func appendUniquePath(paths []string, path string) []string {
+	if path == "" {
+		return paths
+	}
+	for _, existing := range paths {
+		if existing == path {
+			return paths
+		}
+	}
+	return append(paths, path)
 }
 
 type convoyStoreView struct {
@@ -543,13 +569,22 @@ func doConvoyStatus(store beads.Store, args []string, stdout, stderr io.Writer) 
 		return 1
 	}
 
+	closed := countClosedConvoyChildren(children)
+	writeConvoyStatus(stdout, convoy, children, closed)
+	return 0
+}
+
+func countClosedConvoyChildren(children []beads.Bead) int {
 	closed := 0
-	for _, ch := range children {
-		if ch.Status == "closed" {
+	for _, child := range children {
+		if child.Status == "closed" {
 			closed++
 		}
 	}
+	return closed
+}
 
+func writeConvoyStatus(stdout io.Writer, convoy beads.Bead, children []beads.Bead, closed int) {
 	w := func(s string) { fmt.Fprintln(stdout, s) } //nolint:errcheck // best-effort stdout
 	w(fmt.Sprintf("Convoy:   %s", convoy.ID))
 	w(fmt.Sprintf("Title:    %s", convoy.Title))
@@ -573,19 +608,22 @@ func doConvoyStatus(store beads.Store, args []string, stdout, stderr io.Writer) 
 	}
 
 	if len(children) > 0 {
-		w("")
-		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tTITLE\tSTATUS\tASSIGNEE") //nolint:errcheck // best-effort stdout
-		for _, ch := range children {
-			assignee := ch.Assignee
-			if assignee == "" {
-				assignee = "-"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", ch.ID, ch.Title, ch.Status, assignee) //nolint:errcheck // best-effort stdout
-		}
-		tw.Flush() //nolint:errcheck // best-effort stdout
+		writeConvoyStatusChildren(stdout, children, w)
 	}
-	return 0
+}
+
+func writeConvoyStatusChildren(stdout io.Writer, children []beads.Bead, writeLine func(string)) {
+	writeLine("")
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tTITLE\tSTATUS\tASSIGNEE") //nolint:errcheck // best-effort stdout
+	for _, child := range children {
+		assignee := child.Assignee
+		if assignee == "" {
+			assignee = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", child.ID, child.Title, child.Status, assignee) //nolint:errcheck // best-effort stdout
+	}
+	tw.Flush() //nolint:errcheck // best-effort stdout
 }
 
 func newConvoyTargetCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -840,41 +878,50 @@ func doConvoyCheckAcrossStores(stores []convoyStoreView, rec events.Recorder, st
 
 	closed := 0
 	for _, item := range convoys {
-		if hasLabel(item.bead.Labels, "owned") {
-			continue
-		}
-		children, err := listConvoyChildren(item.store, item.bead.ID, true)
+		autoClosed, err := autoCloseConvoy(item, rec, stdout)
 		if err != nil {
-			fmt.Fprintf(stderr, "gc convoy check: children of %s: %v\n", item.bead.ID, err) //nolint:errcheck // best-effort stderr
+			fmt.Fprintf(stderr, "gc convoy check: %v\n", err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
-		if len(children) == 0 {
-			continue
-		}
-		allClosed := true
-		for _, ch := range children {
-			if ch.Status != "closed" {
-				allClosed = false
-				break
-			}
-		}
-		if allClosed {
-			if err := item.store.Close(item.bead.ID); err != nil {
-				fmt.Fprintf(stderr, "gc convoy check: closing %s: %v\n", item.bead.ID, err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			rec.Record(events.Event{
-				Type:    events.ConvoyClosed,
-				Actor:   eventActor(),
-				Subject: item.bead.ID,
-			})
-			fmt.Fprintf(stdout, "Auto-closed convoy %s %q\n", item.bead.ID, item.bead.Title) //nolint:errcheck // best-effort stdout
+		if autoClosed {
 			closed++
 		}
 	}
 
 	fmt.Fprintf(stdout, "%d convoy(s) auto-closed\n", closed) //nolint:errcheck // best-effort stdout
 	return 0
+}
+
+func autoCloseConvoy(item convoyWithStore, rec events.Recorder, stdout io.Writer) (bool, error) {
+	if hasLabel(item.bead.Labels, "owned") {
+		return false, nil
+	}
+	children, err := listConvoyChildren(item.store, item.bead.ID, true)
+	if err != nil {
+		return false, fmt.Errorf("children of %s: %w", item.bead.ID, err)
+	}
+	if len(children) == 0 || !allConvoyChildrenClosed(children) {
+		return false, nil
+	}
+	if err := item.store.Close(item.bead.ID); err != nil {
+		return false, fmt.Errorf("closing %s: %w", item.bead.ID, err)
+	}
+	rec.Record(events.Event{
+		Type:    events.ConvoyClosed,
+		Actor:   eventActor(),
+		Subject: item.bead.ID,
+	})
+	fmt.Fprintf(stdout, "Auto-closed convoy %s %q\n", item.bead.ID, item.bead.Title) //nolint:errcheck // best-effort stdout
+	return true, nil
+}
+
+func allConvoyChildrenClosed(children []beads.Bead) bool {
+	for _, child := range children {
+		if child.Status != "closed" {
+			return false
+		}
+	}
+	return true
 }
 
 func newConvoyStrandedCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -1007,23 +1054,9 @@ func cmdConvoyLand(args []string, opts landOpts, stdout, stderr io.Writer) int {
 // doConvoyLand verifies an owned convoy's children are closed, optionally
 // cleans up worktrees, closes the convoy bead, and records an event.
 func doConvoyLand(store beads.Store, rec events.Recorder, args []string, opts landOpts, stdout, stderr io.Writer) int {
-	if len(args) < 1 {
-		fmt.Fprintln(stderr, "gc convoy land: missing convoy ID") //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	convoyID := args[0]
-
-	convoy, err := store.Get(convoyID)
+	convoyID, convoy, err := loadLandConvoy(store, args)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc convoy land: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if convoy.Type != "convoy" {
-		fmt.Fprintf(stderr, "gc convoy land: bead %s is not a convoy\n", convoyID) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if !hasLabel(convoy.Labels, "owned") {
-		fmt.Fprintf(stderr, "gc convoy land: convoy %s is not owned (missing 'owned' label)\n", convoyID) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
@@ -1040,19 +1073,10 @@ func doConvoyLand(store beads.Store, rec events.Recorder, args []string, opts la
 		return 1
 	}
 
-	var openChildren []beads.Bead
-	for _, ch := range children {
-		if ch.Status != "closed" {
-			openChildren = append(openChildren, ch)
-		}
-	}
+	openChildren := openConvoyChildren(children)
 
 	if len(openChildren) > 0 && !opts.Force {
-		fmt.Fprintf(stderr, "gc convoy land: %d open child(ren):\n", len(openChildren)) //nolint:errcheck // best-effort stderr
-		for _, ch := range openChildren {
-			fmt.Fprintf(stderr, "  %s %s (%s)\n", ch.ID, ch.Title, ch.Status) //nolint:errcheck // best-effort stderr
-		}
-		fmt.Fprintln(stderr, "Use --force to land anyway") //nolint:errcheck // best-effort stderr
+		writeOpenConvoyChildren(stderr, openChildren)
 		return 1
 	}
 
@@ -1077,12 +1101,52 @@ func doConvoyLand(store beads.Store, rec events.Recorder, args []string, opts la
 
 	// Notification.
 	fields := getConvoyFields(convoy)
-	if fields.Notify != "" {
-		fmt.Fprintf(stdout, "Landed convoy %s %q (notify: %s)\n", convoyID, convoy.Title, fields.Notify) //nolint:errcheck // best-effort stdout
-	} else {
-		fmt.Fprintf(stdout, "Landed convoy %s %q\n", convoyID, convoy.Title) //nolint:errcheck // best-effort stdout
-	}
+	writeConvoyLandResult(stdout, convoyID, convoy.Title, fields.Notify)
 	return 0
+}
+
+func loadLandConvoy(store beads.Store, args []string) (string, beads.Bead, error) {
+	if len(args) < 1 {
+		return "", beads.Bead{}, fmt.Errorf("missing convoy ID")
+	}
+	convoyID := args[0]
+	convoy, err := store.Get(convoyID)
+	if err != nil {
+		return "", beads.Bead{}, err
+	}
+	if convoy.Type != "convoy" {
+		return "", beads.Bead{}, fmt.Errorf("bead %s is not a convoy", convoyID)
+	}
+	if !hasLabel(convoy.Labels, "owned") {
+		return "", beads.Bead{}, fmt.Errorf("convoy %s is not owned (missing 'owned' label)", convoyID)
+	}
+	return convoyID, convoy, nil
+}
+
+func openConvoyChildren(children []beads.Bead) []beads.Bead {
+	var open []beads.Bead
+	for _, child := range children {
+		if child.Status != "closed" {
+			open = append(open, child)
+		}
+	}
+	return open
+}
+
+func writeOpenConvoyChildren(stderr io.Writer, children []beads.Bead) {
+	fmt.Fprintf(stderr, "gc convoy land: %d open child(ren):\n", len(children)) //nolint:errcheck // best-effort stderr
+	for _, child := range children {
+		fmt.Fprintf(stderr, "  %s %s (%s)\n", child.ID, child.Title, child.Status) //nolint:errcheck // best-effort stderr
+	}
+	fmt.Fprintln(stderr, "Use --force to land anyway") //nolint:errcheck // best-effort stderr
+}
+
+func writeConvoyLandResult(stdout io.Writer, convoyID, title, notify string) {
+	if notify != "" {
+		fmt.Fprintf(stdout, "Landed convoy %s %q (notify: %s)\n", convoyID, title, notify) //nolint:errcheck // best-effort stdout
+		return
+	}
+	fmt.Fprintf(stdout, "Landed convoy %s %q\n", convoyID, title) //nolint:errcheck // best-effort stdout
 }
 
 // --- gc convoy autoclose (hidden — called by bd on_close hook) ---
@@ -1139,29 +1203,10 @@ func convoyAutocloseStoreRoot(cwd string) string {
 // silently swallowed — this is best-effort infrastructure called from
 // a bd hook script.
 func doConvoyAutocloseWith(store beads.Store, rec events.Recorder, beadID string, stdout, _ io.Writer) {
-	bead, err := store.Get(beadID)
-	if err != nil || bead.ParentID == "" {
+	parent, ok := findAutocloseConvoy(store, beadID)
+	if !ok {
 		return
 	}
-
-	parent, err := store.Get(bead.ParentID)
-	if err != nil || parent.Type != "convoy" || parent.Status == "closed" {
-		return
-	}
-	if hasLabel(parent.Labels, "owned") {
-		return
-	}
-
-	children, err := listConvoyChildren(store, parent.ID, true)
-	if err != nil || len(children) == 0 {
-		return
-	}
-	for _, ch := range children {
-		if ch.Status != "closed" {
-			return
-		}
-	}
-
 	if err := store.Close(parent.ID); err != nil {
 		return
 	}
@@ -1173,4 +1218,34 @@ func doConvoyAutocloseWith(store beads.Store, rec events.Recorder, beadID string
 	})
 
 	fmt.Fprintf(stdout, "Auto-closed convoy %s %q\n", parent.ID, parent.Title) //nolint:errcheck // best-effort stdout
+}
+
+func findAutocloseConvoy(store beads.Store, beadID string) (beads.Bead, bool) {
+	parent, ok := findAutocloseParent(store, beadID)
+	if !ok {
+		return beads.Bead{}, false
+	}
+	children, err := listConvoyChildren(store, parent.ID, true)
+	if err != nil || len(children) == 0 {
+		return beads.Bead{}, false
+	}
+	if !allConvoyChildrenClosed(children) {
+		return beads.Bead{}, false
+	}
+	return parent, true
+}
+
+func findAutocloseParent(store beads.Store, beadID string) (beads.Bead, bool) {
+	bead, err := store.Get(beadID)
+	if err != nil || bead.ParentID == "" {
+		return beads.Bead{}, false
+	}
+	parent, err := store.Get(bead.ParentID)
+	if err != nil || parent.Type != "convoy" || parent.Status == "closed" {
+		return beads.Bead{}, false
+	}
+	if hasLabel(parent.Labels, "owned") {
+		return beads.Bead{}, false
+	}
+	return parent, true
 }

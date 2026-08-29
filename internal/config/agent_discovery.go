@@ -29,33 +29,35 @@ func DiscoverPackAgents(fs fsys.FS, packDir, _ string, skipNames map[string]bool
 
 	var discovered []Agent
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if skipDiscoveredAgent(entry.Name(), entry.IsDir(), skipNames) {
 			continue
 		}
-		agentName := entry.Name()
-		if strings.HasPrefix(agentName, ".") || strings.HasPrefix(agentName, "_") {
-			continue
+		agent, err := loadDiscoveredAgent(fs, packDir, entry.Name())
+		if err != nil {
+			return nil, err
 		}
-		if skipNames != nil && skipNames[agentName] {
-			continue
-		}
-
-		agentDir := filepath.Join(agentsDir, agentName)
-		agent := Agent{Name: agentName}
-
-		agentTomlPath := filepath.Join(agentDir, "agent.toml")
-		if atData, atErr := fs.ReadFile(agentTomlPath); atErr == nil {
-			if _, decErr := toml.Decode(string(atData), &agent); decErr != nil {
-				return nil, fmt.Errorf("agents/%s/agent.toml: %w", agentName, decErr)
-			}
-			agent.Name = agentName
-		}
-		applyAgentConventionDefaults(fs, packDir, &agent)
-
 		discovered = append(discovered, agent)
 	}
 
 	return discovered, nil
+}
+
+func skipDiscoveredAgent(name string, isDir bool, skipNames map[string]bool) bool {
+	return !isDir || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || skipNames[name]
+}
+
+func loadDiscoveredAgent(fs fsys.FS, packDir, name string) (Agent, error) {
+	agentDir := filepath.Join(packDir, "agents", name)
+	agent := Agent{Name: name}
+	data, err := fs.ReadFile(filepath.Join(agentDir, "agent.toml"))
+	if err == nil {
+		if _, err := toml.Decode(string(data), &agent); err != nil {
+			return Agent{}, fmt.Errorf("agents/%s/agent.toml: %w", name, err)
+		}
+		agent.Name = name
+	}
+	applyAgentConventionDefaults(fs, packDir, &agent)
+	return agent, nil
 }
 
 // DiscoverPackAttachmentRoots reports the shared attachment catalog roots
@@ -85,41 +87,32 @@ func applyAgentConventionDefaults(fs fsys.FS, packDir string, agent *Agent) {
 		return
 	}
 
-	if agent.PromptTemplate == "" {
-		for _, promptName := range agentPromptConventionFilenames {
-			promptPath := filepath.Join(agentDir, promptName)
-			if _, pErr := fs.Stat(promptPath); pErr == nil {
-				agent.PromptTemplate = promptPath
-				break
-			}
+	applyAgentFileDefault(fs, agentDir, &agent.PromptTemplate, agentPromptConventionFilenames...)
+	applyAgentFileDefault(fs, agentDir, &agent.Namepool, "namepool.txt")
+	applyAgentDirectoryDefault(fs, agentDir, &agent.OverlayDir, "overlay")
+	applyAgentDirectoryDefault(fs, agentDir, &agent.SkillsDir, "skills")
+	applyAgentDirectoryDefault(fs, agentDir, &agent.MCPDir, "mcp")
+}
+
+func applyAgentFileDefault(fs fsys.FS, agentDir string, value *string, names ...string) {
+	if *value != "" {
+		return
+	}
+	for _, name := range names {
+		path := filepath.Join(agentDir, name)
+		if _, err := fs.Stat(path); err == nil {
+			*value = path
+			return
 		}
 	}
+}
 
-	if agent.OverlayDir == "" {
-		overlayPath := filepath.Join(agentDir, "overlay")
-		if info, oErr := fs.Stat(overlayPath); oErr == nil && info.IsDir() {
-			agent.OverlayDir = overlayPath
-		}
+func applyAgentDirectoryDefault(fs fsys.FS, agentDir string, value *string, name string) {
+	if *value != "" {
+		return
 	}
-
-	if agent.Namepool == "" {
-		namepoolPath := filepath.Join(agentDir, "namepool.txt")
-		if _, npErr := fs.Stat(namepoolPath); npErr == nil {
-			agent.Namepool = namepoolPath
-		}
-	}
-
-	if agent.SkillsDir == "" {
-		skillsDir := filepath.Join(agentDir, "skills")
-		if info, sErr := fs.Stat(skillsDir); sErr == nil && info.IsDir() {
-			agent.SkillsDir = skillsDir
-		}
-	}
-
-	if agent.MCPDir == "" {
-		mcpDir := filepath.Join(agentDir, "mcp")
-		if info, mErr := fs.Stat(mcpDir); mErr == nil && info.IsDir() {
-			agent.MCPDir = mcpDir
-		}
+	path := filepath.Join(agentDir, name)
+	if info, err := fs.Stat(path); err == nil && info.IsDir() {
+		*value = path
 	}
 }

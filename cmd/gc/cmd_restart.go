@@ -87,10 +87,7 @@ func cmdRigRestart(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gc rig restart: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	rigName := ctx.RigName
-	if len(args) > 0 {
-		rigName = args[0]
-	}
+	rigName := rigRestartName(ctx, args)
 	if rigName == "" {
 		fmt.Fprintln(stderr, "gc rig restart: missing rig name") //nolint:errcheck // best-effort stderr
 		return 1
@@ -102,32 +99,49 @@ func cmdRigRestart(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Verify rig exists.
-	found := false
-	for _, r := range cfg.Rigs {
-		if r.Name == rigName {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !configHasRig(cfg, rigName) {
 		fmt.Fprintln(stderr, rigNotFoundMsg("gc rig restart", rigName, cfg)) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	// Collect agents belonging to this rig.
-	var rigAgents []config.Agent
-	for _, a := range cfg.Agents {
-		if a.Dir == rigName {
-			rigAgents = append(rigAgents, a)
-		}
-	}
+	rigAgents := agentsForRestartRig(cfg, rigName)
 
 	cityName := loadedCityName(cfg, cityPath)
 	sp := newSessionProvider()
 	rec := openCityRecorder(stderr)
 	store, _ := openCityStoreAt(cityPath)
-	return doRigRestart(sp, rec, store, cfg, rigAgents, rigName, cityName, cfg.Workspace.SessionTemplate, stdout, stderr)
+	return doRigRestart(sp, rec, store, cfg, rigAgents, rigName, cityName, cfg.Workspace.SessionTemplate, rigRestartOutput{stdout: stdout, stderr: stderr})
+}
+
+func rigRestartName(ctx resolvedContext, args []string) string {
+	if len(args) > 0 {
+		return args[0]
+	}
+	return ctx.RigName
+}
+
+func configHasRig(cfg *config.City, rigName string) bool {
+	for _, rig := range cfg.Rigs {
+		if rig.Name == rigName {
+			return true
+		}
+	}
+	return false
+}
+
+func agentsForRestartRig(cfg *config.City, rigName string) []config.Agent {
+	var agents []config.Agent
+	for _, agent := range cfg.Agents {
+		if agent.Dir == rigName {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
+}
+
+type rigRestartOutput struct {
+	stdout io.Writer
+	stderr io.Writer
 }
 
 // doRigRestart kills sessions for all agents in a rig. The reconciler will
@@ -139,8 +153,9 @@ func doRigRestart(
 	cfg *config.City,
 	agents []config.Agent,
 	rigName, cityName, sessionTemplate string,
-	stdout, stderr io.Writer,
+	output rigRestartOutput,
 ) int {
+	stdout, stderr := output.stdout, output.stderr
 	var targets []stopTarget
 	for _, a := range agents {
 		sp0 := scaleParamsFor(&a)

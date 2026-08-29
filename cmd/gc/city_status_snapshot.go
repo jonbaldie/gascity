@@ -56,110 +56,154 @@ func openCityStatusStore(cityPath string, stderr io.Writer) (beads.Store, int) {
 }
 
 func collectCityStatusSnapshot(sp runtime.Provider, cfg *config.City, cityPath string, store beads.Store, stderr io.Writer) cityStatusSnapshot {
+	snapshot := newCityStatusSnapshot(cfg, cityPath)
+	if cfg == nil {
+		return snapshot
+	}
+	suspendedRigs := suspendedRigNames(cfg)
+	rigCounts := make(map[string]*rigStatusCounts, len(cfg.Rigs))
+	collector := cityStatusAgentCollector{
+		snapshot:      &snapshot,
+		cityPath:      cityPath,
+		store:         store,
+		sp:            sp,
+		cfg:           cfg,
+		stderr:        stderr,
+		suspendedRigs: suspendedRigs,
+		rigCounts:     rigCounts,
+	}
+	collectCityStatusAgents(&collector)
+	collectCityStatusRigs(&snapshot, cfg, rigCounts)
+	collectCityStatusNamedSessions(&snapshot, cfg, cityPath, store, suspendedRigs)
+	return snapshot
+}
+
+func newCityStatusSnapshot(cfg *config.City, cityPath string) cityStatusSnapshot {
 	suspended := os.Getenv("GC_SUSPENDED") == "1"
 	if cfg != nil {
 		suspended = citySuspended(cfg)
 	}
-	snapshot := cityStatusSnapshot{
+	return cityStatusSnapshot{
 		CityPath:   cityPath,
 		Controller: controllerStatusForCity(cityPath),
 		Suspended:  suspended,
+		CityName:   loadedCityName(cfg, cityPath),
 	}
-	snapshot.CityName = loadedCityName(cfg, cityPath)
-	if cfg == nil {
-		return snapshot
-	}
+}
 
+func suspendedRigNames(cfg *config.City) map[string]bool {
 	suspendedRigs := make(map[string]bool, len(cfg.Rigs))
 	for _, r := range cfg.Rigs {
 		if r.Suspended {
 			suspendedRigs[r.Name] = true
 		}
 	}
+	return suspendedRigs
+}
 
-	rigCounts := make(map[string]*rigStatusCounts, len(cfg.Rigs))
-	addRigCount := func(rigName string, rowSuspended bool) {
-		if rigName == "" {
-			return
-		}
-		tally := rigCounts[rigName]
-		if tally == nil {
-			tally = &rigStatusCounts{}
-			rigCounts[rigName] = tally
-		}
-		tally.Total++
-		if rowSuspended {
-			tally.Suspended++
-		}
-	}
+type cityStatusAgentCollector struct {
+	snapshot      *cityStatusSnapshot
+	cityPath      string
+	store         beads.Store
+	sp            runtime.Provider
+	cfg           *config.City
+	stderr        io.Writer
+	suspendedRigs map[string]bool
+	rigCounts     map[string]*rigStatusCounts
+}
 
-	for _, a := range cfg.Agents {
-		suspended := a.Suspended || (a.Dir != "" && suspendedRigs[a.Dir])
-		sp0 := scaleParamsFor(&a)
+func collectCityStatusAgents(collector *cityStatusAgentCollector) {
+	for i := range collector.cfg.Agents {
+		a := &collector.cfg.Agents[i]
+		suspended := a.Suspended || (a.Dir != "" && collector.suspendedRigs[a.Dir])
+		sp0 := scaleParamsFor(a)
 		scope := "city"
 		if a.Dir != "" {
 			scope = "rig"
 		}
-
 		if a.SupportsInstanceExpansion() {
-			maxDisplay := fmt.Sprintf("max=%d", sp0.Max)
-			if sp0.Max < 0 {
-				maxDisplay = "max=unlimited"
-			}
-			scaleLabel := fmt.Sprintf("scaled (min=%d, %s)", sp0.Min, maxDisplay)
-			headerShown := false
-			for _, qualifiedInstance := range discoverPoolInstances(a.Name, a.Dir, sp0, &a, snapshot.CityName, cfg.Workspace.SessionTemplate, sp) {
-				sn := cliSessionName(cityPath, snapshot.CityName, qualifiedInstance, cfg.Workspace.SessionTemplate)
-				obs := observeSessionTargetWithWarning("gc status", cityPath, store, sp, cfg, sn, stderr)
-				_, instanceName := config.ParseQualifiedName(qualifiedInstance)
-				row := cityStatusAgentRow{
-					Agent: StatusAgentJSON{
-						Name:          instanceName,
-						QualifiedName: qualifiedInstance,
-						Scope:         scope,
-						Running:       obs.Running,
-						Suspended:     suspended || obs.Suspended,
-						Pool:          nil,
-					},
-					SessionName: sn,
-					GroupName:   a.QualifiedName(),
-					Expanded:    true,
-				}
-				if !headerShown {
-					row.ScaleLabel = scaleLabel
-					headerShown = true
-				}
-				snapshot.Agents = append(snapshot.Agents, row)
-				snapshot.Summary.TotalAgents++
-				if obs.Running {
-					snapshot.Summary.RunningAgents++
-				}
-				addRigCount(a.Dir, suspended || obs.Suspended)
-			}
+			collector.appendExpandedAgentRows(a, sp0, suspended, scope)
 			continue
 		}
+		collector.appendRegularAgentRow(a, suspended, scope)
+	}
+}
 
-		sn := cliSessionName(cityPath, snapshot.CityName, a.QualifiedName(), cfg.Workspace.SessionTemplate)
-		obs := observeSessionTargetWithWarning("gc status", cityPath, store, sp, cfg, sn, stderr)
-		snapshot.Agents = append(snapshot.Agents, cityStatusAgentRow{
+func (collector *cityStatusAgentCollector) appendRegularAgentRow(a *config.Agent, suspended bool, scope string) {
+	sn := cliSessionName(collector.cityPath, collector.snapshot.CityName, a.QualifiedName(), collector.cfg.Workspace.SessionTemplate)
+	obs := observeSessionTargetWithWarning("gc status", collector.cityPath, collector.store, collector.sp, collector.cfg, sn, collector.stderr)
+	collector.snapshot.Agents = append(collector.snapshot.Agents, cityStatusAgentRow{
+		Agent: StatusAgentJSON{
+			Name:          a.Name,
+			QualifiedName: a.QualifiedName(),
+			Scope:         scope,
+			Running:       obs.Running,
+			Suspended:     suspended || obs.Suspended,
+		},
+		SessionName: sn,
+		GroupName:   a.QualifiedName(),
+		Expanded:    false,
+	})
+	collector.snapshot.Summary.TotalAgents++
+	if obs.Running {
+		collector.snapshot.Summary.RunningAgents++
+	}
+	collector.addRigCount(a.Dir, suspended || obs.Suspended)
+}
+
+func (collector *cityStatusAgentCollector) appendExpandedAgentRows(a *config.Agent, sp0 scaleParams, suspended bool, scope string) {
+	maxDisplay := fmt.Sprintf("max=%d", sp0.Max)
+	if sp0.Max < 0 {
+		maxDisplay = "max=unlimited"
+	}
+	scaleLabel := fmt.Sprintf("scaled (min=%d, %s)", sp0.Min, maxDisplay)
+	headerShown := false
+	for _, qualifiedInstance := range discoverPoolInstances(a.Name, a.Dir, sp0, a, collector.snapshot.CityName, collector.cfg.Workspace.SessionTemplate, collector.sp) {
+		sn := cliSessionName(collector.cityPath, collector.snapshot.CityName, qualifiedInstance, collector.cfg.Workspace.SessionTemplate)
+		obs := observeSessionTargetWithWarning("gc status", collector.cityPath, collector.store, collector.sp, collector.cfg, sn, collector.stderr)
+		_, instanceName := config.ParseQualifiedName(qualifiedInstance)
+		row := cityStatusAgentRow{
 			Agent: StatusAgentJSON{
-				Name:          a.Name,
-				QualifiedName: a.QualifiedName(),
+				Name:          instanceName,
+				QualifiedName: qualifiedInstance,
 				Scope:         scope,
 				Running:       obs.Running,
 				Suspended:     suspended || obs.Suspended,
+				Pool:          nil,
 			},
 			SessionName: sn,
 			GroupName:   a.QualifiedName(),
-			Expanded:    false,
-		})
-		snapshot.Summary.TotalAgents++
-		if obs.Running {
-			snapshot.Summary.RunningAgents++
+			Expanded:    true,
 		}
-		addRigCount(a.Dir, suspended || obs.Suspended)
+		if !headerShown {
+			row.ScaleLabel = scaleLabel
+			headerShown = true
+		}
+		collector.snapshot.Agents = append(collector.snapshot.Agents, row)
+		collector.snapshot.Summary.TotalAgents++
+		if obs.Running {
+			collector.snapshot.Summary.RunningAgents++
+		}
+		collector.addRigCount(a.Dir, suspended || obs.Suspended)
 	}
+}
 
+func (collector *cityStatusAgentCollector) addRigCount(rigName string, rowSuspended bool) {
+	if rigName == "" {
+		return
+	}
+	tally := collector.rigCounts[rigName]
+	if tally == nil {
+		tally = &rigStatusCounts{}
+		collector.rigCounts[rigName] = tally
+	}
+	tally.Total++
+	if rowSuspended {
+		tally.Suspended++
+	}
+}
+
+func collectCityStatusRigs(snapshot *cityStatusSnapshot, cfg *config.City, rigCounts map[string]*rigStatusCounts) {
 	for _, r := range cfg.Rigs {
 		suspended := r.Suspended
 		if !suspended {
@@ -173,7 +217,9 @@ func collectCityStatusSnapshot(sp runtime.Provider, cfg *config.City, cityPath s
 			Suspended: suspended,
 		})
 	}
+}
 
+func collectCityStatusNamedSessions(snapshot *cityStatusSnapshot, cfg *config.City, cityPath string, store beads.Store, suspendedRigs map[string]bool) {
 	for _, ns := range cfg.NamedSessions {
 		identity := ns.QualifiedName()
 		mode := ns.ModeOrDefault()
@@ -184,8 +230,6 @@ func collectCityStatusSnapshot(sp runtime.Provider, cfg *config.City, cityPath s
 			Mode:     mode,
 		})
 	}
-
-	return snapshot
 }
 
 func namedSessionStatusForCity(
@@ -235,9 +279,6 @@ func collectCitySessionCounts(cityPath string, store beads.Store, sp runtime.Pro
 			return summary, nil
 		}
 	}
-	if store == nil {
-		return summary, nil
-	}
 	catalog, err := workerSessionCatalogWithConfig(cityPath, store, sp, cfg)
 	if err != nil {
 		return summary, err
@@ -279,48 +320,67 @@ func renderCityStatusText(snapshot cityStatusSnapshot, dops drainOps, stdout io.
 	for _, line := range controllerStatusGuidance(snapshot.Controller, snapshot.CityPath) {
 		fmt.Fprintf(stdout, "  %s\n", line) //nolint:errcheck // best-effort stdout
 	}
+	renderCityStatusSuspended(stdout, snapshot.Suspended)
+	renderCityStatusAgents(stdout, snapshot, dops)
+	renderCityStatusNamedSessions(stdout, snapshot.NamedSessions)
+	renderCityStatusRigs(stdout, snapshot.Rigs)
+}
 
-	if snapshot.Suspended {
-		fmt.Fprintf(stdout, "  Suspended:  yes\n") //nolint:errcheck // best-effort stdout
-	} else {
-		fmt.Fprintf(stdout, "  Suspended:  no\n") //nolint:errcheck // best-effort stdout
+// renderCityStatusSuspended writes the city suspended state.
+func renderCityStatusSuspended(stdout io.Writer, suspended bool) {
+	if suspended {
+		fmt.Fprintln(stdout, "  Suspended:  yes") //nolint:errcheck // best-effort stdout
+		return
 	}
+	fmt.Fprintln(stdout, "  Suspended:  no") //nolint:errcheck // best-effort stdout
+}
 
-	if len(snapshot.Agents) > 0 {
-		fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
-		fmt.Fprintln(stdout, "Agents:")
-		for _, row := range snapshot.Agents {
-			if row.ScaleLabel != "" {
-				fmt.Fprintf(stdout, "  %-24s%s\n", row.GroupName, row.ScaleLabel) //nolint:errcheck // best-effort stdout
-			}
-			status := agentStatusLine(row.Agent.Running, dops, row.SessionName, row.Agent.Suspended)
-			if row.Expanded {
-				fmt.Fprintf(stdout, "    %-22s%s\n", row.Agent.QualifiedName, status) //nolint:errcheck // best-effort stdout
-			} else {
-				fmt.Fprintf(stdout, "  %-24s%s\n", row.Agent.QualifiedName, status) //nolint:errcheck // best-effort stdout
-			}
-		}
-		fmt.Fprintln(stdout)                                                                                        //nolint:errcheck // best-effort stdout
-		fmt.Fprintf(stdout, "%d/%d agents running\n", snapshot.Summary.RunningAgents, snapshot.Summary.TotalAgents) //nolint:errcheck // best-effort stdout
+// renderCityStatusAgents writes the configured agent state.
+func renderCityStatusAgents(stdout io.Writer, snapshot cityStatusSnapshot, dops drainOps) {
+	if len(snapshot.Agents) == 0 {
+		return
 	}
-
-	if len(snapshot.NamedSessions) > 0 {
-		fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
-		fmt.Fprintln(stdout, "Named sessions:")
-		for _, named := range snapshot.NamedSessions {
-			fmt.Fprintf(stdout, "  %-24s%s (%s)\n", named.Identity, named.Status, named.Mode) //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "Agents:")
+	for _, row := range snapshot.Agents {
+		if row.ScaleLabel != "" {
+			fmt.Fprintf(stdout, "  %-24s%s\n", row.GroupName, row.ScaleLabel) //nolint:errcheck // best-effort stdout
 		}
+		status := agentStatusLine(row.Agent.Running, dops, row.SessionName, row.Agent.Suspended)
+		if row.Expanded {
+			fmt.Fprintf(stdout, "    %-22s%s\n", row.Agent.QualifiedName, status) //nolint:errcheck // best-effort stdout
+			continue
+		}
+		fmt.Fprintf(stdout, "  %-24s%s\n", row.Agent.QualifiedName, status) //nolint:errcheck // best-effort stdout
 	}
+	fmt.Fprintln(stdout)                                                                                        //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "%d/%d agents running\n", snapshot.Summary.RunningAgents, snapshot.Summary.TotalAgents) //nolint:errcheck // best-effort stdout
+}
 
-	if len(snapshot.Rigs) > 0 {
-		fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
-		fmt.Fprintln(stdout, "Rigs:")
-		for _, r := range snapshot.Rigs {
-			annotation := ""
-			if r.Suspended {
-				annotation = "  (suspended)"
-			}
-			fmt.Fprintf(stdout, "  %-24s%s%s\n", r.Name, r.Path, annotation) //nolint:errcheck // best-effort stdout
+// renderCityStatusNamedSessions writes named session state.
+func renderCityStatusNamedSessions(stdout io.Writer, sessions []cityStatusNamedSession) {
+	if len(sessions) == 0 {
+		return
+	}
+	fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "Named sessions:")
+	for _, named := range sessions {
+		fmt.Fprintf(stdout, "  %-24s%s (%s)\n", named.Identity, named.Status, named.Mode) //nolint:errcheck // best-effort stdout
+	}
+}
+
+// renderCityStatusRigs writes rig state.
+func renderCityStatusRigs(stdout io.Writer, rigs []StatusRigJSON) {
+	if len(rigs) == 0 {
+		return
+	}
+	fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "Rigs:")
+	for _, rig := range rigs {
+		annotation := ""
+		if rig.Suspended {
+			annotation = "  (suspended)"
 		}
+		fmt.Fprintf(stdout, "  %-24s%s%s\n", rig.Name, rig.Path, annotation) //nolint:errcheck // best-effort stdout
 	}
 }

@@ -40,19 +40,8 @@ func WriteFileAtomic(fs FS, path string, data []byte, perm os.FileMode) error {
 // and the write proceeds — this is a best-effort optimization to avoid
 // churning mtime on no-op writes, not a safety check.
 func WriteFileIfChangedAtomic(fs FS, path string, data []byte, perm os.FileMode) error {
-	if info, err := fs.Lstat(path); err == nil && info.Mode().IsRegular() {
-		if snapshot, err := readRegularFileSnapshot(fs, path); err == nil && bytes.Equal(snapshot.data, data) {
-			if info, err := fs.Lstat(path); err == nil && info.Mode().IsRegular() {
-				if !snapshot.hasID {
-					return WriteFileAtomic(fs, path, data, perm)
-				}
-				currentID, ok := fileIdentityFromInfo(info)
-				if !ok || currentID != snapshot.id {
-					return WriteFileAtomic(fs, path, data, perm)
-				}
-				return nil
-			}
-		}
+	if unchangedRegularFile(fs, path, data, perm, false) {
+		return nil
 	}
 	return WriteFileAtomic(fs, path, data, perm)
 }
@@ -63,25 +52,38 @@ func WriteFileIfChangedAtomic(fs FS, path string, data []byte, perm os.FileMode)
 // and mode. Symlinks and other non-regular entries are replaced without first
 // reading through them. Read or stat errors are ignored and the write proceeds.
 func WriteFileIfContentOrModeChangedAtomic(fs FS, path string, data []byte, perm os.FileMode) error {
-	if info, err := fs.Lstat(path); err == nil && info.Mode().IsRegular() && comparableMode(info.Mode()) == comparableMode(perm) {
-		if snapshot, err := readRegularFileSnapshot(fs, path); err == nil && bytes.Equal(snapshot.data, data) {
-			if info, err := fs.Lstat(path); err == nil && info.Mode().IsRegular() && comparableMode(info.Mode()) == comparableMode(perm) {
-				if !snapshot.hasID {
-					return WriteFileAtomic(fs, path, data, perm)
-				}
-				currentID, ok := fileIdentityFromInfo(info)
-				if !ok || currentID != snapshot.id {
-					return WriteFileAtomic(fs, path, data, perm)
-				}
-				return nil
-			}
-		}
+	if unchangedRegularFile(fs, path, data, perm, true) {
+		return nil
 	}
 	return WriteFileAtomic(fs, path, data, perm)
 }
 
+func unchangedRegularFile(fs FS, path string, data []byte, perm os.FileMode, requireMode bool) bool {
+	info, err := fs.Lstat(path)
+	if err != nil || !regularFileWithMode(info, perm, requireMode) {
+		return false
+	}
+	snapshot, err := readRegularFileSnapshot(fs, path)
+	if err != nil || !bytes.Equal(snapshot.data, data) || !snapshot.hasID {
+		return false
+	}
+	info, err = fs.Lstat(path)
+	if err != nil || !regularFileWithMode(info, perm, requireMode) {
+		return false
+	}
+	currentID, ok := fileIdentityFromInfo(info)
+	return ok && currentID == snapshot.id
+}
+
+func regularFileWithMode(info os.FileInfo, perm os.FileMode, requireMode bool) bool {
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	return !requireMode || comparableMode(info.Mode()) == comparableMode(perm)
+}
+
 type regularFileSnapshotReader interface {
-	readRegularFileSnapshot(name string) (regularFileSnapshot, error)
+	readRegularFileSnapshot(_ string) (regularFileSnapshot, error)
 }
 
 type regularFileSnapshot struct {

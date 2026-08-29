@@ -56,6 +56,33 @@ type poolEvalWork struct {
 	newDemand bool
 }
 
+type desiredStateBuildRequest struct {
+	cityName     string
+	cityPath     string
+	beaconTime   time.Time
+	cfg          *config.City
+	sp           runtime.Provider
+	store        beads.Store
+	rigStores    map[string]beads.Store
+	sessionBeads *sessionBeadSnapshot
+	trace        *sessionReconcilerTraceCycle
+	stderr       io.Writer
+}
+
+type desiredStateBuilder struct {
+	req                desiredStateBuildRequest
+	bp                 *agentBuildParams
+	suspendedRigPaths  map[string]bool
+	desired            map[string]TemplateParams
+	pendingPools       []poolEvalWork
+	scaleCheckCounts   map[string]int
+	assignedWorkBeads  []beads.Bead
+	assignedWorkStores []beads.Store
+	storePartial       bool
+	namedSpecs         map[string]namedSessionSpec
+	namedWorkReady     map[string]bool
+}
+
 func evaluatePendingPools(
 	cfg *config.City,
 	pendingPools []poolEvalWork,
@@ -176,164 +203,159 @@ func buildDesiredState(
 			fmt.Fprintf(stderr, "buildDesiredState: listing session beads: %v\n", err) //nolint:errcheck
 		}
 	}
-	return buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, cfg, sp, store, nil, sessionBeads, nil, stderr)
+	return buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+		cityName: cityName, cityPath: cityPath, beaconTime: beaconTime,
+		cfg: cfg, sp: sp, store: store, sessionBeads: sessionBeads, stderr: stderr,
+	})
 }
 
-func buildDesiredStateWithSessionBeads(
-	cityName, cityPath string,
-	beaconTime time.Time,
-	cfg *config.City,
-	sp runtime.Provider,
-	store beads.Store,
-	rigStores map[string]beads.Store,
-	sessionBeads *sessionBeadSnapshot,
-	trace *sessionReconcilerTraceCycle,
-	stderr io.Writer,
-) DesiredStateResult {
-	if cfg.Workspace.Suspended {
+func buildDesiredStateWithSessionBeads(req desiredStateBuildRequest) DesiredStateResult {
+	if req.cfg.Workspace.Suspended {
 		return DesiredStateResult{}
 	}
 
-	bp := newAgentBuildParams(cityName, cityPath, cfg, sp, beaconTime, store, stderr)
-	bp.sessionBeads = sessionBeads
-
-	// Pre-compute suspended rig paths.
-	suspendedRigPaths := buildSuspendedRigPaths(cfg)
-
-	desired := make(map[string]TemplateParams)
-	var pendingPools []poolEvalWork
-
-	for i := range cfg.Agents {
-		if cfg.Agents[i].Suspended {
-			continue
-		}
-		backsNamedSession := false
-		for j := range cfg.NamedSessions {
-			if cfg.NamedSessions[j].TemplateQualifiedName() == cfg.Agents[i].QualifiedName() {
-				backsNamedSession = true
-				break
-			}
-		}
-
-		sp := scaleParamsFor(&cfg.Agents[i])
-		// Expand {{.Rig}}/{{.AgentBase}} before the scale_check enters the
-		// controller probe pool so rig-scoped agents query their own rig.
-		sp.Check = expandAgentCommandTemplate(cityPath, cityName, &cfg.Agents[i], cfg.Rigs, "scale_check", sp.Check, stderr)
-
-		if !cfg.Agents[i].SupportsGenericEphemeralSessions() {
-			continue
-		}
-		if backsNamedSession {
-			rigName := configuredRigName(cityPath, &cfg.Agents[i], cfg.Rigs)
-			if rigName != "" && suspendedRigPaths[filepath.Clean(rigRootForName(rigName, cfg.Rigs))] {
-				continue
-			}
-			// Named-session materialization is handled in the named-session pass,
-			// but generic scale_check/min demand for the backing template still
-			// creates ephemeral capacity through the pool pipeline.
-			poolDir := agentCommandDir(cityPath, &cfg.Agents[i], cfg.Rigs)
-			pendingPools = append(pendingPools, poolEvalWork{agentIdx: i, sp: sp, poolDir: poolDir, newDemand: store != nil})
-			continue
-		}
-
-		rigName := configuredRigName(cityPath, &cfg.Agents[i], cfg.Rigs)
-		if rigName != "" && suspendedRigPaths[filepath.Clean(rigRootForName(rigName, cfg.Rigs))] {
-			continue
-		}
-		// Pool agent: collect scale_check inputs. Legacy no-store mode uses
-		// them as desired counts; bead-backed mode uses them as authoritative
-		// new unassigned demand while assigned work drives resume requests.
-		poolDir := agentCommandDir(cityPath, &cfg.Agents[i], cfg.Rigs)
-		pendingPools = append(pendingPools, poolEvalWork{agentIdx: i, sp: sp, poolDir: poolDir, env: controllerQueryRuntimeEnv(cityPath, cfg, &cfg.Agents[i]), newDemand: store != nil})
+	b := &desiredStateBuilder{
+		req: req, bp: newAgentBuildParams(req.cityName, req.cityPath, req.cfg, req.sp, req.beaconTime, req.store, req.stderr),
+		suspendedRigPaths: buildSuspendedRigPaths(req.cfg),
+		desired:           make(map[string]TemplateParams),
 	}
+	b.bp.sessionBeads = req.sessionBeads
+	collectPendingPools(b)
+	b.scaleCheckCounts = evaluatePendingPoolsMap(req.cfg, b.pendingPools, req.stderr, req.trace)
+	collectAssignedWork(b)
+	realizePools(b)
+	materializeNamedSessions(b)
+	baseDesired := cloneDesiredState(b.desired)
+	applySessionBeadDesiredOverlay(b.bp, req.cfg, b.desired, b.suspendedRigPaths, req.stderr)
+	return desiredStateResult(b, baseDesired)
+}
 
-	// scale_check runs in parallel for all pool agents — the authoritative
-	// demand signal for new sessions. Computed once, returned in result.
-	scaleCheckCounts := evaluatePendingPoolsMap(cfg, pendingPools, stderr, trace)
+func collectPendingPools(b *desiredStateBuilder) {
+	for i := range b.req.cfg.Agents {
+		agentCfg := &b.req.cfg.Agents[i]
+		if agentCfg.Suspended || !agentCfg.SupportsGenericEphemeralSessions() {
+			continue
+		}
+		if builderAgentInSuspendedRig(b, agentCfg) {
+			continue
+		}
+		sp := scaleParamsFor(agentCfg)
+		sp.Check = expandAgentCommandTemplate(b.req.cityPath, b.req.cityName, agentCfg, b.req.cfg.Rigs, "scale_check", sp.Check, b.req.stderr)
+		poolDir := agentCommandDir(b.req.cityPath, agentCfg, b.req.cfg.Rigs)
+		pending := poolEvalWork{agentIdx: i, sp: sp, poolDir: poolDir, newDemand: b.req.store != nil}
+		if !agentBacksNamedSession(b, agentCfg) {
+			pending.env = controllerQueryRuntimeEnv(b.req.cityPath, b.req.cfg, agentCfg)
+		}
+		b.pendingPools = append(b.pendingPools, pending)
+	}
+}
 
-	// Collect work beads with assignees — used for both pool demand and
-	// named session on_demand wake. Hoisted out of the store block so
-	// the named session section can also use it.
-	var assignedWorkBeads []beads.Bead
-	var assignedWorkStores []beads.Store
-	var storePartial bool
-	if store != nil {
-		assignedWorkBeads, assignedWorkStores, storePartial = collectAssignedWorkBeadsWithStores(cfg, store, rigStores, suspendedRigPaths)
-		if storePartial {
-			fmt.Fprintf(stderr, "assignedWorkBeads: PARTIAL — store query failed, drain decisions suppressed\n") //nolint:errcheck
-		}
-		if len(assignedWorkBeads) > 0 {
-			fmt.Fprintf(stderr, "assignedWorkBeads: %d beads found\n", len(assignedWorkBeads)) //nolint:errcheck
-			for _, wb := range assignedWorkBeads {
-				fmt.Fprintf(stderr, "  %s assignee=%s routed=%s status=%s\n", wb.ID, wb.Assignee, wb.Metadata["gc.routed_to"], wb.Status) //nolint:errcheck
-			}
-		} else {
-			fmt.Fprintf(stderr, "assignedWorkBeads: 0 beads (rigStores=%d)\n", len(rigStores)) //nolint:errcheck
-		}
-		poolDesiredStates := ComputePoolDesiredStatesTraced(cfg, assignedWorkBeads, sessionBeads.Open(), scaleCheckCounts, trace)
-		for _, poolState := range poolDesiredStates {
-			cfgAgent := findAgentByTemplate(cfg, poolState.Template)
-			if cfgAgent == nil {
-				fmt.Fprintf(stderr, "buildDesiredState: pool %q has demand but no matching agent in config (skipping)\n", poolState.Template) //nolint:errcheck
-				continue
-			}
-			if agentInSuspendedRig(cityPath, cfgAgent, cfg.Rigs, suspendedRigPaths) {
-				continue
-			}
-			realizePoolDesiredSessions(bp, cfgAgent, poolState, desired, stderr)
-		}
-	} else {
-		// No store — use scale_check counts directly.
-		for _, pw := range pendingPools {
-			desiredCount := scaleCheckCounts[cfg.Agents[pw.agentIdx].QualifiedName()]
-			for slot := 1; slot <= desiredCount; slot++ {
-				name := cfg.Agents[pw.agentIdx].Name
-				if cfg.Agents[pw.agentIdx].SupportsInstanceExpansion() {
-					name = poolInstanceName(cfg.Agents[pw.agentIdx].Name, slot, &cfg.Agents[pw.agentIdx])
-				}
-				qualifiedInstance := cfg.Agents[pw.agentIdx].QualifiedInstanceName(name)
-				instanceAgent := deepCopyAgent(&cfg.Agents[pw.agentIdx], name, cfg.Agents[pw.agentIdx].Dir)
-				fpExtra := buildFingerprintExtra(&instanceAgent)
-				tp, err := resolveTemplatePrepared(bp, &instanceAgent, qualifiedInstance, fpExtra)
-				if err != nil {
-					fmt.Fprintf(stderr, "buildDesiredState: pool instance %q: %v (skipping)\n", qualifiedInstance, err) //nolint:errcheck
-					continue
-				}
-				tp.PoolSlot = slot
-				setTemplateEnvIdentity(&tp, qualifiedInstance)
-				installAgentSideEffects(bp, &instanceAgent, tp, stderr)
-				desired[tp.SessionName] = tp
-			}
+func agentBacksNamedSession(b *desiredStateBuilder, agentCfg *config.Agent) bool {
+	for i := range b.req.cfg.NamedSessions {
+		if b.req.cfg.NamedSessions[i].TemplateQualifiedName() == agentCfg.QualifiedName() {
+			return true
 		}
 	}
+	return false
+}
 
-	// Named sessions: materialize session beads for configured [[named_session]]
-	// entries. "always" mode sessions are unconditionally materialized; "on_demand"
-	// sessions are materialized only when they already have a canonical bead or
-	// when their work query returns ready work.
-	namedSpecs := make(map[string]namedSessionSpec)
-	for i := range cfg.NamedSessions {
-		identity := cfg.NamedSessions[i].QualifiedName()
-		spec, ok := findNamedSessionSpec(cfg, cityName, identity)
-		if !ok {
-			continue
-		}
-		if spec.Agent.Suspended || agentInSuspendedRig(cityPath, spec.Agent, cfg.Rigs, suspendedRigPaths) {
-			continue
-		}
-		namedSpecs[identity] = spec
+func builderAgentInSuspendedRig(b *desiredStateBuilder, agentCfg *config.Agent) bool {
+	rigName := configuredRigName(b.req.cityPath, agentCfg, b.req.cfg.Rigs)
+	return rigName != "" && b.suspendedRigPaths[filepath.Clean(rigRootForName(rigName, b.req.cfg.Rigs))]
+}
+
+func collectAssignedWork(b *desiredStateBuilder) {
+	if b.req.store == nil {
+		return
 	}
-	namedWorkReady := make(map[string]bool, len(namedSpecs))
-	// Check assigned work beads: if any work bead's Assignee matches a named
-	// session's identity, that session has direct demand.
-	//
-	// Raw gc.routed_to metadata is intentionally NOT treated as direct named
-	// demand here. Routed metadata feeds the named agent's work_query, and the
-	// on-demand session only materializes from that path once the work is
-	// actually actionable. This keeps blocked or merely routed work from
-	// waking/materializing the named session prematurely.
-	for identity, spec := range namedSpecs {
-		for _, wb := range assignedWorkBeads {
+	b.assignedWorkBeads, b.assignedWorkStores, b.storePartial = collectAssignedWorkBeadsWithStores(
+		b.req.cfg, b.req.store, b.req.rigStores, b.suspendedRigPaths,
+	)
+	if b.storePartial {
+		fmt.Fprintf(b.req.stderr, "assignedWorkBeads: PARTIAL — store query failed, drain decisions suppressed\n") //nolint:errcheck
+	}
+	if len(b.assignedWorkBeads) == 0 {
+		fmt.Fprintf(b.req.stderr, "assignedWorkBeads: 0 beads (rigStores=%d)\n", len(b.req.rigStores)) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(b.req.stderr, "assignedWorkBeads: %d beads found\n", len(b.assignedWorkBeads)) //nolint:errcheck
+	for _, wb := range b.assignedWorkBeads {
+		fmt.Fprintf(b.req.stderr, "  %s assignee=%s routed=%s status=%s\n", wb.ID, wb.Assignee, wb.Metadata["gc.routed_to"], wb.Status) //nolint:errcheck
+	}
+}
+
+func realizePools(b *desiredStateBuilder) {
+	if b.req.store == nil {
+		realizeLegacyPools(b)
+		return
+	}
+	poolDesiredStates := ComputePoolDesiredStatesTraced(
+		b.req.cfg, b.assignedWorkBeads, b.req.sessionBeads.Open(), b.scaleCheckCounts, b.req.trace,
+	)
+	for _, poolState := range poolDesiredStates {
+		cfgAgent := findAgentByTemplate(b.req.cfg, poolState.Template)
+		if cfgAgent == nil {
+			fmt.Fprintf(b.req.stderr, "buildDesiredState: pool %q has demand but no matching agent in config (skipping)\n", poolState.Template) //nolint:errcheck
+			continue
+		}
+		if builderAgentInSuspendedRig(b, cfgAgent) {
+			continue
+		}
+		realizePoolDesiredSessions(b.bp, cfgAgent, poolState, b.desired, b.req.stderr)
+	}
+}
+
+func realizeLegacyPools(b *desiredStateBuilder) {
+	for _, pw := range b.pendingPools {
+		desiredCount := b.scaleCheckCounts[b.req.cfg.Agents[pw.agentIdx].QualifiedName()]
+		for slot := 1; slot <= desiredCount; slot++ {
+			realizeLegacyPoolSlot(b, pw.agentIdx, slot)
+		}
+	}
+}
+
+func realizeLegacyPoolSlot(b *desiredStateBuilder, agentIdx, slot int) {
+	agentCfg := &b.req.cfg.Agents[agentIdx]
+	name := agentCfg.Name
+	if agentCfg.SupportsInstanceExpansion() {
+		name = poolInstanceName(agentCfg.Name, slot, agentCfg)
+	}
+	qualifiedInstance := agentCfg.QualifiedInstanceName(name)
+	instanceAgent := deepCopyAgent(agentCfg, name, agentCfg.Dir)
+	tp, err := resolveTemplatePrepared(b.bp, &instanceAgent, qualifiedInstance, buildFingerprintExtra(&instanceAgent))
+	if err != nil {
+		fmt.Fprintf(b.req.stderr, "buildDesiredState: pool instance %q: %v (skipping)\n", qualifiedInstance, err) //nolint:errcheck
+		return
+	}
+	tp.PoolSlot = slot
+	setTemplateEnvIdentity(&tp, qualifiedInstance)
+	installAgentSideEffects(b.bp, &instanceAgent, tp, b.req.stderr)
+	b.desired[tp.SessionName] = tp
+}
+
+func materializeNamedSessions(b *desiredStateBuilder) {
+	collectNamedSpecs(b)
+	b.namedWorkReady = collectNamedWorkDemand(b)
+	probeNamedWorkQueries(b)
+	materializeNamedSpecs(b)
+}
+
+func collectNamedSpecs(b *desiredStateBuilder) {
+	b.namedSpecs = make(map[string]namedSessionSpec)
+	for i := range b.req.cfg.NamedSessions {
+		identity := b.req.cfg.NamedSessions[i].QualifiedName()
+		spec, ok := findNamedSessionSpec(b.req.cfg, b.req.cityName, identity)
+		if !ok || spec.Agent.Suspended || builderAgentInSuspendedRig(b, spec.Agent) {
+			continue
+		}
+		b.namedSpecs[identity] = spec
+	}
+}
+
+func collectNamedWorkDemand(b *desiredStateBuilder) map[string]bool {
+	ready := make(map[string]bool, len(b.namedSpecs))
+	for identity, spec := range b.namedSpecs {
+		for _, wb := range b.assignedWorkBeads {
 			if wb.Status != "open" && wb.Status != "in_progress" {
 				continue
 			}
@@ -341,97 +363,84 @@ func buildDesiredStateWithSessionBeads(
 			if !namedSessionAssigneeMatchesSpec(spec, identity, assignee) {
 				continue
 			}
-			fmt.Fprintf(stderr, "namedWorkReady: %s matched by bead %s (assignee=%s status=%s)\n", identity, wb.ID, assignee, wb.Status) //nolint:errcheck
-			namedWorkReady[identity] = true
+			fmt.Fprintf(b.req.stderr, "namedWorkReady: %s matched by bead %s (assignee=%s status=%s)\n", identity, wb.ID, assignee, wb.Status) //nolint:errcheck
+			ready[identity] = true
 			break
 		}
 	}
-	if len(assignedWorkBeads) > 0 {
-		fmt.Fprintf(stderr, "namedWorkReady: %d assigned beads, %d named specs, ready=%v\n", len(assignedWorkBeads), len(namedSpecs), namedWorkReady) //nolint:errcheck
+	if len(b.assignedWorkBeads) > 0 {
+		fmt.Fprintf(b.req.stderr, "namedWorkReady: %d assigned beads, %d named specs, ready=%v\n", len(b.assignedWorkBeads), len(b.namedSpecs), ready) //nolint:errcheck
 	}
-	for identity, spec := range namedSpecs {
-		if spec.Mode == "always" || namedWorkReady[identity] || !namedSessionAllowsControllerWorkQuery(cityPath, cfg, spec) {
+	return ready
+}
+
+func probeNamedWorkQueries(b *desiredStateBuilder) {
+	for identity, spec := range b.namedSpecs {
+		if spec.Mode == "always" || b.namedWorkReady[identity] || !namedSessionAllowsControllerWorkQuery(b.req.cityPath, b.req.cfg, spec) {
 			continue
 		}
-		// Controller-side work_query demand stays intentionally narrow.
-		// Generic city-scoped named sessions materialize from direct continuity
-		// (canonical bead or explicit assignee demand), while rig-scoped named
-		// sessions still probe here so the controller validates rig-local query
-		// env such as scoped Dolt credentials.
 		wq := spec.Agent.EffectiveWorkQuery()
 		if wq == "" {
 			continue
 		}
-		wq = expandAgentCommandTemplate(cityPath, cityName, spec.Agent, cfg.Rigs, "work_query", wq, stderr)
-		dir := agentCommandDir(cityPath, spec.Agent, cfg.Rigs)
-		probeEnv := controllerQueryRuntimeEnv(cityPath, cfg, spec.Agent)
+		wq = expandAgentCommandTemplate(b.req.cityPath, b.req.cityName, spec.Agent, b.req.cfg.Rigs, "work_query", wq, b.req.stderr)
+		dir := agentCommandDir(b.req.cityPath, spec.Agent, b.req.cfg.Rigs)
+		probeEnv := controllerQueryRuntimeEnv(b.req.cityPath, b.req.cfg, spec.Agent)
 		out, err := shellScaleCheck(prefixShellEnv(controllerQueryPrefixEnv(probeEnv), wq), dir, probeEnv)
-		if err != nil {
-			continue
-		}
-		if workQueryHasReadyWork(strings.TrimSpace(out)) {
-			namedWorkReady[identity] = true
+		if err == nil && workQueryHasReadyWork(strings.TrimSpace(out)) {
+			b.namedWorkReady[identity] = true
 		}
 	}
-	for identity, spec := range namedSpecs {
-		canonicalBead, hasCanonical := findCanonicalNamedSessionBead(bp.sessionBeads, spec)
+}
+
+func materializeNamedSpecs(b *desiredStateBuilder) {
+	for identity, spec := range b.namedSpecs {
+		canonicalBead, hasCanonical := findCanonicalNamedSessionBead(b.bp.sessionBeads, spec)
 		if !hasCanonical {
-			if _, conflict := findNamedSessionConflict(bp.sessionBeads, spec); conflict {
+			if _, conflict := findNamedSessionConflict(b.bp.sessionBeads, spec); conflict {
 				continue
 			}
 		}
-		if spec.Mode != "always" && !hasCanonical && !namedWorkReady[identity] {
+		if spec.Mode != "always" && !hasCanonical && !b.namedWorkReady[identity] {
 			continue
 		}
-		fpExtra := buildFingerprintExtra(spec.Agent)
-		tp, err := resolveTemplatePrepared(bp, spec.Agent, identity, fpExtra)
-		if err != nil {
-			fmt.Fprintf(stderr, "buildDesiredState: named session %q: %v (skipping)\n", identity, err) //nolint:errcheck
-			continue
-		}
-		tp.Alias = identity
-		tp.TemplateName = namedSessionBackingTemplate(spec)
-		tp.InstanceName = identity
-		tp.ConfiguredNamedIdentity = identity
-		tp.ConfiguredNamedMode = spec.Mode
-		if tp.Env == nil {
-			tp.Env = make(map[string]string)
-		}
-		tp.Env["GC_TEMPLATE"] = namedSessionBackingTemplate(spec)
-		tp.Env["GC_ALIAS"] = identity
-		tp.Env["GC_AGENT"] = identity
-		tp.Env["GC_SESSION_ORIGIN"] = "named"
-		// When a canonical bead exists, use ITS session_name as the
-		// desiredState key so syncSessionBeads finds it in bySessionName
-		// and takes the UPDATE path. Without this, resolveSessionName
-		// might find a different (leaked) bead and produce a mismatched
-		// key, sending the canonical bead through the CREATE path where
-		// the alias check fails against itself.
-		if hasCanonical {
-			if sn := strings.TrimSpace(canonicalBead.Metadata["session_name"]); sn != "" {
-				tp.SessionName = sn
-			}
-		}
-		installAgentSideEffects(bp, spec.Agent, tp, stderr)
-		desired[tp.SessionName] = tp
+		materializeNamedSpec(b, identity, spec, canonicalBead, hasCanonical)
 	}
+}
 
-	baseDesired := cloneDesiredState(desired)
+func materializeNamedSpec(b *desiredStateBuilder, identity string, spec namedSessionSpec, canonicalBead beads.Bead, hasCanonical bool) {
+	tp, err := resolveTemplatePrepared(b.bp, spec.Agent, identity, buildFingerprintExtra(spec.Agent))
+	if err != nil {
+		fmt.Fprintf(b.req.stderr, "buildDesiredState: named session %q: %v (skipping)\n", identity, err) //nolint:errcheck
+		return
+	}
+	tp.Alias = identity
+	tp.TemplateName = namedSessionBackingTemplate(spec)
+	tp.InstanceName = identity
+	tp.ConfiguredNamedIdentity = identity
+	tp.ConfiguredNamedMode = spec.Mode
+	if tp.Env == nil {
+		tp.Env = make(map[string]string)
+	}
+	tp.Env["GC_TEMPLATE"] = namedSessionBackingTemplate(spec)
+	tp.Env["GC_ALIAS"] = identity
+	tp.Env["GC_AGENT"] = identity
+	tp.Env["GC_SESSION_ORIGIN"] = "named"
+	if hasCanonical {
+		if sn := strings.TrimSpace(canonicalBead.Metadata["session_name"]); sn != "" {
+			tp.SessionName = sn
+		}
+	}
+	installAgentSideEffects(b.bp, spec.Agent, tp, b.req.stderr)
+	b.desired[tp.SessionName] = tp
+}
 
-	// Phase 2: discover session beads created outside config iteration
-	// (e.g., by "gc session new"). Include them in desired state if they
-	// have a valid template and are not held/closed.
-	applySessionBeadDesiredOverlay(bp, cfg, desired, suspendedRigPaths, stderr)
-
+func desiredStateResult(b *desiredStateBuilder, baseDesired map[string]TemplateParams) DesiredStateResult {
 	return DesiredStateResult{
-		State:              desired,
-		BaseState:          baseDesired,
-		ScaleCheckCounts:   scaleCheckCounts,
-		AssignedWorkBeads:  assignedWorkBeads,
-		AssignedWorkStores: assignedWorkStores,
-		NamedSessionDemand: namedWorkReady,
-		StoreQueryPartial:  storePartial,
-		BeaconTime:         beaconTime,
+		State: b.desired, BaseState: baseDesired, ScaleCheckCounts: b.scaleCheckCounts,
+		AssignedWorkBeads: b.assignedWorkBeads, AssignedWorkStores: b.assignedWorkStores,
+		NamedSessionDemand: b.namedWorkReady, StoreQueryPartial: b.storePartial,
+		BeaconTime: b.req.beaconTime,
 	}
 }
 
@@ -657,131 +666,152 @@ func discoverSessionBeadsWithRoots(
 	suspendedRigPaths map[string]bool,
 	stderr io.Writer,
 ) map[string]bool {
-	sessionBeads := bp.sessionBeads
-	if sessionBeads == nil && bp.beadStore != nil {
-		var err error
-		sessionBeads, err = loadSessionBeadSnapshot(bp.beadStore)
-		if err != nil {
-			fmt.Fprintf(stderr, "buildDesiredState: listing session beads: %v\n", err) //nolint:errcheck
-			return nil
-		}
-	}
+	sessionBeads := discoverySessionBeads(bp, stderr)
 	if sessionBeads == nil {
 		return nil
 	}
 	roots := make(map[string]bool)
 	for _, b := range sessionBeads.Open() {
-		if b.Status == "closed" {
+		candidate, ok := sessionBeadCandidate(b, bp.cityPath, cfg, desired, suspendedRigPaths)
+		if !ok {
 			continue
 		}
-		sn := b.Metadata["session_name"]
-		if sn == "" {
+		roots[candidate.template] = true
+		if !sessionBeadShouldBeDesired(candidate, desired) {
 			continue
 		}
-		// Skip beads already in desired state (from config iteration).
-		if _, exists := desired[sn]; exists {
-			continue
+		tp, ok := resolveDiscoveredSessionBead(discoveredSessionBeadContext{
+			bp: bp, cfg: cfg, stderr: stderr,
+		}, candidate)
+		if ok {
+			desired[candidate.sessionName] = tp
 		}
-		// Skip held beads — the reconciler's wakeReasons handles held_until,
-		// but we still need the bead in desired state so the reconciler
-		// doesn't classify it as orphaned. Only skip if we can't resolve
-		// the template.
-		template := b.Metadata["template"]
-		if template == "" {
-			template = b.Metadata["common_name"]
-		}
-		if template == "" {
-			continue
-		}
-		// Find the config agent for this template.
-		cfgAgent := findAgentByTemplate(cfg, template)
-		if cfgAgent == nil {
-			continue
-		}
-		if agentInSuspendedRig(bp.cityPath, cfgAgent, cfg.Rigs, suspendedRigPaths) {
-			continue
-		}
-		roots[template] = true
-		if !isManualSessionBead(b) && !isNamedSessionBead(b) && !isPoolManagedSessionBead(b) && desiredHasConfiguredNamedTemplate(desired, template) {
-			// A configured named session already owns this backing template in
-			// desired state. Treat any extra plain open bead as leaked state so
-			// the reconciler can close it as orphaned instead of reviving it.
-			continue
-		}
-		// Pool agents: respect the pool's scaling decision. If the main
-		// config iteration (which ran evaluatePool / scale_check) did not
-		// produce any desired entries for this template, the pool wants 0
-		// instances. Don't re-add stale session beads — that bypasses
-		// scaling and causes infinite wake→drain→stop loops when there's
-		// no work.
-		if isEphemeralSessionBeadForAgent(b, cfgAgent) {
-			manualSession := isManualSessionBeadForAgent(b, cfgAgent)
-			creating := b.Metadata["state"] == "creating"
-			pendingCreate := isPendingPoolCreate(b)
-			if isPoolManagedSessionBead(b) && !manualSession && !isNamedSessionBead(b) && !creating && !pendingCreate {
-				continue
-			}
-			if !manualSession && !desiredHasTemplate(desired, template) && !pendingCreate {
-				continue
-			}
-		}
-		// Resolve TemplateParams for this bead's session.
-		//
-		// Pool-managed beads and manual pooled sessions recover identity from
-		// different sources:
-		//   - Pool-managed rediscovery must canonicalize stamped pool slots to
-		//     the same instance identity realizePoolDesiredSessions uses, or
-		//     GC_ALIAS / FingerprintExtra will oscillate across ticks.
-		//   - Manual sessions must preserve the concrete identity persisted on
-		//     the bead (agent_name / explicit session_name / alias), even when
-		//     that identity is not a numbered pool slot.
-		var (
-			resolveAgent         *config.Agent
-			sessionQualifiedName string
-		)
-		if isManualSessionBeadForAgent(b, cfgAgent) {
-			sessionQualifiedName = sessionBeadQualifiedName(bp.cityPath, cfgAgent, bp.rigs, b)
-			resolveAgent = sessionBeadConfigAgent(cfgAgent, sessionQualifiedName)
-		} else {
-			// Canonicalize agent identity before calling resolveTemplate so a
-			// pool-managed bead with pool_slot stamped resolves as the
-			// pool-instance form here — the same shape realizePoolDesiredSessions
-			// uses. Before GC_ALIAS was excluded from CoreFingerprint, this
-			// identity mismatch caused config-drift drains; the canonical shape
-			// still keeps routing/display identity and remaining fingerprint
-			// inputs aligned across buildDesiredState paths. Named beads
-			// intentionally pass through with the base shape (see
-			// canonicalSessionIdentity).
-			resolveAgent, sessionQualifiedName = canonicalSessionIdentity(cfgAgent, b)
-		}
-		fpExtra := buildFingerprintExtra(resolveAgent)
-		tp, err := resolveTemplateForSessionBead(bp, resolveAgent, sessionQualifiedName, fpExtra, b)
-		if err != nil {
-			fmt.Fprintf(stderr, "buildDesiredState: bead %s template %q: %v (skipping)\n", b.ID, template, err) //nolint:errcheck
-			continue
-		}
-		tp.ManualSession = isManualSessionBeadForAgent(b, cfgAgent)
-		if tp.ManualSession {
-			if manualAlias := strings.TrimSpace(b.Metadata["alias"]); manualAlias != "" {
-				// Explicit aliases from `gc session new --alias ...` are
-				// user-chosen command targets and must survive controller sync.
-				tp.Alias = manualAlias
-			}
-		}
-		if isEphemeralSessionBeadForAgent(b, cfgAgent) {
-			if !tp.ManualSession || strings.TrimSpace(b.Metadata["alias"]) == "" {
-				tp.Alias = ""
-			}
-			if tp.ManualSession && sessionQualifiedName != "" {
-				tp.InstanceName = sessionQualifiedName
-			} else {
-				tp.InstanceName = sn
-			}
-		}
-		installAgentSideEffects(bp, cfgAgent, tp, stderr)
-		desired[sn] = tp
 	}
 	return roots
+}
+
+type discoveredSessionBead struct {
+	bead        beads.Bead
+	sessionName string
+	template    string
+	cfgAgent    *config.Agent
+}
+
+type discoveredSessionBeadContext struct {
+	bp     *agentBuildParams
+	cfg    *config.City
+	stderr io.Writer
+}
+
+func discoverySessionBeads(bp *agentBuildParams, stderr io.Writer) *sessionBeadSnapshot {
+	if bp.sessionBeads != nil || bp.beadStore == nil {
+		return bp.sessionBeads
+	}
+	sessionBeads, err := loadSessionBeadSnapshot(bp.beadStore)
+	if err != nil {
+		fmt.Fprintf(stderr, "buildDesiredState: listing session beads: %v\n", err) //nolint:errcheck
+		return nil
+	}
+	return sessionBeads
+}
+
+func sessionBeadCandidate(
+	b beads.Bead,
+	cityPath string,
+	cfg *config.City,
+	desired map[string]TemplateParams,
+	suspendedRigPaths map[string]bool,
+) (discoveredSessionBead, bool) {
+	if b.Status == "closed" {
+		return discoveredSessionBead{}, false
+	}
+	sn := b.Metadata["session_name"]
+	if sn == "" {
+		return discoveredSessionBead{}, false
+	}
+	if _, exists := desired[sn]; exists {
+		return discoveredSessionBead{}, false
+	}
+	template := b.Metadata["template"]
+	if template == "" {
+		template = b.Metadata["common_name"]
+	}
+	if template == "" {
+		return discoveredSessionBead{}, false
+	}
+	cfgAgent := findAgentByTemplate(cfg, template)
+	if cfgAgent == nil || agentInSuspendedRig(cityPath, cfgAgent, cfg.Rigs, suspendedRigPaths) {
+		return discoveredSessionBead{}, false
+	}
+	return discoveredSessionBead{bead: b, sessionName: sn, template: template, cfgAgent: cfgAgent}, true
+}
+
+func sessionBeadShouldBeDesired(candidate discoveredSessionBead, desired map[string]TemplateParams) bool {
+	b := candidate.bead
+	if discoveredSessionBeadIsLeaked(b, desired, candidate.template) {
+		return false
+	}
+	if !isEphemeralSessionBeadForAgent(b, candidate.cfgAgent) {
+		return true
+	}
+	return ephemeralSessionBeadShouldBeDesired(candidate, desired)
+}
+
+func discoveredSessionBeadIsLeaked(b beads.Bead, desired map[string]TemplateParams, template string) bool {
+	return !isManualSessionBead(b) && !isNamedSessionBead(b) && !isPoolManagedSessionBead(b) && desiredHasConfiguredNamedTemplate(desired, template)
+}
+
+func ephemeralSessionBeadShouldBeDesired(candidate discoveredSessionBead, desired map[string]TemplateParams) bool {
+	b := candidate.bead
+	manualSession := isManualSessionBeadForAgent(b, candidate.cfgAgent)
+	creating := b.Metadata["state"] == "creating"
+	pendingCreate := isPendingPoolCreate(b)
+	if isPoolManagedSessionBead(b) && !manualSession && !isNamedSessionBead(b) && !creating && !pendingCreate {
+		return false
+	}
+	return manualSession || desiredHasTemplate(desired, candidate.template) || pendingCreate
+}
+
+func resolveDiscoveredSessionBead(ctx discoveredSessionBeadContext, candidate discoveredSessionBead) (TemplateParams, bool) {
+	b := candidate.bead
+	resolveAgent, sessionQualifiedName := discoveredSessionIdentity(ctx.bp, candidate)
+	tp, err := resolveTemplateForSessionBead(ctx.bp, resolveAgent, sessionQualifiedName, buildFingerprintExtra(resolveAgent), b)
+	if err != nil {
+		fmt.Fprintf(ctx.stderr, "buildDesiredState: bead %s template %q: %v (skipping)\n", b.ID, candidate.template, err) //nolint:errcheck
+		return TemplateParams{}, false
+	}
+	applyDiscoveredSessionMetadata(&tp, candidate, sessionQualifiedName)
+	installAgentSideEffects(ctx.bp, candidate.cfgAgent, tp, ctx.stderr)
+	return tp, true
+}
+
+func discoveredSessionIdentity(bp *agentBuildParams, candidate discoveredSessionBead) (*config.Agent, string) {
+	if isManualSessionBeadForAgent(candidate.bead, candidate.cfgAgent) {
+		name := sessionBeadQualifiedName(bp.cityPath, candidate.cfgAgent, bp.rigs, candidate.bead)
+		return sessionBeadConfigAgent(candidate.cfgAgent, name), name
+	}
+	return canonicalSessionIdentity(candidate.cfgAgent, candidate.bead)
+}
+
+func applyDiscoveredSessionMetadata(tp *TemplateParams, candidate discoveredSessionBead, sessionQualifiedName string) {
+	b := candidate.bead
+	tp.ManualSession = isManualSessionBeadForAgent(b, candidate.cfgAgent)
+	if tp.ManualSession {
+		if manualAlias := strings.TrimSpace(b.Metadata["alias"]); manualAlias != "" {
+			tp.Alias = manualAlias
+		}
+	}
+	if !isEphemeralSessionBeadForAgent(b, candidate.cfgAgent) {
+		return
+	}
+	if !tp.ManualSession || strings.TrimSpace(b.Metadata["alias"]) == "" {
+		tp.Alias = ""
+	}
+	if tp.ManualSession && sessionQualifiedName != "" {
+		tp.InstanceName = sessionQualifiedName
+		return
+	}
+	tp.InstanceName = candidate.sessionName
 }
 
 func isPendingPoolCreate(b beads.Bead) bool {
@@ -805,31 +835,43 @@ func realizeDependencyFloors(
 	if cfg == nil || len(roots) == 0 {
 		return
 	}
-	visited := make(map[string]bool)
-	var visit func(string)
-	visit = func(template string) {
-		if template == "" || visited[template] {
-			return
-		}
-		visited[template] = true
-		agent := findAgentByTemplate(cfg, template)
-		if agent == nil {
-			return
-		}
-		for _, dep := range agent.DependsOn {
-			depAgent := findAgentByTemplate(cfg, dep)
-			if depAgent == nil || depAgent.Suspended {
-				continue
-			}
-			if agentInSuspendedRig(bp.cityPath, depAgent, cfg.Rigs, suspendedRigPaths) {
-				continue
-			}
-			ensureDependencyOnlyTemplate(bp, depAgent, desired, stderr)
-			visit(dep)
-		}
+	visitor := dependencyFloorVisitor{
+		bp: bp, cfg: cfg, desired: desired, suspendedRigPaths: suspendedRigPaths,
+		stderr: stderr, visited: make(map[string]bool),
 	}
 	for template := range roots {
-		visit(template)
+		visitor.visit(template)
+	}
+}
+
+type dependencyFloorVisitor struct {
+	bp                *agentBuildParams
+	cfg               *config.City
+	desired           map[string]TemplateParams
+	suspendedRigPaths map[string]bool
+	stderr            io.Writer
+	visited           map[string]bool
+}
+
+func (v *dependencyFloorVisitor) visit(template string) {
+	if template == "" || v.visited[template] {
+		return
+	}
+	v.visited[template] = true
+	agent := findAgentByTemplate(v.cfg, template)
+	if agent == nil {
+		return
+	}
+	for _, dep := range agent.DependsOn {
+		depAgent := findAgentByTemplate(v.cfg, dep)
+		if depAgent == nil || depAgent.Suspended {
+			continue
+		}
+		if agentInSuspendedRig(v.bp.cityPath, depAgent, v.cfg.Rigs, v.suspendedRigPaths) {
+			continue
+		}
+		ensureDependencyOnlyTemplate(v.bp, depAgent, v.desired, v.stderr)
+		v.visit(dep)
 	}
 }
 
@@ -844,24 +886,32 @@ func ensureDependencyOnlyTemplate(
 	}
 
 	if bp.beadStore == nil {
-		name := cfgAgent.Name
-		if cfgAgent.SupportsInstanceExpansion() {
-			name = poolInstanceName(cfgAgent.Name, 1, cfgAgent)
-		}
-		qualifiedInstance := cfgAgent.QualifiedInstanceName(name)
-		instanceAgent := deepCopyAgent(cfgAgent, name, cfgAgent.Dir)
-		fpExtra := buildFingerprintExtra(&instanceAgent)
-		tp, err := resolveTemplatePrepared(bp, &instanceAgent, qualifiedInstance, fpExtra)
-		if err != nil {
-			fmt.Fprintf(stderr, "buildDesiredState: dependency floor %q: %v (skipping)\n", qualifiedInstance, err) //nolint:errcheck
-			return
-		}
-		tp.DependencyOnly = true
-		setTemplateEnvIdentity(&tp, qualifiedInstance)
-		installAgentSideEffects(bp, &instanceAgent, tp, stderr)
-		desired[tp.SessionName] = tp
+		ensureDependencyOnlyTemplateWithoutStore(bp, cfgAgent, desired, stderr)
 		return
 	}
+	ensureDependencyOnlyTemplateWithStore(bp, cfgAgent, desired, stderr)
+}
+
+func ensureDependencyOnlyTemplateWithoutStore(bp *agentBuildParams, cfgAgent *config.Agent, desired map[string]TemplateParams, stderr io.Writer) {
+	name := cfgAgent.Name
+	if cfgAgent.SupportsInstanceExpansion() {
+		name = poolInstanceName(cfgAgent.Name, 1, cfgAgent)
+	}
+	qualifiedInstance := cfgAgent.QualifiedInstanceName(name)
+	instanceAgent := deepCopyAgent(cfgAgent, name, cfgAgent.Dir)
+	fpExtra := buildFingerprintExtra(&instanceAgent)
+	tp, err := resolveTemplatePrepared(bp, &instanceAgent, qualifiedInstance, fpExtra)
+	if err != nil {
+		fmt.Fprintf(stderr, "buildDesiredState: dependency floor %q: %v (skipping)\n", qualifiedInstance, err) //nolint:errcheck
+		return
+	}
+	tp.DependencyOnly = true
+	setTemplateEnvIdentity(&tp, qualifiedInstance)
+	installAgentSideEffects(bp, &instanceAgent, tp, stderr)
+	desired[tp.SessionName] = tp
+}
+
+func ensureDependencyOnlyTemplateWithStore(bp *agentBuildParams, cfgAgent *config.Agent, desired map[string]TemplateParams, stderr io.Writer) {
 
 	// Bead selection keys off the configured base template, not the pool-
 	// instance form, because normalizedSessionTemplate reads the bead's
@@ -1060,20 +1110,7 @@ func sessionBeadQualifiedName(cityPath string, cfgAgent *config.Agent, rigs []co
 			return persistedAgentName
 		}
 	}
-	explicitName := ""
-	if strings.TrimSpace(sessionBead.Metadata["session_name_explicit"]) == boolMetadata(true) {
-		explicitName = strings.TrimSpace(sessionBead.Metadata["session_name"])
-	}
-	// Legacy aliasless pooled beads predate agent_name/session_name_explicit
-	// backfills. Their persisted session_name is the only stable concrete
-	// identity we can recover during rediscovery, even when it used the
-	// historical s-<id> form.
-	if explicitName == "" && strings.TrimSpace(sessionBead.Metadata["alias"]) == "" && persistedAgentName == cfgAgent.QualifiedName() && cfgAgent.SupportsMultipleSessions() {
-		explicitName = strings.TrimSpace(sessionBead.Metadata["session_name"])
-	}
-	if explicitName == "" && strings.TrimSpace(sessionBead.Metadata["alias"]) == "" && persistedAgentName == "" && cfgAgent.SupportsMultipleSessions() {
-		explicitName = strings.TrimSpace(sessionBead.Metadata["session_name"])
-	}
+	explicitName := sessionBeadExplicitName(cfgAgent, sessionBead, persistedAgentName)
 	qualifiedName := workdirutil.SessionQualifiedName(
 		cityPath,
 		*cfgAgent,
@@ -1085,6 +1122,19 @@ func sessionBeadQualifiedName(cityPath string, cfgAgent *config.Agent, rigs []co
 		return qualifiedName
 	}
 	return cfgAgent.QualifiedName()
+}
+
+func sessionBeadExplicitName(cfgAgent *config.Agent, sessionBead beads.Bead, persistedAgentName string) string {
+	if strings.TrimSpace(sessionBead.Metadata["session_name_explicit"]) == boolMetadata(true) {
+		return strings.TrimSpace(sessionBead.Metadata["session_name"])
+	}
+	if strings.TrimSpace(sessionBead.Metadata["alias"]) != "" || !cfgAgent.SupportsMultipleSessions() {
+		return ""
+	}
+	if persistedAgentName == cfgAgent.QualifiedName() || persistedAgentName == "" {
+		return strings.TrimSpace(sessionBead.Metadata["session_name"])
+	}
+	return ""
 }
 
 func normalizeSessionBeadQualifiedName(cfgAgent *config.Agent, identity string) string {
@@ -1134,15 +1184,28 @@ func claimPoolSlot(cfgAgent *config.Agent, sessionBead beads.Bead, used map[int]
 }
 
 func existingPoolSlot(cfgAgent *config.Agent, sessionBead beads.Bead) int {
-	if sessionBead.Metadata["pool_slot"] != "" {
-		if slot, err := strconv.Atoi(strings.TrimSpace(sessionBead.Metadata["pool_slot"])); err == nil && slot > 0 {
-			return slot
-		}
+	if slot := poolSlotFromMetadata(sessionBead); slot > 0 {
+		return slot
 	}
 	agentName := strings.TrimSpace(sessionBeadAgentName(sessionBead))
 	if agentName == "" || cfgAgent == nil {
 		return 0
 	}
+	return poolSlotFromAgentName(cfgAgent, agentName)
+}
+
+func poolSlotFromMetadata(sessionBead beads.Bead) int {
+	if sessionBead.Metadata["pool_slot"] == "" {
+		return 0
+	}
+	slot, err := strconv.Atoi(strings.TrimSpace(sessionBead.Metadata["pool_slot"]))
+	if err != nil || slot <= 0 {
+		return 0
+	}
+	return slot
+}
+
+func poolSlotFromAgentName(cfgAgent *config.Agent, agentName string) int {
 	if slot := resolvePoolSlot(agentName, cfgAgent.QualifiedName()); slot > 0 {
 		return slot
 	}
@@ -1187,32 +1250,24 @@ func selectOrCreatePoolSessionBead(
 	// and asleep — asleep ephemerals are not restarted; a fresh session is
 	// created instead. The reconciler closes orphaned asleep beads.
 	for _, bead := range bp.sessionBeads.Open() {
-		if bead.Status == "closed" {
-			continue
-		}
-		if isDrainedSessionBead(bead) {
-			continue
-		}
-		if bead.Metadata["state"] == "asleep" {
-			continue
-		}
-		if isManualSessionBeadForAgent(bead, cfgAgent) {
-			continue
-		}
-		if isNamedSessionBead(bead) {
-			continue
-		}
-		if used[bead.ID] {
-			continue
-		}
-		if normalizedSessionTemplate(bead, &config.City{Agents: bp.agents}) != template {
-			continue
-		}
-		if desiredName := strings.TrimSpace(bead.Metadata["session_name"]); desiredName != "" {
+		if poolSessionBeadMatches(bead, cfgAgent, template, bp, used) {
 			return bead, nil
 		}
 	}
 	return createPoolSessionBead(bp.beadStore, template, bp.sessionBeads)
+}
+
+func poolSessionBeadMatches(bead beads.Bead, cfgAgent *config.Agent, template string, bp *agentBuildParams, used map[string]bool) bool {
+	if bead.Status == "closed" || isDrainedSessionBead(bead) || bead.Metadata["state"] == "asleep" {
+		return false
+	}
+	if isManualSessionBeadForAgent(bead, cfgAgent) || isNamedSessionBead(bead) || used[bead.ID] {
+		return false
+	}
+	if normalizedSessionTemplate(bead, &config.City{Agents: bp.agents}) != template {
+		return false
+	}
+	return strings.TrimSpace(bead.Metadata["session_name"]) != ""
 }
 
 func selectOrCreateDependencyPoolSessionBead(

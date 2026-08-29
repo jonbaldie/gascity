@@ -164,14 +164,27 @@ type LifecycleInput struct {
 	Now                time.Time
 }
 
-// LifecycleView is the typed lifecycle interpretation of stored metadata and
-// runtime/config facts.
-type LifecycleView struct {
-	BaseState          BaseState
-	CompatState        State
-	StoredState        string
-	DesiredState       DesiredState
-	RuntimeProjection  RuntimeProjection
+// LifecycleStateFields contains the stored and desired lifecycle states.
+type LifecycleStateFields struct {
+	BaseState        BaseState
+	CompatState      State
+	StoredState      string
+	DesiredState     DesiredState
+	Terminal         bool
+	CountsAgainstCap bool
+}
+
+// LifecycleRuntimeFields contains runtime observations and projected state.
+type LifecycleRuntimeFields struct {
+	RuntimeProjection RuntimeProjection
+	RuntimeAlive      bool
+	RuntimeAttached   bool
+	ReconciledState   State
+	ResetContinuation bool
+}
+
+// LifecycleIdentityFields contains identity and lifecycle blocker details.
+type LifecycleIdentityFields struct {
 	Identity           IdentityProjection
 	NamedIdentity      string
 	Blockers           []LifecycleBlocker
@@ -179,12 +192,19 @@ type LifecycleView struct {
 	HeldUntil          time.Time
 	QuarantinedUntil   time.Time
 	ContinuityEligible bool
-	Terminal           bool
-	CountsAgainstCap   bool
-	RuntimeAlive       bool
-	RuntimeAttached    bool
-	ReconciledState    State
-	ResetContinuation  bool
+}
+
+// LifecycleViewFields contains all lifecycle projection groups.
+type LifecycleViewFields struct {
+	LifecycleStateFields
+	LifecycleRuntimeFields
+	LifecycleIdentityFields
+}
+
+// LifecycleView is the typed lifecycle interpretation of stored metadata and
+// runtime/config facts.
+type LifecycleView struct {
+	LifecycleViewFields
 }
 
 // HasBlocker reports whether the view contains the blocker.
@@ -218,23 +238,39 @@ func LifecycleDisplayReason(status string, metadata map[string]string, now time.
 		Metadata: metadata,
 		Now:      now,
 	})
-	if view.Terminal {
+	if lifecycleReasonSuppressed(view) {
 		return ""
 	}
-	if view.BaseState == BaseStateArchived && !view.ContinuityEligible {
+	if reason := activeSleepReason(view, metadata); reason != "" {
+		return reason
+	}
+	return lifecycleBlockerReason(view, metadata)
+}
+
+func lifecycleReasonSuppressed(view LifecycleView) bool {
+	return view.Terminal || (view.BaseState == BaseStateArchived && !view.ContinuityEligible)
+}
+
+func activeSleepReason(view LifecycleView, metadata map[string]string) string {
+	reason := strings.TrimSpace(metadata["sleep_reason"])
+	if reason == "" || staleSleepReason(view, metadata, reason) {
 		return ""
 	}
-	if reason := strings.TrimSpace(metadata["sleep_reason"]); reason != "" {
-		staleTimedQuarantine := (reason == "quarantine" || reason == "context-churn") &&
-			strings.TrimSpace(metadata["quarantined_until"]) != "" &&
-			!view.HasBlocker(BlockerQuarantined)
-		staleTimedHold := reason == "user-hold" &&
-			strings.TrimSpace(metadata["held_until"]) != "" &&
-			!view.HasBlocker(BlockerHeld)
-		if !staleTimedQuarantine && !staleTimedHold {
-			return reason
-		}
+	return reason
+}
+
+func staleSleepReason(view LifecycleView, metadata map[string]string, reason string) bool {
+	if (reason == "quarantine" || reason == "context-churn") &&
+		strings.TrimSpace(metadata["quarantined_until"]) != "" {
+		return !view.HasBlocker(BlockerQuarantined)
 	}
+	if reason == "user-hold" && strings.TrimSpace(metadata["held_until"]) != "" {
+		return !view.HasBlocker(BlockerHeld)
+	}
+	return false
+}
+
+func lifecycleBlockerReason(view LifecycleView, metadata map[string]string) string {
 	if view.HasBlocker(BlockerQuarantined) {
 		return "quarantine"
 	}
@@ -324,24 +360,32 @@ func ProjectLifecycle(input LifecycleInput) LifecycleView {
 	desired := projectDesiredState(input, terminal, blockers, wakeCauses)
 
 	return LifecycleView{
-		BaseState:          baseState,
-		CompatState:        compatState,
-		StoredState:        storedState,
-		DesiredState:       desired,
-		RuntimeProjection:  runtimeProjection,
-		Identity:           identity,
-		NamedIdentity:      namedIdentity,
-		Blockers:           blockers,
-		WakeCauses:         wakeCauses,
-		HeldUntil:          heldUntil,
-		QuarantinedUntil:   quarantinedUntil,
-		ContinuityEligible: continuityEligible,
-		Terminal:           terminal,
-		CountsAgainstCap:   countsAgainstCapacity(baseState),
-		RuntimeAlive:       input.Runtime.Alive,
-		RuntimeAttached:    input.Runtime.Attached,
-		ReconciledState:    reconciledState,
-		ResetContinuation:  resetContinuation,
+		LifecycleViewFields: LifecycleViewFields{
+			LifecycleStateFields: LifecycleStateFields{
+				BaseState:        baseState,
+				CompatState:      compatState,
+				StoredState:      storedState,
+				DesiredState:     desired,
+				Terminal:         terminal,
+				CountsAgainstCap: countsAgainstCapacity(baseState),
+			},
+			LifecycleRuntimeFields: LifecycleRuntimeFields{
+				RuntimeProjection: runtimeProjection,
+				RuntimeAlive:      input.Runtime.Alive,
+				RuntimeAttached:   input.Runtime.Attached,
+				ReconciledState:   reconciledState,
+				ResetContinuation: resetContinuation,
+			},
+			LifecycleIdentityFields: LifecycleIdentityFields{
+				Identity:           identity,
+				NamedIdentity:      namedIdentity,
+				Blockers:           blockers,
+				WakeCauses:         wakeCauses,
+				HeldUntil:          heldUntil,
+				QuarantinedUntil:   quarantinedUntil,
+				ContinuityEligible: continuityEligible,
+			},
+		},
 	}
 }
 
@@ -349,39 +393,62 @@ func projectBaseState(status, storedState, sleepReason string) BaseState {
 	if strings.TrimSpace(status) == "closed" {
 		return BaseStateClosed
 	}
-	switch strings.TrimSpace(storedState) {
-	case "":
-		return BaseStateNone
-	case string(StateCreating):
-		return BaseStateCreating
-	case string(StateActive), string(StateAwake):
-		return BaseStateActive
-	case string(StateAsleep):
-		if sleepReason == "drained" {
-			return BaseStateDrained
-		}
-		return BaseStateAsleep
-	case string(StateSuspended):
-		return BaseStateSuspended
-	case string(StateDraining):
-		return BaseStateDraining
-	case "drained":
-		return BaseStateDrained
-	case string(StateArchived):
-		return BaseStateArchived
-	case "orphaned":
-		return BaseStateOrphaned
-	case "closed":
-		return BaseStateClosed
-	case "closing":
-		return BaseStateClosing
-	case string(StateQuarantined):
-		return BaseStateQuarantined
-	case "stopped":
-		return BaseStateStopped
-	default:
-		return BaseState(strings.TrimSpace(storedState))
+	storedState = strings.TrimSpace(storedState)
+	if base, found := commonBaseState(storedState); found {
+		return base
 	}
+	if base, found := exceptionalBaseState(storedState); found {
+		return base
+	}
+	return asleepOrUnknownBaseState(storedState, sleepReason)
+}
+
+func commonBaseState(storedState string) (BaseState, bool) {
+	switch storedState {
+	case "":
+		return BaseStateNone, true
+	case string(StateCreating):
+		return BaseStateCreating, true
+	case string(StateActive), string(StateAwake):
+		return BaseStateActive, true
+	case string(StateSuspended):
+		return BaseStateSuspended, true
+	case string(StateDraining):
+		return BaseStateDraining, true
+	case string(StateArchived):
+		return BaseStateArchived, true
+	default:
+		return "", false
+	}
+}
+
+func exceptionalBaseState(storedState string) (BaseState, bool) {
+	switch storedState {
+	case "drained":
+		return BaseStateDrained, true
+	case "orphaned":
+		return BaseStateOrphaned, true
+	case "closed":
+		return BaseStateClosed, true
+	case "closing":
+		return BaseStateClosing, true
+	case string(StateQuarantined):
+		return BaseStateQuarantined, true
+	case "stopped":
+		return BaseStateStopped, true
+	default:
+		return "", false
+	}
+}
+
+func asleepOrUnknownBaseState(storedState, sleepReason string) BaseState {
+	if storedState == string(StateAsleep) && sleepReason == "drained" {
+		return BaseStateDrained
+	}
+	if storedState == string(StateAsleep) {
+		return BaseStateAsleep
+	}
+	return BaseState(storedState)
 }
 
 func compatStateForBase(base BaseState) State {
@@ -400,12 +467,6 @@ func compatStateForBase(base BaseState) State {
 		return StateArchived
 	case BaseStateQuarantined:
 		return StateQuarantined
-	case BaseStateClosed:
-		return State("closed")
-	case BaseStateClosing:
-		return State("closing")
-	case BaseStateOrphaned:
-		return State("orphaned")
 	default:
 		return State(base)
 	}
@@ -428,16 +489,27 @@ func projectContinuityEligibility(base BaseState, raw string) bool {
 
 func projectIdentity(input LifecycleInput, namedIdentity string, base BaseState, continuityEligible bool) IdentityProjection {
 	hasBead := base != BaseStateNone
-	if namedIdentity != "" && hasBead {
-		if continuityEligible {
-			return IdentityCanonical
+	if identity, found := namedBeadIdentity(namedIdentity, hasBead, continuityEligible); found {
+		return identity
+	}
+	return remainingIdentity(input.NamedIdentity, hasBead)
+}
+
+func namedBeadIdentity(namedIdentity string, hasBead, continuityEligible bool) (IdentityProjection, bool) {
+	if namedIdentity == "" || !hasBead {
+		return IdentityNone, false
+	}
+	if continuityEligible {
+		return IdentityCanonical, true
+	}
+	return IdentityHistorical, true
+}
+
+func remainingIdentity(named NamedIdentityInput, hasBead bool) IdentityProjection {
+	if named.Configured && !named.HasCanonicalBead {
+		if named.Conflict {
+			return IdentityConflict
 		}
-		return IdentityHistorical
-	}
-	if input.NamedIdentity.Configured && input.NamedIdentity.Conflict && !input.NamedIdentity.HasCanonicalBead {
-		return IdentityConflict
-	}
-	if input.NamedIdentity.Configured && !input.NamedIdentity.HasCanonicalBead {
 		return IdentityReservedUnmaterialized
 	}
 	if hasBead {
@@ -447,6 +519,13 @@ func projectIdentity(input LifecycleInput, namedIdentity string, base BaseState,
 }
 
 func projectBlockers(input LifecycleInput, meta map[string]string, now time.Time, base BaseState, identity IdentityProjection) ([]LifecycleBlocker, time.Time, time.Time) {
+	blockers := staticLifecycleBlockers(input, base, identity)
+	blockers, heldUntil := appendTimedLifecycleBlocker(blockers, meta["held_until"], now, BlockerHeld)
+	blockers, quarantinedUntil := appendTimedLifecycleBlocker(blockers, meta["quarantined_until"], now, BlockerQuarantined)
+	return blockers, heldUntil, quarantinedUntil
+}
+
+func staticLifecycleBlockers(input LifecycleInput, base BaseState, identity IdentityProjection) []LifecycleBlocker {
 	var blockers []LifecycleBlocker
 	if input.ConfigMissing || base == BaseStateOrphaned {
 		blockers = appendUniqueBlocker(blockers, BlockerMissingConfig)
@@ -457,24 +536,18 @@ func projectBlockers(input LifecycleInput, meta map[string]string, now time.Time
 	if input.NamedIdentity.DuplicateCanonical {
 		blockers = appendUniqueBlocker(blockers, BlockerDuplicateCanonical)
 	}
+	return blockers
+}
 
-	var heldUntil time.Time
-	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(meta["held_until"])); err == nil && !t.IsZero() {
-		heldUntil = t
-		if now.Before(t) {
-			blockers = appendUniqueBlocker(blockers, BlockerHeld)
-		}
+func appendTimedLifecycleBlocker(blockers []LifecycleBlocker, raw string, now time.Time, blocker LifecycleBlocker) ([]LifecycleBlocker, time.Time) {
+	deadline, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil || deadline.IsZero() {
+		return blockers, time.Time{}
 	}
-
-	var quarantinedUntil time.Time
-	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(meta["quarantined_until"])); err == nil && !t.IsZero() {
-		quarantinedUntil = t
-		if now.Before(t) {
-			blockers = appendUniqueBlocker(blockers, BlockerQuarantined)
-		}
+	if now.Before(deadline) {
+		blockers = appendUniqueBlocker(blockers, blocker)
 	}
-
-	return blockers, heldUntil, quarantinedUntil
+	return blockers, deadline
 }
 
 func projectRuntimeProjection(input LifecycleInput, base BaseState, compat State, sleepReason string, wakeCauses []WakeCause) (RuntimeProjection, State, bool) {

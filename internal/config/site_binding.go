@@ -99,7 +99,18 @@ func applySiteBindings(fs fsys.FS, cityRoot string, cfg *City, keepLegacy bool) 
 		return nil, err
 	}
 	applyWorkspaceIdentityBinding(cityRoot, binding, cfg)
-	paths := make(map[string]string, len(binding.Rigs))
+	paths := siteBindingPaths(binding)
+	warnings, seen := applyConfiguredRigBindings(cfg.Rigs, paths, keepLegacy)
+	warnings = append(warnings, unknownSiteBindingWarnings(paths, seen)...)
+	sort.Strings(warnings)
+	return warnings, nil
+}
+
+func siteBindingPaths(binding *SiteBinding) map[string]string {
+	paths := make(map[string]string)
+	if binding == nil {
+		return paths
+	}
 	for _, rig := range binding.Rigs {
 		name := strings.TrimSpace(rig.Name)
 		path := strings.TrimSpace(rig.Path)
@@ -108,37 +119,51 @@ func applySiteBindings(fs fsys.FS, cityRoot string, cfg *City, keepLegacy bool) 
 		}
 		paths[name] = path
 	}
+	return paths
+}
 
+func applyConfiguredRigBindings(rigs []Rig, paths map[string]string, keepLegacy bool) ([]string, map[string]struct{}) {
 	var warnings []string
-	seen := make(map[string]struct{}, len(cfg.Rigs))
-	for i := range cfg.Rigs {
-		name := cfg.Rigs[i].Name
+	seen := make(map[string]struct{}, len(rigs))
+	for i := range rigs {
+		name := rigs[i].Name
 		seen[name] = struct{}{}
-		legacyPath := strings.TrimSpace(cfg.Rigs[i].Path)
 		if path, ok := paths[name]; ok {
-			cfg.Rigs[i].Path = path
+			rigs[i].Path = path
 			continue
 		}
+		legacyPath := strings.TrimSpace(rigs[i].Path)
 		if keepLegacy || legacyPath != "" {
-			cfg.Rigs[i].Path = legacyPath
-			if legacyPath != "" && !keepLegacy {
-				warnings = append(warnings, legacyRigPathSiteBindingWarning(name))
+			rigs[i].Path = legacyPath
+			if warning := legacyRigBindingWarning(name, legacyPath, keepLegacy); warning != "" {
+				warnings = append(warnings, warning)
 			}
 			continue
 		}
-		cfg.Rigs[i].Path = ""
+		rigs[i].Path = ""
 		if !keepLegacy {
 			warnings = append(warnings, missingRigSiteBindingWarning(name))
 		}
 	}
+	return warnings, seen
+}
+
+func legacyRigBindingWarning(name, path string, keepLegacy bool) string {
+	if path == "" || keepLegacy {
+		return ""
+	}
+	return legacyRigPathSiteBindingWarning(name)
+}
+
+func unknownSiteBindingWarnings(paths map[string]string, seen map[string]struct{}) []string {
+	warnings := make([]string, 0)
 	for name := range paths {
 		if _, ok := seen[name]; ok {
 			continue
 		}
 		warnings = append(warnings, unknownRigSiteBindingWarning(name))
 	}
-	sort.Strings(warnings)
-	return warnings, nil
+	return warnings
 }
 
 // ResolveWorkspaceIdentity applies workspace identity from site binding when

@@ -48,12 +48,15 @@ const (
 	ExportInterval = 30 * time.Second
 )
 
-// package-level state for idempotent Init.
-var (
-	initMu         sync.Mutex
-	initDone       bool
-	globalProvider *Provider
-)
+type initState struct {
+	mu       sync.Mutex
+	done     bool
+	provider *Provider
+}
+
+var telemetryInit = sync.OnceValue(func() *initState {
+	return &initState{}
+})
 
 // Provider wraps OTel SDK providers and their shutdown functions.
 type Provider struct {
@@ -88,10 +91,11 @@ func (p *Provider) Shutdown(ctx context.Context) error {
 // ResetForTest resets the global init state so tests can re-initialize.
 // Must be called only from tests, after Shutdown.
 func ResetForTest() {
-	initMu.Lock()
-	defer initMu.Unlock()
-	initDone = false
-	globalProvider = nil
+	state := telemetryInit()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.done = false
+	state.provider = nil
 }
 
 // Init initializes OTel metric and log providers.
@@ -106,10 +110,11 @@ func ResetForTest() {
 //	metrics → http://localhost:8428/opentelemetry/api/v1/push
 //	logs    → http://localhost:9428/insert/opentelemetry/v1/logs
 func Init(ctx context.Context, serviceName, serviceVersion string) (*Provider, error) {
-	initMu.Lock()
-	defer initMu.Unlock()
-	if initDone {
-		return globalProvider, nil
+	state := telemetryInit()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.done {
+		return state.provider, nil
 	}
 
 	metricsURL := os.Getenv(EnvMetricsURL)
@@ -117,8 +122,8 @@ func Init(ctx context.Context, serviceName, serviceVersion string) (*Provider, e
 
 	// Both unset → telemetry disabled, not an error.
 	if metricsURL == "" && logsURL == "" {
-		initDone = true
-		globalProvider = nil
+		state.done = true
+		state.provider = nil
 		return nil, nil
 	}
 	if metricsURL == "" {
@@ -178,7 +183,7 @@ func Init(ctx context.Context, serviceName, serviceVersion string) (*Provider, e
 	global.SetLoggerProvider(lp)
 	p.shutdowns = append(p.shutdowns, lp.Shutdown)
 
-	initDone = true
-	globalProvider = p
+	state.done = true
+	state.provider = p
 	return p, nil
 }

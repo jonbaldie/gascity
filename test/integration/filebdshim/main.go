@@ -252,7 +252,8 @@ func parseCloseArgs(args []string) (id string, jsonOut bool, err error) {
 func parseListArgs(args []string) (beads.ListQuery, bool, error) {
 	q := beads.ListQuery{AllowScan: true}
 	jsonOut := false
-	for i := 0; i < len(args); i++ {
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
 		arg := args[i]
 		switch {
 		case arg == "--json":
@@ -329,7 +330,8 @@ func parseReadyArgs(args []string) (beads.ListQuery, bool, error) {
 }
 
 func parseUpdateArgs(args []string) (id string, opts beads.UpdateOpts, jsonOut bool, err error) {
-	for i := 0; i < len(args); i++ {
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
 		arg := args[i]
 		switch {
 		case arg == "--json":

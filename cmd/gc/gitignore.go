@@ -45,8 +45,20 @@ func ensureGitignoreEntries(fs fsys.FS, dir string, entries []string) error {
 		existing = nil
 	}
 
-	upgradeCanonicalBeads := usesCanonicalBeadsEntries(entries)
+	cleanedExisting, presentLines, removedLegacyBeadsIgnore := cleanGitignore(existing, usesCanonicalBeadsEntries(entries))
+	newEntries := missingGitignoreEntries(entries, presentLines)
 
+	if len(newEntries) == 0 {
+		if !removedLegacyBeadsIgnore {
+			return nil // nothing to add
+		}
+		return fs.WriteFile(gitignorePath, []byte(cleanedExisting), 0o644)
+	}
+
+	return fs.WriteFile(gitignorePath, []byte(appendGitignoreEntries(cleanedExisting, newEntries)), 0o644)
+}
+
+func cleanGitignore(existing []byte, upgradeCanonicalBeads bool) (string, map[string]bool, bool) {
 	existingLines := strings.Split(string(existing), "\n")
 	cleanedLines := make([]string, 0, len(existingLines))
 	presentLines := make(map[string]bool)
@@ -60,23 +72,20 @@ func ensureGitignoreEntries(fs fsys.FS, dir string, entries []string) error {
 		cleanedLines = append(cleanedLines, line)
 		presentLines[trimmed] = true
 	}
-	cleanedExisting := strings.Join(cleanedLines, "\n")
+	return strings.Join(cleanedLines, "\n"), presentLines, removedLegacyBeadsIgnore
+}
 
-	// Collect entries that need to be added.
+func missingGitignoreEntries(entries []string, presentLines map[string]bool) []string {
 	var newEntries []string
 	for _, entry := range entries {
 		if !presentLines[entry] {
 			newEntries = append(newEntries, entry)
 		}
 	}
+	return newEntries
+}
 
-	if len(newEntries) == 0 {
-		if !removedLegacyBeadsIgnore {
-			return nil // nothing to add
-		}
-		return fs.WriteFile(gitignorePath, []byte(cleanedExisting), 0o644)
-	}
-
+func appendGitignoreEntries(cleanedExisting string, newEntries []string) string {
 	// Build the new content: existing + separator + section header + entries.
 	var b strings.Builder
 	if len(cleanedExisting) > 0 {
@@ -94,6 +103,5 @@ func ensureGitignoreEntries(fs fsys.FS, dir string, entries []string) error {
 		b.WriteString(entry)
 		b.WriteByte('\n')
 	}
-
-	return fs.WriteFile(gitignorePath, []byte(b.String()), 0o644)
+	return b.String()
 }

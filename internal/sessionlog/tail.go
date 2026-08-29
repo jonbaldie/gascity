@@ -72,17 +72,31 @@ func validateSearchPathFile(searchPaths []string, path string) (string, error) {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		cleanRoot, err := filepath.Abs(filepath.Clean(root))
-		if err != nil {
+		cleanRoot, ok := absoluteSearchRoot(root)
+		if !ok {
 			continue
 		}
-		rel, err := filepath.Rel(cleanRoot, cleanPath)
-		if err != nil || rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			continue
+		if pathWithinSearchRoot(cleanRoot, cleanPath) {
+			return cleanPath, nil
 		}
-		return cleanPath, nil
 	}
 	return "", fmt.Errorf("session log path is outside configured search paths")
+}
+
+func absoluteSearchRoot(root string) (string, bool) {
+	path, err := filepath.Abs(filepath.Clean(root))
+	if err != nil {
+		return "", false
+	}
+	return path, true
+}
+
+func pathWithinSearchRoot(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 // readTail reads the last n bytes of r (or the whole thing if smaller).
@@ -153,37 +167,47 @@ type messageStopReason struct {
 func InferActivity(entryType, subtype string, message json.RawMessage) string {
 	switch entryType {
 	case "system":
-		if subtype == "turn_duration" {
-			return "idle"
-		}
+		return systemActivity(subtype)
 	case "assistant":
-		if len(message) == 0 {
-			return ""
-		}
-		raw := unwrapJSONString(message)
-		var msg messageStopReason
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			return ""
-		}
-		if msg.StopReason == "" {
-			return "" // no stop_reason yet — streaming or partial entry
-		}
-		if msg.StopReason == "tool_use" {
-			return "in-turn"
-		}
-		// Any other stop_reason (end_turn, stop_sequence, max_tokens, etc.)
-		// means the assistant finished its turn.
-		return "idle"
+		return assistantActivity(message)
 	case "user":
-		if len(message) > 0 {
-			// Check for interrupt messages — these end the turn, not start one.
-			if isInterruptMessage(message) {
-				return "idle"
-			}
-			return "in-turn"
-		}
+		return userActivity(message)
 	}
 	return ""
+}
+
+func systemActivity(subtype string) string {
+	if subtype == "turn_duration" {
+		return "idle"
+	}
+	return ""
+}
+
+func assistantActivity(message json.RawMessage) string {
+	if len(message) == 0 {
+		return ""
+	}
+	var messageStop messageStopReason
+	if err := json.Unmarshal(unwrapJSONString(message), &messageStop); err != nil {
+		return ""
+	}
+	if messageStop.StopReason == "" {
+		return ""
+	}
+	if messageStop.StopReason == "tool_use" {
+		return "in-turn"
+	}
+	return "idle"
+}
+
+func userActivity(message json.RawMessage) string {
+	if len(message) == 0 {
+		return ""
+	}
+	if isInterruptMessage(message) {
+		return "idle"
+	}
+	return "in-turn"
 }
 
 // InferActivityFromEntries walks entries backwards to find the last
@@ -261,6 +285,14 @@ type assistantMessage struct {
 
 // extractFromLines walks lines backwards to find model, context usage, and activity.
 func extractFromLines(lines [][]byte, startsMidLine bool) *TailMeta {
+	model, lastUsage, activity, malformedTail := scanTailLines(lines, startsMidLine)
+	if model == "" && lastUsage == nil && activity == "" && !malformedTail {
+		return nil
+	}
+	return buildTailMeta(model, lastUsage, activity, malformedTail)
+}
+
+func scanTailLines(lines [][]byte, startsMidLine bool) (string, *assistantMessage, string, bool) {
 	var (
 		model         string
 		lastUsage     *assistantMessage
@@ -270,75 +302,79 @@ func extractFromLines(lines [][]byte, startsMidLine bool) *TailMeta {
 
 	// Walk backwards — we want the last entries.
 	for i := len(lines) - 1; i >= 0; i-- {
-		var entry tailEntry
-		if err := json.Unmarshal(lines[i], &entry); err != nil {
-			if i == len(lines)-1 && (i != 0 || !startsMidLine) {
-				malformedTail = true
-			}
+		entry, rawMsg, msg, ok := parseTailLine(lines[i])
+		if !ok {
+			malformedTail = malformedTail || malformedTailLine(i, len(lines), startsMidLine)
 			continue
 		}
-
-		// Unwrap string-encoded JSON once for reuse.
-		rawMsg := entry.Message
-		if entry.Type == "assistant" && len(rawMsg) > 0 {
-			rawMsg = unwrapJSONString(rawMsg)
-		}
-
-		// Infer activity from the last valid entry (first hit walking backwards).
 		if activity == "" {
 			activity = InferActivity(entry.Type, entry.Subtype, rawMsg)
 		}
-
-		// Check for assistant message with model/usage.
-		if entry.Type == "assistant" && len(rawMsg) > 0 {
-			var msg assistantMessage
-			if err := json.Unmarshal(rawMsg, &msg); err != nil {
-				continue
-			}
-			if model == "" && msg.Model != "" {
-				model = msg.Model
-			}
-			if lastUsage == nil && msg.Usage != nil && msg.Usage.InputTokens > 0 {
-				lastUsage = &msg
-			}
+		if msg != nil {
+			model, lastUsage = updateTailUsage(model, lastUsage, msg)
 		}
-
-		// Once we have everything, stop scanning.
 		if model != "" && lastUsage != nil && activity != "" {
 			break
 		}
 	}
+	return model, lastUsage, activity, malformedTail
+}
 
-	if model == "" && lastUsage == nil && activity == "" && !malformedTail {
+func parseTailLine(line []byte) (tailEntry, json.RawMessage, *assistantMessage, bool) {
+	var entry tailEntry
+	if err := json.Unmarshal(line, &entry); err != nil {
+		return tailEntry{}, nil, nil, false
+	}
+	rawMsg := entry.Message
+	if entry.Type == "assistant" && len(rawMsg) > 0 {
+		rawMsg = unwrapJSONString(rawMsg)
+	}
+	if entry.Type != "assistant" || len(rawMsg) == 0 {
+		return entry, rawMsg, nil, true
+	}
+	var msg assistantMessage
+	if err := json.Unmarshal(rawMsg, &msg); err != nil {
+		return entry, rawMsg, nil, true
+	}
+	return entry, rawMsg, &msg, true
+}
+
+func malformedTailLine(index, lineCount int, startsMidLine bool) bool {
+	return index == lineCount-1 && (index != 0 || !startsMidLine)
+}
+
+func updateTailUsage(model string, lastUsage, msg *assistantMessage) (string, *assistantMessage) {
+	if model == "" && msg.Model != "" {
+		model = msg.Model
+	}
+	if lastUsage == nil && msg.Usage != nil && msg.Usage.InputTokens > 0 {
+		lastUsage = msg
+	}
+	return model, lastUsage
+}
+
+func buildTailMeta(model string, lastUsage *assistantMessage, activity string, malformedTail bool) *TailMeta {
+	result := &TailMeta{Model: model, Activity: activity, MalformedTail: malformedTail}
+	result.ContextUsage = tailContextUsage(model, lastUsage)
+	return result
+}
+
+func tailContextUsage(model string, lastUsage *assistantMessage) *ContextUsage {
+	if lastUsage == nil || lastUsage.Usage == nil {
 		return nil
 	}
-
-	result := &TailMeta{Model: model, Activity: activity, MalformedTail: malformedTail}
-
-	if lastUsage != nil && lastUsage.Usage != nil {
-		effectiveModel := model
-		if effectiveModel == "" && lastUsage.Model != "" {
-			effectiveModel = lastUsage.Model
-		}
-
-		contextWindow := ModelContextWindow(effectiveModel)
-		if contextWindow > 0 {
-			totalInput := lastUsage.Usage.InputTokens +
-				lastUsage.Usage.CacheReadInputTokens +
-				lastUsage.Usage.CacheCreationInputTokens
-
-			pct := totalInput * 100 / contextWindow
-			if pct > 100 {
-				pct = 100
-			}
-
-			result.ContextUsage = &ContextUsage{
-				InputTokens:   totalInput,
-				Percentage:    pct,
-				ContextWindow: contextWindow,
-			}
-		}
+	effectiveModel := model
+	if effectiveModel == "" {
+		effectiveModel = lastUsage.Model
 	}
-
-	return result
+	contextWindow := ModelContextWindow(effectiveModel)
+	if contextWindow <= 0 {
+		return nil
+	}
+	totalInput := lastUsage.Usage.InputTokens + lastUsage.Usage.CacheReadInputTokens + lastUsage.Usage.CacheCreationInputTokens
+	pct := totalInput * 100 / contextWindow
+	if pct > 100 {
+		pct = 100
+	}
+	return &ContextUsage{InputTokens: totalInput, Percentage: pct, ContextWindow: contextWindow}
 }

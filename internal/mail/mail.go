@@ -53,43 +53,43 @@ type Message struct {
 type Provider interface {
 	// Send creates a message. Subject is the summary line, body is the
 	// full content. Returns the created message with assigned ID.
-	Send(from, to, subject, body string) (Message, error)
+	Send(_ string, _ string, _ string, _ string) (Message, error)
 
 	// Inbox returns unread messages for the recipient.
-	Inbox(recipient string) ([]Message, error)
+	Inbox(_ string) ([]Message, error)
 
 	// Get retrieves a message by ID without marking it read.
-	Get(id string) (Message, error)
+	Get(_ string) (Message, error)
 
 	// Read retrieves a message by ID and marks it as read.
 	// The message remains in the store (not closed).
-	Read(id string) (Message, error)
+	Read(_ string) (Message, error)
 
 	// MarkRead marks a message as read (adds "read" label).
-	MarkRead(id string) error
+	MarkRead(_ string) error
 
 	// MarkUnread marks a message as unread (removes "read" label).
-	MarkUnread(id string) error
+	MarkUnread(_ string) error
 
 	// Archive closes a message bead (removes from all views).
-	Archive(id string) error
+	Archive(_ string) error
 
 	// Delete is an alias for Archive (closes the bead).
-	Delete(id string) error
+	Delete(_ string) error
 
 	// Check returns unread messages without marking them read.
-	Check(recipient string) ([]Message, error)
+	Check(_ string) ([]Message, error)
 
 	// Reply creates a reply to an existing message. Inherits ThreadID
 	// from the original, sets ReplyTo to the original's ID.
-	Reply(id, from, subject, body string) (Message, error)
+	Reply(_ string, _ string, _ string, _ string) (Message, error)
 
 	// Thread returns all messages sharing a thread ID, ordered by time.
-	Thread(threadID string) ([]Message, error)
+	Thread(_ string) ([]Message, error)
 
 	// All returns all open messages (read and unread) for the recipient.
-	All(recipient string) ([]Message, error)
+	All(_ string) ([]Message, error)
 
 	// Count returns (total, unread) message counts for a recipient.
-	Count(recipient string) (total int, unread int, err error)
+	Count(_ string) (total int, unread int, err error)
 }

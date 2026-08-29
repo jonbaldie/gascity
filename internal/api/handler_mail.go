@@ -76,26 +76,26 @@ func (s *Server) resolveMailSendRecipientWithContext(ctx context.Context, recipi
 	}
 	store := s.state.CityBeadStore()
 	if store == nil {
-		resolved, err := mail.ResolveRecipient(recipient, agentEntries(s.state.Config()))
-		if err != nil {
-			return "", errMailNoBeadStore
-		}
-		return resolved, nil
+		return resolveMailRecipientWithoutStore(recipient, s.state.Config())
 	}
+	return s.resolveMailSendRecipientFromStore(ctx, store, recipient)
+}
+
+func resolveMailRecipientWithoutStore(recipient string, cfg *config.City) (string, error) {
+	resolved, err := mail.ResolveRecipient(recipient, agentEntries(cfg))
+	if err != nil {
+		return "", errMailNoBeadStore
+	}
+	return resolved, nil
+}
+
+func (s *Server) resolveMailSendRecipientFromStore(ctx context.Context, store beads.Store, recipient string) (string, error) {
 	if target, matched, err := s.resolveLiveConfiguredNamedMailTarget(store, recipient); err != nil {
 		return "", err
 	} else if matched {
 		return target.display, nil
 	}
-	if id, err := s.resolveSessionTargetIDWithContext(ctx, store, recipient, apiSessionResolveOptions{}); err == nil {
-		bead, getErr := store.Get(id)
-		if getErr != nil {
-			return "", getErr
-		}
-		address := apiSessionMailboxAddress(bead)
-		if address == "" {
-			return "", fmt.Errorf("session %q has no mailbox identity", recipient)
-		}
+	if address, err := s.resolveMailSessionRecipient(ctx, store, recipient); err == nil {
 		return address, nil
 	} else if !errors.Is(err, session.ErrSessionNotFound) {
 		return "", err
@@ -108,6 +108,22 @@ func (s *Server) resolveMailSendRecipientWithContext(ctx context.Context, recipi
 	return "", apiSessionTargetNotFound(recipient)
 }
 
+func (s *Server) resolveMailSessionRecipient(ctx context.Context, store beads.Store, recipient string) (string, error) {
+	id, err := s.resolveSessionTargetIDWithContext(ctx, store, recipient, apiSessionResolveOptions{})
+	if err != nil {
+		return "", err
+	}
+	bead, err := store.Get(id)
+	if err != nil {
+		return "", err
+	}
+	address := apiSessionMailboxAddress(bead)
+	if address == "" {
+		return "", fmt.Errorf("session %q has no mailbox identity", recipient)
+	}
+	return address, nil
+}
+
 func (s *Server) resolveMailQueryRecipientsWithContext(ctx context.Context, recipient string) []string {
 	recipient = strings.TrimSpace(recipient)
 	if recipient == "" {
@@ -118,22 +134,38 @@ func (s *Server) resolveMailQueryRecipientsWithContext(ctx context.Context, reci
 	}
 	store := s.state.CityBeadStore()
 	if store == nil {
-		if resolved, err := mail.ResolveRecipient(recipient, agentEntries(s.state.Config())); err == nil {
-			if resolved == recipient {
-				return []string{resolved}
-			}
-			// Compatibility: older tests and direct provider callers may have
-			// persisted mail under the raw bare name while API sends now
-			// canonicalize to the qualified recipient.
-			return []string{resolved, recipient}
-		}
+		return resolveMailQueryRecipientsWithoutStore(recipient, s.state.Config())
+	}
+	if recipients, ok := s.resolveNamedMailQueryRecipients(store, recipient); ok {
+		return recipients
+	}
+	return s.resolveMailQuerySessionRecipient(ctx, store, recipient)
+}
+
+func resolveMailQueryRecipientsWithoutStore(recipient string, cfg *config.City) []string {
+	resolved, err := mail.ResolveRecipient(recipient, agentEntries(cfg))
+	if err != nil || resolved == recipient {
 		return []string{recipient}
 	}
-	if spec, ok, err := s.findNamedSessionSpecForTarget(store, recipient); err == nil && ok {
-		if recipients, listErr := s.mailRecipientsForNamedSession(store, spec); listErr == nil && len(recipients) > 0 {
-			return append(recipients, recipient)
-		}
+	// Compatibility: older tests and direct provider callers may have
+	// persisted mail under the raw bare name while API sends now
+	// canonicalize to the qualified recipient.
+	return []string{resolved, recipient}
+}
+
+func (s *Server) resolveNamedMailQueryRecipients(store beads.Store, recipient string) ([]string, bool) {
+	spec, ok, err := s.findNamedSessionSpecForTarget(store, recipient)
+	if err != nil || !ok {
+		return nil, false
 	}
+	recipients, err := s.mailRecipientsForNamedSession(store, spec)
+	if err != nil || len(recipients) == 0 {
+		return nil, false
+	}
+	return append(recipients, recipient), true
+}
+
+func (s *Server) resolveMailQuerySessionRecipient(ctx context.Context, store beads.Store, recipient string) []string {
 	resolved, err := s.resolveSessionTargetIDWithContext(ctx, store, recipient, apiSessionResolveOptions{})
 	if err != nil {
 		return []string{recipient}
@@ -206,7 +238,7 @@ func apiSessionMailboxAddresses(b beads.Bead) []string {
 
 func (s *Server) resolveLiveConfiguredNamedMailTarget(store beads.Store, identifier string) (apiResolvedMailTarget, bool, error) {
 	identifier = apiNormalizeSessionTarget(identifier)
-	if store == nil || identifier == "" || identifier == "human" || strings.Contains(identifier, "/") {
+	if !isLiveConfiguredNamedMailTarget(store, identifier) {
 		return apiResolvedMailTarget{}, false, nil
 	}
 	all, err := store.List(beads.ListQuery{
@@ -216,34 +248,51 @@ func (s *Server) resolveLiveConfiguredNamedMailTarget(store beads.Store, identif
 		return apiResolvedMailTarget{}, false, err
 	}
 
+	matches, order := collectLiveConfiguredMailTargets(all, identifier)
+	return selectLiveConfiguredMailTarget(matches, order, identifier)
+}
+
+func isLiveConfiguredNamedMailTarget(store beads.Store, identifier string) bool {
+	return store != nil && identifier != "" && identifier != "human" && !strings.Contains(identifier, "/")
+}
+
+func collectLiveConfiguredMailTargets(all []beads.Bead, identifier string) (map[string]apiResolvedMailTarget, []string) {
 	matches := make(map[string]apiResolvedMailTarget)
 	order := make([]string, 0, 2)
 	for _, b := range all {
-		if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
+		target, ok := liveConfiguredMailTargetFromBead(b, identifier)
+		if !ok {
 			continue
 		}
-		identity := strings.TrimSpace(b.Metadata[apiNamedSessionIdentityKey])
-		if identity == "" || session.TargetBasename(identity) != identifier {
+		if _, exists := matches[target.display]; exists {
 			continue
 		}
-		addresses := apiSessionMailboxAddresses(b)
-		if len(addresses) == 0 {
-			continue
-		}
-		display := apiSessionMailboxAddress(b)
-		if display == "" {
-			display = addresses[0]
-		}
-		if _, ok := matches[display]; ok {
-			continue
-		}
-		matches[display] = apiResolvedMailTarget{
-			display:    display,
-			recipients: addresses,
-		}
-		order = append(order, display)
+		matches[target.display] = target
+		order = append(order, target.display)
 	}
+	return matches, order
+}
 
+func liveConfiguredMailTargetFromBead(b beads.Bead, identifier string) (apiResolvedMailTarget, bool) {
+	if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
+		return apiResolvedMailTarget{}, false
+	}
+	identity := strings.TrimSpace(b.Metadata[apiNamedSessionIdentityKey])
+	if identity == "" || session.TargetBasename(identity) != identifier {
+		return apiResolvedMailTarget{}, false
+	}
+	addresses := apiSessionMailboxAddresses(b)
+	if len(addresses) == 0 {
+		return apiResolvedMailTarget{}, false
+	}
+	display := apiSessionMailboxAddress(b)
+	if display == "" {
+		display = addresses[0]
+	}
+	return apiResolvedMailTarget{display: display, recipients: addresses}, true
+}
+
+func selectLiveConfiguredMailTarget(matches map[string]apiResolvedMailTarget, order []string, identifier string) (apiResolvedMailTarget, bool, error) {
 	switch len(order) {
 	case 0:
 		return apiResolvedMailTarget{}, false, nil

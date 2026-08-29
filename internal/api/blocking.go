@@ -44,7 +44,7 @@ func parseBlockingParams(r *http.Request) BlockingParams {
 
 // isBlocking reports whether the request is a blocking query.
 // Index 0 is valid — it means "wait for the first event."
-func (bp BlockingParams) isBlocking() bool {
+func isBlocking(bp BlockingParams) bool {
 	return bp.HasIndex
 }
 

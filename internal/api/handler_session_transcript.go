@@ -61,64 +61,65 @@ func (s *Server) handleSessionTranscript(w http.ResponseWriter, r *http.Request)
 	}
 
 	wantRaw := r.URL.Query().Get("format") == "raw"
-
 	if path != "" {
-		tail := 0
-		if v := r.URL.Query().Get("tail"); v != "" {
-			if n, convErr := strconv.Atoi(v); convErr == nil && n >= 0 {
-				tail = n
-			}
-		}
-		before := r.URL.Query().Get("before")
+		s.writeSessionTranscriptHistory(w, r, info, handle, wantRaw)
+		return
+	}
 
-		if wantRaw {
-			transcript, err := handle.Transcript(r.Context(), worker.TranscriptRequest{
-				TailCompactions: tail,
-				BeforeEntryID:   before,
-				Raw:             true,
-			})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "internal", "reading session log: "+err.Error())
-				return
-			}
-			writeJSON(w, http.StatusOK, sessionRawTranscriptResponse{
-				ID:         info.ID,
-				Template:   info.Template,
-				Format:     "raw",
-				Messages:   transcript.RawMessages,
-				Pagination: transcript.Session.Pagination,
-			})
-			return
-		}
+	s.writeSessionTranscriptFallback(w, r, info, handle, wantRaw)
+}
 
-		transcript, err := handle.Transcript(r.Context(), worker.TranscriptRequest{
-			TailCompactions: tail,
-			BeforeEntryID:   before,
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "reading session log: "+err.Error())
-			return
-		}
-		sess := transcript.Session
-
-		turns := make([]outputTurn, 0, len(sess.Messages))
-		for _, entry := range sess.Messages {
-			turn := entryToTurn(entry)
-			if turn.Text == "" {
-				continue
-			}
-			turns = append(turns, turn)
-		}
-		writeJSON(w, http.StatusOK, sessionTranscriptResponse{
+func (s *Server) writeSessionTranscriptHistory(w http.ResponseWriter, r *http.Request, info session.Info, handle worker.Handle, wantRaw bool) {
+	tail := sessionTranscriptTail(r)
+	request := worker.TranscriptRequest{
+		TailCompactions: tail,
+		BeforeEntryID:   r.URL.Query().Get("before"),
+		Raw:             wantRaw,
+	}
+	transcript, err := handle.Transcript(r.Context(), request)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "reading session log: "+err.Error())
+		return
+	}
+	if wantRaw {
+		writeJSON(w, http.StatusOK, sessionRawTranscriptResponse{
 			ID:         info.ID,
 			Template:   info.Template,
-			Format:     "conversation",
-			Turns:      turns,
-			Pagination: sess.Pagination,
+			Format:     "raw",
+			Messages:   transcript.RawMessages,
+			Pagination: transcript.Session.Pagination,
 		})
 		return
 	}
 
+	sess := transcript.Session
+	turns := make([]outputTurn, 0, len(sess.Messages))
+	for _, entry := range sess.Messages {
+		turn := entryToTurn(entry)
+		if turn.Text != "" {
+			turns = append(turns, turn)
+		}
+	}
+	writeJSON(w, http.StatusOK, sessionTranscriptResponse{
+		ID:         info.ID,
+		Template:   info.Template,
+		Format:     "conversation",
+		Turns:      turns,
+		Pagination: sess.Pagination,
+	})
+}
+
+func sessionTranscriptTail(r *http.Request) int {
+	tail := 0
+	if v := r.URL.Query().Get("tail"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			tail = n
+		}
+	}
+	return tail
+}
+
+func (s *Server) writeSessionTranscriptFallback(w http.ResponseWriter, r *http.Request, info session.Info, handle worker.Handle, wantRaw bool) {
 	if wantRaw {
 		writeJSON(w, http.StatusOK, sessionRawTranscriptResponse{
 			ID:       info.ID,

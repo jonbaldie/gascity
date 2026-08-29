@@ -84,6 +84,10 @@ func doSupervisorStart(stdout, stderr io.Writer) int {
 		return 1
 	}
 	lock.Close() //nolint:errcheck // release probe lock
+	return startSupervisorProcess(stdout, stderr)
+}
+
+func startSupervisorProcess(stdout, stderr io.Writer) int {
 
 	gcPath, err := os.Executable()
 	if err != nil {
@@ -720,20 +724,24 @@ func launchdSupervisorHome(data []byte) (string, bool) {
 		if !ok || start.Name.Local != "dict" {
 			continue
 		}
-		root, err := parsePlistDict(dec)
-		if err != nil {
-			return "", false
-		}
-		env, ok := root["EnvironmentVariables"]
-		if !ok || env.dict == nil {
-			return "", false
-		}
-		gcHome, ok := env.dict["GC_HOME"]
-		if !ok || gcHome.text == "" {
-			return "", false
-		}
-		return filepath.Clean(gcHome.text), true
+		return launchdHomeFromRoot(dec)
 	}
+}
+
+func launchdHomeFromRoot(dec *xml.Decoder) (string, bool) {
+	root, err := parsePlistDict(dec)
+	if err != nil {
+		return "", false
+	}
+	env, ok := root["EnvironmentVariables"]
+	if !ok || env.dict == nil {
+		return "", false
+	}
+	gcHome, ok := env.dict["GC_HOME"]
+	if !ok || gcHome.text == "" {
+		return "", false
+	}
+	return filepath.Clean(gcHome.text), true
 }
 
 func parsePlistDict(dec *xml.Decoder) (map[string]plistValue, error) {
@@ -746,39 +754,10 @@ func parsePlistDict(dec *xml.Decoder) (map[string]plistValue, error) {
 		}
 		switch tok := tok.(type) {
 		case xml.StartElement:
-			switch tok.Name.Local {
-			case "key":
-				var key string
-				if err := dec.DecodeElement(&key, &tok); err != nil {
-					return nil, err
-				}
-				currentKey = key
-			case "string":
-				var value string
-				if err := dec.DecodeElement(&value, &tok); err != nil {
-					return nil, err
-				}
-				if currentKey != "" {
-					dict[currentKey] = plistValue{text: value}
-					currentKey = ""
-				}
-			case "dict":
-				nested, err := parsePlistDict(dec)
-				if err != nil {
-					return nil, err
-				}
-				if currentKey != "" {
-					dict[currentKey] = plistValue{dict: nested}
-					currentKey = ""
-				}
-			default:
-				if err := skipXMLElement(dec); err != nil {
-					return nil, err
-				}
-				if currentKey != "" {
-					dict[currentKey] = plistValue{}
-					currentKey = ""
-				}
+			var err error
+			currentKey, err = parsePlistStartElement(dec, dict, currentKey, tok)
+			if err != nil {
+				return nil, err
 			}
 		case xml.EndElement:
 			if tok.Name.Local == "dict" {
@@ -786,6 +765,59 @@ func parsePlistDict(dec *xml.Decoder) (map[string]plistValue, error) {
 			}
 		}
 	}
+}
+
+func parsePlistStartElement(dec *xml.Decoder, dict map[string]plistValue, currentKey string, start xml.StartElement) (string, error) {
+	switch start.Name.Local {
+	case "key":
+		return parsePlistKey(dec, start)
+	case "string":
+		return parsePlistString(dec, dict, currentKey, start)
+	case "dict":
+		return parsePlistNestedDict(dec, dict, currentKey)
+	default:
+		return skipPlistValue(dec, dict, currentKey)
+	}
+}
+
+func parsePlistKey(dec *xml.Decoder, start xml.StartElement) (string, error) {
+	var key string
+	if err := dec.DecodeElement(&key, &start); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func parsePlistString(dec *xml.Decoder, dict map[string]plistValue, currentKey string, start xml.StartElement) (string, error) {
+	var value string
+	if err := dec.DecodeElement(&value, &start); err != nil {
+		return "", err
+	}
+	if currentKey != "" {
+		dict[currentKey] = plistValue{text: value}
+	}
+	return "", nil
+}
+
+func parsePlistNestedDict(dec *xml.Decoder, dict map[string]plistValue, currentKey string) (string, error) {
+	nested, err := parsePlistDict(dec)
+	if err != nil {
+		return "", err
+	}
+	if currentKey != "" {
+		dict[currentKey] = plistValue{dict: nested}
+	}
+	return "", nil
+}
+
+func skipPlistValue(dec *xml.Decoder, dict map[string]plistValue, currentKey string) (string, error) {
+	if err := skipXMLElement(dec); err != nil {
+		return "", err
+	}
+	if currentKey != "" {
+		dict[currentKey] = plistValue{}
+	}
+	return "", nil
 }
 
 func skipXMLElement(dec *xml.Decoder) error {
@@ -926,18 +958,9 @@ func installSupervisorLaunchd(data *supervisorServiceData, stdout, stderr io.Wri
 
 	path := supervisorLaunchdPlistPath()
 	legacyPresent := legacySupervisorTargetsCurrentHome(legacySupervisorLaunchdPlistPath())
-	existing, err := os.ReadFile(path)
-	hadCurrent := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "gc supervisor install: reading existing plist: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	existing, hadCurrent, err := prepareSupervisorLaunchdFile(path, content)
+	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := writeSupervisorServiceFile(path, []byte(content)); err != nil {
-		fmt.Fprintf(stderr, "gc supervisor install: writing plist: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	if err := unloadLegacySupervisorLaunchd(false); err != nil {
@@ -967,6 +990,21 @@ func installSupervisorLaunchd(data *supervisorServiceData, stdout, stderr io.Wri
 	return 0
 }
 
+func prepareSupervisorLaunchdFile(path, content string) ([]byte, bool, error) {
+	existing, err := os.ReadFile(path)
+	hadCurrent := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, fmt.Errorf("reading existing plist: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, false, err
+	}
+	if err := writeSupervisorServiceFile(path, []byte(content)); err != nil {
+		return nil, false, fmt.Errorf("writing plist: %w", err)
+	}
+	return existing, hadCurrent, nil
+}
+
 func uninstallSupervisorLaunchd(_ *supervisorServiceData, stdout, stderr io.Writer) int {
 	path := supervisorLaunchdPlistPath()
 	_ = supervisorLaunchctlRun("unload", path)
@@ -993,22 +1031,52 @@ func installSupervisorSystemd(data *supervisorServiceData, stdout, stderr io.Wri
 	path := supervisorSystemdServicePath()
 	service := supervisorSystemdServiceName()
 	legacyPresent := legacySupervisorTargetsCurrentHome(legacySupervisorSystemdServicePath())
-	existing, err := os.ReadFile(path)
-	hadCurrent := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "gc supervisor install: reading existing unit: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	existing, hadCurrent, contentChanged, err := prepareSupervisorSystemdFile(path, content)
+	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	contentChanged := string(existing) != content
-	if err := writeSupervisorServiceFile(path, []byte(content)); err != nil {
-		fmt.Fprintf(stderr, "gc supervisor install: writing unit: %v\n", err) //nolint:errcheck // best-effort stderr
+
+	if err := runSupervisorSystemdInstallSteps(path, service, existing, hadCurrent); err != nil {
+		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if err := unloadLegacySupervisorSystemd(false); err != nil {
+		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
+	if err := activateSupervisorSystemd(path, service, contentChanged, existing, hadCurrent, legacyPresent); err != nil {
+		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if err := unloadLegacySupervisorSystemd(true); err != nil {
+		fmt.Fprintf(stderr, "gc supervisor install: warning: %v\n", err) //nolint:errcheck // best-effort stderr
+	} else {
+		_ = supervisorSystemctlRun("--user", "daemon-reload")
+	}
+
+	fmt.Fprintf(stdout, "Installed systemd service: %s\n", path) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+func prepareSupervisorSystemdFile(path, content string) ([]byte, bool, bool, error) {
+	existing, err := os.ReadFile(path)
+	hadCurrent := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, false, fmt.Errorf("reading existing unit: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, false, false, err
+	}
+	contentChanged := string(existing) != content
+	if err := writeSupervisorServiceFile(path, []byte(content)); err != nil {
+		return nil, false, false, fmt.Errorf("writing unit: %w", err)
+	}
+	return existing, hadCurrent, contentChanged, nil
+}
+
+func runSupervisorSystemdInstallSteps(path, service string, existing []byte, hadCurrent bool) error {
 	for _, args := range [][]string{
 		{"--user", "daemon-reload"},
 		{"--user", "enable", service},
@@ -1021,56 +1089,40 @@ func installSupervisorSystemd(data *supervisorServiceData, stdout, stderr io.Wri
 				rollbackErr = rollbackNewSupervisorSystemdInstall(path, service, false)
 			}
 			if rollbackErr != nil {
-				fmt.Fprintf(stderr, "gc supervisor install: rollback after systemctl %s failure: %v\n", strings.Join(args, " "), rollbackErr) //nolint:errcheck // best-effort stderr
+				return fmt.Errorf("rollback after systemctl %s failure: %v; systemctl %s: %w", strings.Join(args, " "), rollbackErr, strings.Join(args, " "), err)
 			}
-			fmt.Fprintf(stderr, "gc supervisor install: systemctl %s: %v\n", strings.Join(args, " "), err) //nolint:errcheck // best-effort stderr
-			return 1
+			return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
 		}
 	}
-	if err := unloadLegacySupervisorSystemd(false); err != nil {
-		fmt.Fprintf(stderr, "gc supervisor install: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
+	return nil
+}
 
-	if contentChanged && supervisorSystemctlActive(service) {
-		args := []string{"--user", "restart", service}
-		if err := supervisorSystemctlRun(args...); err != nil {
-			var rollbackErr error
-			if hadCurrent {
-				rollbackErr = restorePreviousSupervisorSystemdInstall(path, service, existing, true)
-			} else {
-				rollbackErr = rollbackNewSupervisorSystemdInstall(path, service, legacyPresent)
-			}
-			if rollbackErr != nil {
-				fmt.Fprintf(stderr, "gc supervisor install: rollback after systemctl %s failure: %v\n", strings.Join(args, " "), rollbackErr) //nolint:errcheck // best-effort stderr
-			}
-			fmt.Fprintf(stderr, "gc supervisor install: systemctl %s: %v\n", strings.Join(args, " "), err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	} else if !supervisorSystemctlActive(service) {
-		args := []string{"--user", "start", service}
-		if err := supervisorSystemctlRun(args...); err != nil {
-			var rollbackErr error
-			if hadCurrent {
-				rollbackErr = restorePreviousSupervisorSystemdInstall(path, service, existing, true)
-			} else {
-				rollbackErr = rollbackNewSupervisorSystemdInstall(path, service, legacyPresent)
-			}
-			if rollbackErr != nil {
-				fmt.Fprintf(stderr, "gc supervisor install: rollback after systemctl %s failure: %v\n", strings.Join(args, " "), rollbackErr) //nolint:errcheck // best-effort stderr
-			}
-			fmt.Fprintf(stderr, "gc supervisor install: systemctl %s: %v\n", strings.Join(args, " "), err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+func activateSupervisorSystemd(path, service string, contentChanged bool, existing []byte, hadCurrent, legacyPresent bool) error {
+	active := supervisorSystemctlActive(service)
+	if contentChanged && active {
+		return runSupervisorSystemdActivation(path, service, "restart", existing, hadCurrent, legacyPresent)
 	}
-	if err := unloadLegacySupervisorSystemd(true); err != nil {
-		fmt.Fprintf(stderr, "gc supervisor install: warning: %v\n", err) //nolint:errcheck // best-effort stderr
-	} else {
-		_ = supervisorSystemctlRun("--user", "daemon-reload")
+	if active {
+		return nil
 	}
+	return runSupervisorSystemdActivation(path, service, "start", existing, hadCurrent, legacyPresent)
+}
 
-	fmt.Fprintf(stdout, "Installed systemd service: %s\n", path) //nolint:errcheck // best-effort stdout
-	return 0
+func runSupervisorSystemdActivation(path, service, verb string, existing []byte, hadCurrent, legacyPresent bool) error {
+	args := []string{"--user", verb, service}
+	if err := supervisorSystemctlRun(args...); err != nil {
+		var rollbackErr error
+		if hadCurrent {
+			rollbackErr = restorePreviousSupervisorSystemdInstall(path, service, existing, true)
+		} else {
+			rollbackErr = rollbackNewSupervisorSystemdInstall(path, service, legacyPresent)
+		}
+		if rollbackErr != nil {
+			return fmt.Errorf("rollback after systemctl %s failure: %v; systemctl %s: %w", strings.Join(args, " "), rollbackErr, strings.Join(args, " "), err)
+		}
+		return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
 }
 
 func uninstallSupervisorSystemd(_ *supervisorServiceData, stdout, stderr io.Writer) int {

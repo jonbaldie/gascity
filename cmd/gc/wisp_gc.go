@@ -13,13 +13,13 @@ import (
 // crashTracker and idleTracker: nil means disabled.
 type wispGC interface {
 	// shouldRun returns true if enough time has elapsed since the last run.
-	shouldRun(now time.Time) bool
+	shouldRun(_ time.Time) bool
 
 	// runGC lists closed molecules, deletes those older than TTL, and returns
 	// the count of purged entries. Errors from individual deletes are
 	// best-effort and surfaced without stopping the purge; the returned error
 	// also covers list failures.
-	runGC(store beads.Store, now time.Time) (int, error)
+	runGC(_ beads.Store, _ time.Time) (int, error)
 }
 
 // memoryWispGC is the production implementation of wispGC.
@@ -28,6 +28,11 @@ type memoryWispGC struct {
 	ttl      time.Duration
 	lastRun  time.Time
 }
+
+var (
+	_ = (*memoryWispGC).shouldRun
+	_ = (*memoryWispGC).runGC
+)
 
 // newWispGC creates a wisp GC tracker. Returns nil if disabled (interval or
 // TTL is zero). Callers nil-guard before use.
@@ -115,6 +120,24 @@ func collectExpiredBeadClosure(store beads.Store, rootID string) ([]string, erro
 	if store == nil {
 		return nil, fmt.Errorf("bead store unavailable")
 	}
+	rootOwned, err := listExpiredBeadRootOwned(store, rootID)
+	if err != nil {
+		return nil, err
+	}
+	walker := expiredBeadClosureWalker{
+		store:     store,
+		rootID:    rootID,
+		rootOwned: rootOwned,
+		seen:      make(map[string]struct{}, len(rootOwned)+1),
+		ids:       make([]string, 0, len(rootOwned)+1),
+	}
+	if err := walker.visit(rootID); err != nil {
+		return nil, err
+	}
+	return walker.ids, nil
+}
+
+func listExpiredBeadRootOwned(store beads.Store, rootID string) ([]string, error) {
 	rootOwned := make([]string, 0, 4)
 	related, err := store.List(beads.ListQuery{
 		Metadata:      map[string]string{"gc.root_bead_id": rootID},
@@ -128,59 +151,81 @@ func collectExpiredBeadClosure(store beads.Store, rootID string) ([]string, erro
 			rootOwned = append(rootOwned, bead.ID)
 		}
 	}
+	return rootOwned, nil
+}
 
-	seen := make(map[string]struct{}, len(rootOwned)+1)
-	ids := make([]string, 0, len(rootOwned)+1)
-	var visit func(string) error
-	visit = func(id string) error {
-		if id == "" {
-			return nil
-		}
-		if _, ok := seen[id]; ok {
-			return nil
-		}
-		seen[id] = struct{}{}
+type expiredBeadClosureWalker struct {
+	store     beads.Store
+	rootID    string
+	rootOwned []string
+	seen      map[string]struct{}
+	ids       []string
+}
 
-		if id == rootID {
-			for _, relatedID := range rootOwned {
-				if err := visit(relatedID); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Treat structural parentage as workflow ownership. Some molecule step
-		// beads are linked only by ParentID / parent-child deps and do not carry
-		// gc.root_bead_id metadata, so GC must follow those ownership edges while
-		// still ignoring non-ownership deps such as blocks or waits-for.
-		children, err := store.Children(id, beads.IncludeClosed)
-		if err != nil {
-			return fmt.Errorf("list children for %s: %w", id, err)
-		}
-		for _, child := range children {
-			if err := visit(child.ID); err != nil {
-				return err
-			}
-		}
-
-		upDeps, err := store.DepList(id, "up")
-		if err != nil {
-			return fmt.Errorf("list dependents for %s: %w", id, err)
-		}
-		for _, dep := range upDeps {
-			if dep.Type != "parent-child" || dep.IssueID == "" {
-				continue
-			}
-			if err := visit(dep.IssueID); err != nil {
-				return err
-			}
-		}
-
-		ids = append(ids, id)
+func (w *expiredBeadClosureWalker) visit(id string) error {
+	if id == "" {
 		return nil
 	}
-	if err := visit(rootID); err != nil {
-		return nil, err
+	if _, ok := w.seen[id]; ok {
+		return nil
 	}
-	return ids, nil
+	w.seen[id] = struct{}{}
+
+	if id == w.rootID {
+		if err := w.visitRootOwned(); err != nil {
+			return err
+		}
+	}
+
+	// Treat structural parentage as workflow ownership. Some molecule step
+	// beads are linked only by ParentID / parent-child deps and do not carry
+	// gc.root_bead_id metadata, so GC must follow those ownership edges while
+	// still ignoring non-ownership deps such as blocks or waits-for.
+	if err := w.visitChildren(id); err != nil {
+		return err
+	}
+	if err := w.visitParentChildDependents(id); err != nil {
+		return err
+	}
+
+	w.ids = append(w.ids, id)
+	return nil
+}
+
+func (w *expiredBeadClosureWalker) visitRootOwned() error {
+	for _, relatedID := range w.rootOwned {
+		if err := w.visit(relatedID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *expiredBeadClosureWalker) visitChildren(id string) error {
+	children, err := w.store.Children(id, beads.IncludeClosed)
+	if err != nil {
+		return fmt.Errorf("list children for %s: %w", id, err)
+	}
+	for _, child := range children {
+		if err := w.visit(child.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *expiredBeadClosureWalker) visitParentChildDependents(id string) error {
+	upDeps, err := w.store.DepList(id, "up")
+	if err != nil {
+		return fmt.Errorf("list dependents for %s: %w", id, err)
+	}
+	for _, dep := range upDeps {
+		if dep.Type != "parent-child" || dep.IssueID == "" {
+			continue
+		}
+		if err := w.visit(dep.IssueID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

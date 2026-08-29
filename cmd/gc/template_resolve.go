@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/agent"
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/citylayout"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/convergence"
@@ -33,6 +34,22 @@ import (
 	"github.com/gastownhall/gascity/internal/shellquote"
 )
 
+func (p *agentBuildParams) sharedSkillCatalogSnapshotForAgent(agent *config.Agent) *materialize.CityCatalog {
+	if p == nil || agent == nil {
+		return nil
+	}
+	rigName := agentRigScopeName(agent, p.rigs)
+	if rigName != "" && p.failedRigSkillCatalogs != nil && p.failedRigSkillCatalogs[rigName] {
+		return nil
+	}
+	if p.rigSkillCatalogs != nil && rigName != "" {
+		if cat := p.rigSkillCatalogs[rigName]; cat != nil {
+			return cat
+		}
+	}
+	return p.skillCatalog
+}
+
 const (
 	startupPromptDeliveredEnv = "GC_STARTUP_PROMPT_DELIVERED"
 	managedSessionHookEnv     = "GC_MANAGED_SESSION_HOOK"
@@ -40,35 +57,7 @@ const (
 
 // TemplateParams holds all resolved values needed to start a session.
 // This is a pure data type — no side effects, no provider references.
-type TemplateParams struct {
-	// Command is the resolved provider command string.
-	Command string
-	// Prompt is the fully rendered prompt (with beacon).
-	Prompt string
-	// Env is the merged environment (passthrough + provider + agent + passthrough vars).
-	Env map[string]string
-	// Hints contains startup behavior (pre_start, session_setup, etc.).
-	Hints agent.StartupHints
-	// WorkDir is the resolved absolute working directory.
-	WorkDir string
-	// SessionName is the computed tmux session name.
-	SessionName string
-	// Alias is the human-readable session identifier used for commands and mail.
-	Alias string
-	// ConfiguredNamedIdentity marks a canonical named session bead reserved in config.
-	ConfiguredNamedIdentity string
-	// ConfiguredNamedMode records the controller mode for canonical named sessions.
-	ConfiguredNamedMode string
-	// FPExtra carries additional fingerprint data (pool config, etc.).
-	FPExtra map[string]string
-	// ResolvedProvider is the resolved provider spec (for ACP routing, etc.).
-	ResolvedProvider *config.ResolvedProvider
-	// TemplateName is the config template name (pool base name or qualified name).
-	// For pool instances this is the base template (e.g., "dog"), not the instance.
-	TemplateName string
-	// InstanceName is the qualified instance name used for display and events.
-	// For non-expanding templates it equals TemplateName; for pool instances it's "dog-1".
-	InstanceName string
+type templateParamsSession struct {
 	// RigName is the resolved rig association (empty if none).
 	RigName string
 	// RigRoot is the absolute path to the associated rig root (empty if none).
@@ -107,14 +96,64 @@ type TemplateParams struct {
 	MCPServers []runtime.MCPServerConfig
 }
 
+type TemplateParams struct {
+	// Command is the resolved provider command string.
+	Command string
+	// Prompt is the fully rendered prompt (with beacon).
+	Prompt string
+	// Env is the merged environment (passthrough + provider + agent + passthrough vars).
+	Env map[string]string
+	// Hints contains startup behavior (pre_start, session_setup, etc.).
+	Hints agent.StartupHints
+	// WorkDir is the resolved absolute working directory.
+	WorkDir string
+	// SessionName is the computed tmux session name.
+	SessionName string
+	// Alias is the human-readable session identifier used for commands and mail.
+	Alias string
+	// ConfiguredNamedIdentity marks a canonical named session bead reserved in config.
+	ConfiguredNamedIdentity string
+	// ConfiguredNamedMode records the controller mode for canonical named sessions.
+	ConfiguredNamedMode string
+	// FPExtra carries additional fingerprint data (pool config, etc.).
+	FPExtra map[string]string
+	// ResolvedProvider is the resolved provider spec (for ACP routing, etc.).
+	ResolvedProvider *config.ResolvedProvider
+	// TemplateName is the config template name (pool base name or qualified name).
+	// For pool instances this is the base template (e.g., "dog"), not the instance.
+	TemplateName string
+	// InstanceName is the qualified instance name used for display and events.
+	// For non-expanding templates it equals TemplateName; for pool instances it's "dog-1".
+	InstanceName string
+	templateParamsSession
+}
+
 // DisplayName returns the name to use for log messages and event subjects.
 // For pool instances this is the instance name (e.g., "dog-1"); for
 // non-expanding templates it equals TemplateName.
+func templateParamsFieldAnchor(tp TemplateParams) {
+	_ = tp.templateParamsSession
+}
+
 func (tp TemplateParams) DisplayName() string {
 	if tp.InstanceName != "" {
 		return tp.InstanceName
 	}
 	return tp.TemplateName
+}
+
+type templateResolutionContext struct {
+	resolved         *config.ResolvedProvider
+	sessionTransport string
+	workDir          string
+	rigName          string
+	rigRoot          string
+	agentBase        string
+	overlayDir       string
+	sessName         string
+	sessionBeadID    string
+	agentEnv         map[string]string
+	hasHooks         bool
 }
 
 // resolveTemplate computes all session parameters from a config.Agent.
@@ -124,250 +163,43 @@ func (tp TemplateParams) DisplayName() string {
 // qualifiedName is the agent's canonical identity. fpExtra carries additional
 // fingerprint data (e.g., pool bounds); pass nil for pool instances.
 func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, fpExtra map[string]string) (TemplateParams, error) {
-	// Step 1: Resolve provider preset.
-	resolved, err := config.ResolveProvider(cfgAgent, p.workspace, p.providers, p.lookPath)
+	ctx, err := resolveTemplateBase(p, cfgAgent, qualifiedName)
 	if err != nil {
-		return TemplateParams{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
+		return TemplateParams{}, err
 	}
-	sessionTransport := config.ResolveSessionCreateTransport(cfgAgent.Session, resolved)
-	// Step 2: Validate session vs provider compatibility.
-	if sessionTransport == "acp" && !resolved.SupportsACP {
-		return TemplateParams{}, fmt.Errorf("agent %q: session = \"acp\" but provider %q does not support ACP (set supports_acp = true on the provider)", qualifiedName, resolved.Name)
-	}
+	resolved := ctx.resolved
+	sessionTransport := ctx.sessionTransport
+	workDir := ctx.workDir
+	rigName := ctx.rigName
+	rigRoot := ctx.rigRoot
+	overlayDir := ctx.overlayDir
 
-	// Step 3: Expand dir template.
-	dirCtx := sessionSetupContextForAgent(p.cityPath, p.cityName, qualifiedName, cfgAgent, p.rigs)
-	workDir, err := resolveConfiguredWorkDir(p.cityPath, p.cityName, qualifiedName, cfgAgent, p.rigs)
+	command, copyFiles, err := resolveTemplateCommandAndFiles(p, qualifiedName, ctx)
 	if err != nil {
-		return TemplateParams{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
-	}
-	rigName := dirCtx.Rig
-	rigRoot := dirCtx.RigRoot
-	agentBase := dirCtx.AgentBase
-
-	// Step 4: Resolve overlay directory.
-	overlayDir := resolveOverlayDir(cfgAgent.OverlayDir, p.cityPath)
-
-	// Step 5: Build copy_files and command with settings args + schema defaults.
-	var copyFiles []runtime.CopyEntry
-	var command string
-	if sessionTransport == "acp" {
-		command = resolved.ACPCommandString()
-	} else {
-		command = resolved.CommandString()
-	}
-	// Append schema-derived default args (e.g., --dangerously-skip-permissions
-	// from EffectiveDefaults["permission_mode"] = "unrestricted").
-	if defaultArgs := resolved.ResolveDefaultArgs(); len(defaultArgs) > 0 {
-		command = command + " " + shellquote.Join(defaultArgs)
-	}
-	providerFamily := resolvedProviderLaunchFamily(resolved)
-	sa, err := ensureClaudeSettingsArgs(p.fs, p.cityPath, providerFamily, p.stderr)
-	if err != nil {
-		return TemplateParams{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
-	}
-	if sa != "" {
-		command = command + " " + sa
-		settingsFile, relDst := claudeSettingsSource(p.cityPath)
-		if settingsFile != "" {
-			copyFiles = append(copyFiles, runtime.CopyEntry{
-				Src: settingsFile, RelDst: relDst,
-				Probed: true, ContentHash: runtime.HashPathContent(settingsFile),
-			})
-		}
-	}
-	scriptsDir := citylayout.ScriptsPath(p.cityPath)
-	if info, sErr := os.Stat(scriptsDir); sErr == nil && info.IsDir() {
-		copyFiles = append(copyFiles, runtime.CopyEntry{
-			Src: scriptsDir, RelDst: path.Join(".gc", "scripts"),
-			Probed: true, ContentHash: runtime.HashPathContent(scriptsDir),
-		})
-	}
-	copyFiles = stageHookFiles(copyFiles, p.cityPath, workDir)
-
-	// Step 6: Compute session name.
-	// Uses bead-derived naming ("s-{beadID}") when a bead store is available,
-	// falling back to the legacy SessionNameFor for backward compatibility.
-	tmplName := templateNameFor(cfgAgent, qualifiedName)
-	sessName := p.resolveSessionName(qualifiedName, tmplName)
-
-	// Step 7: Resolve session bead ID for traceability.
-	// Look up the session bead by session_name to get the bead ID (e.g., mc-cnf).
-	// This is what MC uses to link beads → session logs.
-	sessionBeadID := ""
-	if p.sessionBeads != nil {
-		for _, b := range p.sessionBeads.Open() {
-			if b.Metadata["session_name"] == sessName {
-				sessionBeadID = b.ID
-				break
-			}
-		}
-	}
-	if sessionBeadID == "" && p.beadStore != nil {
-		if all, err := session.ExactMetadataSessionCandidates(p.beadStore, false, map[string]string{"session_name": sessName}); err == nil {
-			for _, b := range all {
-				if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
-					continue
-				}
-				if b.Metadata["session_name"] == sessName {
-					sessionBeadID = b.ID
-					break
-				}
-			}
-		}
-	}
-	if sessionBeadID == "" {
-		sessionBeadID = qualifiedName
+		return TemplateParams{}, err
 	}
 
-	// Step 8: Build agent environment.
-	agentEnv := map[string]string{
-		"GC_SESSION_NAME":     sessName,
-		"GC_SESSION_ID":       sessionBeadID,
-		"GC_TEMPLATE":         templateNameFor(cfgAgent, qualifiedName),
-		"GC_SESSION_ORIGIN":   "ephemeral",
-		"GC_AGENT":            sessName,
-		"GC_ALIAS":            qualifiedName,
-		"BEADS_ACTOR":         sessName,
-		"GC_DIR":              workDir,
-		"GC_BEADS_SCOPE_ROOT": p.cityPath,
-		// Explicit empty values matter here. tmux session creation uses `env -u`
-		// only for keys present with empty strings, which prevents stale rig
-		// scope from leaking out of the tmux server's inherited environment.
-		"GC_RIG":      "",
-		"GC_RIG_ROOT": "",
-		"BEADS_DIR":   "",
-		// GT_ROOT stays city-scoped by default. bd formula discovery falls back
-		// to $GT_ROOT/.beads/formulas when agents run outside the city/rig repo
-		// roots (for example under .gc/agents/... or .gc/worktrees/...).
-		// Rig-scoped agents override the rig-specific keys below.
-		"GT_ROOT": p.cityPath,
-	}
-	for key, value := range citylayout.CityRuntimeEnvMap(p.cityPath) {
-		agentEnv[key] = value
-	}
-	agentEnv["GC_BEADS"] = rawBeadsProviderForScope(rigRoot, p.cityPath)
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		agentEnv["GC_BIN"] = exe
-	}
-	for key, value := range sessionDoltEnv(p.cityPath, rigRoot, p.rigs) {
-		agentEnv[key] = value
-	}
-	if rigName != "" {
-		agentEnv["GC_RIG"] = rigName
-		agentEnv["GC_RIG_ROOT"] = rigRoot
-		agentEnv["BEADS_DIR"] = filepath.Join(rigRoot, ".beads")
-		agentEnv["GC_BEADS_SCOPE_ROOT"] = rigRoot
-	}
+	sessName, sessionBeadID := resolveTemplateSessionIdentity(p, cfgAgent, qualifiedName)
 
-	// Step 9: Render prompt with beacon.
-	var prompt string
-	// Merge fragment sources: V1 global_fragments + inject_fragments,
-	// per-agent append_fragments, imported-pack [agent_defaults].append_fragments,
-	// then city-level [agent_defaults].append_fragments.
-	fragments := effectivePromptFragments(
-		p.globalFragments,
-		cfgAgent.InjectFragments,
-		cfgAgent.AppendFragments,
-		cfgAgent.InheritedAppendFragments,
-		p.appendFragments,
-	)
-	prompt = renderPrompt(p.fs, p.cityPath, p.cityName, cfgAgent.PromptTemplate, PromptContext{
-		CityRoot:      p.cityPath,
-		AgentName:     qualifiedName,
-		TemplateName:  cfgAgent.Name,
-		RigName:       rigName,
-		RigRoot:       rigRoot,
-		WorkDir:       workDir,
-		IssuePrefix:   findRigPrefix(rigName, p.rigs),
-		DefaultBranch: defaultBranchFor(workDir),
-		WorkQuery:     expandAgentCommandTemplate(p.cityPath, p.cityName, cfgAgent, p.rigs, "work_query", cfgAgent.EffectiveWorkQuery(), p.stderr),
-		SlingQuery:    expandAgentCommandTemplate(p.cityPath, p.cityName, cfgAgent, p.rigs, "sling_query", cfgAgent.EffectiveSlingQuery(), p.stderr),
-		Env:           cfgAgent.Env,
-	}, p.sessionTemplate, p.stderr, p.packDirs, fragments, p.beadStore)
+	agentEnv := buildTemplateAgentEnv(p, cfgAgent, qualifiedName, sessName, sessionBeadID, workDir, rigName, rigRoot)
+
 	hasHooks := config.AgentHasHooks(cfgAgent, p.workspace, resolved.Name, p.providers)
-	beacon := runtime.FormatBeaconAt(p.cityName, qualifiedName, !hasHooks, p.beaconTime)
-	if prompt != "" {
-		prompt = beacon + "\n\n" + prompt
-	} else {
-		prompt = beacon
-	}
+	ctx.sessName = sessName
+	ctx.sessionBeadID = sessionBeadID
+	ctx.agentEnv = agentEnv
+	ctx.hasHooks = hasHooks
+	prompt := renderResolvedTemplatePrompt(p, cfgAgent, qualifiedName, ctx)
 
-	// Step 9b: Append the assigned-skills appendix when the agent
-	// has a vendor sink, hasn't opted out, AND the runtime actually
-	// delivers the skills to the session workdir. The appendix claims
-	// "these skills are materialized in your provider's skill
-	// directory and load automatically" — that claim has to match
-	// reality, so we gate on the same availability conditions as
-	// materialization itself:
-	//
-	//   - Stage-1-eligible runtime + workdir == scope root: stage 1
-	//     wrote the sink into the scope root the agent sees.
-	//   - Stage-2-eligible runtime (regardless of workdir): the
-	//     session PreStart invokes `gc internal materialize-skills`
-	//     into the session workdir before the agent starts.
-	//
-	// Agents for which neither path delivers (ACP, k8s, hybrid,
-	// subprocess with WorkDir ≠ scope root — because subprocess
-	// doesn't execute PreStart) get no appendix; we'd be lying to
-	// them. Discovered via the pass-1 Codex review.
-	if effectiveInjectAssignedSkills(cfgAgent) {
-		wsProvider := ""
-		if p.workspace != nil {
-			wsProvider = p.workspace.Provider
-		}
-		provider := effectiveAgentProviderFamily(cfgAgent, wsProvider, p.providers)
-		if _, ok := materialize.VendorSink(provider); ok {
-			scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
-			canonWorkDir := canonicaliseFilePath(workDir, p.cityPath)
-			stage1Delivers := canStage1Materialize(p.sessionProvider, cfgAgent) && canonWorkDir == scopeRoot
-			stage2Delivers := isStage2EligibleSession(p.sessionProvider, cfgAgent)
-			if stage1Delivers || stage2Delivers {
-				var agentCat materialize.AgentCatalog
-				if cfgAgent.SkillsDir != "" {
-					// Best-effort: a transient I/O failure loading the
-					// agent catalog shouldn't break the prompt render.
-					// The error is already surfaced via
-					// effectiveSkillsForAgent's stderr path earlier in
-					// the call graph.
-					if c, err := materialize.LoadAgentCatalog(cfgAgent.SkillsDir); err == nil {
-						agentCat = c
-					}
-				}
-				if frag := buildAssignedSkillsPromptFragment(cfgAgent, p.sharedSkillCatalogForAgent(cfgAgent), agentCat); frag != "" {
-					prompt = prompt + "\n\n" + frag
-				}
-			}
-		}
-	}
+	prompt = appendTemplateAssignedSkillsPrompt(p, cfgAgent, ctx, prompt)
 
-	// Step 10: Merge environment layers.
 	env := convergence.ScrubTokenEnv(mergeEnv(passthroughEnv(), expandEnvMap(resolved.Env), expandEnvMap(cfgAgent.Env), agentEnv))
 
-	// Step 11: Expand session setup templates.
-	configDir := p.cityPath
-	if cfgAgent.SourceDir != "" {
-		configDir = cfgAgent.SourceDir
-	}
-	setupCtx := SessionSetupContext{
-		Session:   sessName,
-		Agent:     qualifiedName,
-		AgentBase: agentBase,
-		Rig:       rigName,
-		RigRoot:   rigRoot,
-		CityRoot:  p.cityPath,
-		CityName:  p.cityName,
-		WorkDir:   workDir,
-		ConfigDir: configDir,
-	}
-	if strings.Contains(command, "{{") {
-		expanded := expandSessionSetup([]string{command}, setupCtx)
-		command = expanded[0]
-	}
-	expandedSetup := expandSessionSetup(cfgAgent.SessionSetup, setupCtx)
-	resolvedScript := resolveSetupScript(cfgAgent.SessionSetupScript, cfgAgent.SourceDir, p.cityPath)
-	expandedPreStart := expandSessionSetup(cfgAgent.PreStart, setupCtx)
-	expandedLive := expandSessionSetup(cfgAgent.SessionLive, setupCtx)
+	setup := resolveTemplateSetup(p, cfgAgent, qualifiedName, ctx, command)
+	command = setup.command
+	expandedSetup := setup.expandedSetup
+	resolvedScript := setup.resolvedScript
+	expandedPreStart := setup.expandedPreStart
+	expandedLive := setup.expandedLive
 
 	// Step 11b: Skill materialization integration (per engdocs
 	// skill-materialization.md § "When FingerprintExtra[\"skills:*\"]
@@ -378,107 +210,16 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 	// Stage-2 ineligible runtimes (subprocess/acp/k8s/hybrid/...) get
 	// neither — the materializer cannot reach them, so spurious
 	// fingerprint drift would cause pointless drain-restart cycles.
-	if isStage2EligibleSession(p.sessionProvider, cfgAgent) {
-		scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
-		canonWorkDir := canonicaliseFilePath(workDir, p.cityPath)
-		wsProvider := ""
-		if p.workspace != nil {
-			wsProvider = p.workspace.Provider
-		}
-		sharedCatalog := p.sharedSkillCatalogSnapshotForAgent(cfgAgent)
-		desired := effectiveSkillsForAgent(sharedCatalog, cfgAgent, wsProvider, p.providers, p.stderr)
-		if len(desired) > 0 {
-			fpExtra = mergeSkillFingerprintEntries(fpExtra, desired)
-			if canonWorkDir != scopeRoot {
-				// Pool instances inherit their skill catalog from the
-				// template, not the instance — namepool members (e.g.
-				// repo/furiosa from polecat) are not resolvable as
-				// standalone agents by `gc internal materialize-skills`.
-				// templateNameFor returns cfgAgent.PoolName for pool
-				// instances and qualifiedName for singletons.
-				materializeAgent := templateNameFor(cfgAgent, qualifiedName)
-				if sharedCatalog != nil {
-					if snapshot, err := encodeSharedCatalogSnapshot(*sharedCatalog); err == nil {
-						if writeSkillSnapshotFile(workDir, materializeAgent, snapshot) == "" {
-							removeSkillSnapshotFile(workDir, materializeAgent)
-						}
-					} else {
-						removeSkillSnapshotFile(workDir, materializeAgent)
-					}
-				} else {
-					removeSkillSnapshotFile(workDir, materializeAgent)
-				}
-				expandedPreStart = appendMaterializeSkillsPreStart(expandedPreStart, materializeAgent, workDir)
-			}
-		}
-	}
+	fpExtra, expandedPreStart = applyTemplateSkillMaterialization(p, cfgAgent, qualifiedName, ctx, fpExtra, expandedPreStart)
 
 	// Step 11c: MCP projection integration. Provider-native MCP config is
 	// session/runtime state rather than passive content, so every deliverable
 	// target contributes a projection hash to the runtime fingerprint. When the
 	// session workdir differs from the scope root, tmux sessions reconcile the
 	// workdir-local target via a hidden PreStart command before launch.
-	scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
-	canonWorkDir := canonicaliseFilePath(workDir, p.cityPath)
-	mcpCity := p.city
-	mcpCityIsSynthetic := false
-	if mcpCity == nil {
-		// Tests sometimes construct agentBuildParams directly without setting
-		// city. Build a minimal synthetic config.City so non-MCP resolution still
-		// works, but hard-error if that synthetic city resolves any effective MCP.
-		mcpCityIsSynthetic = true
-		mcpCity = &config.City{
-			Providers:         p.providers,
-			Rigs:              p.rigs,
-			PackGraphOnlyDirs: append([]string(nil), p.packDirs...),
-		}
-		if p.workspace != nil {
-			mcpCity.Workspace = *p.workspace
-		}
-		cityMCPDir := filepath.Join(p.cityPath, "mcp")
-		if info, err := os.Stat(cityMCPDir); err == nil && info.IsDir() {
-			mcpCity.PackMCPDir = cityMCPDir
-		}
-	}
-	mcpCatalog, mcpProjection, err := resolveAgentMCPProjection(
-		p.cityPath,
-		mcpCity,
-		cfgAgent,
-		qualifiedName,
-		workDir,
-		resolvedProviderLaunchFamily(resolved),
-	)
+	mcpServers, fpExtra, expandedPreStart, err := resolveTemplateMCPProjection(p, cfgAgent, qualifiedName, ctx, sessionTransport, fpExtra, expandedPreStart)
 	if err != nil {
-		return TemplateParams{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
-	}
-	if mcpCityIsSynthetic && len(mcpCatalog.Servers) > 0 {
-		return TemplateParams{}, fmt.Errorf(
-			"agent %q: resolveTemplate invoked without config.City but resolved %d MCP server(s) - "+
-				"tests exercising MCP must construct a real config.City (the synthetic fallback "+
-				"cannot see import/implicit/bootstrap layers and would diverge from production)",
-			qualifiedName, len(mcpCatalog.Servers),
-		)
-	}
-	if mcpProjection.Provider != "" && len(mcpCatalog.Servers) > 0 {
-		stage1Delivers := canStage1Materialize(p.sessionProvider, cfgAgent) && canonWorkDir == scopeRoot
-		stage2Delivers := isStage2EligibleSession(p.sessionProvider, cfgAgent) && canonWorkDir != scopeRoot
-		switch {
-		case stage1Delivers || stage2Delivers:
-			fpExtra = mergeMCPFingerprintEntry(fpExtra, mcpProjection)
-			if stage2Delivers {
-				projectAgent := templateNameFor(cfgAgent, qualifiedName)
-				expandedPreStart = appendProjectMCPPreStart(expandedPreStart, projectAgent, qualifiedName, workDir)
-			}
-		default:
-			return TemplateParams{}, fmt.Errorf(
-				"agent %q: effective MCP cannot be delivered to workdir %q with session provider %q",
-				qualifiedName, workDir, p.sessionProvider,
-			)
-		}
-	}
-	var mcpServers []runtime.MCPServerConfig
-	if sessionTransport == "acp" {
-		mcpServers = materialize.RuntimeMCPServers(mcpCatalog.Servers)
+		return TemplateParams{}, err
 	}
 
 	// Step 12: Build startup hints.
@@ -499,7 +240,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 		CopyFiles:              copyFiles,
 	}
 
-	return TemplateParams{
+	tp := TemplateParams{
 		Command:          command,
 		Prompt:           prompt,
 		Env:              env,
@@ -511,13 +252,376 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 		ResolvedProvider: resolved,
 		TemplateName:     templateNameFor(cfgAgent, qualifiedName),
 		InstanceName:     qualifiedName,
-		RigName:          rigName,
-		RigRoot:          rigRoot,
-		WakeMode:         cfgAgent.WakeMode,
-		IsACP:            sessionTransport == "acp",
-		HookEnabled:      hasHooks,
-		MCPServers:       mcpServers,
+	}
+	tp.RigName = rigName
+	tp.RigRoot = rigRoot
+	tp.WakeMode = cfgAgent.WakeMode
+	tp.IsACP = sessionTransport == "acp"
+	tp.HookEnabled = hasHooks
+	tp.MCPServers = mcpServers
+	return tp, nil
+}
+
+func resolveTemplateBase(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string) (templateResolutionContext, error) {
+	resolved, err := config.ResolveProvider(cfgAgent, p.workspace, p.providers, p.lookPath)
+	if err != nil {
+		return templateResolutionContext{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
+	}
+	sessionTransport := config.ResolveSessionCreateTransport(cfgAgent.Session, resolved)
+	if sessionTransport == "acp" && !resolved.SupportsACP {
+		return templateResolutionContext{}, fmt.Errorf("agent %q: session = \"acp\" but provider %q does not support ACP (set supports_acp = true on the provider)", qualifiedName, resolved.Name)
+	}
+	dirCtx := sessionSetupContextForAgent(p.cityPath, p.cityName, qualifiedName, cfgAgent, p.rigs)
+	workDir, err := resolveConfiguredWorkDir(p.cityPath, p.cityName, qualifiedName, cfgAgent, p.rigs)
+	if err != nil {
+		return templateResolutionContext{}, fmt.Errorf("agent %q: %w", qualifiedName, err)
+	}
+	return templateResolutionContext{
+		resolved:         resolved,
+		sessionTransport: sessionTransport,
+		workDir:          workDir,
+		rigName:          dirCtx.Rig,
+		rigRoot:          dirCtx.RigRoot,
+		agentBase:        dirCtx.AgentBase,
+		overlayDir:       resolveOverlayDir(cfgAgent.OverlayDir, p.cityPath),
 	}, nil
+}
+
+func resolveTemplateCommandAndFiles(p *agentBuildParams, qualifiedName string, ctx templateResolutionContext) (string, []runtime.CopyEntry, error) {
+	var copyFiles []runtime.CopyEntry
+	command := ctx.resolved.CommandString()
+	if ctx.sessionTransport == "acp" {
+		command = ctx.resolved.ACPCommandString()
+	}
+	if defaultArgs := ctx.resolved.ResolveDefaultArgs(); len(defaultArgs) > 0 {
+		command = command + " " + shellquote.Join(defaultArgs)
+	}
+	sa, err := ensureClaudeSettingsArgs(p.fs, p.cityPath, resolvedProviderLaunchFamily(ctx.resolved), p.stderr)
+	if err != nil {
+		return "", nil, fmt.Errorf("agent %q: %w", qualifiedName, err)
+	}
+	if sa != "" {
+		command = command + " " + sa
+		if settingsFile, relDst := claudeSettingsSource(p.cityPath); settingsFile != "" {
+			copyFiles = append(copyFiles, runtime.CopyEntry{
+				Src: settingsFile, RelDst: relDst,
+				Probed: true, ContentHash: runtime.HashPathContent(settingsFile),
+			})
+		}
+	}
+	scriptsDir := citylayout.ScriptsPath(p.cityPath)
+	if info, statErr := os.Stat(scriptsDir); statErr == nil && info.IsDir() {
+		copyFiles = append(copyFiles, runtime.CopyEntry{
+			Src: scriptsDir, RelDst: path.Join(".gc", "scripts"),
+			Probed: true, ContentHash: runtime.HashPathContent(scriptsDir),
+		})
+	}
+	return command, stageHookFiles(copyFiles, p.cityPath, ctx.workDir), nil
+}
+
+func resolveTemplateSessionIdentity(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string) (string, string) {
+	tmplName := templateNameFor(cfgAgent, qualifiedName)
+	sessName := p.resolveSessionName(qualifiedName, tmplName)
+	return sessName, resolveTemplateSessionBeadID(p, sessName, qualifiedName)
+}
+
+func resolveTemplateSessionBeadID(p *agentBuildParams, sessName, qualifiedName string) string {
+	if p.sessionBeads != nil {
+		for _, b := range p.sessionBeads.Open() {
+			if b.Metadata["session_name"] == sessName {
+				return b.ID
+			}
+		}
+	}
+	if p.beadStore != nil {
+		if id := resolveTemplateSessionBeadIDFromStore(p.beadStore, sessName); id != "" {
+			return id
+		}
+	}
+	return qualifiedName
+}
+
+func resolveTemplateSessionBeadIDFromStore(store beads.Store, sessName string) string {
+	all, err := session.ExactMetadataSessionCandidates(store, false, map[string]string{"session_name": sessName})
+	if err != nil {
+		return ""
+	}
+	for _, b := range all {
+		if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
+			continue
+		}
+		if b.Metadata["session_name"] == sessName {
+			return b.ID
+		}
+	}
+	return ""
+}
+
+func buildTemplateAgentEnv(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName, sessName, sessionBeadID, workDir, rigName, rigRoot string) map[string]string {
+	agentEnv := map[string]string{
+		"GC_SESSION_NAME":     sessName,
+		"GC_SESSION_ID":       sessionBeadID,
+		"GC_TEMPLATE":         templateNameFor(cfgAgent, qualifiedName),
+		"GC_SESSION_ORIGIN":   "ephemeral",
+		"GC_AGENT":            sessName,
+		"GC_ALIAS":            qualifiedName,
+		"BEADS_ACTOR":         sessName,
+		"GC_DIR":              workDir,
+		"GC_BEADS_SCOPE_ROOT": p.cityPath,
+		"GC_RIG":              "",
+		"GC_RIG_ROOT":         "",
+		"BEADS_DIR":           "",
+		"GT_ROOT":             p.cityPath,
+	}
+	for key, value := range citylayout.CityRuntimeEnvMap(p.cityPath) {
+		agentEnv[key] = value
+	}
+	agentEnv["GC_BEADS"] = rawBeadsProviderForScope(rigRoot, p.cityPath)
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		agentEnv["GC_BIN"] = exe
+	}
+	for key, value := range sessionDoltEnv(p.cityPath, rigRoot, p.rigs) {
+		agentEnv[key] = value
+	}
+	if rigName != "" {
+		agentEnv["GC_RIG"] = rigName
+		agentEnv["GC_RIG_ROOT"] = rigRoot
+		agentEnv["BEADS_DIR"] = filepath.Join(rigRoot, ".beads")
+		agentEnv["GC_BEADS_SCOPE_ROOT"] = rigRoot
+	}
+	return agentEnv
+}
+
+func renderResolvedTemplatePrompt(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, ctx templateResolutionContext) string {
+	fragments := effectivePromptFragments(
+		p.globalFragments,
+		cfgAgent.InjectFragments,
+		cfgAgent.AppendFragments,
+		cfgAgent.InheritedAppendFragments,
+		p.appendFragments,
+	)
+	prompt := renderPromptWithOptions(p.fs, p.cityPath, p.cityName, cfgAgent.PromptTemplate, PromptContext{
+		CityRoot:      p.cityPath,
+		AgentName:     qualifiedName,
+		TemplateName:  cfgAgent.Name,
+		RigName:       ctx.rigName,
+		RigRoot:       ctx.rigRoot,
+		WorkDir:       ctx.workDir,
+		IssuePrefix:   findRigPrefix(ctx.rigName, p.rigs),
+		DefaultBranch: defaultBranchFor(ctx.workDir),
+		WorkQuery:     expandAgentCommandTemplate(p.cityPath, p.cityName, cfgAgent, p.rigs, "work_query", cfgAgent.EffectiveWorkQuery(), p.stderr),
+		SlingQuery:    expandAgentCommandTemplate(p.cityPath, p.cityName, cfgAgent, p.rigs, "sling_query", cfgAgent.EffectiveSlingQuery(), p.stderr),
+		Env:           cfgAgent.Env,
+	}, promptRenderOptions{
+		sessionTemplate: p.sessionTemplate,
+		stderr:          p.stderr,
+		packDirs:        p.packDirs,
+		injectFragments: fragments,
+		store:           p.beadStore,
+	})
+	beacon := runtime.FormatBeaconAt(p.cityName, qualifiedName, !ctx.hasHooks, p.beaconTime)
+	if prompt == "" {
+		return beacon
+	}
+	return beacon + "\n\n" + prompt
+}
+
+func appendTemplateAssignedSkillsPrompt(p *agentBuildParams, cfgAgent *config.Agent, ctx templateResolutionContext, prompt string) string {
+	frag := templateAssignedSkillsFragment(p, cfgAgent, ctx)
+	if frag == "" {
+		return prompt
+	}
+	return prompt + "\n\n" + frag
+}
+
+func templateAssignedSkillsFragment(p *agentBuildParams, cfgAgent *config.Agent, ctx templateResolutionContext) string {
+	if !effectiveInjectAssignedSkills(cfgAgent) {
+		return ""
+	}
+	wsProvider := ""
+	if p.workspace != nil {
+		wsProvider = p.workspace.Provider
+	}
+	provider := effectiveAgentProviderFamily(cfgAgent, wsProvider, p.providers)
+	if _, ok := materialize.VendorSink(provider); !ok {
+		return ""
+	}
+	scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
+	canonWorkDir := canonicaliseFilePath(ctx.workDir, p.cityPath)
+	stage1Delivers := canStage1Materialize(p.sessionProvider, cfgAgent) && canonWorkDir == scopeRoot
+	stage2Delivers := isStage2EligibleSession(p.sessionProvider, cfgAgent)
+	if !stage1Delivers && !stage2Delivers {
+		return ""
+	}
+	return buildAssignedSkillsPromptFragment(cfgAgent, p.sharedSkillCatalogSnapshotForAgent(cfgAgent), loadTemplateAgentCatalog(cfgAgent))
+}
+
+func loadTemplateAgentCatalog(cfgAgent *config.Agent) materialize.AgentCatalog {
+	if cfgAgent.SkillsDir == "" {
+		return materialize.AgentCatalog{}
+	}
+	if catalog, err := materialize.LoadAgentCatalog(cfgAgent.SkillsDir); err == nil {
+		return catalog
+	}
+	return materialize.AgentCatalog{}
+}
+
+func resolveTemplateSetup(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, ctx templateResolutionContext, command string) templateSetupValues {
+	configDir := p.cityPath
+	if cfgAgent.SourceDir != "" {
+		configDir = cfgAgent.SourceDir
+	}
+	setupCtx := SessionSetupContext{
+		Session:   ctx.sessName,
+		Agent:     qualifiedName,
+		AgentBase: ctx.agentBase,
+		Rig:       ctx.rigName,
+		RigRoot:   ctx.rigRoot,
+		CityRoot:  p.cityPath,
+		CityName:  p.cityName,
+		WorkDir:   ctx.workDir,
+		ConfigDir: configDir,
+	}
+	if strings.Contains(command, "{{") {
+		command = expandSessionSetup([]string{command}, setupCtx)[0]
+	}
+	return templateSetupValues{
+		command:          command,
+		expandedSetup:    expandSessionSetup(cfgAgent.SessionSetup, setupCtx),
+		resolvedScript:   resolveSetupScript(cfgAgent.SessionSetupScript, cfgAgent.SourceDir, p.cityPath),
+		expandedPreStart: expandSessionSetup(cfgAgent.PreStart, setupCtx),
+		expandedLive:     expandSessionSetup(cfgAgent.SessionLive, setupCtx),
+	}
+}
+
+type templateSetupValues struct {
+	command          string
+	expandedSetup    []string
+	resolvedScript   string
+	expandedPreStart []string
+	expandedLive     []string
+}
+
+func applyTemplateSkillMaterialization(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, ctx templateResolutionContext, fpExtra map[string]string, expandedPreStart []string) (map[string]string, []string) {
+	if !isStage2EligibleSession(p.sessionProvider, cfgAgent) {
+		return fpExtra, expandedPreStart
+	}
+	scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
+	canonWorkDir := canonicaliseFilePath(ctx.workDir, p.cityPath)
+	wsProvider := ""
+	if p.workspace != nil {
+		wsProvider = p.workspace.Provider
+	}
+	sharedCatalog := p.sharedSkillCatalogSnapshotForAgent(cfgAgent)
+	desired := effectiveSkillsForAgent(sharedCatalog, cfgAgent, wsProvider, p.providers, p.stderr)
+	if len(desired) == 0 {
+		return fpExtra, expandedPreStart
+	}
+	fpExtra = mergeSkillFingerprintEntries(fpExtra, desired)
+	if canonWorkDir == scopeRoot {
+		return fpExtra, expandedPreStart
+	}
+	materializeAgent := templateNameFor(cfgAgent, qualifiedName)
+	writeTemplateSkillSnapshot(ctx.workDir, materializeAgent, sharedCatalog)
+	return fpExtra, appendMaterializeSkillsPreStart(expandedPreStart, materializeAgent, ctx.workDir)
+}
+
+func writeTemplateSkillSnapshot(workDir, materializeAgent string, sharedCatalog *materialize.CityCatalog) {
+	if sharedCatalog == nil {
+		removeSkillSnapshotFile(workDir, materializeAgent)
+		return
+	}
+	snapshot, err := encodeSharedCatalogSnapshot(*sharedCatalog)
+	if err != nil {
+		removeSkillSnapshotFile(workDir, materializeAgent)
+		return
+	}
+	if writeSkillSnapshotFile(workDir, materializeAgent, snapshot) == "" {
+		removeSkillSnapshotFile(workDir, materializeAgent)
+	}
+}
+
+func resolveTemplateMCPProjection(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, ctx templateResolutionContext, sessionTransport string, fpExtra map[string]string, expandedPreStart []string) ([]runtime.MCPServerConfig, map[string]string, []string, error) {
+	scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
+	canonWorkDir := canonicaliseFilePath(ctx.workDir, p.cityPath)
+	mcpCity, synthetic := templateMCPConfig(p)
+	mcpCatalog, mcpProjection, err := resolveAgentMCPProjection(
+		p.cityPath,
+		mcpCity,
+		cfgAgent,
+		qualifiedName,
+		ctx.workDir,
+		resolvedProviderLaunchFamily(ctx.resolved),
+	)
+	if err != nil {
+		return nil, fpExtra, expandedPreStart, fmt.Errorf("agent %q: %w", qualifiedName, err)
+	}
+	if synthetic && len(mcpCatalog.Servers) > 0 {
+		return nil, fpExtra, expandedPreStart, fmt.Errorf(
+			"agent %q: resolveTemplate invoked without config.City but resolved %d MCP server(s) - "+
+				"tests exercising MCP must construct a real config.City (the synthetic fallback "+
+				"cannot see import/implicit/bootstrap layers and would diverge from production)",
+			qualifiedName, len(mcpCatalog.Servers),
+		)
+	}
+	delivery := templateMCPDeliveryContext{
+		workDir:      ctx.workDir,
+		scopeRoot:    scopeRoot,
+		canonWorkDir: canonWorkDir,
+	}
+	if fpExtra, expandedPreStart, err = applyTemplateMCPDelivery(p, cfgAgent, qualifiedName, delivery, mcpCatalog, mcpProjection, fpExtra, expandedPreStart); err != nil {
+		return nil, fpExtra, expandedPreStart, err
+	}
+	var mcpServers []runtime.MCPServerConfig
+	if sessionTransport == "acp" {
+		mcpServers = materialize.RuntimeMCPServers(mcpCatalog.Servers)
+	}
+	return mcpServers, fpExtra, expandedPreStart, nil
+}
+
+type templateMCPDeliveryContext struct {
+	workDir      string
+	scopeRoot    string
+	canonWorkDir string
+}
+
+func applyTemplateMCPDelivery(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, delivery templateMCPDeliveryContext, catalog materialize.MCPCatalog, projection materialize.MCPProjection, fpExtra map[string]string, expandedPreStart []string) (map[string]string, []string, error) {
+	if projection.Provider == "" || len(catalog.Servers) == 0 {
+		return fpExtra, expandedPreStart, nil
+	}
+	stage1Delivers := canStage1Materialize(p.sessionProvider, cfgAgent) && delivery.canonWorkDir == delivery.scopeRoot
+	stage2Delivers := isStage2EligibleSession(p.sessionProvider, cfgAgent) && delivery.canonWorkDir != delivery.scopeRoot
+	if !stage1Delivers && !stage2Delivers {
+		return fpExtra, expandedPreStart, fmt.Errorf(
+			"agent %q: effective MCP cannot be delivered to workdir %q with session provider %q",
+			qualifiedName, delivery.workDir, p.sessionProvider,
+		)
+	}
+	fpExtra = mergeMCPFingerprintEntry(fpExtra, projection)
+	if stage2Delivers {
+		projectAgent := templateNameFor(cfgAgent, qualifiedName)
+		expandedPreStart = appendProjectMCPPreStart(expandedPreStart, projectAgent, qualifiedName, delivery.workDir)
+	}
+	return fpExtra, expandedPreStart, nil
+}
+
+func templateMCPConfig(p *agentBuildParams) (*config.City, bool) {
+	if p.city != nil {
+		return p.city, false
+	}
+	mcpCity := &config.City{
+		Providers: p.providers,
+		Rigs:      p.rigs,
+	}
+	mcpCity.PackGraphOnlyDirs = append([]string(nil), p.packDirs...)
+	if p.workspace != nil {
+		mcpCity.Workspace = *p.workspace
+	}
+	cityMCPDir := filepath.Join(p.cityPath, "mcp")
+	if info, err := os.Stat(cityMCPDir); err == nil && info.IsDir() {
+		mcpCity.PackMCPDir = cityMCPDir
+	}
+	return mcpCity, true
 }
 
 func sessionDoltEnv(cityPath, rigRoot string, rigs []config.Rig) map[string]string {
@@ -552,66 +656,70 @@ func sessionDoltEnv(cityPath, rigRoot string, rigs []config.Rig) map[string]stri
 // launch or nudge path, it marks the runtime env so SessionStart hooks can add
 // context without repeating the full startup prompt.
 func templateParamsToConfig(tp TemplateParams) runtime.Config {
-	var promptSuffix string
-	var promptFlag string
-	nudge := tp.Hints.Nudge
+	promptSuffix, promptFlag, nudge, startupPromptDelivered := templatePromptDelivery(tp)
 	env := maps.Clone(tp.Env)
-	startupPromptDelivered := false
-	if tp.Prompt != "" {
-		// SessionStart hooks can enrich context, but the startup prompt still
-		// needs a first-turn delivery mechanism. Without argv/flag/nudge
-		// delivery, freshly spawned workers sit idle at the provider prompt.
-		if tp.ResolvedProvider != nil && tp.ResolvedProvider.PromptMode == "none" {
-			if nudge != "" {
-				nudge = tp.Prompt + "\n\n---\n\n" + nudge
-			} else {
-				nudge = tp.Prompt
-			}
-			startupPromptDelivered = true
-		} else {
-			promptSuffix = shellquote.Quote(tp.Prompt)
-			startupPromptDelivered = promptSuffix != ""
-			if tp.ResolvedProvider != nil && tp.ResolvedProvider.PromptMode == "flag" {
-				if tp.ResolvedProvider.PromptFlag != "" {
-					promptFlag = tp.ResolvedProvider.PromptFlag
-				} else {
-					startupPromptDelivered = false
-				}
-			}
-		}
-	}
 	if startupPromptDelivered {
 		if env == nil {
 			env = map[string]string{}
 		}
 		env[startupPromptDeliveredEnv] = "1"
 	}
-	return runtime.Config{
-		Command:      tp.Command,
-		PromptSuffix: promptSuffix,
-		PromptFlag:   promptFlag,
-		Env:          env,
-		MCPServers: func() []runtime.MCPServerConfig {
-			if tp.IsACP {
-				return tp.MCPServers
-			}
-			return nil
-		}(),
+	cfg := runtime.Config{
+		Command:                tp.Command,
+		PromptSuffix:           promptSuffix,
+		Env:                    env,
+		MCPServers:             templateMCPServers(tp),
 		WorkDir:                tp.WorkDir,
 		ReadyPromptPrefix:      tp.Hints.ReadyPromptPrefix,
 		ReadyDelayMs:           tp.Hints.ReadyDelayMs,
 		ProcessNames:           tp.Hints.ProcessNames,
 		EmitsPermissionWarning: tp.Hints.EmitsPermissionWarning,
-		Nudge:                  nudge,
-		PreStart:               tp.Hints.PreStart,
-		SessionSetup:           tp.Hints.SessionSetup,
-		SessionSetupScript:     tp.Hints.SessionSetupScript,
-		SessionLive:            tp.Hints.SessionLive,
-		ProviderName:           tp.Hints.ProviderName,
-		InstallAgentHooks:      tp.Hints.InstallAgentHooks,
-		PackOverlayDirs:        tp.Hints.PackOverlayDirs,
-		OverlayDir:             tp.Hints.OverlayDir,
-		CopyFiles:              tp.Hints.CopyFiles,
-		FingerprintExtra:       tp.FPExtra,
 	}
+	cfg.PromptFlag = promptFlag
+	cfg.Nudge = nudge
+	cfg.PreStart = tp.Hints.PreStart
+	cfg.SessionSetup = tp.Hints.SessionSetup
+	cfg.SessionSetupScript = tp.Hints.SessionSetupScript
+	cfg.SessionLive = tp.Hints.SessionLive
+	cfg.ProviderName = tp.Hints.ProviderName
+	cfg.InstallAgentHooks = tp.Hints.InstallAgentHooks
+	cfg.PackOverlayDirs = tp.Hints.PackOverlayDirs
+	cfg.OverlayDir = tp.Hints.OverlayDir
+	cfg.CopyFiles = tp.Hints.CopyFiles
+	cfg.FingerprintExtra = tp.FPExtra
+	return cfg
+}
+
+func templatePromptDelivery(tp TemplateParams) (promptSuffix, promptFlag, nudge string, delivered bool) {
+	nudge = tp.Hints.Nudge
+	if tp.Prompt == "" {
+		return "", "", nudge, false
+	}
+	// SessionStart hooks can enrich context, but the startup prompt still
+	// needs a first-turn delivery mechanism. Without argv/flag/nudge
+	// delivery, freshly spawned workers sit idle at the provider prompt.
+	if tp.ResolvedProvider != nil && tp.ResolvedProvider.PromptMode == "none" {
+		if nudge != "" {
+			nudge = tp.Prompt + "\n\n---\n\n" + nudge
+		} else {
+			nudge = tp.Prompt
+		}
+		return "", "", nudge, true
+	}
+	promptSuffix = shellquote.Quote(tp.Prompt)
+	delivered = promptSuffix != ""
+	if tp.ResolvedProvider == nil || tp.ResolvedProvider.PromptMode != "flag" {
+		return promptSuffix, "", nudge, delivered
+	}
+	if tp.ResolvedProvider.PromptFlag == "" {
+		return promptSuffix, "", nudge, false
+	}
+	return promptSuffix, tp.ResolvedProvider.PromptFlag, nudge, delivered
+}
+
+func templateMCPServers(tp TemplateParams) []runtime.MCPServerConfig {
+	if tp.IsACP {
+		return tp.MCPServers
+	}
+	return nil
 }

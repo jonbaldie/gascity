@@ -54,6 +54,10 @@ func PersistRuntimeMCPServersSnapshot(cityPath, sessionID string, servers []runt
 	if err != nil {
 		return fmt.Errorf("marshal runtime MCP snapshot: %w", err)
 	}
+	return writeRuntimeMCPServersSnapshot(path, data)
+}
+
+func writeRuntimeMCPServersSnapshot(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("mkdir runtime MCP snapshot dir: %w", err)
 	}

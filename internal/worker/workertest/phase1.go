@@ -43,41 +43,63 @@ func TranscriptDiscoveryResult(profile Profile, snapshot *Snapshot) Result {
 // TranscriptNormalizationResult validates canonical history normalization for a snapshot.
 func TranscriptNormalizationResult(profile Profile, snapshot *Snapshot) Result {
 	evidence := phase1SnapshotEvidence(snapshot)
-	switch {
-	case snapshot == nil:
-		return Fail(profile.ID, RequirementTranscriptNormalization, "missing snapshot").WithEvidence(evidence)
-	case len(snapshot.Messages) < 2:
-		return Fail(profile.ID, RequirementTranscriptNormalization,
-			fmt.Sprintf("messages = %d, want at least 2", len(snapshot.Messages))).WithEvidence(evidence)
-	case snapshot.History == nil:
-		return Fail(profile.ID, RequirementTranscriptNormalization, "expected history snapshot").WithEvidence(evidence)
-	case snapshot.History.ProviderSessionID == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "provider session id is empty").WithEvidence(evidence)
-	case snapshot.History.LogicalConversationID == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "logical conversation id is empty").WithEvidence(evidence)
-	case snapshot.History.TranscriptStreamID == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "transcript stream id is empty").WithEvidence(evidence)
-	case snapshot.History.Generation.ID == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "generation id is empty").WithEvidence(evidence)
-	case snapshot.History.Cursor.AfterEntryID == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "cursor after-entry id is empty").WithEvidence(evidence)
-	case snapshot.History.Continuity.Status == worker.ContinuityStatusUnknown:
-		return Fail(profile.ID, RequirementTranscriptNormalization, "continuity status is unknown").WithEvidence(evidence)
-	case snapshot.History.Continuity.Status == worker.ContinuityStatusDegraded:
-		return Fail(profile.ID, RequirementTranscriptNormalization, "continuity status is degraded").WithEvidence(evidence)
-	case len(snapshot.History.Entries) != len(snapshot.Messages):
-		return Fail(profile.ID, RequirementTranscriptNormalization,
-			fmt.Sprintf("history entries = %d, want %d", len(snapshot.History.Entries), len(snapshot.Messages))).WithEvidence(evidence)
-	case snapshot.Messages[0].Role != "user":
-		return Fail(profile.ID, RequirementTranscriptNormalization,
-			fmt.Sprintf("first role = %q, want user", snapshot.Messages[0].Role)).WithEvidence(evidence)
-	case snapshot.Messages[0].Text == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "first normalized message text is empty").WithEvidence(evidence)
-	case snapshot.Messages[len(snapshot.Messages)-1].Text == "":
-		return Fail(profile.ID, RequirementTranscriptNormalization, "last normalized message text is empty").WithEvidence(evidence)
-	default:
-		return Pass(profile.ID, RequirementTranscriptNormalization, "normalized provider transcript into canonical history").WithEvidence(evidence)
+	if reason := transcriptNormalizationFailure(snapshot); reason != "" {
+		return Fail(profile.ID, RequirementTranscriptNormalization, reason).WithEvidence(evidence)
 	}
+	return Pass(profile.ID, RequirementTranscriptNormalization, "normalized provider transcript into canonical history").WithEvidence(evidence)
+}
+
+func transcriptNormalizationFailure(snapshot *Snapshot) string {
+	if snapshot == nil {
+		return "missing snapshot"
+	}
+	if len(snapshot.Messages) < 2 {
+		return fmt.Sprintf("messages = %d, want at least 2", len(snapshot.Messages))
+	}
+	if snapshot.History == nil {
+		return "expected history snapshot"
+	}
+	if reason := normalizationHistoryFailure(snapshot.History); reason != "" {
+		return reason
+	}
+	if len(snapshot.History.Entries) != len(snapshot.Messages) {
+		return fmt.Sprintf("history entries = %d, want %d", len(snapshot.History.Entries), len(snapshot.Messages))
+	}
+	return normalizationMessageFailure(snapshot.Messages)
+}
+
+func normalizationHistoryFailure(history *worker.HistorySnapshot) string {
+	checks := []struct {
+		missing bool
+		reason  string
+	}{
+		{history.ProviderSessionID == "", "provider session id is empty"},
+		{history.LogicalConversationID == "", "logical conversation id is empty"},
+		{history.TranscriptStreamID == "", "transcript stream id is empty"},
+		{history.Generation.ID == "", "generation id is empty"},
+		{history.Cursor.AfterEntryID == "", "cursor after-entry id is empty"},
+		{history.Continuity.Status == worker.ContinuityStatusUnknown, "continuity status is unknown"},
+		{history.Continuity.Status == worker.ContinuityStatusDegraded, "continuity status is degraded"},
+	}
+	for _, check := range checks {
+		if check.missing {
+			return check.reason
+		}
+	}
+	return ""
+}
+
+func normalizationMessageFailure(messages []NormalizedMessage) string {
+	if messages[0].Role != "user" {
+		return fmt.Sprintf("first role = %q, want user", messages[0].Role)
+	}
+	if messages[0].Text == "" {
+		return "first normalized message text is empty"
+	}
+	if messages[len(messages)-1].Text == "" {
+		return "last normalized message text is empty"
+	}
+	return ""
 }
 
 // DiscoverTranscript resolves the provider-native transcript path for a profile fixture root.
@@ -158,93 +180,133 @@ func normalizeMessages(entries []worker.HistoryEntry) []NormalizedMessage {
 // ContinuationResult validates that a continued transcript stays on the same logical conversation.
 func ContinuationResult(profile Profile, before, after *Snapshot) Result {
 	evidence := continuationEvidence(before, after)
-	if before.TranscriptPathHint != after.TranscriptPathHint {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("transcript path changed from %q to %q", before.TranscriptPathHint, after.TranscriptPathHint)).WithEvidence(evidence)
+	if reason := continuationIdentityFailure(before, after); reason != "" {
+		return Fail(profile.ID, RequirementContinuationContinuity, reason).WithEvidence(evidence)
 	}
+	if reason := continuationProgressFailure(profile, before, after); reason != "" {
+		return Fail(profile.ID, RequirementContinuationContinuity, reason).WithEvidence(evidence)
+	}
+	return Pass(profile.ID, RequirementContinuationContinuity, "continued transcript preserved identity, history, and restart recall").WithEvidence(evidence)
+}
+
+func continuationIdentityFailure(before, after *Snapshot) string {
+	if before.TranscriptPathHint != after.TranscriptPathHint {
+		return fmt.Sprintf("transcript path changed from %q to %q", before.TranscriptPathHint, after.TranscriptPathHint)
+	}
+	if reason := continuationSessionIdentityFailure(before, after); reason != "" {
+		return reason
+	}
+	return continuationConversationIdentityFailure(before, after)
+}
+
+func continuationSessionIdentityFailure(before, after *Snapshot) string {
 	if before.History == nil || after.History == nil {
-		return Fail(profile.ID, RequirementContinuationContinuity, "missing normalized history snapshot").WithEvidence(evidence)
+		return "missing normalized history snapshot"
 	}
 	if before.SessionID == "" || after.SessionID == "" {
-		return Fail(profile.ID, RequirementContinuationContinuity, "session identity is empty").WithEvidence(evidence)
+		return "session identity is empty"
 	}
 	if before.SessionID != after.SessionID {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("session changed from %q to %q", before.SessionID, after.SessionID)).WithEvidence(evidence)
+		return fmt.Sprintf("session changed from %q to %q", before.SessionID, after.SessionID)
 	}
+	return ""
+}
+
+func continuationConversationIdentityFailure(before, after *Snapshot) string {
 	if before.History.LogicalConversationID == "" || after.History.LogicalConversationID == "" {
-		return Fail(profile.ID, RequirementContinuationContinuity, "logical conversation identity is empty").WithEvidence(evidence)
+		return "logical conversation identity is empty"
 	}
 	if before.History.LogicalConversationID != after.History.LogicalConversationID {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("logical conversation changed from %q to %q", before.History.LogicalConversationID, after.History.LogicalConversationID)).WithEvidence(evidence)
+		return fmt.Sprintf("logical conversation changed from %q to %q", before.History.LogicalConversationID, after.History.LogicalConversationID)
 	}
+	return ""
+}
+
+func continuationProgressFailure(profile Profile, before, after *Snapshot) string {
 	if len(after.Messages) <= len(before.Messages) {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("continued transcript length %d did not grow beyond %d", len(after.Messages), len(before.Messages))).WithEvidence(evidence)
+		return fmt.Sprintf("continued transcript length %d did not grow beyond %d", len(after.Messages), len(before.Messages))
 	}
 	if !hasPrefixMessages(after.Messages, before.Messages) {
-		return Fail(profile.ID, RequirementContinuationContinuity, "continued transcript does not preserve prior normalized history").WithEvidence(evidence)
+		return "continued transcript does not preserve prior normalized history"
 	}
 	if before.History.Cursor.AfterEntryID == "" || after.History.Cursor.AfterEntryID == "" {
-		return Fail(profile.ID, RequirementContinuationContinuity, "continuation cursor is empty").WithEvidence(evidence)
+		return "continuation cursor is empty"
 	}
 	if before.History.Cursor.AfterEntryID == after.History.Cursor.AfterEntryID {
-		return Fail(profile.ID, RequirementContinuationContinuity, "continuation cursor did not advance").WithEvidence(evidence)
+		return "continuation cursor did not advance"
 	}
 	if !containsMessageText(before.Messages, "", profile.Continuation.AnchorText) {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("fresh transcript does not contain continuation anchor %q", profile.Continuation.AnchorText)).WithEvidence(evidence)
+		return fmt.Sprintf("fresh transcript does not contain continuation anchor %q", profile.Continuation.AnchorText)
 	}
 	suffix := after.Messages[len(before.Messages):]
 	promptIndex := findMessageIndex(suffix, "user", profile.Continuation.RecallPromptContains)
 	if promptIndex < 0 {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("continued transcript missing recall prompt %q", profile.Continuation.RecallPromptContains)).WithEvidence(evidence)
+		return fmt.Sprintf("continued transcript missing recall prompt %q", profile.Continuation.RecallPromptContains)
 	}
 	responseIndex := findMessageIndex(suffix[promptIndex+1:], "assistant", profile.Continuation.RecallResponseContains)
 	if responseIndex < 0 {
-		return Fail(profile.ID, RequirementContinuationContinuity,
-			fmt.Sprintf("continued transcript missing recall response %q after restart prompt", profile.Continuation.RecallResponseContains)).WithEvidence(evidence)
+		return fmt.Sprintf("continued transcript missing recall response %q after restart prompt", profile.Continuation.RecallResponseContains)
 	}
-	return Pass(profile.ID, RequirementContinuationContinuity, "continued transcript preserved identity, history, and restart recall").WithEvidence(evidence)
+	return ""
 }
 
 // FreshSessionResult validates that a reset fixture does not look like a continuation.
 func FreshSessionResult(profile Profile, before, reset *Snapshot) Result {
 	evidence := continuationEvidence(before, reset)
-	if before.History == nil || reset.History == nil {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "missing normalized history snapshot").WithEvidence(evidence)
+	if reason := freshSessionIdentityFailure(before, reset); reason != "" {
+		return Fail(profile.ID, RequirementFreshSessionIsolation, reason).WithEvidence(evidence)
 	}
-	if before.SessionID == "" || reset.SessionID == "" {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "session identity is empty").WithEvidence(evidence)
-	}
-	if strings.TrimSpace(reset.History.LogicalConversationID) == "" {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "reset fixture logical conversation identity is empty").WithEvidence(evidence)
-	}
-	if strings.TrimSpace(reset.History.Cursor.AfterEntryID) == "" {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "reset fixture cursor is empty").WithEvidence(evidence)
-	}
-	if before.SessionID == reset.SessionID && hasPrefixMessages(reset.Messages, before.Messages) {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "reset fixture still aliases the prior logical conversation").WithEvidence(evidence)
-	}
-	if before.History.LogicalConversationID != "" && before.History.LogicalConversationID == reset.History.LogicalConversationID {
-		return Fail(profile.ID, RequirementFreshSessionIsolation, "reset fixture reused the prior logical conversation id").WithEvidence(evidence)
-	}
-	promptIndex := findMessageIndex(reset.Messages, "user", profile.Continuation.RecallPromptContains)
-	if promptIndex < 0 {
-		return Fail(profile.ID, RequirementFreshSessionIsolation,
-			fmt.Sprintf("reset transcript missing negative-control recall prompt %q", profile.Continuation.RecallPromptContains)).WithEvidence(evidence)
-	}
-	if containsMessageText(reset.Messages, "assistant", profile.Continuation.AnchorText) {
-		return Fail(profile.ID, RequirementFreshSessionIsolation,
-			fmt.Sprintf("reset transcript unexpectedly recalled prior anchor %q", profile.Continuation.AnchorText)).WithEvidence(evidence)
-	}
-	if findMessageIndex(reset.Messages[promptIndex+1:], "assistant", profile.Continuation.ResetResponseContains) < 0 {
-		return Fail(profile.ID, RequirementFreshSessionIsolation,
-			fmt.Sprintf("reset transcript missing fresh-session response %q", profile.Continuation.ResetResponseContains)).WithEvidence(evidence)
+	if reason := freshSessionContentFailure(profile, reset); reason != "" {
+		return Fail(profile.ID, RequirementFreshSessionIsolation, reason).WithEvidence(evidence)
 	}
 	return Pass(profile.ID, RequirementFreshSessionIsolation, "reset fixture preserves workspace but does not recall prior conversation content").WithEvidence(evidence)
+}
+
+func freshSessionIdentityFailure(before, reset *Snapshot) string {
+	if reason := freshSessionHistoryFailure(before, reset); reason != "" {
+		return reason
+	}
+	return freshSessionAliasFailure(before, reset)
+}
+
+func freshSessionHistoryFailure(before, reset *Snapshot) string {
+	if before.History == nil || reset.History == nil {
+		return "missing normalized history snapshot"
+	}
+	if before.SessionID == "" || reset.SessionID == "" {
+		return "session identity is empty"
+	}
+	if strings.TrimSpace(reset.History.LogicalConversationID) == "" {
+		return "reset fixture logical conversation identity is empty"
+	}
+	if strings.TrimSpace(reset.History.Cursor.AfterEntryID) == "" {
+		return "reset fixture cursor is empty"
+	}
+	return ""
+}
+
+func freshSessionAliasFailure(before, reset *Snapshot) string {
+	if before.SessionID == reset.SessionID && hasPrefixMessages(reset.Messages, before.Messages) {
+		return "reset fixture still aliases the prior logical conversation"
+	}
+	if before.History.LogicalConversationID != "" && before.History.LogicalConversationID == reset.History.LogicalConversationID {
+		return "reset fixture reused the prior logical conversation id"
+	}
+	return ""
+}
+
+func freshSessionContentFailure(profile Profile, reset *Snapshot) string {
+	promptIndex := findMessageIndex(reset.Messages, "user", profile.Continuation.RecallPromptContains)
+	if promptIndex < 0 {
+		return fmt.Sprintf("reset transcript missing negative-control recall prompt %q", profile.Continuation.RecallPromptContains)
+	}
+	if containsMessageText(reset.Messages, "assistant", profile.Continuation.AnchorText) {
+		return fmt.Sprintf("reset transcript unexpectedly recalled prior anchor %q", profile.Continuation.AnchorText)
+	}
+	if findMessageIndex(reset.Messages[promptIndex+1:], "assistant", profile.Continuation.ResetResponseContains) < 0 {
+		return fmt.Sprintf("reset transcript missing fresh-session response %q", profile.Continuation.ResetResponseContains)
+	}
+	return ""
 }
 
 func hasPrefixMessages(messages, prefix []NormalizedMessage) bool {

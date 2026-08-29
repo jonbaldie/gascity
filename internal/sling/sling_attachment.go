@@ -35,52 +35,63 @@ func CollectAttachedBeads(parent beads.Bead, store beads.Store, childQuerier Bea
 	)
 	seen := make(map[string]struct{})
 
-	addByID := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" || store == nil {
-			return
+	for _, id := range []string{parent.Metadata["molecule_id"], parent.Metadata["workflow_id"]} {
+		attached, added, err := attachedBeadByID(store, id, seen)
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
-		if _, ok := seen[id]; ok {
-			return
+		if added {
+			attachments = append(attachments, attached)
 		}
-		attached, err := store.Get(id)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			return
-		}
-		seen[id] = struct{}{}
-		attachments = append(attachments, attached)
 	}
 
-	addByID(parent.Metadata["molecule_id"])
-	addByID(parent.Metadata["workflow_id"])
-
 	if childQuerier != nil {
-		children, err := childQuerier.List(beads.ListQuery{
-			ParentID: parent.ID,
-			Sort:     beads.SortCreatedAsc,
-		})
+		children, err := attachedChildBeads(parent.ID, childQuerier, seen)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 		} else {
-			for _, child := range children {
-				if !IsAttachedRoot(child) {
-					continue
-				}
-				if _, ok := seen[child.ID]; ok {
-					continue
-				}
-				seen[child.ID] = struct{}{}
-				attachments = append(attachments, child)
-			}
+			attachments = append(attachments, children...)
 		}
 	}
 
 	return attachments, firstErr
+}
+
+func attachedBeadByID(store beads.Store, id string, seen map[string]struct{}) (beads.Bead, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || store == nil {
+		return beads.Bead{}, false, nil
+	}
+	if _, found := seen[id]; found {
+		return beads.Bead{}, false, nil
+	}
+	attached, err := store.Get(id)
+	if err != nil {
+		return beads.Bead{}, false, err
+	}
+	seen[id] = struct{}{}
+	return attached, true, nil
+}
+
+func attachedChildBeads(parentID string, childQuerier BeadChildQuerier, seen map[string]struct{}) ([]beads.Bead, error) {
+	children, err := childQuerier.List(beads.ListQuery{ParentID: parentID, Sort: beads.SortCreatedAsc})
+	if err != nil {
+		return nil, err
+	}
+	attachments := make([]beads.Bead, 0, len(children))
+	for _, child := range children {
+		if !IsAttachedRoot(child) {
+			continue
+		}
+		if _, found := seen[child.ID]; found {
+			continue
+		}
+		seen[child.ID] = struct{}{}
+		attachments = append(attachments, child)
+	}
+	return attachments, nil
 }
 
 // AttachmentLabel returns "workflow" or "molecule" based on the bead type.
@@ -169,49 +180,72 @@ func clearAttachmentMetadata(store beads.Store, parent beads.Bead, attached bead
 	return nil
 }
 
+func attachmentChildQuerier(q BeadQuerier, store beads.Store) BeadChildQuerier {
+	if cq, ok := q.(BeadChildQuerier); ok {
+		return cq
+	}
+	if cq, ok := any(store).(BeadChildQuerier); ok {
+		return cq
+	}
+	return nil
+}
+
 func checkNoMoleculeChildren(q BeadQuerier, beadID string, store beads.Store, result *SlingResult, allowLiveWorkflow bool) error {
 	parent, ok := BeadFromGetters(beadID, q, store)
 	if !ok {
 		return nil
 	}
-	parentUnassigned := strings.TrimSpace(parent.Assignee) == ""
-
-	var childQuerier BeadChildQuerier
-	if cq, ok := q.(BeadChildQuerier); ok {
-		childQuerier = cq
-	} else if cq, ok := any(store).(BeadChildQuerier); ok {
-		childQuerier = cq
-	}
-	attachments, err := CollectAttachedBeads(parent, store, childQuerier)
+	attachments, err := CollectAttachedBeads(parent, store, attachmentChildQuerier(q, store))
 	if err != nil && len(attachments) == 0 {
 		return nil
 	}
 
 	for _, attached := range attachments {
-		if attached.Status == "closed" {
-			continue
+		if err := checkAttachedMolecule(parent, beadID, attached, store, result, allowLiveWorkflow); err != nil {
+			return err
 		}
-		if IsWorkflowAttachment(attached) {
-			if allowLiveWorkflow {
-				continue
-			}
-			return &sourceworkflow.ConflictError{
-				SourceBeadID: beadID,
-				WorkflowIDs:  []string{attached.ID},
-			}
-		}
-		if parentUnassigned && store != nil {
-			if _, burnErr := CloseAttachedSubtree(store, attached); burnErr == nil {
-				if clearErr := clearAttachmentMetadata(store, parent, attached); clearErr != nil {
-					return clearErr
-				}
-				result.AutoBurned = append(result.AutoBurned, attached.ID)
-				continue
-			}
-		}
-		return fmt.Errorf("bead %s already has attached %s %s", beadID, AttachmentLabel(attached), attached.ID)
 	}
 	return nil
+}
+
+func checkAttachedMolecule(parent beads.Bead, beadID string, attached beads.Bead, store beads.Store, result *SlingResult, allowLiveWorkflow bool) error {
+	if attached.Status == "closed" {
+		return nil
+	}
+	if IsWorkflowAttachment(attached) {
+		return checkAttachedWorkflow(beadID, attached, allowLiveWorkflow)
+	}
+	if strings.TrimSpace(parent.Assignee) == "" && store != nil {
+		burned, err := autoBurnAttachedMolecule(parent, attached, store, result)
+		if err != nil {
+			return err
+		}
+		if burned {
+			return nil
+		}
+	}
+	return fmt.Errorf("bead %s already has attached %s %s", beadID, AttachmentLabel(attached), attached.ID)
+}
+
+func checkAttachedWorkflow(beadID string, attached beads.Bead, allowLiveWorkflow bool) error {
+	if allowLiveWorkflow {
+		return nil
+	}
+	return &sourceworkflow.ConflictError{
+		SourceBeadID: beadID,
+		WorkflowIDs:  []string{attached.ID},
+	}
+}
+
+func autoBurnAttachedMolecule(parent, attached beads.Bead, store beads.Store, result *SlingResult) (bool, error) {
+	if _, err := CloseAttachedSubtree(store, attached); err != nil {
+		return false, nil
+	}
+	if err := clearAttachmentMetadata(store, parent, attached); err != nil {
+		return true, err
+	}
+	result.AutoBurned = append(result.AutoBurned, attached.ID)
+	return true, nil
 }
 
 // CheckNoMoleculeChildren returns an error if the bead already has an attached
@@ -240,51 +274,78 @@ func CheckBatchNoMoleculeChildrenAllowLiveWorkflow(q BeadChildQuerier, open []be
 	return checkBatchNoMoleculeChildren(q, open, store, result, true)
 }
 
+type batchWorkflowConflict struct {
+	childID    string
+	workflowID string
+}
+
 func checkBatchNoMoleculeChildren(q BeadChildQuerier, open []beads.Bead, store beads.Store, result *SlingResult, allowLiveWorkflow bool) error {
 	var problems []string
-	// workflowConflicts tracks children whose already-attached root is a
-	// live workflow. We emit a typed *sourceworkflow.ConflictError for
-	// those so the CLI/API boundary returns exit 3 + the cleanup hint;
-	// without this, users see a generic "cannot use --on" string and
-	// never learn about `gc workflow delete-source`. The first child's
-	// conflict becomes the typed payload; a combined non-typed error
-	// keeps the legacy message so existing "%d/%d" diagnostics stay
-	// readable.
-	type workflowConflict struct {
-		childID    string
-		workflowID string
-	}
-	var workflowConflicts []workflowConflict
+	var workflowConflicts []batchWorkflowConflict
 	for _, child := range open {
-		attachments, err := CollectAttachedBeads(child, store, q)
-		if err != nil && len(attachments) == 0 {
-			continue
+		childProblems, childConflicts, err := checkBatchChild(q, child, store, result, allowLiveWorkflow)
+		if err != nil {
+			return err
 		}
-		childUnassigned := strings.TrimSpace(child.Assignee) == ""
-		for _, attached := range attachments {
-			if attached.Status == "closed" {
-				continue
-			}
-			if IsWorkflowAttachment(attached) {
-				if allowLiveWorkflow {
-					continue
-				}
-				problems = append(problems, fmt.Sprintf("%s (has %s %s)", child.ID, AttachmentLabel(attached), attached.ID))
-				workflowConflicts = append(workflowConflicts, workflowConflict{childID: child.ID, workflowID: attached.ID})
-				continue
-			}
-			if childUnassigned && store != nil {
-				if _, burnErr := CloseAttachedSubtree(store, attached); burnErr == nil {
-					if clearErr := clearAttachmentMetadata(store, child, attached); clearErr != nil {
-						return clearErr
-					}
-					result.AutoBurned = append(result.AutoBurned, attached.ID)
-					continue
-				}
-			}
-			problems = append(problems, fmt.Sprintf("%s (has %s %s)", child.ID, AttachmentLabel(attached), attached.ID))
+		problems = append(problems, childProblems...)
+		workflowConflicts = append(workflowConflicts, childConflicts...)
+	}
+	return batchAttachmentError(problems, workflowConflicts)
+}
+
+func checkBatchChild(q BeadChildQuerier, child beads.Bead, store beads.Store, result *SlingResult, allowLiveWorkflow bool) ([]string, []batchWorkflowConflict, error) {
+	attachments, err := CollectAttachedBeads(child, store, q)
+	if err != nil && len(attachments) == 0 {
+		return nil, nil, nil
+	}
+
+	var problems []string
+	var conflicts []batchWorkflowConflict
+	for _, attached := range attachments {
+		problem, conflict, err := checkBatchAttachment(child, attached, store, result, allowLiveWorkflow)
+		if err != nil {
+			return nil, nil, err
+		}
+		if problem != "" {
+			problems = append(problems, problem)
+		}
+		if conflict != nil {
+			conflicts = append(conflicts, *conflict)
 		}
 	}
+	return problems, conflicts, nil
+}
+
+func checkBatchAttachment(child, attached beads.Bead, store beads.Store, result *SlingResult, allowLiveWorkflow bool) (string, *batchWorkflowConflict, error) {
+	if attached.Status == "closed" {
+		return "", nil, nil
+	}
+	if IsWorkflowAttachment(attached) {
+		if allowLiveWorkflow {
+			return "", nil, nil
+		}
+		return batchAttachmentProblem(child, attached), &batchWorkflowConflict{
+			childID:    child.ID,
+			workflowID: attached.ID,
+		}, nil
+	}
+	if strings.TrimSpace(child.Assignee) == "" && store != nil {
+		burned, err := autoBurnAttachedMolecule(child, attached, store, result)
+		if err != nil {
+			return "", nil, err
+		}
+		if burned {
+			return "", nil, nil
+		}
+	}
+	return batchAttachmentProblem(child, attached), nil, nil
+}
+
+func batchAttachmentProblem(child, attached beads.Bead) string {
+	return fmt.Sprintf("%s (has %s %s)", child.ID, AttachmentLabel(attached), attached.ID)
+}
+
+func batchAttachmentError(problems []string, workflowConflicts []batchWorkflowConflict) error {
 	if len(problems) == 0 {
 		return nil
 	}
@@ -301,14 +362,7 @@ func checkBatchNoMoleculeChildren(q BeadChildQuerier, open []beads.Bead, store b
 	// clean up part of the batch. Group blocking workflow IDs by child,
 	// then join them alongside the legacy summary; the CLI walks the
 	// error chain to render one cleanup hint per affected child.
-	conflictsByChild := make(map[string][]string, len(workflowConflicts))
-	childOrder := make([]string, 0, len(workflowConflicts))
-	for _, c := range workflowConflicts {
-		if _, seen := conflictsByChild[c.childID]; !seen {
-			childOrder = append(childOrder, c.childID)
-		}
-		conflictsByChild[c.childID] = append(conflictsByChild[c.childID], c.workflowID)
-	}
+	conflictsByChild, childOrder := groupBatchWorkflowConflicts(workflowConflicts)
 	joined := make([]error, 0, len(childOrder)+1)
 	for _, childID := range childOrder {
 		joined = append(joined, &sourceworkflow.ConflictError{
@@ -318,6 +372,18 @@ func checkBatchNoMoleculeChildren(q BeadChildQuerier, open []beads.Bead, store b
 	}
 	joined = append(joined, summary)
 	return errors.Join(joined...)
+}
+
+func groupBatchWorkflowConflicts(workflowConflicts []batchWorkflowConflict) (map[string][]string, []string) {
+	conflictsByChild := make(map[string][]string, len(workflowConflicts))
+	childOrder := make([]string, 0, len(workflowConflicts))
+	for _, conflict := range workflowConflicts {
+		if _, seen := conflictsByChild[conflict.childID]; !seen {
+			childOrder = append(childOrder, conflict.childID)
+		}
+		conflictsByChild[conflict.childID] = append(conflictsByChild[conflict.childID], conflict.workflowID)
+	}
+	return conflictsByChild, childOrder
 }
 
 // CheckBeadState checks whether a bead is already routed and returns a
@@ -332,59 +398,51 @@ func CheckBeadState(q BeadQuerier, beadID string, a config.Agent, _ SlingDeps) B
 	}
 
 	if IsCustomSlingQuery(a) {
-		var warnings []string
-		if b.Assignee != "" {
-			warnings = append(warnings, fmt.Sprintf("warning: bead %s already assigned to %q", beadID, b.Assignee))
-		}
-		if routedTo := strings.TrimSpace(b.Metadata["gc.routed_to"]); routedTo != "" {
-			warnings = append(warnings, fmt.Sprintf("warning: bead %s already routed to %q", beadID, routedTo))
-		}
-		for _, l := range b.Labels {
-			if strings.HasPrefix(l, "pool:") {
-				warnings = append(warnings, fmt.Sprintf("warning: bead %s already has pool label %q", beadID, l))
-			}
-		}
-		return BeadCheckResult{Warnings: warnings}
+		return beadStateWarnings(beadID, b)
 	}
 
 	target := a.QualifiedName()
-	if strings.TrimSpace(b.Metadata["gc.routed_to"]) == target {
-		if b.Assignee == "" || b.Assignee == target {
-			return BeadCheckResult{Idempotent: true}
-		}
-		return BeadCheckResult{
-			Warnings: []string{fmt.Sprintf("warning: bead %s routed to %q but assigned to %q", beadID, target, b.Assignee)},
-		}
+	if result, handled := checkRoutedBeadState(beadID, b, target); handled {
+		return result
 	}
 
-	isMulti := agentutil.IsMultiSessionAgent(&a)
-	if !isMulti {
-		if b.Assignee == target {
-			return BeadCheckResult{Idempotent: true}
-		}
-		var warnings []string
-		if b.Assignee != "" {
-			warnings = append(warnings, fmt.Sprintf("warning: bead %s already assigned to %q", beadID, b.Assignee))
-		}
-		if routedTo := strings.TrimSpace(b.Metadata["gc.routed_to"]); routedTo != "" {
-			warnings = append(warnings, fmt.Sprintf("warning: bead %s already routed to %q", beadID, routedTo))
-		}
-		for _, l := range b.Labels {
-			if strings.HasPrefix(l, "pool:") {
-				warnings = append(warnings, fmt.Sprintf("warning: bead %s already has pool label %q", beadID, l))
-			}
-		}
-		return BeadCheckResult{Warnings: warnings}
+	if !agentutil.IsMultiSessionAgent(&a) {
+		return checkSingleSessionBeadState(beadID, b, target)
 	}
 
+	return checkMultiSessionBeadState(beadID, b, target)
+}
+
+func checkRoutedBeadState(beadID string, b beads.Bead, target string) (BeadCheckResult, bool) {
+	if strings.TrimSpace(b.Metadata["gc.routed_to"]) != target {
+		return BeadCheckResult{}, false
+	}
+	if b.Assignee == "" || b.Assignee == target {
+		return BeadCheckResult{Idempotent: true}, true
+	}
+	return BeadCheckResult{
+		Warnings: []string{fmt.Sprintf("warning: bead %s routed to %q but assigned to %q", beadID, target, b.Assignee)},
+	}, true
+}
+
+func checkSingleSessionBeadState(beadID string, b beads.Bead, target string) BeadCheckResult {
+	if b.Assignee == target {
+		return BeadCheckResult{Idempotent: true}
+	}
+	return beadStateWarnings(beadID, b)
+}
+
+func checkMultiSessionBeadState(beadID string, b beads.Bead, target string) BeadCheckResult {
 	if strings.TrimSpace(b.Metadata["gc.routed_to"]) == "" {
 		poolLabel := "pool:" + target
-		for _, l := range b.Labels {
-			if l == poolLabel {
-				return BeadCheckResult{Idempotent: true}
-			}
+		if hasBeadLabel(b, poolLabel) {
+			return BeadCheckResult{Idempotent: true}
 		}
 	}
+	return beadStateWarnings(beadID, b)
+}
+
+func beadStateWarnings(beadID string, b beads.Bead) BeadCheckResult {
 	var warnings []string
 	if b.Assignee != "" {
 		warnings = append(warnings, fmt.Sprintf("warning: bead %s already assigned to %q", beadID, b.Assignee))
@@ -392,10 +450,19 @@ func CheckBeadState(q BeadQuerier, beadID string, a config.Agent, _ SlingDeps) B
 	if routedTo := strings.TrimSpace(b.Metadata["gc.routed_to"]); routedTo != "" {
 		warnings = append(warnings, fmt.Sprintf("warning: bead %s already routed to %q", beadID, routedTo))
 	}
-	for _, l := range b.Labels {
-		if strings.HasPrefix(l, "pool:") {
-			warnings = append(warnings, fmt.Sprintf("warning: bead %s already has pool label %q", beadID, l))
+	for _, label := range b.Labels {
+		if strings.HasPrefix(label, "pool:") {
+			warnings = append(warnings, fmt.Sprintf("warning: bead %s already has pool label %q", beadID, label))
 		}
 	}
 	return BeadCheckResult{Warnings: warnings}
+}
+
+func hasBeadLabel(b beads.Bead, want string) bool {
+	for _, label := range b.Labels {
+		if label == want {
+			return true
+		}
+	}
+	return false
 }

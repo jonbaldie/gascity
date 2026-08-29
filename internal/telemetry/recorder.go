@@ -23,9 +23,7 @@ const (
 	loggerName        = "gascity"
 )
 
-// recorderInstruments holds all lazy-initialized OTel metric instruments.
-type recorderInstruments struct {
-	// Counters — Phase 1 (11)
+type recorderPhase1Counters struct {
 	agentStartTotal      metric.Int64Counter
 	agentStopTotal       metric.Int64Counter
 	agentCrashTotal      metric.Int64Counter
@@ -37,114 +35,134 @@ type recorderInstruments struct {
 	controllerTotal      metric.Int64Counter
 	bdTotal              metric.Int64Counter
 	slingTotal           metric.Int64Counter
+}
 
-	// Counters — Phase 2 (4)
+type recorderPhase2Counters struct {
 	poolSpawnTotal  metric.Int64Counter
 	poolRemoveTotal metric.Int64Counter
 	mailOpsTotal    metric.Int64Counter
 	drainTotal      metric.Int64Counter
+}
 
-	// Gauges (1)
-	beadStoreHealthy metric.Int64Gauge
-
-	// Histograms — Phase 1 (1)
-	bdDurationHist metric.Float64Histogram
-
-	// Histograms — Phase 2 (1)
+type recorderHistograms struct {
+	bdDurationHist        metric.Float64Histogram
 	poolCheckDurationHist metric.Float64Histogram
+}
 
-	// HTTP API request instrumentation
+type recorderHTTPInstruments struct {
 	httpRequestTotal    metric.Int64Counter
 	httpRequestDuration metric.Float64Histogram
 }
 
-var (
-	instOnce sync.Once
-	inst     recorderInstruments
-)
+// recorderInstruments holds all lazy-initialized OTel metric instruments.
+type recorderInstruments struct {
+	recorderPhase1Counters
+	recorderPhase2Counters
+	beadStoreHealthy metric.Int64Gauge
+	recorderHistograms
+	recorderHTTPInstruments
+}
+
+type recorderState struct {
+	once sync.Once
+	inst recorderInstruments
+}
+
+var recorder = sync.OnceValue(func() *recorderState {
+	return &recorderState{}
+})
+
+var _ = func(instruments *recorderInstruments) {
+	_ = instruments.recorderPhase1Counters
+	_ = instruments.recorderPhase2Counters
+	_ = instruments.recorderHistograms
+	_ = instruments.recorderHTTPInstruments
+}
 
 // initInstruments registers all recorder metric instruments against the current
 // global MeterProvider. Must be called after telemetry.Init so the real
 // provider is set. Also called lazily on first use as a safety net.
-func initInstruments() {
-	instOnce.Do(func() {
+func initInstruments() *recorderInstruments {
+	state := recorder()
+	state.once.Do(func() {
 		m := otel.GetMeterProvider().Meter(meterRecorderName)
 
 		// Counters
-		inst.agentStartTotal, _ = m.Int64Counter("gc.agent.starts.total",
+		state.inst.agentStartTotal, _ = m.Int64Counter("gc.agent.starts.total",
 			metric.WithDescription("Total agent session starts"),
 		)
-		inst.agentStopTotal, _ = m.Int64Counter("gc.agent.stops.total",
+		state.inst.agentStopTotal, _ = m.Int64Counter("gc.agent.stops.total",
 			metric.WithDescription("Total agent session stops"),
 		)
-		inst.agentCrashTotal, _ = m.Int64Counter("gc.agent.crashes.total",
+		state.inst.agentCrashTotal, _ = m.Int64Counter("gc.agent.crashes.total",
 			metric.WithDescription("Total agent crash detections"),
 		)
-		inst.agentQuarantineTotal, _ = m.Int64Counter("gc.agent.quarantines.total",
+		state.inst.agentQuarantineTotal, _ = m.Int64Counter("gc.agent.quarantines.total",
 			metric.WithDescription("Total agent crash loop quarantines"),
 		)
-		inst.agentIdleKillTotal, _ = m.Int64Counter("gc.agent.idle_kills.total",
+		state.inst.agentIdleKillTotal, _ = m.Int64Counter("gc.agent.idle_kills.total",
 			metric.WithDescription("Total agent idle timeout restarts"),
 		)
-		inst.reconcileCycleTotal, _ = m.Int64Counter("gc.reconcile.cycles.total",
+		state.inst.reconcileCycleTotal, _ = m.Int64Counter("gc.reconcile.cycles.total",
 			metric.WithDescription("Total reconciliation cycles"),
 		)
-		inst.nudgeTotal, _ = m.Int64Counter("gc.session.nudges.total",
+		state.inst.nudgeTotal, _ = m.Int64Counter("gc.session.nudges.total",
 			metric.WithDescription("Total session nudge sends"),
 		)
-		inst.configReloadTotal, _ = m.Int64Counter("gc.config.reloads.total",
+		state.inst.configReloadTotal, _ = m.Int64Counter("gc.config.reloads.total",
 			metric.WithDescription("Total config reload attempts"),
 		)
-		inst.controllerTotal, _ = m.Int64Counter("gc.controller.lifecycle.total",
+		state.inst.controllerTotal, _ = m.Int64Counter("gc.controller.lifecycle.total",
 			metric.WithDescription("Total controller lifecycle events"),
 		)
-		inst.bdTotal, _ = m.Int64Counter("gc.bd.calls.total",
+		state.inst.bdTotal, _ = m.Int64Counter("gc.bd.calls.total",
 			metric.WithDescription("Total bd CLI command invocations"),
 		)
-		inst.slingTotal, _ = m.Int64Counter("gc.sling.dispatches.total",
+		state.inst.slingTotal, _ = m.Int64Counter("gc.sling.dispatches.total",
 			metric.WithDescription("Total sling work dispatches"),
 		)
 
 		// Counters — Phase 2
-		inst.poolSpawnTotal, _ = m.Int64Counter("gc.pool.spawns.total",
+		state.inst.poolSpawnTotal, _ = m.Int64Counter("gc.pool.spawns.total",
 			metric.WithDescription("Total pool member instance spawns"),
 		)
-		inst.poolRemoveTotal, _ = m.Int64Counter("gc.pool.removes.total",
+		state.inst.poolRemoveTotal, _ = m.Int64Counter("gc.pool.removes.total",
 			metric.WithDescription("Total pool member instance removals"),
 		)
-		inst.mailOpsTotal, _ = m.Int64Counter("gc.mail.operations.total",
+		state.inst.mailOpsTotal, _ = m.Int64Counter("gc.mail.operations.total",
 			metric.WithDescription("Total mail operations"),
 		)
-		inst.drainTotal, _ = m.Int64Counter("gc.drain.transitions.total",
+		state.inst.drainTotal, _ = m.Int64Counter("gc.drain.transitions.total",
 			metric.WithDescription("Total agent drain lifecycle transitions"),
 		)
 
 		// Gauges
-		inst.beadStoreHealthy, _ = m.Int64Gauge("gc.bead_store.healthy",
+		state.inst.beadStoreHealthy, _ = m.Int64Gauge("gc.bead_store.healthy",
 			metric.WithDescription("Whether the bead store is healthy (1) or unavailable (0)"),
 		)
 
 		// Histograms
-		inst.bdDurationHist, _ = m.Float64Histogram("gc.bd.duration_ms",
+		state.inst.bdDurationHist, _ = m.Float64Histogram("gc.bd.duration_ms",
 			metric.WithDescription("bd CLI call round-trip latency in milliseconds"),
 			metric.WithUnit("ms"),
 		)
 
 		// Histograms — Phase 2
-		inst.poolCheckDurationHist, _ = m.Float64Histogram("gc.pool.check.duration_ms",
+		state.inst.poolCheckDurationHist, _ = m.Float64Histogram("gc.pool.check.duration_ms",
 			metric.WithDescription("Pool scale_check command latency in milliseconds"),
 			metric.WithUnit("ms"),
 		)
 
 		// HTTP API request instrumentation
-		inst.httpRequestTotal, _ = m.Int64Counter("gc.http.requests.total",
+		state.inst.httpRequestTotal, _ = m.Int64Counter("gc.http.requests.total",
 			metric.WithDescription("Total HTTP API requests"),
 		)
-		inst.httpRequestDuration, _ = m.Float64Histogram("gc.http.duration_ms",
+		state.inst.httpRequestDuration, _ = m.Float64Histogram("gc.http.duration_ms",
 			metric.WithDescription("HTTP API request latency in milliseconds"),
 			metric.WithUnit("ms"),
 		)
 	})
+	return &state.inst
 }
 
 // statusStr returns "ok" or "error" depending on whether err is nil.
@@ -196,7 +214,7 @@ func truncateOutput(s string, limit int) string {
 	}
 	// Walk back from the cut point to avoid splitting a multi-byte rune.
 	truncated := s[:limit]
-	for len(truncated) > 0 && !utf8.ValidString(truncated) {
+	for truncated != "" && !utf8.ValidString(truncated) {
 		truncated = truncated[:len(truncated)-1]
 	}
 	return truncated + "…"
@@ -204,7 +222,7 @@ func truncateOutput(s string, limit int) string {
 
 // RecordAgentStart records an agent session start (metrics + log event).
 func RecordAgentStart(ctx context.Context, sessionName, agentName string, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.agentStartTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -222,7 +240,7 @@ func RecordAgentStart(ctx context.Context, sessionName, agentName string, err er
 
 // RecordAgentStop records an agent session stop (metrics + log event).
 func RecordAgentStop(ctx context.Context, sessionName, reason string, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.agentStopTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -241,7 +259,7 @@ func RecordAgentStop(ctx context.Context, sessionName, reason string, err error)
 
 // RecordAgentCrash records a detected agent crash (metrics + log event).
 func RecordAgentCrash(ctx context.Context, agentName, lastOutput string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.agentCrashTotal.Add(ctx, 1,
 		metric.WithAttributes(attribute.String("agent", agentName)),
 	)
@@ -253,7 +271,7 @@ func RecordAgentCrash(ctx context.Context, agentName, lastOutput string) {
 
 // RecordAgentQuarantine records a crash loop quarantine (metrics + log event).
 func RecordAgentQuarantine(ctx context.Context, agentName string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.agentQuarantineTotal.Add(ctx, 1,
 		metric.WithAttributes(attribute.String("agent", agentName)),
 	)
@@ -264,7 +282,7 @@ func RecordAgentQuarantine(ctx context.Context, agentName string) {
 
 // RecordAgentIdleKill records an idle timeout restart (metrics + log event).
 func RecordAgentIdleKill(ctx context.Context, agentName string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.agentIdleKillTotal.Add(ctx, 1,
 		metric.WithAttributes(attribute.String("agent", agentName)),
 	)
@@ -275,7 +293,7 @@ func RecordAgentIdleKill(ctx context.Context, agentName string) {
 
 // RecordReconcileCycle records a reconciliation cycle with counts (metrics + log event).
 func RecordReconcileCycle(ctx context.Context, started, stopped, skipped int) {
-	initInstruments()
+	inst := initInstruments()
 	inst.reconcileCycleTotal.Add(ctx, 1,
 		metric.WithAttributes(
 			attribute.Int("started", started),
@@ -292,7 +310,7 @@ func RecordReconcileCycle(ctx context.Context, started, stopped, skipped int) {
 
 // RecordNudge records a session nudge send (metrics + log event).
 func RecordNudge(ctx context.Context, target string, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.nudgeTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -309,7 +327,7 @@ func RecordNudge(ctx context.Context, target string, err error) {
 
 // RecordConfigReload records a config reload attempt (metrics + log event).
 func RecordConfigReload(ctx context.Context, revision, source, outcome string, warningCount int, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.configReloadTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -331,7 +349,7 @@ func RecordConfigReload(ctx context.Context, revision, source, outcome string, w
 // RecordControllerLifecycle records a controller lifecycle event (metrics + log event).
 // event is "started" or "stopped".
 func RecordControllerLifecycle(ctx context.Context, event string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.controllerTotal.Add(ctx, 1,
 		metric.WithAttributes(attribute.String("event", event)),
 	)
@@ -344,7 +362,7 @@ func RecordControllerLifecycle(ctx context.Context, event string) {
 // target is the agent/pool qualified name, targetType is "agent" or "pool",
 // method is "bead" or "formula".
 func RecordSling(ctx context.Context, target, targetType, method string, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.slingTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -366,7 +384,7 @@ func RecordSling(ctx context.Context, target, targetType, method string, err err
 // RecordBeadStoreHealth records the bead store health status as a gauge.
 // healthy=true sets the gauge to 1, healthy=false sets it to 0.
 func RecordBeadStoreHealth(ctx context.Context, cityName string, healthy bool) {
-	initInstruments()
+	inst := initInstruments()
 	var val int64
 	if healthy {
 		val = 1
@@ -383,7 +401,7 @@ func RecordBeadStoreHealth(ctx context.Context, cityName string, healthy bool) {
 //
 // stdout and stderr are only included in the log event when GC_LOG_BD_OUTPUT=true.
 func RecordBDCall(ctx context.Context, args []string, durationMs float64, err error, stdout []byte, stderr string) {
-	initInstruments()
+	inst := initInstruments()
 	subcommand := ""
 	if len(args) > 0 {
 		subcommand = args[0]
@@ -416,7 +434,7 @@ func RecordBDCall(ctx context.Context, args []string, durationMs float64, err er
 
 // RecordPoolSpawn records a pool member instance being spawned (metrics + log event).
 func RecordPoolSpawn(ctx context.Context, agent string, instance int) {
-	initInstruments()
+	inst := initInstruments()
 	inst.poolSpawnTotal.Add(ctx, 1,
 		metric.WithAttributes(
 			attribute.String("agent", agent),
@@ -432,7 +450,7 @@ func RecordPoolSpawn(ctx context.Context, agent string, instance int) {
 // RecordPoolRemove records a pool member instance being removed (metrics + log event).
 // reason is "scale-down", "drain-timeout", "drain-ack", "orphan", etc.
 func RecordPoolRemove(ctx context.Context, agent, reason string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.poolRemoveTotal.Add(ctx, 1,
 		metric.WithAttributes(
 			attribute.String("agent", agent),
@@ -447,7 +465,7 @@ func RecordPoolRemove(ctx context.Context, agent, reason string) {
 
 // RecordPoolCheck records a pool scale_check command execution (metrics + log event).
 func RecordPoolCheck(ctx context.Context, agent string, durationMs float64, desired int, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.poolCheckDurationHist.Record(ctx, durationMs,
 		metric.WithAttributes(
@@ -467,7 +485,7 @@ func RecordPoolCheck(ctx context.Context, agent string, durationMs float64, desi
 // RecordMailOp records a mail operation (metrics + log event).
 // operation is "send", "read", "reply", "delete", "archive", "mark_read", "mark_unread".
 func RecordMailOp(ctx context.Context, operation string, err error) {
-	initInstruments()
+	inst := initInstruments()
 	status := statusStr(err)
 	inst.mailOpsTotal.Add(ctx, 1,
 		metric.WithAttributes(
@@ -485,7 +503,7 @@ func RecordMailOp(ctx context.Context, operation string, err error) {
 // RecordHTTPRequest records an API request with method, route, status, duration,
 // and the data source used to fulfill it (memory, cache, bd_subprocess, sql).
 func RecordHTTPRequest(ctx context.Context, method, route string, status int, durationMs float64, dataSource string) {
-	initInstruments()
+	inst := initInstruments()
 	statusStr := "ok"
 	if status >= 500 {
 		statusStr = "error"
@@ -516,7 +534,7 @@ func RecordHTTPRequest(ctx context.Context, method, route string, status int, du
 // RecordDrainTransition records a drain lifecycle transition (metrics + log event).
 // transition is "begin", "complete", "cancel", "timeout".
 func RecordDrainTransition(ctx context.Context, sessionName, reason, transition string) {
-	initInstruments()
+	inst := initInstruments()
 	inst.drainTotal.Add(ctx, 1,
 		metric.WithAttributes(
 			attribute.String("session", sessionName),

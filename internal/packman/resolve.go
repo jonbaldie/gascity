@@ -188,42 +188,44 @@ func matchesConstraint(version, constraint string) bool {
 func matchesOne(version semver, constraint string) bool {
 	switch {
 	case strings.HasPrefix(constraint, "^"):
-		base, err := parseSemver(strings.TrimPrefix(constraint, "^"))
-		if err != nil {
-			return false
-		}
-		if compareSemver(version, base) < 0 {
-			return false
-		}
-		upper := semver{Major: base.Major + 1}
-		if base.Major == 0 {
-			upper = semver{Major: 0, Minor: base.Minor + 1}
-		}
-		return compareSemver(version, upper) < 0
+		return matchesCaret(version, strings.TrimPrefix(constraint, "^"))
 	case strings.HasPrefix(constraint, "~"):
-		base, err := parseSemver(strings.TrimPrefix(constraint, "~"))
-		if err != nil {
-			return false
-		}
-		if compareSemver(version, base) < 0 {
-			return false
-		}
-		upper := semver{Major: base.Major, Minor: base.Minor + 1}
-		return compareSemver(version, upper) < 0
+		return matchesTilde(version, strings.TrimPrefix(constraint, "~"))
 	case strings.HasPrefix(constraint, ">="):
-		base, err := parseSemver(strings.TrimPrefix(constraint, ">="))
-		return err == nil && compareSemver(version, base) >= 0
+		return matchesComparator(version, strings.TrimPrefix(constraint, ">="), func(cmp int) bool { return cmp >= 0 })
 	case strings.HasPrefix(constraint, "<="):
-		base, err := parseSemver(strings.TrimPrefix(constraint, "<="))
-		return err == nil && compareSemver(version, base) <= 0
+		return matchesComparator(version, strings.TrimPrefix(constraint, "<="), func(cmp int) bool { return cmp <= 0 })
 	case strings.HasPrefix(constraint, ">"):
-		base, err := parseSemver(strings.TrimPrefix(constraint, ">"))
-		return err == nil && compareSemver(version, base) > 0
+		return matchesComparator(version, strings.TrimPrefix(constraint, ">"), func(cmp int) bool { return cmp > 0 })
 	case strings.HasPrefix(constraint, "<"):
-		base, err := parseSemver(strings.TrimPrefix(constraint, "<"))
-		return err == nil && compareSemver(version, base) < 0
+		return matchesComparator(version, strings.TrimPrefix(constraint, "<"), func(cmp int) bool { return cmp < 0 })
 	default:
-		base, err := parseSemver(constraint)
-		return err == nil && compareSemver(version, base) == 0
+		return matchesComparator(version, constraint, func(cmp int) bool { return cmp == 0 })
 	}
+}
+
+func matchesCaret(version semver, rawBase string) bool {
+	base, err := parseSemver(rawBase)
+	if err != nil || compareSemver(version, base) < 0 {
+		return false
+	}
+	upper := semver{Major: base.Major + 1}
+	if base.Major == 0 {
+		upper = semver{Major: 0, Minor: base.Minor + 1}
+	}
+	return compareSemver(version, upper) < 0
+}
+
+func matchesTilde(version semver, rawBase string) bool {
+	base, err := parseSemver(rawBase)
+	if err != nil || compareSemver(version, base) < 0 {
+		return false
+	}
+	upper := semver{Major: base.Major, Minor: base.Minor + 1}
+	return compareSemver(version, upper) < 0
+}
+
+func matchesComparator(version semver, rawBase string, accept func(int) bool) bool {
+	base, err := parseSemver(rawBase)
+	return err == nil && accept(compareSemver(version, base))
 }

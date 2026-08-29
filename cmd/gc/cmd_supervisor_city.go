@@ -33,8 +33,8 @@ var (
 
 type supervisorRegistry interface {
 	List() ([]supervisor.CityEntry, error)
-	Register(cityPath, effectiveName string) error
-	Unregister(cityPath string) error
+	Register(_ string, _ string) error
+	Unregister(_ string) error
 }
 
 var newSupervisorRegistry = func() supervisorRegistry {
@@ -164,27 +164,8 @@ func supervisorAlreadyManagesCity(cityPath string) bool {
 
 func registerCityWithSupervisorNamed(cityPath, nameOverride string, stdout, stderr io.Writer, commandName string, showProgress bool) int {
 	cityPath = normalizePathForCompare(cityPath)
-	if !supervisorAlreadyManagesCity(cityPath) {
-		if pid, err := ensureNoStandaloneController(cityPath); err != nil {
-			if errors.Is(err, errControllerAlreadyRunning) {
-				writeStandaloneControllerConflict(stderr, commandName, cityPath, pid)
-			} else {
-				fmt.Fprintf(stderr, "%s: probing standalone controller: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
-			}
-			return 1
-		}
-	}
-	if err := ensureLegacyNamedPacksCached(cityPath); err != nil {
-		fmt.Fprintf(stderr, "%s: fetching packs: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		fmt.Fprintf(stderr, "%s: materializing builtin packs: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	name, err := registeredCityName(cityPath, nameOverride)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+	name, ok := prepareSupervisorCityRegistration(cityPath, nameOverride, stderr, commandName)
+	if !ok {
 		return 1
 	}
 
@@ -196,59 +177,99 @@ func registerCityWithSupervisorNamed(cityPath, nameOverride string, stdout, stde
 		}
 	}
 
-	reg := supervisor.NewRegistry(supervisor.RegistryPath())
-	if err := reg.Register(cityPath, name); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	entry, _, err := registeredCityEntry(cityPath)
+	entry, err := registerSupervisorCityEntry(cityPath, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
 	fmt.Fprintf(stdout, "Registered city '%s' (%s)\n", entry.EffectiveName(), entry.Path) //nolint:errcheck // best-effort stdout
 
 	if ensureSupervisorRunningHook(stdout, stderr) != 0 {
 		keepRegisteredCity(entry, stderr, commandName, "supervisor did not start")
 		return 1
 	}
-	if reloadSupervisorHook(io.Discard, io.Discard) != 0 {
-		// The supervisor may be a zombie from a recent "gc supervisor stop" —
-		// alive enough to accept connections but unable to process reload
-		// because its main loop has exited. Poll for it to finish dying,
-		// start a fresh supervisor, and retry.
-		deadline := time.Now().Add(10 * time.Second)
-		for supervisorAliveHook() != 0 && time.Now().Before(deadline) {
-			time.Sleep(250 * time.Millisecond)
-		}
-		if ensureSupervisorRunningHook(stdout, stderr) != 0 {
-			keepRegisteredCity(entry, stderr, commandName, "supervisor did not start after retry")
-			return 1
-		}
-		if reloadSupervisorHook(stdout, stderr) != 0 {
-			keepRegisteredCity(entry, stderr, commandName, "reconcile failed")
-			return 1
+	if reloadRegisteredSupervisorCity(entry, stdout, stderr, commandName) != 0 {
+		return 1
+	}
+	return waitForRegisteredSupervisorCity(cityPath, entry, showProgress, stdout, stderr, commandName)
+}
+
+func prepareSupervisorCityRegistration(cityPath, nameOverride string, stderr io.Writer, commandName string) (string, bool) {
+	if !supervisorAlreadyManagesCity(cityPath) {
+		if pid, err := ensureNoStandaloneController(cityPath); err != nil {
+			if errors.Is(err, errControllerAlreadyRunning) {
+				writeStandaloneControllerConflict(stderr, commandName, cityPath, pid)
+			} else {
+				fmt.Fprintf(stderr, "%s: probing standalone controller: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+			}
+			return "", false
 		}
 	}
-	if supervisorAliveHook() != 0 {
-		if showProgress {
-			logInitProgress(stdout, 8, "Waiting for supervisor to start city")
-		} else if stdout != nil {
-			fmt.Fprintln(stdout, "Waiting for supervisor to start city...") //nolint:errcheck // best-effort stdout
-		}
-		if err := waitForSupervisorCity(cityPath, true, supervisorCityStartTimeout(cityPath), stdout); err != nil {
-			if retried, retriedErr := retrySupervisorCityStartAfterControllerLock(cityPath, stdout, stderr, err); retried {
-				if retriedErr == nil {
-					return 0
-				}
-				err = retriedErr
+	if err := ensureLegacyNamedPacksCached(cityPath); err != nil {
+		fmt.Fprintf(stderr, "%s: fetching packs: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	if err := MaterializeBuiltinPacks(cityPath); err != nil {
+		fmt.Fprintf(stderr, "%s: materializing builtin packs: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	name, err := registeredCityName(cityPath, nameOverride)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", commandName, err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	return name, true
+}
+
+func registerSupervisorCityEntry(cityPath, name string) (supervisor.CityEntry, error) {
+	reg := supervisor.NewRegistry(supervisor.RegistryPath())
+	if err := reg.Register(cityPath, name); err != nil {
+		return supervisor.CityEntry{}, err
+	}
+	entry, _, err := registeredCityEntry(cityPath)
+	return entry, err
+}
+
+func reloadRegisteredSupervisorCity(entry supervisor.CityEntry, stdout, stderr io.Writer, commandName string) int {
+	if reloadSupervisorHook(io.Discard, io.Discard) == 0 {
+		return 0
+	}
+	// The supervisor may be a zombie. Wait for it to exit, then retry once.
+	deadline := time.Now().Add(10 * time.Second)
+	for supervisorAliveHook() != 0 && time.Now().Before(deadline) {
+		time.Sleep(250 * time.Millisecond)
+	}
+	if ensureSupervisorRunningHook(stdout, stderr) != 0 {
+		keepRegisteredCity(entry, stderr, commandName, "supervisor did not start after retry")
+		return 1
+	}
+	if reloadSupervisorHook(stdout, stderr) != 0 {
+		keepRegisteredCity(entry, stderr, commandName, "reconcile failed")
+		return 1
+	}
+	return 0
+}
+
+func waitForRegisteredSupervisorCity(cityPath string, entry supervisor.CityEntry, showProgress bool, stdout, stderr io.Writer, commandName string) int {
+	if supervisorAliveHook() == 0 {
+		return 0
+	}
+	if showProgress {
+		logInitProgress(stdout, 8, "Waiting for supervisor to start city")
+	} else if stdout != nil {
+		fmt.Fprintln(stdout, "Waiting for supervisor to start city...") //nolint:errcheck // best-effort stdout
+	}
+	err := waitForSupervisorCity(cityPath, true, supervisorCityStartTimeout(cityPath), stdout)
+	if err != nil {
+		if retried, retriedErr := retrySupervisorCityStartAfterControllerLock(cityPath, stdout, stderr, err); retried {
+			if retriedErr == nil {
+				return 0
 			}
-			keepRegisteredCity(entry, stderr, commandName, err.Error())
-			fmt.Fprintf(stderr, "%s: check 'gc supervisor logs' for details\n", commandName) //nolint:errcheck // best-effort stderr
-			return 1
+			err = retriedErr
 		}
+		keepRegisteredCity(entry, stderr, commandName, err.Error())
+		fmt.Fprintf(stderr, "%s: check 'gc supervisor logs' for details\n", commandName) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 	return 0
 }
@@ -355,23 +376,9 @@ func waitForSupervisorCity(cityPath string, wantRunning bool, timeout time.Durat
 	deadline := time.Now().Add(timeout)
 	var lastStatus string
 	for {
-		running, status, known := supervisorCityRunningHook(cityPath)
-		switch {
-		case known && running == wantRunning:
-			return nil
-		case known && !wantRunning:
-			return fmt.Errorf("city is still running under supervisor")
-		case known && wantRunning && status == "init_failed":
-			// If the supervisor reports an init failure, surface the
-			// error immediately instead of polling until timeout.
-			if errMsg := supervisorCityErrorHook(cityPath); errMsg != "" {
-				return fmt.Errorf("city failed to start: %s", errMsg)
-			}
-			return fmt.Errorf("city failed to start under supervisor")
-		case !known && !wantRunning:
-			return nil
-		case !known && supervisorAliveHook() == 0:
-			return fmt.Errorf("supervisor stopped before city became ready")
+		status, done, err := supervisorCityWaitState(cityPath, wantRunning)
+		if done || err != nil {
+			return err
 		}
 		if stdout != nil && status != "" && status != lastStatus {
 			fmt.Fprintf(stdout, "  %s\n", statusDisplayText(status)) //nolint:errcheck // best-effort stdout
@@ -385,6 +392,41 @@ func waitForSupervisorCity(cityPath string, wantRunning bool, timeout time.Durat
 		}
 		time.Sleep(supervisorCityPollInterval)
 	}
+}
+
+func supervisorCityWaitState(cityPath string, wantRunning bool) (string, bool, error) {
+	running, status, known := supervisorCityRunningHook(cityPath)
+	if known {
+		return supervisorCityKnownWaitState(cityPath, wantRunning, running, status)
+	}
+	return supervisorCityUnknownWaitState(wantRunning, status)
+}
+
+func supervisorCityKnownWaitState(cityPath string, wantRunning, running bool, status string) (string, bool, error) {
+	if running == wantRunning {
+		return status, true, nil
+	}
+	if !wantRunning {
+		return status, true, fmt.Errorf("city is still running under supervisor")
+	}
+	if status == "init_failed" {
+		// Surface an init failure immediately instead of polling until timeout.
+		if errMsg := supervisorCityErrorHook(cityPath); errMsg != "" {
+			return status, true, fmt.Errorf("city failed to start: %s", errMsg)
+		}
+		return status, true, fmt.Errorf("city failed to start under supervisor")
+	}
+	return status, false, nil
+}
+
+func supervisorCityUnknownWaitState(wantRunning bool, status string) (string, bool, error) {
+	if !wantRunning {
+		return status, true, nil
+	}
+	if supervisorAliveHook() == 0 {
+		return status, true, fmt.Errorf("supervisor stopped before city became ready")
+	}
+	return status, false, nil
 }
 
 // supervisorCityError fetches the error message for a city from the supervisor API.
@@ -454,39 +496,51 @@ func unregisterCityFromSupervisor(cityPath string, stdout, stderr io.Writer, com
 	// (the unregister itself already succeeded; the supervisor's next
 	// reconcile will drop the dead city).
 	if _, statErr := os.Stat(cityPath); errors.Is(statErr, os.ErrNotExist) {
-		if supervisorAliveHook() != 0 && reloadSupervisorHook(stdout, stderr) != 0 {
-			return true, 1
-		}
-		return true, 0
+		return unregisterMissingCity(stdout, stderr)
 	}
 
 	if supervisorAliveHook() != 0 {
-		if reloadSupervisorHook(stdout, stderr) != 0 {
-			if reErr := reg.Register(entry.Path, entry.EffectiveName()); reErr != nil {
-				fmt.Fprintf(stderr, "%s: reconcile failed and restore failed for '%s': %v\n", commandName, entry.EffectiveName(), reErr) //nolint:errcheck
-			} else {
-				fmt.Fprintf(stderr, "%s: reconcile failed; restored registration for '%s'\n", commandName, entry.EffectiveName()) //nolint:errcheck
-			}
-			return true, 1
-		}
-		if err := waitForSupervisorCity(cityPath, false, supervisorCityReadyTimeout, nil); err != nil {
-			if reErr := reg.Register(entry.Path, entry.EffectiveName()); reErr != nil {
-				fmt.Fprintf(stderr, "%s: %v; restore failed for '%s': %v\n", commandName, err, entry.EffectiveName(), reErr) //nolint:errcheck
-			} else {
-				fmt.Fprintf(stderr, "%s: %v; restored registration for '%s'\n", commandName, err, entry.EffectiveName()) //nolint:errcheck
-			}
-			return true, 1
-		}
-		if err := waitForSupervisorControllerStopHook(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
-			if reErr := reg.Register(entry.Path, entry.EffectiveName()); reErr != nil {
-				fmt.Fprintf(stderr, "%s: %v; restore failed for '%s': %v\n", commandName, err, entry.EffectiveName(), reErr) //nolint:errcheck
-			} else {
-				fmt.Fprintf(stderr, "%s: %v; restored registration for '%s'\n", commandName, err, entry.EffectiveName()) //nolint:errcheck
-			}
-			return true, 1
-		}
+		return waitForUnregisteredCity(cityPath, entry, reg, stdout, stderr, commandName)
 	}
 	return true, 0
+}
+
+func unregisterMissingCity(stdout, stderr io.Writer) (bool, int) {
+	if supervisorAliveHook() != 0 && reloadSupervisorHook(stdout, stderr) != 0 {
+		return true, 1
+	}
+	return true, 0
+}
+
+func waitForUnregisteredCity(cityPath string, entry supervisor.CityEntry, reg supervisorRegistry, stdout, stderr io.Writer, commandName string) (bool, int) {
+	if reloadSupervisorHook(stdout, stderr) != 0 {
+		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, nil, true)
+	}
+	if err := waitForSupervisorCity(cityPath, false, supervisorCityReadyTimeout, nil); err != nil {
+		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, err, false)
+	}
+	if err := waitForSupervisorControllerStopHook(cityPath, supervisorCityStopTimeout(cityPath)); err != nil {
+		return true, restoreUnregisteredCity(reg, entry, stderr, commandName, err, false)
+	}
+	return true, 0
+}
+
+func restoreUnregisteredCity(reg supervisorRegistry, entry supervisor.CityEntry, stderr io.Writer, commandName string, waitErr error, reloadFailed bool) int {
+	reErr := reg.Register(entry.Path, entry.EffectiveName())
+	if reloadFailed {
+		if reErr != nil {
+			fmt.Fprintf(stderr, "%s: reconcile failed and restore failed for '%s': %v\n", commandName, entry.EffectiveName(), reErr) //nolint:errcheck
+		} else {
+			fmt.Fprintf(stderr, "%s: reconcile failed; restored registration for '%s'\n", commandName, entry.EffectiveName()) //nolint:errcheck
+		}
+		return 1
+	}
+	if reErr != nil {
+		fmt.Fprintf(stderr, "%s: %v; restore failed for '%s': %v\n", commandName, waitErr, entry.EffectiveName(), reErr) //nolint:errcheck
+	} else {
+		fmt.Fprintf(stderr, "%s: %v; restored registration for '%s'\n", commandName, waitErr, entry.EffectiveName()) //nolint:errcheck
+	}
+	return 1
 }
 
 var waitForSupervisorControllerStopHook = waitForStandaloneControllerStop

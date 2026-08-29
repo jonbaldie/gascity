@@ -142,282 +142,308 @@ and refined by the title model in the background.`,
 // Phase 2: creates a session bead and pokes the controller. The reconciler
 // handles process lifecycle (start). If the controller is not running,
 // falls back to direct process start via the session manager.
-func cmdSessionNew(args []string, alias, title, titleHint string, noAttach bool, stdout, stderr io.Writer) int {
-	templateName := args[0]
+type sessionNewRequest struct {
+	templateName string
+	alias        string
+	title        string
+	titleHint    string
+	noAttach     bool
+	stdout       io.Writer
+	stderr       io.Writer
+}
 
+type sessionNewSetup struct {
+	sessionNewIdentityState
+	sessionNewRuntimeState
+	sessionNewOutputState
+}
+
+type sessionNewIdentityState struct {
+	cityPath                string
+	cfg                     *config.City
+	found                   config.Agent
+	resolved                *config.ResolvedProvider
+	sessionTransport        string
+	alias                   string
+	explicitName            string
+	canonicalTemplate       string
+	sessionQualifiedName    string
+	configuredOwner         string
+	reservationIDs          []string
+	reserveConcreteIdentity bool
+}
+
+type sessionNewRuntimeState struct {
+	store          beads.Store
+	sp             runtime.Provider
+	workDir        string
+	sessionCommand string
+	titleProvider  *config.ResolvedProvider
+}
+
+type sessionNewOutputState struct {
+	title     string
+	titleHint string
+	noAttach  bool
+	stdout    io.Writer
+	stderr    io.Writer
+}
+
+type sessionNewIdentity struct {
+	resolved         *config.ResolvedProvider
+	sessionTransport string
+	requestedAlias   string
+	alias            string
+	explicitName     string
+}
+
+func cmdSessionNew(args []string, alias, title, titleHint string, noAttach bool, stdout, stderr io.Writer) int {
+	req := sessionNewRequest{
+		templateName: args[0],
+		alias:        alias,
+		title:        title,
+		titleHint:    titleHint,
+		noAttach:     noAttach,
+		stdout:       stdout,
+		stderr:       stderr,
+	}
+	cityPath, cfg, found, ok, err := resolveSessionNewTarget(req.templateName, req.stderr)
+	if err != nil {
+		return reportSessionNewError(req.stderr, err)
+	}
+	if !ok {
+		fmt.Fprintln(req.stderr, agentNotFoundMsg("gc session new", req.templateName, cfg)) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	setup, err := prepareSessionNewSetup(req, cityPath, cfg, found)
+	if err != nil {
+		return reportSessionNewError(req.stderr, err)
+	}
+	if cityUsesManagedReconciler(cityPath) && pokeController(cityPath) == nil {
+		return runManagedSessionNew(&setup)
+	}
+	return runDirectSessionNew(&setup)
+}
+
+func resolveSessionNewTarget(templateName string, stderr io.Writer) (string, *config.City, config.Agent, bool, error) {
 	cityPath, err := resolveCity()
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", nil, config.Agent{}, false, err
 	}
 	cfg, err := loadCityConfig(cityPath, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return "", nil, config.Agent{}, false, err
 	}
-
-	// Find the template agent. Session creation targets configured templates,
-	// not concrete pool member names like worker-2.
 	found, ok := resolveSessionTemplate(cfg, templateName, currentRigContext(cfg))
-	if !ok {
-		fmt.Fprintln(stderr, agentNotFoundMsg("gc session new", templateName, cfg)) //nolint:errcheck // best-effort stderr
-		return 1
-	}
+	return cityPath, cfg, found, ok, nil
+}
 
-	// Resolve the provider.
-	resolved, err := config.ResolveProvider(&found, &cfg.Workspace, cfg.Providers, exec.LookPath)
+func prepareSessionNewSetup(req sessionNewRequest, cityPath string, cfg *config.City, found config.Agent) (sessionNewSetup, error) {
+	identity, err := resolveSessionNewIdentity(req.alias, cityPath, cfg, found)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewSetup{}, err
 	}
-	sessionTransport := config.ResolveSessionCreateTransport(found.Session, resolved)
-	requestedAlias, err := session.ValidateAlias(alias)
+	store, err := openCityStoreAt(cityPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewSetup{}, fmt.Errorf("opening city store: %w", err)
 	}
-	alias = requestedAlias
-	if alias != "" && found.SupportsMultipleSessions() {
-		alias = workdirutil.SessionQualifiedName(cityPath, found, cfg.Rigs, requestedAlias, "")
-	}
-	explicitName, err := sessionExplicitNameForNewSession(&found, alias)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	// Open the bead store.
-	store, code := openCityStore(stderr, "gc session new")
-	if store == nil {
-		return code
-	}
-
 	sp := newSessionProvider()
-	if err := validateResolvedSessionTransport(resolved, sessionTransport, sp); err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+	if err := validateResolvedSessionTransport(identity.resolved, identity.sessionTransport, sp); err != nil {
+		return sessionNewSetup{}, err
 	}
-
-	// Build the work directory.
-	sessionQualifiedName := workdirutil.SessionQualifiedName(cityPath, found, cfg.Rigs, requestedAlias, explicitName)
-	workDir, err := resolveWorkDirForQualifiedName(
-		cityPath,
-		cfg,
-		&found,
-		sessionQualifiedName,
-	)
+	sessionQualifiedName := workdirutil.SessionQualifiedName(cityPath, found, cfg.Rigs, identity.requestedAlias, identity.explicitName)
+	workDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, &found, sessionQualifiedName)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewSetup{}, err
 	}
-
-	// Store the canonical qualified name so the reconciler can match it
-	// via findAgentByTemplate (which compares against QualifiedName()).
-	canonicalTemplate := found.QualifiedName()
-	configuredOwner := sessionNewAliasOwner(cfg, &found)
-	reservationIDs := []string{alias, explicitName}
-	reserveConcreteIdentity := found.SupportsMultipleSessions() && strings.TrimSpace(sessionQualifiedName) != ""
-	if reserveConcreteIdentity {
-		reservationIDs = append(reservationIDs, sessionQualifiedName)
+	sessionCommand, err := resolvedSessionCommand(cityPath, identity.resolved, nil, identity.sessionTransport)
+	if err != nil {
+		return sessionNewSetup{}, err
 	}
-
-	// Resolve the workspace default provider for title generation. This
-	// mirrors api.Server.resolveTitleProvider: use an empty Agent so we
-	// get workspace-level title model settings, not the agent's own provider.
 	titleProvider, err := config.ResolveProvider(&config.Agent{}, &cfg.Workspace, cfg.Providers, exec.LookPath)
 	if err != nil {
 		titleProvider = nil
 	}
-	sessionCommand, err := resolvedSessionCommand(cityPath, resolved, nil, sessionTransport)
+	reservationIDs := []string{identity.alias, identity.explicitName}
+	reserveConcreteIdentity := found.SupportsMultipleSessions() && strings.TrimSpace(sessionQualifiedName) != ""
+	if reserveConcreteIdentity {
+		reservationIDs = append(reservationIDs, sessionQualifiedName)
+	}
+	return sessionNewSetup{
+		sessionNewIdentityState: sessionNewIdentityState{
+			cityPath:                cityPath,
+			cfg:                     cfg,
+			found:                   found,
+			resolved:                identity.resolved,
+			sessionTransport:        identity.sessionTransport,
+			alias:                   identity.alias,
+			explicitName:            identity.explicitName,
+			canonicalTemplate:       found.QualifiedName(),
+			sessionQualifiedName:    sessionQualifiedName,
+			configuredOwner:         sessionNewAliasOwner(cfg, &found),
+			reservationIDs:          reservationIDs,
+			reserveConcreteIdentity: reserveConcreteIdentity,
+		},
+		sessionNewRuntimeState: sessionNewRuntimeState{
+			store:          store,
+			sp:             sp,
+			workDir:        workDir,
+			sessionCommand: sessionCommand,
+			titleProvider:  titleProvider,
+		},
+		sessionNewOutputState: sessionNewOutputState{
+			title:     req.title,
+			titleHint: req.titleHint,
+			noAttach:  req.noAttach,
+			stdout:    req.stdout,
+			stderr:    req.stderr,
+		},
+	}, nil
+}
+
+func resolveSessionNewIdentity(alias, cityPath string, cfg *config.City, found config.Agent) (sessionNewIdentity, error) {
+	resolved, err := config.ResolveProvider(&found, &cfg.Workspace, cfg.Providers, exec.LookPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewIdentity{}, err
 	}
-
-	// Try reconciler-first path only when this specific city is managed by a
-	// standalone controller or the machine-wide supervisor. A reachable
-	// supervisor socket alone is not enough for unmanaged ad-hoc cities.
-	if cityUsesManagedReconciler(cityPath) {
-		if pokeErr := pokeController(cityPath); pokeErr == nil {
-			// Controller is running — create bead only, let reconciler start it.
-			kindMeta := map[string]string{
-				"agent_name":     sessionQualifiedName,
-				"session_origin": "manual",
-			}
-			if family := resolvedProviderFamilyMetadata(resolved); family != "" {
-				kindMeta["provider_kind"] = family
-			}
-			if resolved.BuiltinAncestor != "" && resolved.BuiltinAncestor != resolved.Name {
-				kindMeta["builtin_ancestor"] = resolved.BuiltinAncestor
-			}
-			kindMeta, err = newSessionStoredMCPMetadata(
-				cityPath,
-				cfg,
-				alias,
-				canonicalTemplate,
-				resolved.Name,
-				workDir,
-				sessionTransport,
-				kindMeta,
-			)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			handle, err := newWorkerSessionHandleForResolvedRuntimeWithConfig(
-				cityPath,
-				store,
-				sp,
-				cfg,
-				alias,
-				explicitName,
-				canonicalTemplate,
-				title,
-				sessionCommand,
-				found.Provider,
-				workDir,
-				sessionTransport,
-				resolved,
-				kindMeta,
-			)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			var info session.Info
-			err = session.WithCitySessionIdentifierLocks(cityPath, reservationIDs, func() error {
-				if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, alias, "", configuredOwner); err != nil {
-					return err
-				}
-				if reserveConcreteIdentity && sessionQualifiedName != alias {
-					if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, sessionQualifiedName, "", configuredOwner); err != nil {
-						return err
-					}
-				}
-				if err := session.EnsureSessionNameAvailableWithConfig(store, cfg, explicitName, ""); err != nil {
-					return err
-				}
-				var createErr error
-				info, createErr = handle.Create(context.Background(), worker.CreateModeDeferred)
-				return createErr
-			})
-			if err != nil {
-				fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-
-			titleDone := maybeAutoTitle(store, info.ID, title, titleHint, titleProvider, info.WorkDir, stderr)
-			defer func() { <-titleDone }() // ensure title goroutine completes on all exit paths
-
-			// Poke again after bead creation to trigger immediate reconciler tick.
-			_ = pokeController(cityPath)
-
-			fmt.Fprintf(stdout, "Session %s created from template %q (reconciler will start it).\n", info.ID, canonicalTemplate) //nolint:errcheck // best-effort stdout
-
-			if !shouldAttachNewSession(noAttach, sessionTransport) {
-				if sessionTransport == "acp" && !noAttach {
-					fmt.Fprintln(stdout, "Session uses ACP transport; not attaching.") //nolint:errcheck // best-effort stdout
-				}
-				return 0
-			}
-
-			// Wait for the reconciler to start the session before attaching.
-			fmt.Fprintln(stdout, "Waiting for session to start...") //nolint:errcheck // best-effort stdout
-			if waitErr := waitForSession(sp, info.SessionName, 30*time.Second, store, info.ID, stderr); waitErr != nil {
-				fmt.Fprintf(stderr, "gc session new: %v\n", waitErr) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			fmt.Fprintln(stdout, "Attaching...") //nolint:errcheck // best-effort stdout
-			if err := handle.Attach(context.Background()); err != nil {
-				fmt.Fprintf(stderr, "gc session new: attaching: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			return 0
-		}
-	}
-
-	// Fallback: controller not running — direct start via session manager.
-	kindMeta := map[string]string{
-		"agent_name":     sessionQualifiedName,
-		"session_origin": "manual",
-	}
-	if family := resolvedProviderFamilyMetadata(resolved); family != "" {
-		kindMeta["provider_kind"] = family
-	}
-	if resolved.BuiltinAncestor != "" && resolved.BuiltinAncestor != resolved.Name {
-		kindMeta["builtin_ancestor"] = resolved.BuiltinAncestor
-	}
-	kindMeta, err = newSessionStoredMCPMetadata(
-		cityPath,
-		cfg,
-		alias,
-		canonicalTemplate,
-		resolved.Name,
-		workDir,
-		sessionTransport,
-		kindMeta,
-	)
+	requestedAlias, err := session.ValidateAlias(alias)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewIdentity{}, err
 	}
-	handle, err := newWorkerSessionHandleForResolvedRuntimeWithConfig(
-		cityPath,
-		store,
-		sp,
-		cfg,
-		alias,
-		explicitName,
-		canonicalTemplate,
-		title,
-		sessionCommand,
-		found.Provider,
-		workDir,
-		sessionTransport,
-		resolved,
-		kindMeta,
-	)
+	resolvedAlias := requestedAlias
+	if resolvedAlias != "" && found.SupportsMultipleSessions() {
+		resolvedAlias = workdirutil.SessionQualifiedName(cityPath, found, cfg.Rigs, requestedAlias, "")
+	}
+	explicitName, err := sessionExplicitNameForNewSession(&found, resolvedAlias)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return sessionNewIdentity{}, err
+	}
+	return sessionNewIdentity{
+		resolved:         resolved,
+		sessionTransport: config.ResolveSessionCreateTransport(found.Session, resolved),
+		requestedAlias:   requestedAlias,
+		alias:            resolvedAlias,
+		explicitName:     explicitName,
+	}, nil
+}
+
+func reportSessionNewError(stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
+	return 1
+}
+
+func runManagedSessionNew(setup *sessionNewSetup) int {
+	handle, info, err := createSessionNew(setup, worker.CreateModeDeferred)
+	if err != nil {
+		return reportSessionNewError(setup.stderr, err)
+	}
+	return finishSessionNew(setup, handle, info, true)
+}
+
+func runDirectSessionNew(setup *sessionNewSetup) int {
+	handle, info, err := createSessionNew(setup, worker.CreateModeStarted)
+	if err != nil {
+		return reportSessionNewError(setup.stderr, err)
+	}
+	return finishSessionNew(setup, handle, info, false)
+}
+
+func createSessionNew(setup *sessionNewSetup, mode worker.CreateMode) (worker.Handle, session.Info, error) {
+	handle, err := newSessionNewHandle(setup)
+	if err != nil {
+		return nil, session.Info{}, err
 	}
 	var info session.Info
-	err = session.WithCitySessionIdentifierLocks(cityPath, reservationIDs, func() error {
-		if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, alias, "", configuredOwner); err != nil {
-			return err
-		}
-		if reserveConcreteIdentity && sessionQualifiedName != alias {
-			if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, sessionQualifiedName, "", configuredOwner); err != nil {
-				return err
-			}
-		}
-		if err := session.EnsureSessionNameAvailableWithConfig(store, cfg, explicitName, ""); err != nil {
+	err = session.WithCitySessionIdentifierLocks(setup.cityPath, setup.reservationIDs, func() error {
+		if err := checkSessionNewReservations(setup); err != nil {
 			return err
 		}
 		var createErr error
-		info, createErr = handle.Create(context.Background(), worker.CreateModeStarted)
+		info, createErr = handle.Create(context.Background(), mode)
 		return createErr
 	})
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session new: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+	return handle, info, err
+}
+
+func newSessionNewHandle(setup *sessionNewSetup) (worker.Handle, error) {
+	metadata := map[string]string{
+		"agent_name":     setup.sessionQualifiedName,
+		"session_origin": "manual",
 	}
+	if family := resolvedProviderFamilyMetadata(setup.resolved); family != "" {
+		metadata["provider_kind"] = family
+	}
+	if setup.resolved.BuiltinAncestor != "" && setup.resolved.BuiltinAncestor != setup.resolved.Name {
+		metadata["builtin_ancestor"] = setup.resolved.BuiltinAncestor
+	}
+	var err error
+	metadata, err = newSessionStoredMCPMetadata(
+		setup.cityPath,
+		setup.cfg,
+		setup.alias,
+		setup.canonicalTemplate,
+		setup.resolved.Name,
+		setup.workDir,
+		setup.sessionTransport,
+		metadata,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return newWorkerSessionHandleForResolvedRuntimeWithConfig(newWorkerSessionHandleRequest{
+		CityPath:     setup.cityPath,
+		Store:        setup.store,
+		Provider:     setup.sp,
+		Config:       setup.cfg,
+		Alias:        setup.alias,
+		ExplicitName: setup.explicitName,
+		Template:     setup.canonicalTemplate,
+		Title:        setup.title,
+		Command:      setup.sessionCommand,
+		ProviderName: setup.found.Provider,
+		WorkDir:      setup.workDir,
+		Transport:    setup.sessionTransport,
+		Resolved:     setup.resolved,
+		Metadata:     metadata,
+	})
+}
 
-	titleDone := maybeAutoTitle(store, info.ID, title, titleHint, titleProvider, info.WorkDir, stderr)
+func checkSessionNewReservations(setup *sessionNewSetup) error {
+	if err := session.EnsureAliasAvailableWithConfigForOwner(setup.store, setup.cfg, setup.alias, "", setup.configuredOwner); err != nil {
+		return err
+	}
+	if setup.reserveConcreteIdentity && setup.sessionQualifiedName != setup.alias {
+		if err := session.EnsureAliasAvailableWithConfigForOwner(setup.store, setup.cfg, setup.sessionQualifiedName, "", setup.configuredOwner); err != nil {
+			return err
+		}
+	}
+	return session.EnsureSessionNameAvailableWithConfig(setup.store, setup.cfg, setup.explicitName, "")
+}
+
+func finishSessionNew(setup *sessionNewSetup, handle worker.Handle, info session.Info, managed bool) int {
+	titleDone := maybeAutoTitle(setup.store, info.ID, setup.title, setup.titleHint, setup.titleProvider, info.WorkDir, setup.stderr)
 	defer func() { <-titleDone }() // ensure title goroutine completes on all exit paths
-
-	fmt.Fprintf(stdout, "Session %s created from template %q.\n", info.ID, canonicalTemplate) //nolint:errcheck // best-effort stdout
-
-	if !shouldAttachNewSession(noAttach, sessionTransport) {
-		if sessionTransport == "acp" && !noAttach {
-			fmt.Fprintln(stdout, "Session uses ACP transport; not attaching.") //nolint:errcheck // best-effort stdout
+	if managed {
+		_ = pokeController(setup.cityPath)
+		fmt.Fprintf(setup.stdout, "Session %s created from template %q (reconciler will start it).\n", info.ID, setup.canonicalTemplate) //nolint:errcheck // best-effort stdout
+	} else {
+		fmt.Fprintf(setup.stdout, "Session %s created from template %q.\n", info.ID, setup.canonicalTemplate) //nolint:errcheck // best-effort stdout
+	}
+	if !shouldAttachNewSession(setup.noAttach, setup.sessionTransport) {
+		if setup.sessionTransport == "acp" && !setup.noAttach {
+			fmt.Fprintln(setup.stdout, "Session uses ACP transport; not attaching.") //nolint:errcheck // best-effort stdout
 		}
 		return 0
 	}
-
-	fmt.Fprintln(stdout, "Attaching...") //nolint:errcheck // best-effort stdout
+	if managed {
+		fmt.Fprintln(setup.stdout, "Waiting for session to start...") //nolint:errcheck // best-effort stdout
+		if err := waitForSession(setup.sp, info.SessionName, 30*time.Second, setup.store, info.ID, setup.stderr); err != nil {
+			return reportSessionNewError(setup.stderr, err)
+		}
+	}
+	fmt.Fprintln(setup.stdout, "Attaching...") //nolint:errcheck // best-effort stdout
 	if err := handle.Attach(context.Background()); err != nil {
-		fmt.Fprintf(stderr, "gc session new: attaching: %v\n", err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(setup.stderr, "gc session new: attaching: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	return 0
@@ -464,7 +490,7 @@ func maybeAutoTitle(store beads.Store, beadID, userTitle, titleHint string, prov
 }
 
 type acpRouteRegistrar interface {
-	RouteACP(name string)
+	RouteACP(_ string)
 }
 
 func validateResolvedSessionTransport(resolved *config.ResolvedProvider, transport string, sp runtime.Provider) error {
@@ -516,39 +542,47 @@ func resolvedSessionCommand(cityPath string, resolved *config.ResolvedProvider, 
 }
 
 func resolveSessionTemplate(cfg *config.City, input, currentRigDir string) (config.Agent, bool) {
-	input = normalizeNamedSessionTarget(input)
-	if strings.HasPrefix(input, templateTargetPrefix) {
-		input = normalizeNamedSessionTarget(strings.TrimPrefix(input, templateTargetPrefix))
-	}
+	input = normalizeSessionTemplateInput(input)
 	if cfg == nil || input == "" {
 		return config.Agent{}, false
 	}
 	if strings.Contains(input, "/") {
-		for _, a := range cfg.Agents {
-			if a.QualifiedName() == input {
-				return a, true
-			}
-		}
-		return config.Agent{}, false
+		return findQualifiedSessionTemplate(cfg, input)
 	}
+	return findBareSessionTemplate(cfg, input, currentRigDir)
+}
 
-	var matches []config.Agent
-	for _, a := range cfg.Agents {
-		if a.Name != input {
-			continue
-		}
-		if a.Dir == "" || (currentRigDir != "" && a.Dir == currentRigDir) {
-			matches = append(matches, a)
-		}
+func normalizeSessionTemplateInput(input string) string {
+	input = normalizeNamedSessionTarget(input)
+	if strings.HasPrefix(input, templateTargetPrefix) {
+		input = normalizeNamedSessionTarget(strings.TrimPrefix(input, templateTargetPrefix))
 	}
-	if len(matches) == 1 {
-		for _, a := range cfg.Agents {
-			if a.QualifiedName() == matches[0].QualifiedName() {
-				return a, true
-			}
+	return input
+}
+
+func findQualifiedSessionTemplate(cfg *config.City, input string) (config.Agent, bool) {
+	for _, a := range cfg.Agents {
+		if a.QualifiedName() == input {
+			return a, true
 		}
 	}
 	return config.Agent{}, false
+}
+
+func findBareSessionTemplate(cfg *config.City, input, currentRigDir string) (config.Agent, bool) {
+	var match config.Agent
+	matches := 0
+	for _, a := range cfg.Agents {
+		if a.Name != input || (a.Dir != "" && (currentRigDir == "" || a.Dir != currentRigDir)) {
+			continue
+		}
+		match = a
+		matches++
+	}
+	if matches != 1 {
+		return config.Agent{}, false
+	}
+	return findQualifiedSessionTemplate(cfg, match.QualifiedName())
 }
 
 func sessionNewAliasOwner(cfg *config.City, agent *config.Agent) string {
@@ -688,15 +722,16 @@ func cmdSessionList(stateFilter, templateFilter string, jsonOutput bool, stdout,
 		return sessionAttachedForWakeReason(sp, info.SessionName), nil
 	})
 
+	writeSessionList(stdout, sessions, beadIndex, cfg, sp, attachedSet, poolDesired, readyWaitSet)
+	return 0
+}
+
+func writeSessionList(stdout io.Writer, sessions []session.Info, beadIndex map[string]beads.Bead, cfg *config.City, sp runtime.Provider, attachedSet map[string]bool, poolDesired map[string]int, readyWaitSet map[string]bool) {
 	if len(sessions) == 0 {
 		fmt.Fprintln(stdout, "No sessions found.") //nolint:errcheck // best-effort stdout
-		return 0
+		return
 	}
-
-	// Wrap sp with an attachment cache to avoid redundant IsAttached calls
-	// in wakeReasons.
 	cachedSP := &attachmentCachingProvider{Provider: sp, cache: attachedSet}
-
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tTEMPLATE\tSTATE\tREASON\tTARGET\tTITLE\tAGE\tLAST ACTIVE") //nolint:errcheck // best-effort stdout
 	for _, s := range sessions {
@@ -715,7 +750,6 @@ func cmdSessionList(stateFilter, templateFilter string, jsonOutput bool, stdout,
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Template, state, reason, target, title, age, lastActive) //nolint:errcheck // best-effort stdout
 	}
 	_ = w.Flush() //nolint:errcheck // best-effort stdout
-	return 0
 }
 
 func sessionListTarget(s session.Info) string {
@@ -849,16 +883,8 @@ func sessionReason(s session.Info, beadIndex map[string]beads.Bead, cfg *config.
 	// If config is available, compute full wake reasons (including WakeConfig).
 	// Otherwise, only bead metadata (sleep/hold/quarantine) is shown.
 	if cfg != nil {
-		reasons := wakeReasons(b, cfg, sp, poolDesired, nil, readyWaitSet, clock.Real{})
-		if pinAwakeWakeReasonVisible(b, cfg, time.Now().UTC()) && !containsWakeReason(reasons, WakePin) {
-			reasons = append(reasons, WakePin)
-		}
-		if len(reasons) > 0 {
-			parts := make([]string, len(reasons))
-			for i, r := range reasons {
-				parts[i] = string(r)
-			}
-			return strings.Join(parts, ",")
+		if reason := configuredSessionWakeReason(b, cfg, sp, poolDesired, readyWaitSet); reason != "" {
+			return reason
 		}
 	}
 
@@ -869,8 +895,31 @@ func sessionReason(s session.Info, beadIndex map[string]beads.Bead, cfg *config.
 	return "-"
 }
 
+func configuredSessionWakeReason(b beads.Bead, cfg *config.City, sp runtime.Provider, poolDesired map[string]int, readyWaitSet map[string]bool) string {
+	reasons := wakeReasons(b, cfg, sp, poolDesired, nil, readyWaitSet, clock.Real{})
+	if pinAwakeWakeReasonVisible(b, cfg, time.Now().UTC()) && !containsWakeReason(reasons, WakePin) {
+		reasons = append(reasons, WakePin)
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	parts := make([]string, len(reasons))
+	for i, reason := range reasons {
+		parts[i] = string(reason)
+	}
+	return strings.Join(parts, ",")
+}
+
 func pinAwakeWakeReasonVisible(b beads.Bead, cfg *config.City, now time.Time) bool {
-	if strings.TrimSpace(b.Metadata["pin_awake"]) != "true" || cfg == nil {
+	if cfg == nil || !pinAwakeMetadataEligible(b, now) {
+		return false
+	}
+	agent := findAgentByTemplate(cfg, normalizedSessionTemplate(b, cfg))
+	return agent != nil && pinAwakeAgentEligible(cfg, agent)
+}
+
+func pinAwakeMetadataEligible(b beads.Bead, now time.Time) bool {
+	if strings.TrimSpace(b.Metadata["pin_awake"]) != "true" {
 		return false
 	}
 	state := sessionMetadataState(b)
@@ -880,13 +929,10 @@ func pinAwakeWakeReasonVisible(b beads.Bead, cfg *config.City, now time.Time) bo
 	if isDrainedSessionBead(b) || b.Metadata["dependency_only"] == "true" || b.Metadata["wait_hold"] != "" {
 		return false
 	}
-	if metadataTimeInFuture(b.Metadata["held_until"], now) || metadataTimeInFuture(b.Metadata["quarantined_until"], now) {
-		return false
-	}
-	agent := findAgentByTemplate(cfg, normalizedSessionTemplate(b, cfg))
-	if agent == nil {
-		return false
-	}
+	return !metadataTimeInFuture(b.Metadata["held_until"], now) && !metadataTimeInFuture(b.Metadata["quarantined_until"], now)
+}
+
+func pinAwakeAgentEligible(cfg *config.City, agent *config.Agent) bool {
 	return !citySuspended(cfg) && !isAgentEffectivelySuspended(cfg, agent)
 }
 
@@ -971,31 +1017,10 @@ func cmdSessionAttach(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	store, code := openCityStore(stderr, "gc session attach")
-	if store == nil {
+	sessionID, info, handle, code, err := sessionAttachmentTarget(cityPath, cfg, args[0], stderr)
+	if code != 0 {
 		return code
 	}
-
-	sessionID, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, args[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session attach: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	sp := newSessionProvider()
-	catalog, err := workerSessionCatalogWithConfig(cityPath, store, sp, cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session attach: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	// Get the session to find its template.
-	info, err := catalog.Get(sessionID)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session attach: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	handle, err := workerHandleForSessionWithConfig(cityPath, store, sp, cfg, sessionID)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session attach: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
@@ -1007,6 +1032,32 @@ func cmdSessionAttach(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// sessionAttachmentTarget resolves the session and its runtime attachment.
+func sessionAttachmentTarget(cityPath string, cfg *config.City, target string, stderr io.Writer) (string, session.Info, worker.Handle, int, error) {
+	store, code := openCityStore(stderr, "gc session attach")
+	if store == nil {
+		return "", session.Info{}, nil, code, nil
+	}
+	sessionID, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, target)
+	if err != nil {
+		return "", session.Info{}, nil, 0, err
+	}
+	sp := newSessionProvider()
+	catalog, err := workerSessionCatalogWithConfig(cityPath, store, sp, cfg)
+	if err != nil {
+		return "", session.Info{}, nil, 0, err
+	}
+	info, err := catalog.Get(sessionID)
+	if err != nil {
+		return "", session.Info{}, nil, 0, err
+	}
+	handle, err := workerHandleForSessionWithConfig(cityPath, store, sp, cfg, sessionID)
+	if err != nil {
+		return "", session.Info{}, nil, 0, err
+	}
+	return sessionID, info, handle, 0, nil
 }
 
 // buildResumeCommand constructs the command and runtime.Config for resuming
@@ -1032,53 +1083,6 @@ func buildResumeCommand(cityPath string, cfg *config.City, info session.Info, se
 		return cmd, runtime.Config{WorkDir: info.WorkDir}
 	}
 
-	buildResolved := func(resolved *config.ResolvedProvider) (string, runtime.Config) {
-		if resolved == nil {
-			return cmd, runtime.Config{WorkDir: info.WorkDir}
-		}
-		resolvedInfo := info
-		// Build command with default args and settings, matching the
-		// reconciler's template_resolve.go command construction.
-		command := resolved.CommandString()
-		if defaultArgs := resolved.ResolveDefaultArgs(); len(defaultArgs) > 0 {
-			command = command + " " + shellquote.Join(defaultArgs)
-		}
-		// buildResumeCommand is best-effort: log projection failures and
-		// continue so `gc session attach` still starts the agent. The strict
-		// path is resolveTemplate at reconciler time, which fails agent
-		// creation on projection errors.
-		providerFamily := resolvedProviderLaunchFamily(resolved)
-		sa, saErr := ensureClaudeSettingsArgs(fsys.OSFS{}, cityPath, providerFamily, stderr)
-		if saErr == nil && sa != "" {
-			command = command + " " + sa
-		} else if saErr != nil {
-			// Projection failed this tick. Fall back to the last-known-good
-			// projection on disk, but require the file to be actually
-			// readable — not just Stat-present. Pointing Claude at an
-			// unreadable --settings path would fail agent startup worse
-			// than launching without --settings at all. On a fresh city
-			// with a malformed override, attach therefore launches without
-			// --settings; on an older city with a readable prior projection,
-			// attach uses that projection.
-			if probe := settingsArgsIfReadable(cityPath, providerFamily); probe != "" {
-				command = command + " " + probe
-			}
-		}
-		resolvedInfo.Command = command
-		resolvedInfo.Provider = resolved.Name
-		resolvedInfo.ResumeFlag = resolved.ResumeFlag
-		resolvedInfo.ResumeStyle = resolved.ResumeStyle
-		resolvedInfo.ResumeCommand = resolved.ResumeCommand
-		return session.BuildResumeCommand(resolvedInfo), runtime.Config{
-			WorkDir:                info.WorkDir,
-			ReadyPromptPrefix:      resolved.ReadyPromptPrefix,
-			ReadyDelayMs:           resolved.ReadyDelayMs,
-			ProcessNames:           resolved.ProcessNames,
-			EmitsPermissionWarning: resolved.EmitsPermissionWarning,
-			Env:                    resolved.Env,
-		}
-	}
-
 	// Check persisted kind to avoid agent/provider name collisions.
 	// If kind is "provider", skip the agent template lookup entirely.
 	if sessionKind != "provider" {
@@ -1086,17 +1090,65 @@ func buildResumeCommand(cityPath string, cfg *config.City, info session.Info, se
 		// stored command text so submit/restart paths honor provider overrides.
 		if found, ok := resolveAgentIdentity(cfg, info.Template, ""); ok {
 			if resolved, err := config.ResolveProvider(&found, &cfg.Workspace, cfg.Providers, exec.LookPath); err == nil {
-				return buildResolved(resolved)
+				return buildResolvedResumeCommand(cityPath, resolved, info, cmd, stderr)
 			}
 		}
 	}
 
 	// Fallback for provider-only sessions whose Template is a provider name.
 	if resolved, err := config.ResolveProvider(&config.Agent{Provider: info.Template}, &cfg.Workspace, cfg.Providers, exec.LookPath); err == nil {
-		return buildResolved(resolved)
+		return buildResolvedResumeCommand(cityPath, resolved, info, cmd, stderr)
 	}
 
 	return cmd, runtime.Config{WorkDir: info.WorkDir}
+}
+
+// buildResolvedResumeCommand builds a resume command from a resolved provider.
+func buildResolvedResumeCommand(cityPath string, resolved *config.ResolvedProvider, info session.Info, fallback string, stderr io.Writer) (string, runtime.Config) {
+	if resolved == nil {
+		return fallback, runtime.Config{WorkDir: info.WorkDir}
+	}
+	resolvedInfo := info
+	// Build command with default args and settings, matching the
+	// reconciler's template_resolve.go command construction.
+	command := resolved.CommandString()
+	if defaultArgs := resolved.ResolveDefaultArgs(); len(defaultArgs) > 0 {
+		command = command + " " + shellquote.Join(defaultArgs)
+	}
+	// buildResumeCommand is best-effort: log projection failures and
+	// continue so `gc session attach` still starts the agent. The strict
+	// path is resolveTemplate at reconciler time, which fails agent
+	// creation on projection errors.
+	providerFamily := resolvedProviderLaunchFamily(resolved)
+	sa, saErr := ensureClaudeSettingsArgs(fsys.OSFS{}, cityPath, providerFamily, stderr)
+	if saErr == nil && sa != "" {
+		command = command + " " + sa
+	} else if saErr != nil {
+		// Projection failed this tick. Fall back to the last-known-good
+		// projection on disk, but require the file to be actually
+		// readable — not just Stat-present. Pointing Claude at an
+		// unreadable --settings path would fail agent startup worse
+		// than launching without --settings at all. On a fresh city
+		// with a malformed override, attach therefore launches without
+		// --settings; on an older city with a readable prior projection,
+		// attach uses that projection.
+		if probe := settingsArgsIfReadable(cityPath, providerFamily); probe != "" {
+			command = command + " " + probe
+		}
+	}
+	resolvedInfo.Command = command
+	resolvedInfo.Provider = resolved.Name
+	resolvedInfo.ResumeFlag = resolved.ResumeFlag
+	resolvedInfo.ResumeStyle = resolved.ResumeStyle
+	resolvedInfo.ResumeCommand = resolved.ResumeCommand
+	return session.BuildResumeCommand(resolvedInfo), runtime.Config{
+		WorkDir:                info.WorkDir,
+		ReadyPromptPrefix:      resolved.ReadyPromptPrefix,
+		ReadyDelayMs:           resolved.ReadyDelayMs,
+		ProcessNames:           resolved.ProcessNames,
+		EmitsPermissionWarning: resolved.EmitsPermissionWarning,
+		Env:                    resolved.Env,
+	}
 }
 
 // newSessionSuspendCmd creates the "gc session suspend <id-or-alias>" command.
@@ -1140,24 +1192,13 @@ func cmdSessionSuspend(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Try reconciler-first path: set held_until metadata, poke controller.
-	// Only use this path when the city is managed by a standalone controller
-	// or the machine-wide supervisor — not for unmanaged ad-hoc cities.
-	if cityErr == nil && cityUsesManagedReconciler(cityPath) {
-		if pokeErr := pokeController(cityPath); pokeErr == nil {
-			// Controller is running — metadata-only suspend.
-			// Set held_until far in the future so the reconciler drains/stops the session.
-			heldUntil := time.Now().Add(indefiniteHoldDuration).UTC().Format(time.RFC3339)
-			if err := store.SetMetadataBatch(sessionID, map[string]string{
-				"held_until":   heldUntil,
-				"sleep_intent": "user-hold",
-				"state":        "suspended",
-			}); err != nil {
-				fmt.Fprintf(stderr, "gc session suspend: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			// Poke again to trigger immediate reconciler tick.
-			_ = pokeController(cityPath)
+	if cityErr == nil {
+		handled, err := suspendWithManagedReconciler(cityPath, store, sessionID)
+		if err != nil {
+			fmt.Fprintf(stderr, "gc session suspend: %v\n", err) //nolint:errcheck // best-effort stderr
+			return 1
+		}
+		if handled {
 			fmt.Fprintf(stdout, "Session %s suspended. Resume with: gc session wake %s\n", sessionID, sessionID) //nolint:errcheck // best-effort stdout
 			return 0
 		}
@@ -1178,6 +1219,31 @@ func cmdSessionSuspend(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintf(stdout, "Session %s suspended. Resume with: gc session attach %s\n", sessionID, sessionID) //nolint:errcheck // best-effort stdout
 	return 0
+}
+
+// suspendWithManagedReconciler requests a managed reconciler to suspend a session.
+func suspendWithManagedReconciler(cityPath string, store beads.Store, sessionID string) (bool, error) {
+	// Only use this path when the city is managed by a standalone controller
+	// or the machine-wide supervisor — not for unmanaged ad-hoc cities.
+	if !cityUsesManagedReconciler(cityPath) {
+		return false, nil
+	}
+	if err := pokeController(cityPath); err != nil {
+		return false, nil
+	}
+	// Controller is running — metadata-only suspend. Set held_until far in
+	// the future so the reconciler drains and stops the session.
+	heldUntil := time.Now().Add(indefiniteHoldDuration).UTC().Format(time.RFC3339)
+	if err := store.SetMetadataBatch(sessionID, map[string]string{
+		"held_until":   heldUntil,
+		"sleep_intent": "user-hold",
+		"state":        "suspended",
+	}); err != nil {
+		return false, err
+	}
+	// Poke again to trigger an immediate reconciler tick.
+	_ = pokeController(cityPath)
+	return true, nil
 }
 
 // newSessionCloseCmd creates the "gc session close <id-or-alias>" command.
@@ -1550,25 +1616,35 @@ func parseSessionSubmitIntent(raw string) (session.SubmitIntent, error) {
 func cmdSessionSubmit(args []string, intent session.SubmitIntent, stdout, stderr io.Writer) int {
 	target := args[0]
 	message := strings.Join(args[1:], " ")
-
 	cityPath, err := resolveCity()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session submit: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	if c := apiClient(cityPath); c != nil {
-		resp, err := c.SubmitSession(target, message, intent)
-		if err == nil {
-			emitSessionSubmitResult(stdout, target, intent, resp.Queued)
-			return 0
-		}
-		if !api.ShouldFallback(err) {
-			fmt.Fprintf(stderr, "gc session submit: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	if handled, code := submitSessionViaAPI(cityPath, target, message, intent, stdout, stderr); handled {
+		return code
 	}
+	return submitSessionDirect(cityPath, target, message, intent, stdout, stderr)
+}
 
+func submitSessionViaAPI(cityPath, target, message string, intent session.SubmitIntent, stdout, stderr io.Writer) (bool, int) {
+	c := apiClient(cityPath)
+	if c == nil {
+		return false, 0
+	}
+	resp, err := c.SubmitSession(target, message, intent)
+	if err == nil {
+		emitSessionSubmitResult(stdout, target, intent, resp.Queued)
+		return true, 0
+	}
+	if api.ShouldFallback(err) {
+		return false, 0
+	}
+	fmt.Fprintf(stderr, "gc session submit: %v\n", err) //nolint:errcheck // best-effort stderr
+	return true, 1
+}
+
+func submitSessionDirect(cityPath, target, message string, intent session.SubmitIntent, stdout, stderr io.Writer) int {
 	cfg, err := loadCityConfig(cityPath, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session submit: %v\n", err) //nolint:errcheck // best-effort stderr

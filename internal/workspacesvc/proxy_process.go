@@ -53,7 +53,7 @@ type proxyProcessInstance struct {
 }
 
 func newProxyProcessInstance(rt RuntimeContext, svc config.Service, publication Status) (Instance, error) {
-	absRoot := svc.StateRootOrDefault()
+	absRoot := config.StateRootOrDefault(svc)
 	if !filepath.IsAbs(absRoot) {
 		absRoot = filepath.Join(rt.CityPath(), absRoot)
 	}
@@ -82,7 +82,7 @@ func newProxyProcessInstance(rt RuntimeContext, svc config.Service, publication 
 		},
 		status: Status{
 			ServiceName: svc.Name,
-			Kind:        svc.KindOrDefault(),
+			Kind:        config.KindOrDefault(svc),
 			State:       "starting",
 			LocalState:  "starting",
 			UpdatedAt:   time.Now().UTC(),
@@ -204,7 +204,7 @@ func (p *proxyProcessInstance) start(now time.Time) error {
 		"GC_SERVICE_STATE_ROOT="+p.absStateRoot,
 		"GC_SERVICE_RUN_ROOT="+filepath.Join(p.absStateRoot, "run"),
 		"GC_SERVICE_SOCKET="+p.socketPath,
-		"GC_SERVICE_URL_PREFIX="+p.svc.MountPathOrDefault(),
+		"GC_SERVICE_URL_PREFIX="+config.MountPathOrDefault(p.svc),
 		"GC_SERVICE_PUBLIC_URL="+p.publication.URL,
 		"GC_SERVICE_VISIBILITY="+p.publication.Visibility,
 		"GC_PUBLISHED_SERVICES_DIR="+citylayout.PublishedServicesDir(p.rt.CityPath()),
@@ -298,14 +298,7 @@ func (p *proxyProcessInstance) waitReady(deadline time.Time) error {
 
 func (p *proxyProcessInstance) checkHealth(now time.Time) error {
 	if p.healthPath == "" {
-		p.mu.Lock()
-		if p.cmd != nil && !p.closed {
-			p.status.State = "ready"
-			p.status.LocalState = "ready"
-			p.status.Reason = ""
-			p.status.UpdatedAt = now
-		}
-		p.mu.Unlock()
+		p.setReady(now)
 		return nil
 	}
 
@@ -326,15 +319,19 @@ func (p *proxyProcessInstance) checkHealth(now time.Time) error {
 		return fmt.Errorf("health check returned %d", resp.StatusCode)
 	}
 
+	p.setReady(now)
+	return nil
+}
+
+func (p *proxyProcessInstance) setReady(now time.Time) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.cmd != nil && !p.closed {
 		p.status.State = "ready"
 		p.status.LocalState = "ready"
 		p.status.Reason = ""
 		p.status.UpdatedAt = now
 	}
-	p.mu.Unlock()
-	return nil
 }
 
 func (p *proxyProcessInstance) commandDir() string {
@@ -381,6 +378,10 @@ func cleanupProxyProcessSocketPath(path string) error {
 	if filepath.Dir(dir) != root {
 		return nil
 	}
+	return cleanupProxyProcessSocketDirectories(dir, root)
+}
+
+func cleanupProxyProcessSocketDirectories(dir, root string) error {
 	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) {
 		return fmt.Errorf("remove socket dir: %w", err)
 	}

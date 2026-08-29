@@ -46,123 +46,19 @@ func CompileWithoutRuntimeVarValidation(_ context.Context, name string, searchPa
 }
 
 func compileFormula(name string, searchPaths []string, vars map[string]string, validateRuntimeVars bool) (*Recipe, error) {
-	parser := NewParser(searchPaths...)
-
-	// Stage 1: Load formula by name
-	f, err := parser.LoadByName(name)
+	parser, resolved, compileVars, err := prepareFormulaCompile(name, searchPaths, vars, validateRuntimeVars)
 	if err != nil {
-		return nil, fmt.Errorf("loading formula %q: %w", name, err)
-	}
-
-	// Stage 2: Resolve inheritance
-	resolved, err := parser.Resolve(f)
-	if err != nil {
-		return nil, fmt.Errorf("resolving formula %q: %w", name, err)
-	}
-	if validateRuntimeVars && len(vars) > 0 {
-		if err := ValidateVars(resolved, vars); err != nil {
-			return nil, err
-		}
-	}
-
-	compileVars := make(map[string]string)
-	for vname, def := range resolved.Vars {
-		if def != nil && def.Default != nil {
-			compileVars[vname] = *def.Default
-		}
-	}
-	for k, v := range vars {
-		compileVars[k] = v
-	}
-	if err := validateCompileTimeVars(resolved, vars); err != nil {
 		return nil, err
 	}
-
-	// Stage 3: Apply control flow operators — loops, branches, gates
-	controlFlowSteps, err := ApplyControlFlowWithVars(resolved.Steps, resolved.Compose, compileVars)
-	if err != nil {
-		return nil, fmt.Errorf("applying control flow to %q: %w", name, err)
+	if err := applyFormulaStages(name, resolved, parser, compileVars); err != nil {
+		return nil, err
 	}
-	resolved.Steps = controlFlowSteps
-
-	// Stage 4: Apply advice transformations
-	if len(resolved.Advice) > 0 {
-		resolved.Steps = ApplyAdvice(resolved.Steps, resolved.Advice)
+	if err := applyStandaloneExpansion(name, resolved, vars); err != nil {
+		return nil, err
 	}
-
-	// Stage 5: Apply inline step expansions
-	inlineExpandedSteps, err := ApplyInlineExpansionsWithVars(resolved.Steps, parser, compileVars)
-	if err != nil {
-		return nil, fmt.Errorf("applying inline expansions to %q: %w", name, err)
+	if err := applyPostCompileTransforms(name, resolved); err != nil {
+		return nil, err
 	}
-	resolved.Steps = inlineExpandedSteps
-
-	// Stage 6: Apply expansion operators (compose.expand/map)
-	if resolved.Compose != nil && (len(resolved.Compose.Expand) > 0 || len(resolved.Compose.Map) > 0) {
-		expandedSteps, err := ApplyExpansionsWithVars(resolved.Steps, resolved.Compose, parser, compileVars)
-		if err != nil {
-			return nil, fmt.Errorf("applying expansions to %q: %w", name, err)
-		}
-		resolved.Steps = expandedSteps
-	}
-
-	// Stage 7: Apply aspects from compose.aspects
-	if resolved.Compose != nil && len(resolved.Compose.Aspects) > 0 {
-		for _, aspectName := range resolved.Compose.Aspects {
-			aspectFormula, err := parser.LoadByName(aspectName)
-			if err != nil {
-				return nil, fmt.Errorf("loading aspect %q: %w", aspectName, err)
-			}
-			if aspectFormula.Type != TypeAspect {
-				return nil, fmt.Errorf("%q is not an aspect formula (type=%s)", aspectName, aspectFormula.Type)
-			}
-			if len(aspectFormula.Advice) > 0 {
-				resolved.Steps = ApplyAdvice(resolved.Steps, aspectFormula.Advice)
-			}
-		}
-	}
-
-	// Stage 8: Apply step condition filtering
-	filteredSteps, err := FilterStepsByCondition(resolved.Steps, compileVars)
-	if err != nil {
-		return nil, fmt.Errorf("filtering steps by condition: %w", err)
-	}
-	resolved.Steps = filteredSteps
-
-	// Stage 9: Handle standalone expansion formulas
-	if resolved.Type == TypeExpansion && len(resolved.Template) > 0 {
-		expansionVars := make(map[string]string)
-		for vname, def := range resolved.Vars {
-			if def != nil && def.Default != nil {
-				expansionVars[vname] = *def.Default
-			}
-		}
-		for k, v := range vars {
-			expansionVars[k] = v
-		}
-		if err := MaterializeExpansion(resolved, "main", expansionVars); err != nil {
-			return nil, fmt.Errorf("standalone expansion %q: %w", name, err)
-		}
-		filteredSteps, err := FilterStepsByCondition(resolved.Steps, expansionVars)
-		if err != nil {
-			return nil, fmt.Errorf("filtering conditioned steps in standalone expansion %q: %w", name, err)
-		}
-		resolved.Steps = filteredSteps
-	}
-
-	// Stage 10: Expand inline retry-managed steps.
-	retrySteps, err := ApplyRetries(resolved.Steps)
-	if err != nil {
-		return nil, fmt.Errorf("applying retry transforms to %q: %w", name, err)
-	}
-	resolved.Steps = retrySteps
-
-	// Stage 11: Expand inline Ralph steps
-	ralphSteps, err := ApplyRalph(resolved.Steps)
-	if err != nil {
-		return nil, fmt.Errorf("applying ralph transforms to %q: %w", name, err)
-	}
-	resolved.Steps = ralphSteps
 
 	graphWorkflow, err := isGraphWorkflow(resolved, IsFormulaV2Enabled())
 	if err != nil {
@@ -175,6 +71,126 @@ func compileFormula(name string, searchPaths []string, vars map[string]string, v
 
 	// Stage 13: Flatten to Recipe
 	return toRecipeWithGraph(resolved, graphWorkflow)
+}
+
+func prepareFormulaCompile(name string, searchPaths []string, vars map[string]string, validateRuntimeVars bool) (*Parser, *Formula, map[string]string, error) {
+	parser := NewParser(searchPaths...)
+	f, err := parser.LoadByName(name)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("loading formula %q: %w", name, err)
+	}
+	resolved, err := parser.Resolve(f)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("resolving formula %q: %w", name, err)
+	}
+	if validateRuntimeVars && len(vars) > 0 {
+		if err := ValidateVars(resolved, vars); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	compileVars := formulaCompileVars(resolved, vars)
+	if err := validateCompileTimeVars(resolved, vars); err != nil {
+		return nil, nil, nil, err
+	}
+	return parser, resolved, compileVars, nil
+}
+
+func formulaCompileVars(f *Formula, vars map[string]string) map[string]string {
+	compileVars := make(map[string]string)
+	for vname, def := range f.Vars {
+		if def != nil && def.Default != nil {
+			compileVars[vname] = *def.Default
+		}
+	}
+	for key, value := range vars {
+		compileVars[key] = value
+	}
+	return compileVars
+}
+
+func applyFormulaStages(name string, resolved *Formula, parser *Parser, compileVars map[string]string) error {
+	controlFlowSteps, err := ApplyControlFlowWithVars(resolved.Steps, resolved.Compose, compileVars)
+	if err != nil {
+		return fmt.Errorf("applying control flow to %q: %w", name, err)
+	}
+	resolved.Steps = controlFlowSteps
+	if len(resolved.Advice) > 0 {
+		resolved.Steps = ApplyAdvice(resolved.Steps, resolved.Advice)
+	}
+	inlineExpandedSteps, err := ApplyInlineExpansionsWithVars(resolved.Steps, parser, compileVars)
+	if err != nil {
+		return fmt.Errorf("applying inline expansions to %q: %w", name, err)
+	}
+	resolved.Steps = inlineExpandedSteps
+	if hasFormulaExpansions(resolved) {
+		expandedSteps, err := ApplyExpansionsWithVars(resolved.Steps, resolved.Compose, parser, compileVars)
+		if err != nil {
+			return fmt.Errorf("applying expansions to %q: %w", name, err)
+		}
+		resolved.Steps = expandedSteps
+	}
+	if err := applyFormulaAspects(resolved, parser); err != nil {
+		return err
+	}
+	filteredSteps, err := FilterStepsByCondition(resolved.Steps, compileVars)
+	if err != nil {
+		return fmt.Errorf("filtering steps by condition: %w", err)
+	}
+	resolved.Steps = filteredSteps
+	return nil
+}
+
+func hasFormulaExpansions(f *Formula) bool {
+	return f.Compose != nil && (len(f.Compose.Expand) > 0 || len(f.Compose.Map) > 0)
+}
+
+func applyFormulaAspects(resolved *Formula, parser *Parser) error {
+	if resolved.Compose == nil || len(resolved.Compose.Aspects) == 0 {
+		return nil
+	}
+	for _, aspectName := range resolved.Compose.Aspects {
+		aspectFormula, err := parser.LoadByName(aspectName)
+		if err != nil {
+			return fmt.Errorf("loading aspect %q: %w", aspectName, err)
+		}
+		if aspectFormula.Type != TypeAspect {
+			return fmt.Errorf("%q is not an aspect formula (type=%s)", aspectName, aspectFormula.Type)
+		}
+		if len(aspectFormula.Advice) > 0 {
+			resolved.Steps = ApplyAdvice(resolved.Steps, aspectFormula.Advice)
+		}
+	}
+	return nil
+}
+
+func applyStandaloneExpansion(name string, resolved *Formula, vars map[string]string) error {
+	if resolved.Type != TypeExpansion || len(resolved.Template) == 0 {
+		return nil
+	}
+	expansionVars := formulaCompileVars(resolved, vars)
+	if err := MaterializeExpansion(resolved, "main", expansionVars); err != nil {
+		return fmt.Errorf("standalone expansion %q: %w", name, err)
+	}
+	filteredSteps, err := FilterStepsByCondition(resolved.Steps, expansionVars)
+	if err != nil {
+		return fmt.Errorf("filtering conditioned steps in standalone expansion %q: %w", name, err)
+	}
+	resolved.Steps = filteredSteps
+	return nil
+}
+
+func applyPostCompileTransforms(name string, resolved *Formula) error {
+	retrySteps, err := ApplyRetries(resolved.Steps)
+	if err != nil {
+		return fmt.Errorf("applying retry transforms to %q: %w", name, err)
+	}
+	resolved.Steps = retrySteps
+	ralphSteps, err := ApplyRalph(resolved.Steps)
+	if err != nil {
+		return fmt.Errorf("applying ralph transforms to %q: %w", name, err)
+	}
+	resolved.Steps = ralphSteps
+	return nil
 }
 
 func validateCompileTimeVars(f *Formula, values map[string]string) error {
@@ -301,7 +317,25 @@ func orderGraphRecipeSteps(rootID string, steps []RecipeStep, deps []RecipeDep) 
 	if len(steps) <= 2 {
 		return steps, nil
 	}
+	root, orderedIDs, stepByID, order, inDegree, edges := indexGraphSteps(rootID, steps)
+	addGraphDependencyEdges(rootID, deps, inDegree, edges)
+	ready := initialGraphReady(orderedIDs, inDegree)
+	result := []RecipeStep{root}
+	readyCount := len(ready)
+	for readyCount > 0 {
+		id, remaining := takeBestGraphReady(ready, order)
+		ready = remaining
+		result = append(result, stepByID[id])
+		ready = append(ready, releaseGraphEdges(id, edges, inDegree)...)
+		readyCount = len(ready)
+	}
+	if len(result) != len(steps) {
+		return nil, fmt.Errorf("graph.v2 formula %q contains a dependency cycle", rootID)
+	}
+	return result, nil
+}
 
+func indexGraphSteps(rootID string, steps []RecipeStep) (RecipeStep, []string, map[string]RecipeStep, map[string]int, map[string]int, map[string][]string) {
 	stepByID := make(map[string]RecipeStep, len(steps))
 	order := make(map[string]int, len(steps))
 	inDegree := make(map[string]int, len(steps))
@@ -319,7 +353,10 @@ func orderGraphRecipeSteps(rootID string, steps []RecipeStep, deps []RecipeDep) 
 		orderedIDs = append(orderedIDs, step.ID)
 		inDegree[step.ID] = 0
 	}
+	return root, orderedIDs, stepByID, order, inDegree, edges
+}
 
+func addGraphDependencyEdges(rootID string, deps []RecipeDep, inDegree map[string]int, edges map[string][]string) {
 	for _, dep := range deps {
 		if dep.Type == "parent-child" || dep.StepID == rootID {
 			continue
@@ -333,39 +370,39 @@ func orderGraphRecipeSteps(rootID string, steps []RecipeStep, deps []RecipeDep) 
 		edges[dep.DependsOnID] = append(edges[dep.DependsOnID], dep.StepID)
 		inDegree[dep.StepID]++
 	}
+}
 
+func initialGraphReady(orderedIDs []string, inDegree map[string]int) []string {
 	ready := make([]string, 0)
 	for _, id := range orderedIDs {
 		if inDegree[id] == 0 {
 			ready = append(ready, id)
 		}
 	}
+	return ready
+}
 
-	result := make([]RecipeStep, 0, len(steps))
-	result = append(result, root)
-	for len(ready) > 0 {
-		bestIdx := 0
-		for i := 1; i < len(ready); i++ {
-			if order[ready[i]] < order[ready[bestIdx]] {
-				bestIdx = i
-			}
-		}
-		id := ready[bestIdx]
-		ready = append(ready[:bestIdx], ready[bestIdx+1:]...)
-		result = append(result, stepByID[id])
-
-		for _, next := range edges[id] {
-			inDegree[next]--
-			if inDegree[next] == 0 {
-				ready = append(ready, next)
-			}
+func takeBestGraphReady(ready []string, order map[string]int) (string, []string) {
+	bestIdx := 0
+	candidateCount := len(ready)
+	for i := 1; i < candidateCount; i++ {
+		if order[ready[i]] < order[ready[bestIdx]] {
+			bestIdx = i
 		}
 	}
+	id := ready[bestIdx]
+	return id, append(ready[:bestIdx], ready[bestIdx+1:]...)
+}
 
-	if len(result) != len(steps) {
-		return nil, fmt.Errorf("graph.v2 formula %q contains a dependency cycle", rootID)
+func releaseGraphEdges(id string, edges map[string][]string, inDegree map[string]int) []string {
+	var ready []string
+	for _, next := range edges[id] {
+		inDegree[next]--
+		if inDegree[next] == 0 {
+			ready = append(ready, next)
+		}
 	}
-	return result, nil
+	return ready
 }
 
 // flattenSteps recursively converts formula Steps into RecipeSteps,
@@ -374,42 +411,7 @@ func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, o
 	for _, step := range steps {
 		issueID := parentID + "." + step.ID
 		idMapping[step.ID] = issueID
-
-		// Determine type (children promote to epic)
-		stepType := step.Type
-		if stepType == "" {
-			stepType = "task"
-		}
-		if len(step.Children) > 0 {
-			stepType = "epic"
-		}
-
-		metadata := step.Metadata
-		if isSourceSpecStep(step) {
-			metadata = maps.Clone(step.Metadata)
-			if specForRef := metadata["gc.spec_for_ref"]; specForRef != "" {
-				if mapped, ok := idMapping[specForRef]; ok {
-					metadata["gc.spec_for_ref"] = mapped
-				}
-			}
-		}
-
-		rs := RecipeStep{
-			ID:          issueID,
-			Title:       step.Title,
-			Description: step.Description,
-			Notes:       step.Notes,
-			Type:        stepType,
-			Priority:    step.Priority,
-			Labels:      step.Labels,
-			Assignee:    step.Assignee,
-			Metadata:    metadata,
-		}
-
-		// Add gate label for waits_for field
-		if step.WaitsFor != "" {
-			rs.Labels = append(rs.Labels, "gate:"+step.WaitsFor)
-		}
+		rs := recipeStepFromFormulaStep(step, issueID, idMapping)
 
 		*out = append(*out, rs)
 
@@ -469,6 +471,28 @@ func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, o
 			flattenSteps(step.Children, issueID, idMapping, out, deps, graphWorkflow)
 		}
 	}
+}
+
+func recipeStepFromFormulaStep(step *Step, issueID string, idMapping map[string]string) RecipeStep {
+	stepType := step.Type
+	if stepType == "" {
+		stepType = "task"
+	}
+	if len(step.Children) > 0 {
+		stepType = "epic"
+	}
+	metadata := step.Metadata
+	if isSourceSpecStep(step) {
+		metadata = maps.Clone(step.Metadata)
+		if mapped := idMapping[metadata["gc.spec_for_ref"]]; mapped != "" {
+			metadata["gc.spec_for_ref"] = mapped
+		}
+	}
+	rs := RecipeStep{ID: issueID, Title: step.Title, Description: step.Description, Notes: step.Notes, Type: stepType, Priority: step.Priority, Labels: step.Labels, Assignee: step.Assignee, Metadata: metadata}
+	if step.WaitsFor != "" {
+		rs.Labels = append(rs.Labels, "gate:"+step.WaitsFor)
+	}
+	return rs
 }
 
 // formulaV2Enabled controls whether graph.v2 formula compilation is allowed.
@@ -571,54 +595,53 @@ func isWorkflowRootBlocker(step *Step) bool {
 func collectRecipeDeps(steps []*Step, idMapping map[string]string, deps *[]RecipeDep) {
 	for _, step := range steps {
 		issueID := idMapping[step.ID]
-
-		// depends_on
-		for _, depID := range step.DependsOn {
-			if depIssueID, ok := idMapping[depID]; ok {
-				*deps = append(*deps, RecipeDep{
-					StepID:      issueID,
-					DependsOnID: depIssueID,
-					Type:        "blocks",
-				})
-			}
-		}
-
-		// needs (alias for sibling dependencies)
-		for _, needID := range step.Needs {
-			if needIssueID, ok := idMapping[needID]; ok {
-				*deps = append(*deps, RecipeDep{
-					StepID:      issueID,
-					DependsOnID: needIssueID,
-					Type:        "blocks",
-				})
-			}
-		}
-
-		// waits_for (fanout gate dependency)
-		if step.WaitsFor != "" {
-			waitsForSpec := ParseWaitsFor(step.WaitsFor)
-			if waitsForSpec != nil {
-				spawnerStepID := waitsForSpec.SpawnerID
-				if spawnerStepID == "" && len(step.Needs) > 0 {
-					spawnerStepID = step.Needs[0]
-				}
-				if spawnerStepID != "" {
-					if spawnerIssueID, ok := idMapping[spawnerStepID]; ok {
-						metadata := fmt.Sprintf(`{"gate":%q}`, waitsForSpec.Gate)
-						*deps = append(*deps, RecipeDep{
-							StepID:      issueID,
-							DependsOnID: spawnerIssueID,
-							Type:        "waits-for",
-							Metadata:    metadata,
-						})
-					}
-				}
-			}
-		}
-
-		// Recurse
+		collectNamedRecipeDeps(step.DependsOn, issueID, idMapping, deps)
+		collectNamedRecipeDeps(step.Needs, issueID, idMapping, deps)
+		collectWaitRecipeDep(step, issueID, idMapping, deps)
 		if len(step.Children) > 0 {
 			collectRecipeDeps(step.Children, idMapping, deps)
 		}
 	}
+}
+
+func collectNamedRecipeDeps(names []string, issueID string, idMapping map[string]string, deps *[]RecipeDep) {
+	for _, name := range names {
+		depIssueID, ok := idMapping[name]
+		if !ok {
+			continue
+		}
+		*deps = append(*deps, RecipeDep{
+			StepID:      issueID,
+			DependsOnID: depIssueID,
+			Type:        "blocks",
+		})
+	}
+}
+
+func collectWaitRecipeDep(step *Step, issueID string, idMapping map[string]string, deps *[]RecipeDep) {
+	if step.WaitsFor == "" {
+		return
+	}
+	waitsForSpec := ParseWaitsFor(step.WaitsFor)
+	if waitsForSpec == nil {
+		return
+	}
+	spawnerStepID := waitsForSpec.SpawnerID
+	if spawnerStepID == "" && len(step.Needs) > 0 {
+		spawnerStepID = step.Needs[0]
+	}
+	if spawnerStepID == "" {
+		return
+	}
+	spawnerIssueID, ok := idMapping[spawnerStepID]
+	if !ok {
+		return
+	}
+	metadata := fmt.Sprintf(`{"gate":%q}`, waitsForSpec.Gate)
+	*deps = append(*deps, RecipeDep{
+		StepID:      issueID,
+		DependsOnID: spawnerIssueID,
+		Type:        "waits-for",
+		Metadata:    metadata,
+	})
 }

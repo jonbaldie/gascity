@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/user"
+	"strings"
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/convergence"
@@ -55,52 +56,52 @@ func (cr *CityRuntime) convergenceTick(ctx context.Context) {
 	}
 
 	for _, beadID := range cr.convStoreAdapter.activeBeadIDs() {
-		meta, err := cr.convStoreAdapter.GetMetadata(beadID)
-		if err != nil {
-			continue
+		cr.processConvergenceTickBead(ctx, beadID)
+	}
+}
+
+func (cr *CityRuntime) processConvergenceTickBead(ctx context.Context, beadID string) {
+	meta, err := cr.convStoreAdapter.GetMetadata(beadID)
+	if err != nil || meta[convergence.FieldState] != convergence.StateActive {
+		return
+	}
+	activeWisp := meta[convergence.FieldActiveWisp]
+	if activeWisp == "" {
+		return
+	}
+	wispInfo, err := cr.convStoreAdapter.GetBead(activeWisp)
+	if err != nil {
+		if errors.Is(err, beads.ErrNotFound) {
+			cr.reconcileMissingConvergenceWisp(ctx, beadID)
 		}
-		// Only process active beads; skip others like waiting_manual
-		// that are indexed for CountActiveConvergenceLoops but not for tick.
-		if meta[convergence.FieldState] != convergence.StateActive {
-			continue
-		}
-		activeWisp := meta[convergence.FieldActiveWisp]
-		if activeWisp == "" {
-			continue
-		}
-		// Check if the active wisp is closed.
-		wispInfo, wErr := cr.convStoreAdapter.GetBead(activeWisp)
-		if wErr != nil {
-			if !errors.Is(wErr, beads.ErrNotFound) {
-				continue
-			}
-			reconciler := &convergence.Reconciler{Handler: cr.convHandler}
-			report, rErr := reconciler.ReconcileBeads(ctx, []string{beadID})
-			if rErr != nil {
-				fmt.Fprintf(cr.stderr, "%s: convergence: reconcile(%s): %v\n", //nolint:errcheck
-					cr.logPrefix, beadID, rErr)
-				continue
-			}
-			if len(report.Details) > 0 && report.Details[0].Error != nil {
-				fmt.Fprintf(cr.stderr, "%s: convergence: reconcile(%s): %v\n", //nolint:errcheck
-					cr.logPrefix, beadID, report.Details[0].Error)
-			}
-			continue
-		}
-		if wispInfo.Status != "closed" {
-			continue
-		}
-		// Process the closed wisp.
-		result, hErr := cr.convHandler.HandleWispClosed(ctx, beadID, activeWisp)
-		if hErr != nil {
-			fmt.Fprintf(cr.stderr, "%s: convergence: HandleWispClosed(%s, %s): %v\n", //nolint:errcheck
-				cr.logPrefix, beadID, activeWisp, hErr)
-			continue
-		}
-		if result.Action != convergence.ActionSkipped {
-			fmt.Fprintf(cr.stdout, "Convergence %s: %s (iteration %d)\n", //nolint:errcheck
-				beadID, result.Action, result.Iteration)
-		}
+		return
+	}
+	if wispInfo.Status != "closed" {
+		return
+	}
+	result, err := cr.convHandler.HandleWispClosed(ctx, beadID, activeWisp)
+	if err != nil {
+		fmt.Fprintf(cr.stderr, "%s: convergence: HandleWispClosed(%s, %s): %v\n", //nolint:errcheck
+			cr.logPrefix, beadID, activeWisp, err)
+		return
+	}
+	if result.Action != convergence.ActionSkipped {
+		fmt.Fprintf(cr.stdout, "Convergence %s: %s (iteration %d)\n", //nolint:errcheck
+			beadID, result.Action, result.Iteration)
+	}
+}
+
+func (cr *CityRuntime) reconcileMissingConvergenceWisp(ctx context.Context, beadID string) {
+	reconciler := &convergence.Reconciler{Handler: cr.convHandler}
+	report, err := reconciler.ReconcileBeads(ctx, []string{beadID})
+	if err != nil {
+		fmt.Fprintf(cr.stderr, "%s: convergence: reconcile(%s): %v\n", //nolint:errcheck
+			cr.logPrefix, beadID, err)
+		return
+	}
+	if len(report.Details) > 0 && report.Details[0].Error != nil {
+		fmt.Fprintf(cr.stderr, "%s: convergence: reconcile(%s): %v\n", //nolint:errcheck
+			cr.logPrefix, beadID, report.Details[0].Error)
 	}
 }
 
@@ -153,28 +154,15 @@ func (cr *CityRuntime) handleConvergenceRequest(ctx context.Context, req converg
 	if username == "" {
 		username = currentUsername()
 	}
+	return cr.dispatchConvergenceRequest(ctx, req, username)
+}
 
+func (cr *CityRuntime) dispatchConvergenceRequest(ctx context.Context, req convergenceRequest, username string) convergenceReply {
 	switch req.Command {
 	case "create":
 		return cr.handleConvergenceCreate(ctx, req)
-	case "approve":
-		result, err := cr.convHandler.ApproveHandler(ctx, req.BeadID, username, "")
-		if err != nil {
-			return convergenceReply{Error: err.Error()}
-		}
-		return marshalReply(result)
-	case "iterate":
-		result, err := cr.convHandler.IterateHandler(ctx, req.BeadID, username, "")
-		if err != nil {
-			return convergenceReply{Error: err.Error()}
-		}
-		return marshalReply(result)
-	case "stop":
-		result, err := cr.convHandler.StopHandler(ctx, req.BeadID, username, "")
-		if err != nil {
-			return convergenceReply{Error: err.Error()}
-		}
-		return marshalReply(result)
+	case "approve", "iterate", "stop":
+		return cr.handleConvergenceAction(ctx, req, username)
 	case "retry":
 		return cr.handleConvergenceRetry(ctx, req)
 	default:
@@ -182,47 +170,40 @@ func (cr *CityRuntime) handleConvergenceRequest(ctx context.Context, req converg
 	}
 }
 
+func (cr *CityRuntime) handleConvergenceAction(ctx context.Context, req convergenceRequest, username string) convergenceReply {
+	var result any
+	var err error
+	switch req.Command {
+	case "approve":
+		result, err = cr.convHandler.ApproveHandler(ctx, req.BeadID, username, "")
+	case "iterate":
+		result, err = cr.convHandler.IterateHandler(ctx, req.BeadID, username, "")
+	case "stop":
+		result, err = cr.convHandler.StopHandler(ctx, req.BeadID, username, "")
+	}
+	if err != nil {
+		return convergenceReply{Error: err.Error()}
+	}
+	return marshalReply(result)
+}
+
 // handleConvergenceCreate processes a create command.
 func (cr *CityRuntime) handleConvergenceCreate(ctx context.Context, req convergenceRequest) convergenceReply {
 	formula := req.Params["formula"]
 	target := req.Params["target"]
-	maxIter := 5
-	if v, ok := convergence.DecodeInt(req.Params["max_iterations"]); ok && v > 0 {
-		maxIter = v
-	}
-
-	gateMode := req.Params["gate_mode"]
-	if gateMode == "" {
-		gateMode = convergence.GateModeManual
-	}
-
-	// Concurrency checks.
-	maxPerAgent := cr.cfg.Convergence.MaxPerAgentOrDefault()
-	if err := convergence.CheckConcurrencyLimits(cr.convHandler.Store, target, maxPerAgent); err != nil {
+	if err := cr.checkConvergenceTarget(target); err != nil {
 		return convergenceReply{Error: err.Error()}
 	}
-	if err := convergence.CheckNestedConvergence(cr.convHandler.Store, "", target); err != nil {
-		return convergenceReply{Error: err.Error()}
-	}
-
-	// Build vars from params with "var." prefix.
-	vars := make(map[string]string)
-	for k, v := range req.Params {
-		if len(k) > 4 && k[:4] == "var." {
-			vars[k[4:]] = v
-		}
-	}
-
 	params := convergence.CreateParams{
 		Formula:           formula,
 		Target:            target,
-		MaxIterations:     maxIter,
-		GateMode:          gateMode,
+		MaxIterations:     convergenceMaxIterations(req.Params, 5),
+		GateMode:          convergenceGateMode(req.Params["gate_mode"]),
 		GateCondition:     req.Params["gate_condition"],
 		GateTimeout:       req.Params["gate_timeout"],
 		GateTimeoutAction: req.Params["gate_timeout_action"],
 		Title:             req.Params["title"],
-		Vars:              vars,
+		Vars:              convergenceVars(req.Params),
 		CityPath:          cr.cityPath,
 		EvaluatePrompt:    req.Params["evaluate_prompt"],
 	}
@@ -234,51 +215,67 @@ func (cr *CityRuntime) handleConvergenceCreate(ctx context.Context, req converge
 	return marshalReply(result)
 }
 
+func (cr *CityRuntime) checkConvergenceTarget(target string) error {
+	maxPerAgent := cr.cfg.Convergence.MaxPerAgentOrDefault()
+	if err := convergence.CheckConcurrencyLimits(cr.convHandler.Store, target, maxPerAgent); err != nil {
+		return err
+	}
+	return convergence.CheckNestedConvergence(cr.convHandler.Store, "", target)
+}
+
+func convergenceMaxIterations(params map[string]string, fallback int) int {
+	if v, ok := convergence.DecodeInt(params["max_iterations"]); ok && v > 0 {
+		return v
+	}
+	return fallback
+}
+
+func convergenceGateMode(raw string) string {
+	if raw == "" {
+		return convergence.GateModeManual
+	}
+	return raw
+}
+
+func convergenceVars(params map[string]string) map[string]string {
+	vars := make(map[string]string)
+	for k, v := range params {
+		if strings.HasPrefix(k, "var.") {
+			vars[strings.TrimPrefix(k, "var.")] = v
+		}
+	}
+	return vars
+}
+
 // handleConvergenceRetry processes a retry command.
 func (cr *CityRuntime) handleConvergenceRetry(ctx context.Context, req convergenceRequest) convergenceReply {
 	sourceBeadID := req.BeadID
-	maxIter := 0
-	if v, ok := convergence.DecodeInt(req.Params["max_iterations"]); ok && v > 0 {
-		maxIter = v
-	}
-
-	// Read source bead metadata once for both max_iterations and target.
 	meta, err := cr.convHandler.Store.GetMetadata(sourceBeadID)
 	if err != nil {
 		return convergenceReply{Error: fmt.Sprintf("reading source bead: %v", err)}
 	}
-
-	// If no max_iterations specified, read from source bead.
-	if maxIter == 0 {
-		if v, ok := convergence.DecodeInt(meta[convergence.FieldMaxIterations]); ok {
-			maxIter = v
-		}
-		if maxIter == 0 {
-			maxIter = 5
-		}
-	}
-
-	target := meta[convergence.FieldTarget]
-
-	// Concurrency checks.
-	maxPerAgent := cr.cfg.Convergence.MaxPerAgentOrDefault()
-	if err := convergence.CheckConcurrencyLimits(cr.convHandler.Store, target, maxPerAgent); err != nil {
+	if err := cr.checkConvergenceTarget(meta[convergence.FieldTarget]); err != nil {
 		return convergenceReply{Error: err.Error()}
 	}
-	if err := convergence.CheckNestedConvergence(cr.convHandler.Store, "", target); err != nil {
-		return convergenceReply{Error: err.Error()}
-	}
-
-	username := req.User
-	if username == "" {
-		username = currentUsername()
-	}
-
-	result, err := cr.convHandler.RetryHandler(ctx, sourceBeadID, username, maxIter)
+	result, err := cr.convHandler.RetryHandler(ctx, sourceBeadID, convergenceRequestUsername(req), convergenceRetryMaxIterations(req.Params, meta))
 	if err != nil {
 		return convergenceReply{Error: err.Error()}
 	}
 	return marshalReply(result)
+}
+
+func convergenceRequestUsername(req convergenceRequest) string {
+	if req.User != "" {
+		return req.User
+	}
+	return currentUsername()
+}
+
+func convergenceRetryMaxIterations(params, meta map[string]string) int {
+	if maxIter := convergenceMaxIterations(params, 0); maxIter > 0 {
+		return maxIter
+	}
+	return convergenceMaxIterations(meta, 5)
 }
 
 // convergenceStartupReconcile runs convergence bead reconciliation on startup
@@ -300,30 +297,43 @@ func (cr *CityRuntime) convergenceStartupReconcile(ctx context.Context) {
 		return
 	}
 
-	var beadIDs []string
+	if err := cr.reconcileStartupConvergence(ctx, convergenceBeadIDs(all)); err != nil {
+		return
+	}
+	cr.populateConvergenceIndex()
+}
+
+func convergenceBeadIDs(all []beads.Bead) []string {
+	ids := make([]string, 0, len(all))
 	for _, b := range all {
-		beadIDs = append(beadIDs, b.ID)
+		ids = append(ids, b.ID)
 	}
+	return ids
+}
 
-	if len(beadIDs) > 0 {
-		reconciler := &convergence.Reconciler{Handler: cr.convHandler}
-		report, err := reconciler.ReconcileBeads(ctx, beadIDs)
-		if err != nil {
-			fmt.Fprintf(cr.stderr, "%s: convergence reconciliation: %v\n", cr.logPrefix, err) //nolint:errcheck
-			return
-		}
-		if report.Recovered > 0 || report.Errors > 0 {
-			fmt.Fprintf(cr.stdout, "Convergence recovery: %d scanned, %d recovered, %d errors\n", //nolint:errcheck
-				report.Scanned, report.Recovered, report.Errors)
-		}
+func (cr *CityRuntime) reconcileStartupConvergence(ctx context.Context, beadIDs []string) error {
+	if len(beadIDs) == 0 {
+		return nil
 	}
+	reconciler := &convergence.Reconciler{Handler: cr.convHandler}
+	report, err := reconciler.ReconcileBeads(ctx, beadIDs)
+	if err != nil {
+		fmt.Fprintf(cr.stderr, "%s: convergence reconciliation: %v\n", cr.logPrefix, err) //nolint:errcheck
+		return err
+	}
+	if report.Recovered > 0 || report.Errors > 0 {
+		fmt.Fprintf(cr.stdout, "Convergence recovery: %d scanned, %d recovered, %d errors\n", //nolint:errcheck
+			report.Scanned, report.Recovered, report.Errors)
+	}
+	return nil
+}
 
-	// Populate the active index after reconciliation so it reflects
-	// post-recovery state.
-	if cr.convStoreAdapter != nil {
-		if err := cr.convStoreAdapter.populateIndex(); err != nil {
-			fmt.Fprintf(cr.stderr, "%s: convergence: populating active index: %v\n", cr.logPrefix, err) //nolint:errcheck
-		}
+func (cr *CityRuntime) populateConvergenceIndex() {
+	if cr.convStoreAdapter == nil {
+		return
+	}
+	if err := cr.convStoreAdapter.populateIndex(); err != nil {
+		fmt.Fprintf(cr.stderr, "%s: convergence: populating active index: %v\n", cr.logPrefix, err) //nolint:errcheck
 	}
 }
 

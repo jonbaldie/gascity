@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2/sse"
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/sessionlog"
@@ -50,107 +51,342 @@ func runtimePendingInteraction(pending *worker.PendingInteraction) runtime.Pendi
 	}
 }
 
-func (s *Server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
+type sessionStreamHistoryHandle interface {
+	worker.HistoryHandle
+	worker.InteractionHandle
+}
+
+type sessionStreamPeekHandle interface {
+	worker.PeekHandle
+	worker.InteractionHandle
+}
+
+type sessionStreamSink interface {
+	SendRaw(uint64, session.Info, []json.RawMessage) bool
+	SendTurns(uint64, session.Info, []outputTurn) bool
+	SendActivity(uint64, string) bool
+	SendPending(uint64, *worker.PendingInteraction) bool
+	Heartbeat()
+}
+
+type httpSessionStreamSink struct {
+	w http.ResponseWriter
+}
+
+func (sink httpSessionStreamSink) SendRaw(seq uint64, info session.Info, messages []json.RawMessage) bool {
+	data, err := json.Marshal(SessionStreamRawMessageEvent{
+		ID:       info.ID,
+		Template: info.Template,
+		Provider: info.Provider,
+		Format:   "raw",
+		Messages: wrapRawFrameBytes(messages),
+	})
+	if err != nil {
+		return false
+	}
+	writeSSE(sink.w, "message", seq, data)
+	return true
+}
+
+func (sink httpSessionStreamSink) SendTurns(seq uint64, info session.Info, turns []outputTurn) bool {
+	data, err := json.Marshal(SessionStreamMessageEvent{
+		ID:       info.ID,
+		Template: info.Template,
+		Provider: info.Provider,
+		Format:   "conversation",
+		Turns:    turns,
+	})
+	if err != nil {
+		return false
+	}
+	writeSSE(sink.w, "turn", seq, data)
+	return true
+}
+
+func (sink httpSessionStreamSink) SendActivity(seq uint64, activity string) bool {
+	data, err := json.Marshal(map[string]string{"activity": activity})
+	if err != nil {
+		return false
+	}
+	writeSSE(sink.w, "activity", seq, data)
+	return true
+}
+
+func (sink httpSessionStreamSink) SendPending(seq uint64, pending *worker.PendingInteraction) bool {
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return false
+	}
+	writeSSE(sink.w, "pending", seq, data)
+	return true
+}
+
+func (sink httpSessionStreamSink) Heartbeat() {
+	writeSSEComment(sink.w)
+}
+
+type humaSessionStreamSink struct {
+	send sse.Sender
+}
+
+func (sink humaSessionStreamSink) SendRaw(seq uint64, info session.Info, messages []json.RawMessage) bool {
+	return sink.send(sse.Message{ID: int(seq), Data: SessionStreamRawMessageEvent{
+		ID:       info.ID,
+		Template: info.Template,
+		Provider: info.Provider,
+		Format:   "raw",
+		Messages: wrapRawFrameBytes(messages),
+	}}) == nil
+}
+
+func (sink humaSessionStreamSink) SendTurns(seq uint64, info session.Info, turns []outputTurn) bool {
+	return sink.send(sse.Message{ID: int(seq), Data: SessionStreamMessageEvent{
+		ID:       info.ID,
+		Template: info.Template,
+		Provider: info.Provider,
+		Format:   "conversation",
+		Turns:    turns,
+	}}) == nil
+}
+
+func (sink humaSessionStreamSink) SendActivity(seq uint64, activity string) bool {
+	return sink.send(sse.Message{ID: int(seq), Data: SessionActivityEvent{Activity: activity}}) == nil
+}
+
+func (sink humaSessionStreamSink) SendPending(seq uint64, pending *worker.PendingInteraction) bool {
+	return sink.send(sse.Message{ID: int(seq), Data: runtimePendingInteraction(pending)}) == nil
+}
+
+func (sink humaSessionStreamSink) Heartbeat() {
+	_ = sink.send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
+}
+
+func selectSessionStreamEntries[T any](entries []T, ids []string, lastID string, sentIDs map[string]struct{}, label string) []T {
+	if len(entries) == 0 || lastID == "" {
+		return entries
+	}
+	for i, id := range ids {
+		if id == lastID {
+			return entries[i+1:]
+		}
+	}
+	log.Printf("session stream%s: cursor %s lost, emitting only new entries", label, lastID)
+	var toSend []T
+	for i, id := range ids {
+		if _, seen := sentIDs[id]; !seen {
+			toSend = append(toSend, entries[i])
+		}
+	}
+	return toSend
+}
+
+func recordSessionStreamCursor(ids []string, lastID *string, sentIDs map[string]struct{}) {
+	if len(ids) == 0 {
+		return
+	}
+	*lastID = ids[len(ids)-1]
+	for _, id := range ids {
+		sentIDs[id] = struct{}{}
+	}
+}
+
+func runSessionStreamPolling(ctx context.Context, wake <-chan struct{}, onPoll, onHeartbeat func()) {
+	poll := time.NewTicker(outputStreamPollInterval)
+	defer poll.Stop()
+	keepalive := time.NewTicker(sseKeepalive)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			onPoll()
+		case _, ok := <-wake:
+			if !ok {
+				wake = nil
+				continue
+			}
+			onPoll()
+		case <-keepalive.C:
+			onHeartbeat()
+		}
+	}
+}
+
+func sessionStreamRawPeekMessage(output string) []json.RawMessage {
+	if output == "" {
+		return nil
+	}
+	fakeMessage, err := json.Marshal(map[string]any{
+		"role": "assistant",
+		"content": []map[string]string{
+			{"type": "text", "text": output},
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	return []json.RawMessage{fakeMessage}
+}
+
+type httpSessionStreamState struct {
+	info       session.Info
+	handle     worker.Handle
+	history    *worker.HistorySnapshot
+	historyReq worker.HistoryRequest
+	hasHistory bool
+	running    bool
+	format     string
+}
+
+func (s *Server) resolveHTTPStreamStoreID(w http.ResponseWriter, r *http.Request) (beads.Store, string, bool) {
 	store := s.state.CityBeadStore()
 	if store == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "no bead store configured")
-		return
+		return nil, "", false
 	}
-
 	id, err := s.resolveSessionIDAllowClosedWithConfig(store, r.PathValue("id"))
 	if err != nil {
 		writeResolveError(w, err)
-		return
+		return nil, "", false
 	}
+	return store, id, true
+}
 
+func (s *Server) resolveHTTPStreamSession(w http.ResponseWriter, store beads.Store, id string) (session.Info, worker.Handle, bool) {
 	catalog, err := s.workerSessionCatalog(store)
 	if err != nil {
 		writeSessionManagerError(w, err)
-		return
+		return session.Info{}, nil, false
 	}
 	info, err := catalog.Get(id)
 	if err != nil {
 		writeSessionManagerError(w, err)
-		return
+		return session.Info{}, nil, false
 	}
 	handle, err := s.workerHandleForSession(store, id)
 	if err != nil {
 		writeSessionManagerError(w, err)
-		return
+		return session.Info{}, nil, false
 	}
-	historyReq := worker.HistoryRequest{}
-	if r.URL.Query().Get("format") == "raw" && !info.Closed {
-		historyReq.TailCompactions = 1
-	}
-	history, historyErr := handle.History(worker.WithoutOperationEvents(r.Context()), historyReq)
-	hasHistory := historyErr == nil && history != nil
-	if historyErr != nil && !errors.Is(historyErr, worker.ErrHistoryUnavailable) {
-		writeError(w, http.StatusInternalServerError, "internal", "reading session history: "+historyErr.Error())
-		return
-	}
+	return info, handle, true
+}
 
-	state, stateErr := handle.State(r.Context())
-	if stateErr != nil {
-		writeSessionManagerError(w, stateErr)
-		return
+func resolveHTTPStreamHistory(w http.ResponseWriter, r *http.Request, info session.Info, handle worker.HistoryHandle) (worker.HistoryRequest, *worker.HistorySnapshot, bool, bool) {
+	request := worker.HistoryRequest{}
+	format := r.URL.Query().Get("format")
+	if format == "raw" && !info.Closed {
+		request.TailCompactions = 1
 	}
-	running := workerPhaseHasLiveOutput(state.Phase)
+	history, err := handle.History(worker.WithoutOperationEvents(r.Context()), request)
+	if err != nil && !errors.Is(err, worker.ErrHistoryUnavailable) {
+		writeError(w, http.StatusInternalServerError, "internal", "reading session history: "+err.Error())
+		return request, nil, false, false
+	}
+	return request, history, err == nil && history != nil, true
+}
+
+func resolveHTTPStreamRunning(w http.ResponseWriter, handle worker.StateHandle, ctx context.Context) (bool, bool) {
+	state, err := handle.State(ctx)
+	if err != nil {
+		writeSessionManagerError(w, err)
+		return false, false
+	}
+	return workerPhaseHasLiveOutput(state.Phase), true
+}
+
+func (s *Server) resolveHTTPStreamState(w http.ResponseWriter, r *http.Request) (*httpSessionStreamState, bool) {
+	store, id, ok := s.resolveHTTPStreamStoreID(w, r)
+	if !ok {
+		return nil, false
+	}
+	info, handle, ok := s.resolveHTTPStreamSession(w, store, id)
+	if !ok {
+		return nil, false
+	}
+	historyReq, history, hasHistory, ok := resolveHTTPStreamHistory(w, r, info, handle)
+	if !ok {
+		return nil, false
+	}
+	running, ok := resolveHTTPStreamRunning(w, handle, r.Context())
+	if !ok {
+		return nil, false
+	}
 	if !hasHistory && !running {
 		writeError(w, http.StatusNotFound, "not_found", "session "+id+" has no live output")
-		return
+		return nil, false
 	}
+	return &httpSessionStreamState{
+		info:       info,
+		handle:     handle,
+		history:    history,
+		historyReq: historyReq,
+		hasHistory: hasHistory,
+		running:    running,
+		format:     r.URL.Query().Get("format"),
+	}, true
+}
 
+func writeHTTPStreamHeaders(w http.ResponseWriter, state *httpSessionStreamState) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	if info.State != "" {
-		w.Header().Set("GC-Session-State", string(info.State))
+	if state.info.State != "" {
+		w.Header().Set("GC-Session-State", string(state.info.State))
 	}
-	if !running {
+	if !state.running {
 		w.Header().Set("GC-Session-Status", "stopped")
 	}
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		_ = err
 	}
+}
 
-	ctx := r.Context()
-	format := r.URL.Query().Get("format")
-	if info.Closed {
-		if format == "raw" {
-			s.emitClosedSessionSnapshotRaw(w, info, history)
-		} else {
-			s.emitClosedSessionSnapshot(w, info, history)
+func (s *Server) streamHTTPSessionBody(r *http.Request, w http.ResponseWriter, state *httpSessionStreamState) {
+	if state.info.Closed {
+		if state.format == "raw" {
+			s.emitClosedSessionSnapshotRaw(w, state.info, state.history)
+			return
 		}
+		s.emitClosedSessionSnapshot(w, state.info, state.history)
 		return
 	}
-	switch {
-	case hasHistory:
-		if format == "raw" {
-			s.streamSessionTranscriptHistoryRaw(ctx, w, info, handle, history, historyReq)
-		} else {
-			s.streamSessionTranscriptHistory(ctx, w, info, handle, history)
+	if state.hasHistory {
+		if state.format == "raw" {
+			s.streamSessionTranscriptHistoryRaw(r.Context(), w, state.info, state.handle, state.history, state.historyReq)
+			return
 		}
-	case format == "raw":
-		// No log file yet. If the session is running, poll tmux pane content
-		// and wrap it as a fake raw JSONL assistant message so MC's existing
-		// rendering pipeline shows terminal output (e.g. OAuth prompts).
-		if running {
-			s.streamSessionPeekRaw(ctx, w, info, handle)
-		} else {
-			data, _ := json.Marshal(SessionStreamRawMessageEvent{
-				ID:       info.ID,
-				Template: info.Template,
-				Provider: info.Provider,
-				Format:   "raw",
-				Messages: []SessionRawMessageFrame{},
-			})
-			writeSSE(w, "message", 1, data)
-		}
+		s.streamSessionTranscriptHistory(r.Context(), w, state.info, state.handle, state.history)
 		return
-	default:
-		s.streamSessionPeek(ctx, w, info, handle)
 	}
+	if state.format == "raw" {
+		if state.running {
+			s.streamSessionPeekRaw(r.Context(), w, state.info, state.handle)
+			return
+		}
+		data, _ := json.Marshal(SessionStreamRawMessageEvent{
+			ID:       state.info.ID,
+			Template: state.info.Template,
+			Provider: state.info.Provider,
+			Format:   "raw",
+			Messages: []SessionRawMessageFrame{},
+		})
+		writeSSE(w, "message", 1, data)
+		return
+	}
+	s.streamSessionPeek(r.Context(), w, state.info, state.handle)
+}
+
+func (s *Server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
+	state, ok := s.resolveHTTPStreamState(w, r)
+	if !ok {
+		return
+	}
+	writeHTTPStreamHeaders(w, state)
+	s.streamHTTPSessionBody(r, w, state)
+	return
 }
 
 func workerPhaseHasLiveOutput(phase worker.Phase) bool {
@@ -215,279 +451,13 @@ func (s *Server) streamSessionTranscriptHistoryRaw(ctx context.Context, w http.R
 	worker.InteractionHandle
 }, initial *worker.HistorySnapshot, req worker.HistoryRequest,
 ) {
-	logPath := sessionStreamTranscriptPath(ctx, handle)
-	poll := time.NewTicker(outputStreamPollInterval)
-	keepalive := time.NewTicker(sseKeepalive)
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-	if logPath == "" {
-		defer poll.Stop()
-		defer keepalive.Stop()
-	}
-
-	var lastSentID string
-	var seq uint64
-	var lastActivity string
-	var lastPendingID string
-	lastProgress := time.Now()
-	sentIDs := make(map[string]struct{})
-	currentActivity := historySnapshotActivity(initial)
-
-	emitSnapshot := func(snapshot *worker.HistorySnapshot) bool {
-		emitted := false
-		if snapshot == nil {
-			return false
-		}
-		currentActivity = historySnapshotActivity(snapshot)
-		rawMessages, ids := historySnapshotRawMessages(snapshot)
-		if len(rawMessages) > 0 {
-			var toSend []json.RawMessage
-			if lastSentID == "" {
-				toSend = rawMessages
-			} else {
-				found := false
-				for i, id := range ids {
-					if id == lastSentID {
-						toSend = rawMessages[i+1:]
-						found = true
-						break
-					}
-				}
-				if !found {
-					log.Printf("session stream raw: cursor %s lost, emitting only new messages", lastSentID)
-					for i, id := range ids {
-						if _, seen := sentIDs[id]; !seen {
-							toSend = append(toSend, rawMessages[i])
-						}
-					}
-				}
-			}
-			if len(toSend) > 0 {
-				seq++
-				data, err := json.Marshal(SessionStreamRawMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "raw",
-					Messages: wrapRawFrameBytes(toSend),
-				})
-				if err == nil {
-					writeSSE(w, "message", seq, data)
-					lastProgress = time.Now()
-					lastPendingID = ""
-					emitted = true
-				}
-			}
-			lastSentID = ids[len(ids)-1]
-			for _, id := range ids {
-				sentIDs[id] = struct{}{}
-			}
-		}
-		if currentActivity != "" && currentActivity != lastActivity {
-			lastActivity = currentActivity
-			seq++
-			actData, _ := json.Marshal(map[string]string{"activity": currentActivity})
-			writeSSE(w, "activity", seq, actData)
-			lastProgress = time.Now()
-			emitted = true
-		}
-		return emitted
-	}
-
-	emitPending := func() bool {
-		if time.Since(lastProgress) < sessionStreamPendingStallTimeout {
-			return false
-		}
-		pending, err := handle.Pending(ctx)
-		if err != nil || pending == nil {
-			if lastPendingID != "" {
-				lastPendingID = ""
-				activity := currentActivity
-				if activity == "" {
-					activity = "in-turn"
-				}
-				seq++
-				actData, _ := json.Marshal(map[string]string{"activity": activity})
-				writeSSE(w, "activity", seq, actData)
-				return true
-			}
-			return false
-		}
-		if pending.RequestID == lastPendingID {
-			return false
-		}
-		lastPendingID = pending.RequestID
-		seq++
-		pendingData, _ := json.Marshal(pending)
-		writeSSE(w, "pending", seq, pendingData)
-		return true
-	}
-
-	var lw *logFileWatcher
-	reloadSnapshot := func() bool {
-		emitted := false
-		snapshot, err := handle.History(worker.WithoutOperationEvents(ctx), req)
-		switch {
-		case err == nil:
-			emitted = emitSnapshot(snapshot)
-		case errors.Is(err, worker.ErrHistoryUnavailable):
-		default:
-			log.Printf("session stream raw: history reload failed for %s: %v", info.ID, err)
-		}
-		emitted = emitPending() || emitted
-		if lw != nil {
-			lw.UpdatePath(sessionStreamTranscriptPath(ctx, handle))
-		}
-		return emitted
-	}
-
-	_ = emitSnapshot(initial)
-	if logPath != "" {
-		poll.Stop()
-		keepalive.Stop()
-		lw = newLogFileWatcher(logPath)
-		defer lw.Close()
-		lw.Run(ctx, reloadSnapshot, func() { writeSSEComment(w) }, RunOpts{
-			OnStall:      func() { _ = emitPending() },
-			StallTimeout: sessionStreamPendingStallTimeout,
-			Wake:         workerOps,
-		})
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			reloadSnapshot()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			reloadSnapshot()
-		case <-keepalive.C:
-			writeSSEComment(w)
-		}
-	}
+	s.streamSessionTranscriptHistoryRawCore(ctx, w, info, handle, initial, req)
+	return
 }
 
 func (s *Server) streamSessionTranscriptHistory(ctx context.Context, w http.ResponseWriter, info session.Info, handle worker.HistoryHandle, initial *worker.HistorySnapshot) {
-	logPath := sessionStreamTranscriptPath(ctx, handle)
-	poll := time.NewTicker(outputStreamPollInterval)
-	keepalive := time.NewTicker(sseKeepalive)
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-	if logPath == "" {
-		defer poll.Stop()
-		defer keepalive.Stop()
-	}
-
-	var lastSentID string
-	var seq uint64
-	var lastActivity string
-	sentIDs := make(map[string]struct{})
-
-	emitSnapshot := func(snapshot *worker.HistorySnapshot) bool {
-		emitted := false
-		if snapshot == nil {
-			return false
-		}
-		turns, ids := historySnapshotTurns(snapshot)
-		if len(turns) > 0 {
-			var toSend []outputTurn
-			if lastSentID == "" {
-				toSend = turns
-			} else {
-				found := false
-				for i, id := range ids {
-					if id == lastSentID {
-						toSend = turns[i+1:]
-						found = true
-						break
-					}
-				}
-				if !found {
-					log.Printf("session stream: cursor %s lost, emitting only new turns", lastSentID)
-					for i, id := range ids {
-						if _, seen := sentIDs[id]; !seen {
-							toSend = append(toSend, turns[i])
-						}
-					}
-				}
-			}
-			if len(toSend) > 0 {
-				seq++
-				data, err := json.Marshal(SessionStreamMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "conversation",
-					Turns:    toSend,
-				})
-				if err == nil {
-					writeSSE(w, "turn", seq, data)
-					emitted = true
-				}
-			}
-			lastSentID = ids[len(ids)-1]
-			for _, id := range ids {
-				sentIDs[id] = struct{}{}
-			}
-		}
-		activity := historySnapshotActivity(snapshot)
-		if activity != "" && activity != lastActivity {
-			lastActivity = activity
-			seq++
-			actData, _ := json.Marshal(map[string]string{"activity": activity})
-			writeSSE(w, "activity", seq, actData)
-			emitted = true
-		}
-		return emitted
-	}
-
-	var lw *logFileWatcher
-	reloadSnapshot := func() bool {
-		emitted := false
-		snapshot, err := handle.History(worker.WithoutOperationEvents(ctx), worker.HistoryRequest{})
-		switch {
-		case err == nil:
-			emitted = emitSnapshot(snapshot)
-		case errors.Is(err, worker.ErrHistoryUnavailable):
-		default:
-			log.Printf("session stream: history reload failed for %s: %v", info.ID, err)
-		}
-		if lw != nil {
-			lw.UpdatePath(sessionStreamTranscriptPath(ctx, handle))
-		}
-		return emitted
-	}
-
-	_ = emitSnapshot(initial)
-	if logPath != "" {
-		poll.Stop()
-		keepalive.Stop()
-		lw = newLogFileWatcher(logPath)
-		defer lw.Close()
-		lw.Run(ctx, reloadSnapshot, func() { writeSSEComment(w) }, RunOpts{Wake: workerOps})
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			reloadSnapshot()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			reloadSnapshot()
-		case <-keepalive.C:
-			writeSSEComment(w)
-		}
-	}
+	s.streamSessionTranscriptHistoryCore(ctx, w, info, handle, initial)
+	return
 }
 
 // streamSessionPeekRaw polls tmux pane content and wraps it as format=raw
@@ -498,137 +468,13 @@ func (s *Server) streamSessionPeekRaw(ctx context.Context, w http.ResponseWriter
 	worker.InteractionHandle
 },
 ) {
-	poll := time.NewTicker(outputStreamPollInterval)
-	defer poll.Stop()
-	keepalive := time.NewTicker(sseKeepalive)
-	defer keepalive.Stop()
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-
-	var lastOutput string
-	var seq uint64
-	var lastPeekPendingID string
-
-	emitPending := func() {
-		pending, pErr := handle.Pending(ctx)
-		if pErr == nil && pending != nil && pending.RequestID != lastPeekPendingID {
-			lastPeekPendingID = pending.RequestID
-			seq++
-			pendingData, _ := json.Marshal(pending)
-			writeSSE(w, "pending", seq, pendingData)
-		} else if pending == nil && lastPeekPendingID != "" {
-			lastPeekPendingID = ""
-		}
-	}
-
-	emitPeek := func() {
-		output, err := handle.Peek(ctx, 100)
-		if errors.Is(err, session.ErrSessionInactive) {
-			return
-		}
-		if err != nil {
-			return
-		}
-		if output != lastOutput {
-			lastOutput = output
-			seq++
-			if output != "" {
-				fakeMsg, _ := json.Marshal(map[string]interface{}{
-					"role": "assistant",
-					"content": []map[string]string{
-						{"type": "text", "text": output},
-					},
-				})
-				data, err := json.Marshal(SessionStreamRawMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "raw",
-					Messages: wrapRawFrameBytes([]json.RawMessage{fakeMsg}),
-				})
-				if err == nil {
-					writeSSE(w, "message", seq, data)
-				}
-			}
-		}
-		emitPending()
-	}
-
-	emitPeek()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			emitPeek()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			emitPeek()
-		case <-keepalive.C:
-			writeSSEComment(w)
-		}
-	}
+	s.streamSessionPeekRawCore(ctx, w, info, handle)
+	return
 }
 
 func (s *Server) streamSessionPeek(ctx context.Context, w http.ResponseWriter, info session.Info, handle worker.PeekHandle) {
-	poll := time.NewTicker(outputStreamPollInterval)
-	defer poll.Stop()
-	keepalive := time.NewTicker(sseKeepalive)
-	defer keepalive.Stop()
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-
-	var lastOutput string
-	var seq uint64
-
-	emitPeek := func() {
-		output, err := handle.Peek(ctx, 100)
-		if errors.Is(err, session.ErrSessionInactive) {
-			return
-		}
-		if err != nil || output == lastOutput {
-			return
-		}
-		lastOutput = output
-		seq++
-
-		turns := []outputTurn{}
-		if output != "" {
-			turns = append(turns, outputTurn{Role: "output", Text: output})
-		}
-		data, err := json.Marshal(SessionStreamMessageEvent{
-			ID:       info.ID,
-			Template: info.Template,
-			Provider: info.Provider,
-			Format:   "text",
-			Turns:    turns,
-		})
-		if err != nil {
-			return
-		}
-		writeSSE(w, "turn", seq, data)
-	}
-
-	emitPeek()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			emitPeek()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			emitPeek()
-		case <-keepalive.C:
-			writeSSEComment(w)
-		}
-	}
+	s.streamSessionPeekCore(ctx, w, info, handle)
+	return
 }
 
 func (s *Server) streamSessionTranscriptLogRawHuma(ctx context.Context, send sse.Sender, info session.Info, handle interface {
@@ -636,428 +482,23 @@ func (s *Server) streamSessionTranscriptLogRawHuma(ctx context.Context, send sse
 	worker.InteractionHandle
 }, initial *worker.HistorySnapshot, req worker.HistoryRequest,
 ) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	send = cancelOnSendError(send, cancel)
-
-	logPath := sessionStreamTranscriptPath(ctx, handle)
-	poll := time.NewTicker(outputStreamPollInterval)
-	keepalive := time.NewTicker(sseKeepalive)
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-	if logPath == "" {
-		defer poll.Stop()
-		defer keepalive.Stop()
-	}
-
-	var lastSentID string
-	var seq int
-	var lastActivity string
-	var lastPendingID string
-	lastProgress := time.Now()
-	sentIDs := make(map[string]struct{})
-	currentActivity := historySnapshotActivity(initial)
-
-	emitSnapshot := func(snapshot *worker.HistorySnapshot) bool {
-		emitted := false
-		if snapshot == nil {
-			return false
-		}
-		currentActivity = historySnapshotActivity(snapshot)
-		rawMessages, ids := historySnapshotRawMessages(snapshot)
-		if len(rawMessages) > 0 {
-			var toSend []json.RawMessage
-			if lastSentID == "" {
-				toSend = rawMessages
-			} else {
-				found := false
-				for i, id := range ids {
-					if id == lastSentID {
-						toSend = rawMessages[i+1:]
-						found = true
-						break
-					}
-				}
-				if !found {
-					log.Printf("session stream raw: cursor %s lost, emitting only new messages", lastSentID)
-					for i, id := range ids {
-						if _, seen := sentIDs[id]; !seen {
-							toSend = append(toSend, rawMessages[i])
-						}
-					}
-				}
-			}
-			if len(toSend) > 0 {
-				seq++
-				_ = send(sse.Message{ID: seq, Data: SessionStreamRawMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "raw",
-					Messages: wrapRawFrameBytes(toSend),
-				}})
-				lastProgress = time.Now()
-				lastPendingID = ""
-				emitted = true
-			}
-			lastSentID = ids[len(ids)-1]
-			for _, id := range ids {
-				sentIDs[id] = struct{}{}
-			}
-		}
-		if currentActivity != "" && currentActivity != lastActivity {
-			lastActivity = currentActivity
-			seq++
-			_ = send(sse.Message{ID: seq, Data: SessionActivityEvent{Activity: currentActivity}})
-			lastProgress = time.Now()
-			emitted = true
-		}
-		return emitted
-	}
-
-	emitPending := func() bool {
-		if time.Since(lastProgress) < sessionStreamPendingStallTimeout {
-			return false
-		}
-		pending, err := handle.Pending(ctx)
-		if err != nil || pending == nil {
-			if lastPendingID != "" {
-				lastPendingID = ""
-				activity := currentActivity
-				if activity == "" {
-					activity = "in-turn"
-				}
-				seq++
-				_ = send(sse.Message{ID: seq, Data: SessionActivityEvent{Activity: activity}})
-				return true
-			}
-			return false
-		}
-		if pending.RequestID == lastPendingID {
-			return false
-		}
-		lastPendingID = pending.RequestID
-		seq++
-		_ = send(sse.Message{ID: seq, Data: runtimePendingInteraction(pending)})
-		return true
-	}
-
-	var lw *logFileWatcher
-	reloadSnapshot := func() bool {
-		emitted := false
-		snapshot, err := handle.History(worker.WithoutOperationEvents(ctx), req)
-		switch {
-		case err == nil:
-			emitted = emitSnapshot(snapshot)
-		case errors.Is(err, worker.ErrHistoryUnavailable):
-		default:
-			log.Printf("session stream raw: history reload failed for %s: %v", info.ID, err)
-		}
-		emitted = emitPending() || emitted
-		if lw != nil {
-			lw.UpdatePath(sessionStreamTranscriptPath(ctx, handle))
-		}
-		return emitted
-	}
-
-	_ = emitSnapshot(initial)
-	if logPath != "" {
-		poll.Stop()
-		keepalive.Stop()
-		lw = newLogFileWatcher(logPath)
-		defer lw.Close()
-		lw.Run(ctx, reloadSnapshot, func() {
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}, RunOpts{
-			OnStall:      func() { _ = emitPending() },
-			StallTimeout: sessionStreamPendingStallTimeout,
-			Wake:         workerOps,
-		})
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			reloadSnapshot()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			reloadSnapshot()
-		case <-keepalive.C:
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}
-	}
+	s.streamSessionTranscriptLogRawHumaCore(ctx, send, info, handle, initial, req)
+	return
 }
 
 func (s *Server) streamSessionTranscriptLogHuma(ctx context.Context, send sse.Sender, info session.Info, handle worker.HistoryHandle, initial *worker.HistorySnapshot) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	send = cancelOnSendError(send, cancel)
-
-	logPath := sessionStreamTranscriptPath(ctx, handle)
-	poll := time.NewTicker(outputStreamPollInterval)
-	keepalive := time.NewTicker(sseKeepalive)
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-	if logPath == "" {
-		defer poll.Stop()
-		defer keepalive.Stop()
-	}
-
-	var lastSentID string
-	var seq int
-	var lastActivity string
-	sentIDs := make(map[string]struct{})
-
-	emitSnapshot := func(snapshot *worker.HistorySnapshot) bool {
-		emitted := false
-		if snapshot == nil {
-			return false
-		}
-		turns, ids := historySnapshotTurns(snapshot)
-		if len(turns) > 0 {
-			var toSend []outputTurn
-			if lastSentID == "" {
-				toSend = turns
-			} else {
-				found := false
-				for i, id := range ids {
-					if id == lastSentID {
-						toSend = turns[i+1:]
-						found = true
-						break
-					}
-				}
-				if !found {
-					log.Printf("session stream: cursor %s lost, emitting only new turns", lastSentID)
-					for i, id := range ids {
-						if _, seen := sentIDs[id]; !seen {
-							toSend = append(toSend, turns[i])
-						}
-					}
-				}
-			}
-
-			if len(toSend) > 0 {
-				seq++
-				_ = send(sse.Message{ID: seq, Data: SessionStreamMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "conversation",
-					Turns:    toSend,
-				}})
-				emitted = true
-			}
-			lastSentID = ids[len(ids)-1]
-			for _, id := range ids {
-				sentIDs[id] = struct{}{}
-			}
-		}
-
-		activity := historySnapshotActivity(snapshot)
-		if activity != "" && activity != lastActivity {
-			lastActivity = activity
-			seq++
-			_ = send(sse.Message{ID: seq, Data: SessionActivityEvent{Activity: activity}})
-			emitted = true
-		}
-		return emitted
-	}
-
-	var lw *logFileWatcher
-	reloadSnapshot := func() bool {
-		emitted := false
-		snapshot, err := handle.History(worker.WithoutOperationEvents(ctx), worker.HistoryRequest{})
-		switch {
-		case err == nil:
-			emitted = emitSnapshot(snapshot)
-		case errors.Is(err, worker.ErrHistoryUnavailable):
-		default:
-			log.Printf("session stream: history reload failed for %s: %v", info.ID, err)
-		}
-		if lw != nil {
-			lw.UpdatePath(sessionStreamTranscriptPath(ctx, handle))
-		}
-		return emitted
-	}
-
-	_ = emitSnapshot(initial)
-	if logPath != "" {
-		poll.Stop()
-		keepalive.Stop()
-		lw = newLogFileWatcher(logPath)
-		defer lw.Close()
-		lw.Run(ctx, reloadSnapshot, func() {
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}, RunOpts{Wake: workerOps})
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			reloadSnapshot()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			reloadSnapshot()
-		case <-keepalive.C:
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}
-	}
+	s.streamSessionTranscriptLogHumaCore(ctx, send, info, handle, initial)
+	return
 }
 
 func (s *Server) streamSessionPeekRawHuma(ctx context.Context, send sse.Sender, info session.Info) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	send = cancelOnSendError(send, cancel)
-
-	handle, err := s.workerHandleForSession(s.state.CityBeadStore(), info.ID)
-	if err != nil {
-		return
-	}
-	poll := time.NewTicker(outputStreamPollInterval)
-	defer poll.Stop()
-	keepalive := time.NewTicker(sseKeepalive)
-	defer keepalive.Stop()
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-
-	var lastOutput string
-	var seq int
-	var lastPendingID string
-
-	emitPending := func() {
-		pending, err := handle.Pending(ctx)
-		if err == nil && pending != nil && pending.RequestID != lastPendingID {
-			lastPendingID = pending.RequestID
-			seq++
-			_ = send(sse.Message{ID: seq, Data: runtimePendingInteraction(pending)})
-		} else if pending == nil && lastPendingID != "" {
-			lastPendingID = ""
-		}
-	}
-
-	emitPeek := func() {
-		output, err := handle.Peek(ctx, 100)
-		if errors.Is(err, session.ErrSessionInactive) {
-			return
-		}
-		if err != nil || output == lastOutput {
-			emitPending()
-			return
-		}
-		lastOutput = output
-
-		if output != "" {
-			fakeMsg, err := json.Marshal(map[string]any{
-				"role": "assistant",
-				"content": []map[string]string{
-					{"type": "text", "text": output},
-				},
-			})
-			if err == nil {
-				seq++
-				_ = send(sse.Message{ID: seq, Data: SessionStreamRawMessageEvent{
-					ID:       info.ID,
-					Template: info.Template,
-					Provider: info.Provider,
-					Format:   "raw",
-					Messages: wrapRawFrameBytes([]json.RawMessage{fakeMsg}),
-				}})
-			}
-		}
-
-		emitPending()
-	}
-
-	emitPeek()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			emitPeek()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			emitPeek()
-		case <-keepalive.C:
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}
-	}
+	s.streamSessionPeekRawHumaCore(ctx, send, info)
+	return
 }
 
 func (s *Server) streamSessionPeekHuma(ctx context.Context, send sse.Sender, info session.Info) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	send = cancelOnSendError(send, cancel)
-
-	handle, err := s.workerHandleForSession(s.state.CityBeadStore(), info.ID)
-	if err != nil {
-		return
-	}
-	poll := time.NewTicker(outputStreamPollInterval)
-	defer poll.Stop()
-	keepalive := time.NewTicker(sseKeepalive)
-	defer keepalive.Stop()
-	workerOps := s.watchSessionWorkerOperationSignals(ctx, info)
-
-	var lastOutput string
-	var seq int
-
-	emitPeek := func() {
-		output, err := handle.Peek(ctx, 100)
-		if errors.Is(err, session.ErrSessionInactive) {
-			return
-		}
-		if err != nil || output == lastOutput {
-			return
-		}
-		lastOutput = output
-		seq++
-
-		turns := []outputTurn{}
-		if output != "" {
-			turns = append(turns, outputTurn{Role: "output", Text: output})
-		}
-		_ = send(sse.Message{ID: seq, Data: SessionStreamMessageEvent{
-			ID:       info.ID,
-			Template: info.Template,
-			Provider: info.Provider,
-			Format:   "text",
-			Turns:    turns,
-		}})
-	}
-
-	emitPeek()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			emitPeek()
-		case _, ok := <-workerOps:
-			if !ok {
-				workerOps = nil
-				continue
-			}
-			emitPeek()
-		case <-keepalive.C:
-			_ = send.Data(HeartbeatEvent{Timestamp: time.Now().UTC().Format(time.RFC3339)})
-		}
-	}
+	s.streamSessionPeekHumaCore(ctx, send, info)
+	return
 }
 
 func sessionStreamTranscriptPath(ctx context.Context, handle any) string {

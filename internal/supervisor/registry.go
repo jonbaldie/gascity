@@ -75,6 +75,10 @@ func (r *Registry) refuseHostRegistryDuringTests() {
 // List returns all registered cities. Returns an empty slice (not nil)
 // if the file doesn't exist or is empty.
 func (r *Registry) List() ([]CityEntry, error) {
+	return listCities(r)
+}
+
+func listCities(r *Registry) ([]CityEntry, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.loadLocked()
@@ -87,17 +91,15 @@ func (r *Registry) List() ([]CityEntry, error) {
 // a different city with the same effective name is already registered.
 // Uses file-level locking for cross-process safety.
 func (r *Registry) Register(cityPath, effectiveName string) error {
+	return register(r, cityPath, effectiveName)
+}
+
+func register(r *Registry, cityPath, effectiveName string) error {
 	r.refuseHostRegistryDuringTests()
 
-	abs, err := resolveAbsPath(cityPath)
+	abs, effectiveName, err := prepareCityRegistration(cityPath, effectiveName)
 	if err != nil {
 		return err
-	}
-	if effectiveName == "" {
-		effectiveName = filepath.Base(abs)
-	}
-	if !validCityName.MatchString(effectiveName) {
-		return fmt.Errorf("city name %q contains invalid characters (must match %s)", effectiveName, validCityName.String())
 	}
 
 	r.mu.Lock()
@@ -113,34 +115,68 @@ func (r *Registry) Register(cityPath, effectiveName string) error {
 	if err != nil {
 		return err
 	}
+	return registerCityEntries(r, entries, abs, effectiveName)
+}
 
-	for i, e := range entries {
-		if sameRegistryPath(e.Path, abs) {
-			if e.Name == effectiveName {
-				return nil // already registered with same name — idempotent
-			}
-			// Name changed — check for conflicts with other entries, then update.
-			for j, other := range entries {
-				if j != i && other.EffectiveName() == effectiveName {
-					return fmt.Errorf("city name %q already registered at %s (choose a unique registration name, for example with gc register --name)", effectiveName, other.Path)
-				}
-			}
-			entries[i].Name = effectiveName
-			return r.saveLocked(entries)
+func prepareCityRegistration(cityPath, effectiveName string) (string, string, error) {
+	abs, err := resolveAbsPath(cityPath)
+	if err != nil {
+		return "", "", err
+	}
+	if effectiveName == "" {
+		effectiveName = filepath.Base(abs)
+	}
+	if !validCityName.MatchString(effectiveName) {
+		return "", "", fmt.Errorf("city name %q contains invalid characters (must match %s)", effectiveName, validCityName.String())
+	}
+	return abs, effectiveName, nil
+}
+
+func registerCityEntries(r *Registry, entries []CityEntry, abs, effectiveName string) error {
+	for i, entry := range entries {
+		if sameRegistryPath(entry.Path, abs) {
+			return updateCityEntry(r, entries, i, effectiveName)
 		}
-		if e.EffectiveName() == effectiveName {
-			return fmt.Errorf("city name %q already registered at %s (choose a unique registration name, for example with gc register --name)", effectiveName, e.Path)
+		if entry.EffectiveName() == effectiveName {
+			return duplicateCityNameError(effectiveName, entry.Path)
 		}
 	}
-
 	entries = append(entries, CityEntry{Path: abs, Name: effectiveName})
 	return r.saveLocked(entries)
+}
+
+func updateCityEntry(r *Registry, entries []CityEntry, index int, effectiveName string) error {
+	if entries[index].Name == effectiveName {
+		return nil
+	}
+	if err := checkCityNameConflict(entries, index, effectiveName); err != nil {
+		return err
+	}
+	entries[index].Name = effectiveName
+	return r.saveLocked(entries)
+}
+
+func checkCityNameConflict(entries []CityEntry, currentIndex int, effectiveName string) error {
+	for index, entry := range entries {
+		if index != currentIndex && entry.EffectiveName() == effectiveName {
+			return duplicateCityNameError(effectiveName, entry.Path)
+		}
+	}
+	return nil
+}
+
+func duplicateCityNameError(name, path string) error {
+	return fmt.Errorf("city name %q already registered at %s (choose a unique registration name, for example with gc register --name)", name, path)
 }
 
 // Unregister removes a city from the registry by path. Returns an
 // error if the city is not registered. The path is resolved to
 // absolute before comparison. Uses file-level locking for cross-process safety.
 func (r *Registry) Unregister(cityPath string) error {
+	return unregister(r, cityPath)
+}
+
+func unregister(r *Registry, cityPath string) error {
 	r.refuseHostRegistryDuringTests()
 
 	abs, err := resolveAbsPath(cityPath)
@@ -179,6 +215,10 @@ func (r *Registry) Unregister(cityPath string) error {
 
 // loadAllLocked reads the full registry file. Caller must hold at least r.mu.RLock.
 func (r *Registry) loadAllLocked() (registryFile, error) {
+	return loadAllRegistry(r)
+}
+
+func loadAllRegistry(r *Registry) (registryFile, error) {
 	data, err := os.ReadFile(r.path)
 	if os.IsNotExist(err) {
 		return registryFile{}, nil
@@ -195,6 +235,10 @@ func (r *Registry) loadAllLocked() (registryFile, error) {
 
 // loadLocked reads the city entries from the registry file. Caller must hold at least r.mu.RLock.
 func (r *Registry) loadLocked() ([]CityEntry, error) {
+	return loadCities(r)
+}
+
+func loadCities(r *Registry) ([]CityEntry, error) {
 	rf, err := r.loadAllLocked()
 	if err != nil {
 		return nil, err
@@ -206,6 +250,10 @@ func (r *Registry) loadLocked() ([]CityEntry, error) {
 // cross-process safety during read-modify-write operations. Returns
 // an unlock function. Caller must hold r.mu.Lock.
 func (r *Registry) fileLock() (func(), error) {
+	return acquireFileLock(r)
+}
+
+func acquireFileLock(r *Registry) (func(), error) {
 	lockPath := r.path + ".lock"
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("creating lock dir: %w", err)
@@ -226,6 +274,10 @@ func (r *Registry) fileLock() (func(), error) {
 
 // saveAllLocked writes the full registry file atomically. Caller must hold r.mu.Lock.
 func (r *Registry) saveAllLocked(rf registryFile) error {
+	return saveAllRegistry(r, rf)
+}
+
+func saveAllRegistry(r *Registry, rf registryFile) error {
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
 		return fmt.Errorf("creating registry dir: %w", err)
 	}
@@ -258,6 +310,10 @@ func (r *Registry) saveAllLocked(rf registryFile) error {
 // saveLocked writes the city entries, preserving existing rig entries.
 // Caller must hold r.mu.Lock and fileLock.
 func (r *Registry) saveLocked(entries []CityEntry) error {
+	return saveCities(r, entries)
+}
+
+func saveCities(r *Registry, entries []CityEntry) error {
 	rf, err := r.loadAllLocked()
 	if err != nil {
 		// If we can't load, start fresh with just cities.
@@ -270,6 +326,10 @@ func (r *Registry) saveLocked(entries []CityEntry) error {
 // ListRigs returns all registered rigs. Returns an empty slice (not nil)
 // if the file doesn't exist or contains no rigs.
 func (r *Registry) ListRigs() ([]RigEntry, error) {
+	return listRigs(r)
+}
+
+func listRigs(r *Registry) ([]RigEntry, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rf, err := r.loadAllLocked()
@@ -284,17 +344,15 @@ func (r *Registry) ListRigs() ([]RigEntry, error) {
 // already exists, the entry is updated. Uses file-level locking for
 // cross-process safety.
 func (r *Registry) RegisterRig(rigPath, name, defaultCity string) error {
+	return registerRig(r, rigPath, name, defaultCity)
+}
+
+func registerRig(r *Registry, rigPath, name, defaultCity string) error {
 	r.refuseHostRegistryDuringTests()
 
-	abs, err := resolveAbsPath(rigPath)
+	abs, name, err := prepareRigRegistration(rigPath, name)
 	if err != nil {
 		return err
-	}
-	if name == "" {
-		return fmt.Errorf("rig name must not be empty")
-	}
-	if !validCityName.MatchString(name) {
-		return fmt.Errorf("rig name %q contains invalid characters (must match %s)", name, validCityName.String())
 	}
 
 	r.mu.Lock()
@@ -310,26 +368,30 @@ func (r *Registry) RegisterRig(rigPath, name, defaultCity string) error {
 	if err != nil {
 		return err
 	}
+	return registerRigEntries(r, rf, abs, name, defaultCity)
+}
 
-	for i, e := range rf.Rigs {
-		if sameRegistryPath(e.Path, abs) {
-			// Same path — update name and default if needed.
-			if e.Name != name {
-				// Check new name doesn't conflict.
-				for j, other := range rf.Rigs {
-					if j != i && other.Name == name {
-						return fmt.Errorf("rig name %q already registered at %s", name, other.Path)
-					}
-				}
-			}
-			rf.Rigs[i].Name = name
-			if defaultCity != "" {
-				rf.Rigs[i].DefaultCity = defaultCity
-			}
-			return r.saveAllLocked(rf)
+func prepareRigRegistration(rigPath, name string) (string, string, error) {
+	abs, err := resolveAbsPath(rigPath)
+	if err != nil {
+		return "", "", err
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("rig name must not be empty")
+	}
+	if !validCityName.MatchString(name) {
+		return "", "", fmt.Errorf("rig name %q contains invalid characters (must match %s)", name, validCityName.String())
+	}
+	return abs, name, nil
+}
+
+func registerRigEntries(r *Registry, rf registryFile, abs, name, defaultCity string) error {
+	for i, entry := range rf.Rigs {
+		if sameRegistryPath(entry.Path, abs) {
+			return updateRigEntry(r, rf, i, name, defaultCity)
 		}
-		if e.Name == name {
-			return fmt.Errorf("rig name %q already registered at %s", name, e.Path)
+		if entry.Name == name {
+			return fmt.Errorf("rig name %q already registered at %s", name, entry.Path)
 		}
 	}
 
@@ -341,9 +403,35 @@ func (r *Registry) RegisterRig(rigPath, name, defaultCity string) error {
 	return r.saveAllLocked(rf)
 }
 
+func updateRigEntry(r *Registry, rf registryFile, index int, name, defaultCity string) error {
+	if rf.Rigs[index].Name != name {
+		if err := checkRigNameConflict(rf.Rigs, index, name); err != nil {
+			return err
+		}
+	}
+	rf.Rigs[index].Name = name
+	if defaultCity != "" {
+		rf.Rigs[index].DefaultCity = defaultCity
+	}
+	return r.saveAllLocked(rf)
+}
+
+func checkRigNameConflict(entries []RigEntry, currentIndex int, name string) error {
+	for index, entry := range entries {
+		if index != currentIndex && entry.Name == name {
+			return fmt.Errorf("rig name %q already registered at %s", name, entry.Path)
+		}
+	}
+	return nil
+}
+
 // UnregisterRig removes a rig from the registry by path. Returns an error
 // if the rig is not registered. Uses file-level locking for cross-process safety.
 func (r *Registry) UnregisterRig(rigPath string) error {
+	return unregisterRig(r, rigPath)
+}
+
+func unregisterRig(r *Registry, rigPath string) error {
 	r.refuseHostRegistryDuringTests()
 
 	abs, err := resolveAbsPath(rigPath)
@@ -385,6 +473,10 @@ func (r *Registry) UnregisterRig(rigPath string) error {
 // Returns the matching rig entry and true, or a zero entry and false if no
 // match. Uses the longest prefix match when multiple rigs match.
 func (r *Registry) LookupRigByPath(dir string) (RigEntry, bool) {
+	return lookupRigByPath(r, dir)
+}
+
+func lookupRigByPath(r *Registry, dir string) (RigEntry, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -414,6 +506,10 @@ func (r *Registry) LookupRigByPath(dir string) (RigEntry, bool) {
 // LookupRigByName finds a rig by its globally unique name.
 // Returns the matching rig entry and true, or a zero entry and false.
 func (r *Registry) LookupRigByName(name string) (RigEntry, bool) {
+	return lookupRigByName(r, name)
+}
+
+func lookupRigByName(r *Registry, name string) (RigEntry, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -433,6 +529,10 @@ func (r *Registry) LookupRigByName(name string) (RigEntry, bool) {
 // SetRigDefault sets the default city for a rig. The rig must already be
 // registered. Uses file-level locking for cross-process safety.
 func (r *Registry) SetRigDefault(rigPath, defaultCity string) error {
+	return setRigDefault(r, rigPath, defaultCity)
+}
+
+func setRigDefault(r *Registry, rigPath, defaultCity string) error {
 	r.refuseHostRegistryDuringTests()
 
 	abs, err := resolveAbsPath(rigPath)
@@ -474,6 +574,10 @@ type rigState struct {
 // default_city if the referenced city no longer contains the rig. Removes
 // rig entries that no longer belong to any city.
 func (r *Registry) ReconcileRigs(rigCityMap []RigCityMapping) error {
+	return reconcileRigs(r, rigCityMap)
+}
+
+func reconcileRigs(r *Registry, rigCityMap []RigCityMapping) error {
 	r.refuseHostRegistryDuringTests()
 
 	r.mu.Lock()
@@ -490,71 +594,87 @@ func (r *Registry) ReconcileRigs(rigCityMap []RigCityMapping) error {
 		return err
 	}
 
-	// Build desired state: rig path → {name, set of cities}.
-	desired := make(map[string]*rigState)
-	for _, m := range rigCityMap {
-		rigPath, err := resolveAbsPath(m.RigPath)
-		if err != nil {
-			return err
-		}
-		cityPath, err := resolveAbsPath(m.CityPath)
-		if err != nil {
-			return err
-		}
-		s, ok := desired[rigPath]
-		if !ok {
-			s = &rigState{name: m.RigName, cities: make(map[string]bool)}
-			desired[rigPath] = s
-		}
-		s.cities[cityPath] = true
+	desired, err := buildDesiredRigStates(rigCityMap)
+	if err != nil {
+		return err
 	}
-
-	// Update existing entries and track which paths we've seen.
-	seen := make(map[string]bool)
-	kept := rf.Rigs[:0]
-	for _, e := range rf.Rigs {
-		desiredPath, s, ok := desiredRigStateForEntry(desired, e.Path)
-		if !ok {
-			// Rig no longer in any city — drop it.
-			continue
-		}
-		seen[desiredPath] = true
-		e.Path = desiredPath
-		e.Name = s.name
-		// Clear stale default.
-		if e.DefaultCity != "" {
-			defaultCity := pathutil.NormalizePathForCompare(e.DefaultCity)
-			if !s.cities[defaultCity] {
-				e.DefaultCity = ""
-			} else {
-				e.DefaultCity = defaultCity
-			}
-		}
-		// Auto-set default when exactly one city.
-		if e.DefaultCity == "" && len(s.cities) == 1 {
-			for city := range s.cities {
-				e.DefaultCity = city
-			}
-		}
-		kept = append(kept, e)
-	}
-
-	// Add new entries.
-	for path, s := range desired {
-		if seen[path] {
-			continue
-		}
-		entry := RigEntry{Path: path, Name: s.name}
-		if len(s.cities) == 1 {
-			for city := range s.cities {
-				entry.DefaultCity = city
-			}
-		}
-		kept = append(kept, entry)
-	}
+	kept, seen := reconcileExistingRigEntries(rf.Rigs, desired)
+	kept = appendNewRigEntries(kept, seen, desired)
 
 	rf.Rigs = kept
 	return r.saveAllLocked(rf)
+}
+
+func buildDesiredRigStates(rigCityMap []RigCityMapping) (map[string]*rigState, error) {
+	desired := make(map[string]*rigState)
+	for _, mapping := range rigCityMap {
+		rigPath, err := resolveAbsPath(mapping.RigPath)
+		if err != nil {
+			return nil, err
+		}
+		cityPath, err := resolveAbsPath(mapping.CityPath)
+		if err != nil {
+			return nil, err
+		}
+		state := desired[rigPath]
+		if state == nil {
+			state = &rigState{name: mapping.RigName, cities: make(map[string]bool)}
+			desired[rigPath] = state
+		}
+		state.cities[cityPath] = true
+	}
+	return desired, nil
+}
+
+func reconcileExistingRigEntries(entries []RigEntry, desired map[string]*rigState) ([]RigEntry, map[string]bool) {
+	seen := make(map[string]bool)
+	kept := entries[:0]
+	for _, entry := range entries {
+		desiredPath, state, ok := desiredRigStateForEntry(desired, entry.Path)
+		if !ok {
+			continue
+		}
+		seen[desiredPath] = true
+		kept = append(kept, reconcileExistingRigEntry(entry, desiredPath, state))
+	}
+	return kept, seen
+}
+
+func reconcileExistingRigEntry(entry RigEntry, desiredPath string, state *rigState) RigEntry {
+	entry.Path = desiredPath
+	entry.Name = state.name
+	if entry.DefaultCity != "" {
+		defaultCity := pathutil.NormalizePathForCompare(entry.DefaultCity)
+		if !state.cities[defaultCity] {
+			entry.DefaultCity = ""
+		} else {
+			entry.DefaultCity = defaultCity
+		}
+	}
+	if entry.DefaultCity == "" {
+		entry.DefaultCity = singleRigCity(state.cities)
+	}
+	return entry
+}
+
+func appendNewRigEntries(kept []RigEntry, seen map[string]bool, desired map[string]*rigState) []RigEntry {
+	for path, state := range desired {
+		if seen[path] {
+			continue
+		}
+		kept = append(kept, RigEntry{Path: path, Name: state.name, DefaultCity: singleRigCity(state.cities)})
+	}
+	return kept
+}
+
+func singleRigCity(cities map[string]bool) string {
+	if len(cities) != 1 {
+		return ""
+	}
+	for city := range cities {
+		return city
+	}
+	return ""
 }
 
 // RigCityMapping is an input to ReconcileRigs describing one rig's

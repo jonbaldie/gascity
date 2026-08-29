@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/extmsg"
 	"github.com/gastownhall/gascity/internal/session"
@@ -98,41 +99,20 @@ func (s *Server) extmsgNotifyMembers(
 	if svc == nil || store == nil {
 		return
 	}
-	caller := extmsg.Caller{Kind: extmsg.CallerController, ID: "extmsg-notify"}
-	members, err := svc.Transcript.ListMemberships(ctx, caller, conv)
-	if err != nil {
-		log.Printf("extmsg: ListMemberships failed for %s/%s: %v", conv.Provider, conv.ConversationID, err)
+	members, ok := s.extmsgMemberList(ctx, svc.Transcript, conv)
+	if !ok {
 		return
 	}
-
-	excludedResolvedID := ""
-	excludedSelector := apiNormalizeSessionTarget(excludeSelector)
-	if selector := strings.TrimSpace(excludeSelector); selector != "" {
-		resolvedID, err := s.resolveSessionTargetIDWithContext(ctx, store, selector, apiSessionResolveOptions{})
-		if err != nil {
-			log.Printf("extmsg: resolve sender %s failed: %v", selector, err)
-		} else {
-			excludedResolvedID = resolvedID
-		}
-	}
-
-	notifyResolved := func(sessionSelector, resolvedID string) {
-		handle := s.extmsgSessionHandleForResolvedID(resolvedID, sessionSelector)
-		nudge := fmt.Sprintf("<system-reminder>\nNew message in shared conversation %s/%s:\n\n"+
-			"- %s (%s): %s\n\n"+
-			"To reply in Discord, write your response to a file and run:\n"+
-			"  gc discord reply-current --conversation-id %s --body-file <path>\n"+
-			"Prefix your reply with your agent handle in bold (e.g., **%s:** your message).\n"+
-			"Run 'gc transcript read --ack' after responding to mark as read.\n"+
-			"</system-reminder>",
-			conv.Provider, conv.ConversationID,
-			actorDisplayName, actorKind, text,
-			conv.ConversationID,
-			handle,
-		)
-		if err := s.sendBackgroundMessageToSession(ctx, store, resolvedID, nudge); err != nil {
-			log.Printf("extmsg: notify %s failed: %v", sessionSelector, err)
-		}
+	excludedResolvedID, excludedSelector := s.extmsgExcludedMember(ctx, store, excludeSelector)
+	notification := extmsgMemberNotification{
+		ctx:                ctx,
+		store:              store,
+		conv:               conv,
+		actorDisplayName:   actorDisplayName,
+		actorKind:          actorKind,
+		text:               text,
+		excludedSelector:   excludedSelector,
+		excludedResolvedID: excludedResolvedID,
 	}
 
 	var wg sync.WaitGroup
@@ -140,32 +120,101 @@ func (s *Server) extmsgNotifyMembers(
 		wg.Add(1)
 		go func(sessionSelector string) {
 			defer wg.Done()
-			if excludedSelector != "" && apiNormalizeSessionTarget(sessionSelector) == excludedSelector {
-				return
-			}
-			preexistingID, preErr := s.resolveSessionTargetIDWithContext(ctx, store, sessionSelector, apiSessionResolveOptions{})
-			if preErr == nil && preexistingID != "" {
-				if excludedResolvedID != "" && preexistingID == excludedResolvedID {
-					return
-				}
-				notifyResolved(sessionSelector, preexistingID)
-				return
-			}
-			resolvedID, err := s.resolveSessionIDMaterializingNamedWithContext(ctx, store, sessionSelector)
-			if err != nil {
-				log.Printf("extmsg: resolve session %s failed: %v", sessionSelector, err)
-				return
-			}
-			if preErr != nil {
-				log.Printf("extmsg: materialized session %s as %s for conversation %s/%s", sessionSelector, resolvedID, conv.Provider, conv.ConversationID)
-			}
-			if excludedResolvedID != "" && resolvedID == excludedResolvedID {
-				return
-			}
-			notifyResolved(sessionSelector, resolvedID)
+			s.notifyExtMsgMember(notification, sessionSelector)
 		}(m.SessionID)
 	}
 	wg.Wait()
+}
+
+type extmsgMemberNotification struct {
+	ctx                context.Context
+	store              beads.Store
+	conv               extmsg.ConversationRef
+	actorDisplayName   string
+	actorKind          string
+	text               string
+	excludedSelector   string
+	excludedResolvedID string
+}
+
+func (s *Server) extmsgMemberList(ctx context.Context, transcript extmsg.TranscriptService, conv extmsg.ConversationRef) ([]extmsg.ConversationMembershipRecord, bool) {
+	caller := extmsg.Caller{Kind: extmsg.CallerController, ID: "extmsg-notify"}
+	members, err := transcript.ListMemberships(ctx, caller, conv)
+	if err != nil {
+		log.Printf("extmsg: ListMemberships failed for %s/%s: %v", conv.Provider, conv.ConversationID, err)
+		return nil, false
+	}
+	return members, true
+}
+
+func (s *Server) extmsgExcludedMember(ctx context.Context, store beads.Store, excludeSelector string) (string, string) {
+	normalized := apiNormalizeSessionTarget(excludeSelector)
+	selector := strings.TrimSpace(excludeSelector)
+	if selector == "" {
+		return "", normalized
+	}
+	resolvedID, err := s.resolveSessionTargetIDWithContext(ctx, store, selector, apiSessionResolveOptions{})
+	if err != nil {
+		log.Printf("extmsg: resolve sender %s failed: %v", selector, err)
+		return "", normalized
+	}
+	return resolvedID, normalized
+}
+
+func (s *Server) notifyExtMsgMember(notification extmsgMemberNotification, sessionSelector string) {
+	if notification.excludedSelector != "" && apiNormalizeSessionTarget(sessionSelector) == notification.excludedSelector {
+		return
+	}
+	resolvedID, materialized, ok := s.resolveExtMsgMember(notification, sessionSelector)
+	if !ok || isExtMsgExcludedMember(notification, sessionSelector, resolvedID) {
+		return
+	}
+	if materialized {
+		log.Printf("extmsg: materialized session %s as %s for conversation %s/%s", sessionSelector, resolvedID, notification.conv.Provider, notification.conv.ConversationID)
+	}
+	s.sendExtMsgMemberNotification(notification, sessionSelector, resolvedID)
+}
+
+func (s *Server) resolveExtMsgMember(notification extmsgMemberNotification, sessionSelector string) (string, bool, bool) {
+	preexistingID, preErr := s.resolveSessionTargetIDWithContext(notification.ctx, notification.store, sessionSelector, apiSessionResolveOptions{})
+	if preErr == nil && preexistingID != "" {
+		return preexistingID, false, true
+	}
+	resolvedID, err := s.resolveSessionIDMaterializingNamedWithContext(notification.ctx, notification.store, sessionSelector)
+	if err != nil {
+		log.Printf("extmsg: resolve session %s failed: %v", sessionSelector, err)
+		return "", false, false
+	}
+	return resolvedID, preErr != nil, true
+}
+
+func isExtMsgExcludedMember(notification extmsgMemberNotification, sessionSelector, resolvedID string) bool {
+	if notification.excludedResolvedID != "" && resolvedID == notification.excludedResolvedID {
+		return true
+	}
+	return notification.excludedSelector != "" && apiNormalizeSessionTarget(sessionSelector) == notification.excludedSelector
+}
+
+func (s *Server) sendExtMsgMemberNotification(notification extmsgMemberNotification, sessionSelector, resolvedID string) {
+	handle := s.extmsgSessionHandleForResolvedID(resolvedID, sessionSelector)
+	nudge := formatExtMsgMemberNudge(notification, handle)
+	if err := s.sendBackgroundMessageToSession(notification.ctx, notification.store, resolvedID, nudge); err != nil {
+		log.Printf("extmsg: notify %s failed: %v", sessionSelector, err)
+	}
+}
+
+func formatExtMsgMemberNudge(notification extmsgMemberNotification, handle string) string {
+	return fmt.Sprintf("<system-reminder>\nNew message in shared conversation %s/%s:\n\n"+
+		"- %s (%s): %s\n\n"+
+		"To reply in Discord, write your response to a file and run:\n"+
+		"  gc discord reply-current --conversation-id %s --body-file <path>\n"+
+		"Prefix your reply with your agent handle in bold (e.g., **%s:** your message).\n"+
+		"Run 'gc transcript read --ack' after responding to mark as read.\n"+"</system-reminder>",
+		notification.conv.Provider, notification.conv.ConversationID,
+		notification.actorDisplayName, notification.actorKind, notification.text,
+		notification.conv.ConversationID,
+		handle,
+	)
 }
 
 func (s *Server) extmsgNotifyInboundMembers(ctx context.Context, msg extmsg.ExternalInboundMessage) {

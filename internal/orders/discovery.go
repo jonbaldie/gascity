@@ -83,44 +83,49 @@ func discoverFlatFiles(fs fsys.FS, dir string, found map[string]Order, add func(
 	// regardless of ReadDir ordering. A legacy file is only consumed if no
 	// canonical file (in this call OR an earlier call via `found`) supplies
 	// the same name.
-	scan := func(wantLegacy bool) error {
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			fileName := entry.Name()
-			name, ok := TrimFlatOrderFilename(fileName)
-			if !ok {
-				continue
-			}
-			legacy := fileName == name+LegacyFlatOrderSuffix
-			if legacy != wantLegacy {
-				continue
-			}
-			if _, exists := found[name]; exists {
-				continue
-			}
-			source := filepath.Join(dir, fileName)
-			data, err := fs.ReadFile(source)
-			if err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					warnUnreadablePath(opts, "warning: unreadable order path %s: %v", source, err)
-				}
-				continue
-			}
-			if legacy {
-				warnDeprecatedPath(opts, "warning: deprecated order path %s; rename to orders/%s.toml", source, name)
-			}
-			if err := add(name, source, data); err != nil {
-				return err
-			}
+	if err := scanFlatOrderFiles(fs, dir, entries, found, add, opts, false); err != nil {
+		return err
+	}
+	return scanFlatOrderFiles(fs, dir, entries, found, add, opts, true)
+}
+
+func scanFlatOrderFiles(fs fsys.FS, dir string, entries []os.DirEntry, found map[string]Order, add func(name, source string, data []byte) error, opts ScanOptions, wantLegacy bool) error {
+	for _, entry := range entries {
+		if err := scanFlatOrderFile(fs, dir, entry, found, add, opts, wantLegacy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func scanFlatOrderFile(fs fsys.FS, dir string, entry os.DirEntry, found map[string]Order, add func(name, source string, data []byte) error, opts ScanOptions, wantLegacy bool) error {
+	if entry.IsDir() {
+		return nil
+	}
+	fileName := entry.Name()
+	name, ok := TrimFlatOrderFilename(fileName)
+	if !ok {
+		return nil
+	}
+	legacy := fileName == name+LegacyFlatOrderSuffix
+	if legacy != wantLegacy {
+		return nil
+	}
+	if _, exists := found[name]; exists {
+		return nil
+	}
+	source := filepath.Join(dir, fileName)
+	data, err := fs.ReadFile(source)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			warnUnreadablePath(opts, "warning: unreadable order path %s: %v", source, err)
 		}
 		return nil
 	}
-	if err := scan(false); err != nil {
-		return err
+	if legacy {
+		warnDeprecatedPath(opts, "warning: deprecated order path %s; rename to orders/%s.toml", source, name)
 	}
-	return scan(true)
+	return add(name, source, data)
 }
 
 func discoverSubdirectoryOrders(fs fsys.FS, dir string, found map[string]Order, add func(name, source string, data []byte) error, opts ScanOptions) error {

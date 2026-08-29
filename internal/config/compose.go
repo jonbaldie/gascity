@@ -40,6 +40,27 @@ type LoadOptions struct {
 	SuppressDeprecatedOrderWarnings bool
 }
 
+// composeLoadState carries the mutable state shared by the composition
+// stages. Keeping the stages on one small context makes the load order clear
+// without making the public loader responsible for every merge detail.
+type composeLoadState struct {
+	fs   fsys.FS
+	path string
+	root *City
+	meta toml.MetaData
+	prov *Provenance
+
+	cityRoot                string
+	opts                    LoadOptions
+	cityAgentsForProvenance []Agent
+	cityImportCount         int
+	packExists              bool
+	rootPackIncludes        []string
+	rootPackGlobals         []ResolvedPackGlobal
+	rootPackRequires        []PackRequirement
+	packIncludes            []string
+}
+
 // LoadWithIncludes loads a city.toml and merges all included fragments.
 // Includes are NOT recursive — fragments cannot include other fragments.
 // Extra includes (from CLI -f flags) are appended after the root's
@@ -51,249 +72,33 @@ func LoadWithIncludes(fs fsys.FS, path string, extraIncludes ...string) (*City, 
 
 // LoadWithIncludesOptions loads a city.toml with the supplied load options.
 func LoadWithIncludesOptions(fs fsys.FS, path string, opts LoadOptions, extraIncludes ...string) (*City, *Provenance, error) {
-	data, err := fs.ReadFile(path)
+	state, err := newComposeLoadState(fs, path, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading config %q: %w", path, err)
+		return nil, nil, err
 	}
-
-	root, rootMeta, rootWarnings, err := parseWithMeta(data, path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("loading config %q: %w", path, err)
+	if err := mergeCityPack(state); err != nil {
+		return nil, nil, err
 	}
-	cityRoot := filepath.Dir(path)
-	prov := newProvenance(path)
-	prov.Warnings = append(prov.Warnings, rootWarnings...)
-	cityAgentsForProvenance := root.Agents
-
-	// V2: if a pack.toml exists alongside city.toml, it is the city's
-	// definition layer. Parse it and merge its content (imports, agents,
-	// commands, doctors, providers, named sessions) into the root config.
-	// pack.toml content is the city pack's own content; city.toml carries
-	// deployment (rigs, substrates, capacity) plus any inline agents.
-	cityImportCount := len(root.Imports)
-	packExists := false
-	var rootPackIncludes []string
-	var rootPackGlobals []ResolvedPackGlobal
-	var rootPackRequires []PackRequirement
-	packPath := filepath.Join(cityRoot, packFile)
-	if packData, pErr := fs.ReadFile(packPath); pErr == nil {
-		packExists = true
-		pc, md, packWarnings, decErr := parsePackConfigWithMetadata(packData, packPath)
-		if decErr != nil {
-			return nil, nil, fmt.Errorf("parsing city pack.toml: %w", decErr)
-		}
-		if fatalWarnings := fatalUndecodedWarnings(md, packPath); len(fatalWarnings) > 0 {
-			return nil, nil, fmt.Errorf("parsing city pack.toml: %s", strings.Join(fatalWarnings, "; "))
-		}
-		prov.Warnings = append(prov.Warnings, packWarnings...)
-		if err := validatePackMeta(&pc.Pack); err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		// Preserve the city.toml agents so they can override pack-defined
-		// and convention-discovered agents.
-		cityAgents := append([]Agent{}, root.Agents...)
-		cityAgentsForProvenance = cityAgents
-		rootPackIncludes = append([]string(nil), pc.Pack.Includes...)
-		rootPackRequires = append([]PackRequirement(nil), pc.Pack.Requires...)
-		// Dedup: city.toml agents override pack.toml agents with the same
-		// name. Build a set of city.toml agent names and skip pack.toml
-		// agents that would duplicate.
-		cityAgentNames := make(map[string]bool)
-		for _, a := range cityAgents {
-			cityAgentNames[a.Name] = true
-		}
-		var packAgents []Agent
-		for _, a := range pc.Agents {
-			if !cityAgentNames[a.Name] {
-				packAgents = append(packAgents, a)
-			}
-		}
-		// Merge pack.toml imports into city imports (pack is base).
-		if len(pc.Imports) > 0 {
-			if root.Imports == nil {
-				root.Imports = make(map[string]Import)
-			}
-			for name, imp := range pc.Imports {
-				if _, exists := root.Imports[name]; !exists {
-					root.Imports[name] = imp
-				}
-			}
-		}
-		defaultRigIncludes, err := defaultRigIncludesFromPackDefaults(pc.Defaults, md)
-		if err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		if len(defaultRigIncludes) > 0 {
-			root.Workspace.DefaultRigIncludes = append(defaultRigIncludes, root.Workspace.DefaultRigIncludes...)
-		}
-		// Merge pack.toml providers (pack is base, city wins).
-		if len(pc.Providers) > 0 {
-			if root.Providers == nil {
-				root.Providers = make(map[string]ProviderSpec)
-			}
-			for name, spec := range pc.Providers {
-				if _, exists := root.Providers[name]; !exists {
-					root.Providers[name] = spec
-				}
-			}
-		}
-		// Merge named sessions.
-		root.NamedSessions = append(pc.NamedSessions, root.NamedSessions...)
-		// Merge root-pack services as the portable base layer. city.toml
-		// services stay later in the slice and therefore remain the more
-		// local declaration when callers inspect the merged config.
-		if len(pc.Services) > 0 {
-			packServices := make([]Service, len(pc.Services))
-			copy(packServices, pc.Services)
-			for i := range packServices {
-				if packServices[i].PublishMode == "direct" {
-					return nil, nil, fmt.Errorf("city pack.toml: service %q: packs may not set publish_mode=direct", packServices[i].Name)
-				}
-				packServices[i].SourceDir = cityRoot
-			}
-			root.Services = append(packServices, root.Services...)
-		}
-		// Merge patches (accumulated, applied later).
-		root.Patches.Agents = append(pc.Patches.Agents, root.Patches.Agents...)
-		root.Patches.Rigs = append(pc.Patches.Rigs, root.Patches.Rigs...)
-		root.Patches.Providers = append(pc.Patches.Providers, root.Patches.Providers...)
-		// Merge formulas config with pack.toml as the base and city.toml as
-		// the more local override.
-		if root.Formulas.Dir == "" {
-			root.Formulas = pc.Formulas
-		}
-		// Merge pack-level agent defaults before city fragments so the
-		// city layer can append on top of the portable baseline.
-		mergedAgentDefaults := pc.AgentDefaults
-		mergeAgentDefaults(&mergedAgentDefaults, root.AgentDefaults, packPath, nil)
-		root.AgentDefaults = mergedAgentDefaults
-		if len(pc.Global.SessionLive) > 0 {
-			rootPackGlobals = append(rootPackGlobals, ResolvedPackGlobal{
-				SessionLive: resolveConfigDirInCommands(pc.Global.SessionLive, cityRoot),
-				PackName:    pc.Pack.Name,
-			})
-		}
-		// Track pack.toml agents in provenance.
-		trackAgents(prov, pc.Agents, packPath)
-		prov.Sources = append(prov.Sources, packPath)
-
-		packCommands, err := DiscoverPackCommands(fs, cityRoot, pc.Pack.Name)
-		if err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		packCommands = append(packCommands, legacyPackCommands(pc.Commands, cityRoot, pc.Pack.Name)...)
-		if len(packCommands) > 0 {
-			root.PackCommands = appendDiscoveredCommands(root.PackCommands, stampDefaultBinding(packCommands, pc.Pack.Name)...)
-		}
-
-		packDoctors, err := DiscoverPackDoctors(fs, cityRoot, pc.Pack.Name)
-		if err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		legacyDoctors, err := legacyPackDoctors(fs, pc.Doctor, cityRoot, pc.Pack.Name)
-		if err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		packDoctors = append(packDoctors, legacyDoctors...)
-		if len(packDoctors) > 0 {
-			root.PackDoctors = appendDiscoveredDoctors(root.PackDoctors, packDoctors...)
-		}
-
-		if root.PackSkillsDir == "" || root.PackMCPDir == "" {
-			skillsDir, mcpDir := DiscoverPackAttachmentRoots(fs, cityRoot)
-			if root.PackSkillsDir == "" {
-				root.PackSkillsDir = skillsDir
-			}
-			if root.PackMCPDir == "" {
-				root.PackMCPDir = mcpDir
-			}
-		}
-
-		// Convention-discovered agents from the city pack root.
-		// Explicit pack.toml agents win over discovered agents, and
-		// city.toml agents win over both.
-		skipNames := agentNameSet(packAgents)
-		for _, a := range cityAgents {
-			skipNames[a.Name] = true
-		}
-		packDiscoveredAgents, err := DiscoverPackAgents(fs, cityRoot, pc.Pack.Name, skipNames)
-		if err != nil {
-			return nil, nil, fmt.Errorf("city pack.toml: %w", err)
-		}
-		trackAgents(prov, packDiscoveredAgents, packPath)
-		root.Agents = append([]Agent{}, packAgents...)
-		root.Agents = append(root.Agents, packDiscoveredAgents...)
-		root.Agents = append(root.Agents, cityAgents...)
-	} // end pack.toml merge
 
 	// V2 guidance: when pack.toml exists, city.toml imports should move
 	// to pack.toml (imports are definition, city.toml is deployment).
 	// Warn but don't error — city.toml imports still work for compatibility.
-	if packExists && cityImportCount > 0 {
-		prov.Warnings = append(prov.Warnings,
-			fmt.Sprintf("city.toml declares %d [imports] — consider moving them to pack.toml (imports are definition, city.toml is deployment)", cityImportCount))
+	if state.packExists && state.cityImportCount > 0 {
+		state.prov.Warnings = append(state.prov.Warnings,
+			fmt.Sprintf("city.toml declares %d [imports] — consider moving them to pack.toml (imports are definition, city.toml is deployment)", state.cityImportCount))
 	}
 
 	// Track root's resources.
-	trackAgents(prov, cityAgentsForProvenance, path)
-	trackRigs(prov, root.Rigs, path)
-	trackWorkspace(prov, rootMeta, path)
+	trackRootResources(state)
 
 	// Extract includes for processing. CLI -f files are appended after.
 	// Preserve the original Include value so Marshal() round-trips it.
 	// Pack includes (pack.toml paths) are separated and handled later
 	// via Workspace.Includes → ExpandCityPacks.
-	origInclude := root.Include
-	includes := append([]string{}, root.Include...)
-	var packIncludes []string
-	for _, inc := range extraIncludes {
-		// Detect pack directories (contain pack.toml) vs TOML fragments.
-		if info, err := fs.Stat(inc); err == nil && info.IsDir() {
-			packIncludes = append(packIncludes, inc)
-		} else {
-			includes = append(includes, inc)
-		}
-	}
-	root.Include = origInclude
+	includes := partitionIncludes(state, extraIncludes)
 
-	for _, inc := range includes {
-		var fragPath string
-		if isRemoteInclude(inc) || isGitHubTreeURL(inc) {
-			resolved, err := resolvePackRef(inc, cityRoot, cityRoot)
-			if err != nil {
-				return nil, nil, fmt.Errorf("resolving include %q: %w", inc, err)
-			}
-			fragPath = resolved
-		} else {
-			fragPath = resolveConfigPath(inc, cityRoot, cityRoot)
-		}
-
-		fragData, err := fs.ReadFile(fragPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("loading fragment %q: %w", inc, err)
-		}
-
-		frag, fragMeta, fragWarnings, err := parseWithMeta(fragData, fragPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("fragment %q: %w", inc, err)
-		}
-		prov.Warnings = append(prov.Warnings, fragWarnings...)
-
-		// Fragments cannot include other fragments.
-		if len(frag.Include) > 0 {
-			return nil, nil, fmt.Errorf(
-				"fragment %q: includes are not allowed in fragments (no recursive includes)", inc)
-		}
-
-		// Adjust fragment agent paths to be city-root-relative.
-		fragDir := filepath.Dir(fragPath)
-		adjustAgentPaths(frag.Agents, fragDir, cityRoot)
-		adjustPatchPaths(&frag.Patches, fragDir, cityRoot)
-		adjustRigOverridePaths(frag.Rigs, fragDir, cityRoot)
-
-		// Merge fragment into root.
-		mergeFragment(root, frag, fragMeta, fragPath, prov)
-		prov.Sources = append(prov.Sources, fragPath)
+	if err := mergeFragments(state, includes); err != nil {
+		return nil, nil, err
 	}
 
 	// Inject system pack includes into Workspace.Includes. These are
@@ -302,228 +107,464 @@ func LoadWithIncludesOptions(fs fsys.FS, path string, opts LoadOptions, extraInc
 	// Skip packs already reachable from user includes or top-level imports
 	// (avoids duplicate agent errors when a user pack transitively includes
 	// a system pack).
-	root.Workspace.Includes = append(rootPackIncludes, root.Workspace.Includes...)
-	existingPacks := resolvedPackNames(root.Workspace.Includes, root.Imports, fs, cityRoot)
-	for _, inc := range packIncludes {
-		name := readPackNameFromDir(inc)
-		if name != "" && existingPacks[name] {
-			continue
-		}
-		root.Workspace.Includes = append(root.Workspace.Includes, inc)
-	}
-
-	adjustPatchPaths(&root.Patches, cityRoot, cityRoot)
-	adjustRigOverridePaths(root.Rigs, cityRoot, cityRoot)
-
-	// Resolve named pack references to cache paths before any expansion.
-	resolveNamedPacks(root, cityRoot)
-
-	implicitImports, implicitPath, implicitErr := ReadImplicitImports()
-	if implicitErr != nil {
-		return nil, nil, implicitErr
-	}
-	if len(implicitImports) > 0 {
-		// v0.15.1 collision gate: if a user's [imports.<name>] would
-		// silently shadow a **bootstrap** implicit-import pack, hard-stop
-		// with a diagnostic. Non-bootstrap implicit imports retain the
-		// pre-v0.15.1 "explicit wins over implicit" contract and are
-		// shadowed silently (see docs/packv2/doc-packman.md). See
-		// engdocs/proposals/skill-materialization.md — "Name-collision
-		// with a user-declared [imports.core]".
-		bootstrapNames := bootstrapImportNames(implicitImports)
-		if collisions := collidesWithImplicitImports(root.Imports, bootstrapNames); len(collisions) > 0 {
-			names := strings.Join(collisions, ", ")
-			return nil, nil, fmt.Errorf(
-				"gc: city pack declares [imports.%s] which shadows the bootstrap implicit import(s) with the same name; rename one side",
-				names,
-			)
-		}
-
-		if root.Imports == nil {
-			root.Imports = make(map[string]Import)
-		}
-		if root.ImplicitImportBindings == nil {
-			root.ImplicitImportBindings = make(map[string]bool)
-		}
-		if root.BootstrapImportBindings == nil {
-			root.BootstrapImportBindings = make(map[string]bool)
-		}
-		addedImplicit := false
-		bootstrapSet := make(map[string]bool, len(bootstrapNames))
-		for _, name := range bootstrapNames {
-			bootstrapSet[name] = true
-		}
-		for name, imp := range implicitImports {
-			if !bootstrapSet[name] {
-				continue
-			}
-			if _, exists := root.Imports[name]; exists {
-				continue
-			}
-			root.Imports[name] = resolveImplicitImport(imp)
-			prov.Imports[name] = "(implicit)"
-			addedImplicit = true
-			root.ImplicitImportBindings[name] = true
-			if bootstrapSet[name] {
-				root.BootstrapImportBindings[name] = true
-			}
-		}
-		if addedImplicit && implicitPath != "" {
-			prov.Sources = append(prov.Sources, implicitPath)
-		}
-	}
-
-	// Expand city packs before patches (so patches can target city-topo agents).
-	cityTopoFormulas, cityReqs, shadowWarnings, ctErr := expandCityPacks(root, fs, cityRoot, opts)
-	if ctErr != nil {
-		return nil, nil, ctErr
-	}
-	cityReqs = append(cityReqs, rootPackRequires...)
-	prov.Warnings = append(prov.Warnings, shadowWarnings...)
-	if len(root.LoadWarnings) > 0 {
-		prov.Warnings = appendUnique(prov.Warnings, root.LoadWarnings...)
-	}
-	// Track city pack agents in provenance.
-	for _, ref := range root.Workspace.Includes {
-		topoDir, _ := resolvePackRef(ref, cityRoot, cityRoot)
-		topoPath := filepath.Join(topoDir, packFile)
-		for _, a := range root.Agents {
-			if a.Dir == "" {
-				if _, tracked := prov.Agents[a.QualifiedName()]; !tracked {
-					prov.Agents[a.QualifiedName()] = topoPath
-				}
-			}
-		}
-	}
-
-	// Apply patches after all fragments are merged + city packs expanded.
-	if !root.Patches.IsEmpty() {
-		if err := ApplyPatches(root, root.Patches); err != nil {
-			return nil, nil, fmt.Errorf("applying patches: %w", err)
-		}
-		root.Patches = Patches{} // clear after application
-	}
-
-	// Expand rig packs after patches (pack agents get rig overrides).
-	rigFormulaDirs := make(map[string][]string)
-	if HasPackRigs(root.Rigs) {
-		if err := expandPacks(root, fs, cityRoot, rigFormulaDirs, opts); err != nil {
-			return nil, nil, fmt.Errorf("expanding packs: %w", err)
-		}
-		if len(root.LoadWarnings) > 0 {
-			prov.Warnings = appendUnique(prov.Warnings, root.LoadWarnings...)
-		}
-		// Track pack-expanded agents in provenance.
-		for _, r := range root.Rigs {
-			topoRefs := r.Includes
-			for _, ref := range topoRefs {
-				topoDir, _ := resolvePackRef(ref, cityRoot, cityRoot)
-				topoPath := filepath.Join(topoDir, packFile)
-				for _, a := range root.Agents {
-					if a.Dir == r.Name {
-						prov.Agents[a.QualifiedName()] = topoPath
-					}
-				}
-			}
-		}
-	}
-
-	// Apply [global] sections from packs to agents in scope.
-	root.PackGlobals = append(root.PackGlobals, rootPackGlobals...)
-	applyPackGlobals(root)
-
-	// Validate city-scoped pack requirements.
-	if err := validateCityRequirements(cityReqs, root.Agents); err != nil {
+	addPackIncludes(state)
+	adjustPatchPaths(&state.root.Patches, state.cityRoot, state.cityRoot)
+	adjustRigOverridePaths(state.root.Rigs, state.cityRoot, state.cityRoot)
+	resolveNamedPacks(state.root, state.cityRoot)
+	if err := addImplicitImports(state); err != nil {
 		return nil, nil, err
 	}
 
-	// Compute formula layers from all sources.
-	// Always use FormulasDir() which defaults to "formulas" when
-	// [formulas] is not explicitly configured in city.toml.
-	cityLocalFormulas := citylayout.ResolveFormulasDir(cityRoot, root.FormulasDir())
-	root.FormulaLayers = ComputeFormulaLayers(
-		cityTopoFormulas, cityLocalFormulas, rigFormulaDirs, root.Rigs, cityRoot)
-
-	// Inject implicit agents for built-in providers not already defined.
-	// Must happen after all composition (fragments, packs, patches) so
-	// explicit agents always take precedence.
-	InjectImplicitAgents(root)
-
-	// Apply [agent_defaults] values to all agents (explicit and implicit)
-	// that don't set their own override. Deprecated [agents] aliases are
-	// normalized during parse/load before composition reaches this point.
-	if root.AgentDefaults.DefaultSlingFormula != "" {
-		for i := range root.Agents {
-			if root.Agents[i].BindingName == "" {
-				root.Agents[i].InheritedDefaultSlingFormula = nil
-			}
-		}
-	}
-	ApplyAgentDefaults(root)
-
-	// Canonicalize duration-or-"off" session sleep fields after all config
-	// layers have been applied so runtime consumers can trust the values.
-	NormalizeSessionSleepFields(root)
-
-	siteBindingWarnings, err := ApplySiteBindings(fs, cityRoot, root)
+	// Expand and finalize the composed configuration in the documented order.
+	cityTopoFormulas, cityReqs, _, rigFormulaDirs, err := expandComposedPacks(state)
 	if err != nil {
 		return nil, nil, err
 	}
-	prov.Warnings = append(prov.Warnings, siteBindingWarnings...)
-
-	// Validate named session declarations after pack expansion and site
-	// binding resolution so stamped identities and deterministic runtime
-	// names reflect the effective workspace identity.
-	if err := ValidateNamedSessions(root); err != nil {
+	if err := finalizeComposition(state, cityTopoFormulas, cityReqs, rigFormulaDirs); err != nil {
 		return nil, nil, err
 	}
+	return state.root, state.prov, nil
+}
 
-	// Validate all duration strings in the fully-merged config.
-	prov.Warnings = append(prov.Warnings, ValidateDurations(root, path)...)
+func newComposeLoadState(fs fsys.FS, path string, opts LoadOptions) (*composeLoadState, error) {
+	data, err := fs.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("loading config %q: %w", path, err)
+	}
+	root, meta, warnings, err := parseWithMeta(data, path)
+	if err != nil {
+		return nil, fmt.Errorf("loading config %q: %w", path, err)
+	}
+	prov := newProvenance(path)
+	prov.Warnings = append(prov.Warnings, warnings...)
+	return &composeLoadState{
+		fs:                      fs,
+		path:                    path,
+		root:                    root,
+		meta:                    meta,
+		prov:                    prov,
+		cityRoot:                filepath.Dir(path),
+		opts:                    opts,
+		cityAgentsForProvenance: root.Agents,
+		cityImportCount:         len(root.Imports),
+	}, nil
+}
 
-	// Validate cross-entity semantic constraints.
-	prov.Warnings = append(prov.Warnings, ValidateSemantics(root, path)...)
-	prov.Warnings = append(prov.Warnings, DetectLegacyProviderInheritance(root, path)...)
+func trackRootResources(s *composeLoadState) {
+	trackAgents(s.prov, s.cityAgentsForProvenance, s.path)
+	trackRigs(s.prov, s.root.Rigs, s.path)
+	trackWorkspace(s.prov, s.meta, s.path)
+}
 
-	// Build the resolved provider cache now that compose + patch have
-	// populated the full provider table. Chain resolution errors
-	// (cycles, unknown base, wrapper-resume missing) surface here so
-	// they fail at config load rather than at session spawn. If the
-	// cache cannot be built, emit a warning and leave the cache nil —
-	// callers can still fall back to ResolveProvider per lookup.
-	if err := BuildResolvedProviderCache(root); err != nil {
-		return nil, nil, fmt.Errorf("%s: provider cache build failed: %w", path, err)
+func partitionIncludes(s *composeLoadState, extraIncludes []string) []string {
+	original := s.root.Include
+	includes := append([]string(nil), original...)
+	for _, include := range extraIncludes {
+		info, err := s.fs.Stat(include)
+		if err == nil && info.IsDir() {
+			s.packIncludes = append(s.packIncludes, include)
+			continue
+		}
+		includes = append(includes, include)
+	}
+	s.root.Include = original
+	return includes
+}
+
+// mergeCityPack reads the optional pack.toml that lives beside city.toml and
+// merges its definition-layer resources into the deployment config.
+func mergeCityPack(s *composeLoadState) error {
+	packPath := filepath.Join(s.cityRoot, packFile)
+	packData, err := s.fs.ReadFile(packPath)
+	if err != nil {
+		return nil
+	}
+	s.packExists = true
+	pc, md, warnings, err := parsePackConfigWithMetadata(packData, packPath)
+	if err != nil {
+		return fmt.Errorf("parsing city pack.toml: %w", err)
+	}
+	if fatal := fatalUndecodedWarnings(md, packPath); len(fatal) > 0 {
+		return fmt.Errorf("parsing city pack.toml: %s", strings.Join(fatal, "; "))
+	}
+	s.prov.Warnings = append(s.prov.Warnings, warnings...)
+	if err := validatePackMeta(&pc.Pack); err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
 	}
 
-	populateAgentLocalAssetDirs(fs, root, cityRoot)
-
-	// Load namepool files for pool agents.
-	loadNamepools(fs, root, cityRoot)
-
-	// Backwards compat: promote deprecated graph_workflows → formula_v2.
-	if root.Daemon.GraphWorkflows && !root.Daemon.FormulaV2 {
-		root.Daemon.FormulaV2 = true
+	cityAgents := append([]Agent(nil), s.root.Agents...)
+	s.cityAgentsForProvenance = cityAgents
+	s.rootPackIncludes = append([]string(nil), pc.Pack.Includes...)
+	s.rootPackRequires = append([]PackRequirement(nil), pc.Pack.Requires...)
+	packAgents := cityPackAgents(pc.Agents, cityAgents)
+	if err := mergeCityPackBase(s, pc, md, packPath); err != nil {
+		return err
 	}
-
-	// v0.15.1: emit a one-time deprecation warning if the loaded config
-	// still populates the v0.15.0 attachment-list tombstone fields. The
-	// fields still parse (TOML won't error) but are ignored by the new
-	// materializer.
-	if warning := WarnDeprecatedAttachmentFields(root); warning != "" {
-		prov.Warnings = append(prov.Warnings, warning)
+	if err := discoverCityPackResources(s, pc, packPath, packAgents, cityAgents); err != nil {
+		return err
 	}
+	return nil
+}
 
-	// v0.15.1: enrich every agent with its convention-discovered
-	// agent-local asset paths (agents/<name>/skills/, agents/<name>/mcp/).
-	// DiscoverPackAgents only does this for agents it creates — it skips
-	// names already present in pack.toml [[agent]] or city.toml
-	// [[agent]] entries, so those agents leave the discovery pass with
-	// empty SkillsDir/MCPDir even when agents/<name>/skills/ exists on
-	// disk. The materializer and collision validator both key off
-	// SkillsDir, so that gap silently loses agent-local skills for every
-	// explicitly-declared agent. Populate the fields here so the
-	// convention works uniformly.
-	return root, prov, nil
+func mergeFragments(s *composeLoadState, includes []string) error {
+	for _, include := range includes {
+		fragPath, err := resolveIncludedFragmentPath(include, s.cityRoot)
+		if err != nil {
+			return fmt.Errorf("resolving include %q: %w", include, err)
+		}
+		data, err := s.fs.ReadFile(fragPath)
+		if err != nil {
+			return fmt.Errorf("loading fragment %q: %w", include, err)
+		}
+		fragment, meta, warnings, err := parseWithMeta(data, fragPath)
+		if err != nil {
+			return fmt.Errorf("fragment %q: %w", include, err)
+		}
+		s.prov.Warnings = append(s.prov.Warnings, warnings...)
+		if len(fragment.Include) > 0 {
+			return fmt.Errorf("fragment %q: includes are not allowed in fragments (no recursive includes)", include)
+		}
+		fragDir := filepath.Dir(fragPath)
+		adjustAgentPaths(fragment.Agents, fragDir, s.cityRoot)
+		adjustPatchPaths(&fragment.Patches, fragDir, s.cityRoot)
+		adjustRigOverridePaths(fragment.Rigs, fragDir, s.cityRoot)
+		mergeFragment(s.root, fragment, meta, fragPath, s.prov)
+		s.prov.Sources = append(s.prov.Sources, fragPath)
+	}
+	return nil
+}
+
+func resolveIncludedFragmentPath(include, cityRoot string) (string, error) {
+	if isRemoteInclude(include) || isGitHubTreeURL(include) {
+		return resolvePackRef(include, cityRoot, cityRoot)
+	}
+	return resolveConfigPath(include, cityRoot, cityRoot), nil
+}
+
+func addPackIncludes(s *composeLoadState) {
+	s.root.Workspace.Includes = append(s.rootPackIncludes, s.root.Workspace.Includes...)
+	existing := resolvedPackNames(s.root.Workspace.Includes, s.root.Imports, s.fs, s.cityRoot)
+	for _, include := range s.packIncludes {
+		name := readPackNameFromDir(include)
+		if name != "" && existing[name] {
+			continue
+		}
+		s.root.Workspace.Includes = append(s.root.Workspace.Includes, include)
+	}
+}
+
+func addImplicitImports(s *composeLoadState) error {
+	imports, source, err := ReadImplicitImports()
+	if err != nil {
+		return err
+	}
+	if len(imports) == 0 {
+		return nil
+	}
+	names := bootstrapImportNames(imports)
+	if collisions := collidesWithImplicitImports(s.root.Imports, names); len(collisions) > 0 {
+		return fmt.Errorf("gc: city pack declares [imports.%s] which shadows the bootstrap implicit import(s) with the same name; rename one side", strings.Join(collisions, ", "))
+	}
+	added := addBootstrapImports(s, imports, names)
+	if added && source != "" {
+		s.prov.Sources = append(s.prov.Sources, source)
+	}
+	return nil
+}
+
+func addBootstrapImports(s *composeLoadState, imports map[string]ImplicitImport, names []string) bool {
+	if s.root.Imports == nil {
+		s.root.Imports = make(map[string]Import)
+	}
+	if s.root.ImplicitImportBindings == nil {
+		s.root.ImplicitImportBindings = make(map[string]bool)
+	}
+	if s.root.BootstrapImportBindings == nil {
+		s.root.BootstrapImportBindings = make(map[string]bool)
+	}
+	bootstrapSet := make(map[string]bool, len(names))
+	for _, name := range names {
+		bootstrapSet[name] = true
+	}
+	added := false
+	for name, implicit := range imports {
+		if !bootstrapSet[name] {
+			continue
+		}
+		if _, exists := s.root.Imports[name]; exists {
+			continue
+		}
+		s.root.Imports[name] = resolveImplicitImport(implicit)
+		s.prov.Imports[name] = "(implicit)"
+		s.root.ImplicitImportBindings[name] = true
+		s.root.BootstrapImportBindings[name] = true
+		added = true
+	}
+	return added
+}
+
+func expandComposedPacks(s *composeLoadState) ([]string, []PackRequirement, []string, map[string][]string, error) {
+	cityFormulas, requirements, shadows, err := expandCityPacks(s.root, s.fs, s.cityRoot, s.opts)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	requirements = append(requirements, s.rootPackRequires...)
+	s.prov.Warnings = append(s.prov.Warnings, shadows...)
+	if len(s.root.LoadWarnings) > 0 {
+		s.prov.Warnings = appendUnique(s.prov.Warnings, s.root.LoadWarnings...)
+	}
+	trackCityPackAgents(s)
+	rigFormulaDirs := make(map[string][]string)
+	if !HasPackRigs(s.root.Rigs) {
+		return cityFormulas, requirements, shadows, rigFormulaDirs, nil
+	}
+	if err := expandPacks(s.root, s.fs, s.cityRoot, rigFormulaDirs, s.opts); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("expanding packs: %w", err)
+	}
+	if len(s.root.LoadWarnings) > 0 {
+		s.prov.Warnings = appendUnique(s.prov.Warnings, s.root.LoadWarnings...)
+	}
+	trackRigPackAgents(s)
+	return cityFormulas, requirements, shadows, rigFormulaDirs, nil
+}
+
+func trackCityPackAgents(s *composeLoadState) {
+	for _, ref := range s.root.Workspace.Includes {
+		topoDir, _ := resolvePackRef(ref, s.cityRoot, s.cityRoot)
+		topoPath := filepath.Join(topoDir, packFile)
+		for i := range s.root.Agents {
+			agent := &s.root.Agents[i]
+			if agent.Dir == "" {
+				if _, tracked := s.prov.Agents[agent.QualifiedName()]; !tracked {
+					s.prov.Agents[agent.QualifiedName()] = topoPath
+				}
+			}
+		}
+	}
+}
+
+func trackRigPackAgents(s *composeLoadState) {
+	for _, rig := range s.root.Rigs {
+		for _, ref := range rig.Includes {
+			topoDir, _ := resolvePackRef(ref, s.cityRoot, s.cityRoot)
+			topoPath := filepath.Join(topoDir, packFile)
+			for i := range s.root.Agents {
+				agent := &s.root.Agents[i]
+				if agent.Dir == rig.Name {
+					s.prov.Agents[agent.QualifiedName()] = topoPath
+				}
+			}
+		}
+	}
+}
+
+func finalizeComposition(s *composeLoadState, cityFormulas []string, requirements []PackRequirement, rigFormulaDirs map[string][]string) error {
+	if !s.root.Patches.IsEmpty() {
+		if err := ApplyPatches(s.root, s.root.Patches); err != nil {
+			return fmt.Errorf("applying patches: %w", err)
+		}
+		s.root.Patches = Patches{}
+	}
+	s.root.PackGlobals = append(s.root.PackGlobals, s.rootPackGlobals...)
+	applyPackGlobals(s.root)
+	if err := validateCityRequirements(requirements, s.root.Agents); err != nil {
+		return err
+	}
+	localFormulas := citylayout.ResolveFormulasDir(s.cityRoot, s.root.FormulasDir())
+	s.root.FormulaLayers = ComputeFormulaLayers(cityFormulas, localFormulas, rigFormulaDirs, s.root.Rigs, s.cityRoot)
+	InjectImplicitAgents(s.root)
+	resetInheritedDefaultFormulas(s.root)
+	ApplyAgentDefaults(s.root)
+	NormalizeSessionSleepFields(s.root)
+	if err := applyBindingsAndValidation(s); err != nil {
+		return err
+	}
+	populateAgentLocalAssetDirs(s.fs, s.root, s.cityRoot)
+	loadNamepools(s.fs, s.root, s.cityRoot)
+	if s.root.Daemon.GraphWorkflows && !s.root.Daemon.FormulaV2 {
+		s.root.Daemon.FormulaV2 = true
+	}
+	if warning := WarnDeprecatedAttachmentFields(s.root); warning != "" {
+		s.prov.Warnings = append(s.prov.Warnings, warning)
+	}
+	return nil
+}
+
+func resetInheritedDefaultFormulas(root *City) {
+	if root.AgentDefaults.DefaultSlingFormula == "" {
+		return
+	}
+	for i := range root.Agents {
+		if root.Agents[i].BindingName == "" {
+			root.Agents[i].InheritedDefaultSlingFormula = nil
+		}
+	}
+}
+
+func applyBindingsAndValidation(s *composeLoadState) error {
+	warnings, err := ApplySiteBindings(s.fs, s.cityRoot, s.root)
+	if err != nil {
+		return err
+	}
+	s.prov.Warnings = append(s.prov.Warnings, warnings...)
+	if err := ValidateNamedSessions(s.root); err != nil {
+		return err
+	}
+	s.prov.Warnings = append(s.prov.Warnings, ValidateDurations(s.root, s.path)...)
+	s.prov.Warnings = append(s.prov.Warnings, ValidateSemantics(s.root, s.path)...)
+	s.prov.Warnings = append(s.prov.Warnings, DetectLegacyProviderInheritance(s.root, s.path)...)
+	if err := BuildResolvedProviderCache(s.root); err != nil {
+		return fmt.Errorf("%s: provider cache build failed: %w", s.path, err)
+	}
+	return nil
+}
+
+func cityPackAgents(packAgents, cityAgents []Agent) []Agent {
+	cityNames := make(map[string]bool, len(cityAgents))
+	for _, agent := range cityAgents {
+		cityNames[agent.Name] = true
+	}
+	filtered := make([]Agent, 0, len(packAgents))
+	for _, agent := range packAgents {
+		if !cityNames[agent.Name] {
+			filtered = append(filtered, agent)
+		}
+	}
+	return filtered
+}
+
+func mergeCityPackBase(s *composeLoadState, pc packConfig, md toml.MetaData, packPath string) error {
+	mergePackImports(s.root, pc.Imports)
+	defaultRigIncludes, err := defaultRigIncludesFromPackDefaults(pc.Defaults, md)
+	if err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
+	}
+	if len(defaultRigIncludes) > 0 {
+		s.root.Workspace.DefaultRigIncludes = append(defaultRigIncludes, s.root.Workspace.DefaultRigIncludes...)
+	}
+	mergeCityPackProviders(s.root, pc.Providers)
+	s.root.NamedSessions = append(pc.NamedSessions, s.root.NamedSessions...)
+	if err := mergePackServices(s.root, pc.Services, s.cityRoot); err != nil {
+		return err
+	}
+	s.root.Patches.Agents = append(pc.Patches.Agents, s.root.Patches.Agents...)
+	s.root.Patches.Rigs = append(pc.Patches.Rigs, s.root.Patches.Rigs...)
+	s.root.Patches.Providers = append(pc.Patches.Providers, s.root.Patches.Providers...)
+	if s.root.Formulas.Dir == "" {
+		s.root.Formulas = pc.Formulas
+	}
+	mergedDefaults := pc.AgentDefaults
+	mergeAgentDefaults(&mergedDefaults, s.root.AgentDefaults, packPath, nil)
+	s.root.AgentDefaults = mergedDefaults
+	if len(pc.Global.SessionLive) > 0 {
+		s.rootPackGlobals = append(s.rootPackGlobals, ResolvedPackGlobal{
+			SessionLive: resolveConfigDirInCommands(pc.Global.SessionLive, s.cityRoot),
+			PackName:    pc.Pack.Name,
+		})
+	}
+	trackAgents(s.prov, pc.Agents, packPath)
+	s.prov.Sources = append(s.prov.Sources, packPath)
+	return nil
+}
+
+func mergePackImports(root *City, imports map[string]Import) {
+	if len(imports) == 0 {
+		return
+	}
+	if root.Imports == nil {
+		root.Imports = make(map[string]Import)
+	}
+	for name, imp := range imports {
+		if _, exists := root.Imports[name]; !exists {
+			root.Imports[name] = imp
+		}
+	}
+}
+
+func mergeCityPackProviders(root *City, providers map[string]ProviderSpec) {
+	if len(providers) == 0 {
+		return
+	}
+	if root.Providers == nil {
+		root.Providers = make(map[string]ProviderSpec)
+	}
+	for name, provider := range providers {
+		if _, exists := root.Providers[name]; !exists {
+			root.Providers[name] = provider
+		}
+	}
+}
+
+func mergePackServices(root *City, services []Service, cityRoot string) error {
+	if len(services) == 0 {
+		return nil
+	}
+	packServices := append([]Service(nil), services...)
+	for i := range packServices {
+		if packServices[i].PublishMode == "direct" {
+			return fmt.Errorf("city pack.toml: service %q: packs may not set publish_mode=direct", packServices[i].Name)
+		}
+		packServices[i].SourceDir = cityRoot
+	}
+	root.Services = append(packServices, root.Services...)
+	return nil
+}
+
+func discoverCityPackResources(s *composeLoadState, pc packConfig, packPath string, packAgents, cityAgents []Agent) error {
+	packCommands, err := DiscoverPackCommands(s.fs, s.cityRoot, pc.Pack.Name)
+	if err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
+	}
+	packCommands = append(packCommands, legacyPackCommands(pc.Commands, s.cityRoot, pc.Pack.Name)...)
+	if len(packCommands) > 0 {
+		s.root.PackCommands = appendDiscoveredCommands(s.root.PackCommands, stampDefaultBinding(packCommands, pc.Pack.Name)...)
+	}
+	if err := discoverCityPackDoctors(s, pc); err != nil {
+		return err
+	}
+	discoverCityPackAttachments(s)
+	skipNames := agentNameSet(packAgents)
+	for _, agent := range cityAgents {
+		skipNames[agent.Name] = true
+	}
+	discovered, err := DiscoverPackAgents(s.fs, s.cityRoot, pc.Pack.Name, skipNames)
+	if err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
+	}
+	trackAgents(s.prov, discovered, packPath)
+	s.root.Agents = append([]Agent(nil), packAgents...)
+	s.root.Agents = append(s.root.Agents, discovered...)
+	s.root.Agents = append(s.root.Agents, cityAgents...)
+	return nil
+}
+
+func discoverCityPackDoctors(s *composeLoadState, pc packConfig) error {
+	doctors, err := DiscoverPackDoctors(s.fs, s.cityRoot, pc.Pack.Name)
+	if err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
+	}
+	legacy, err := legacyPackDoctors(s.fs, pc.Doctor, s.cityRoot, pc.Pack.Name)
+	if err != nil {
+		return fmt.Errorf("city pack.toml: %w", err)
+	}
+	doctors = append(doctors, legacy...)
+	if len(doctors) > 0 {
+		s.root.PackDoctors = appendDiscoveredDoctors(s.root.PackDoctors, doctors...)
+	}
+	return nil
+}
+
+func discoverCityPackAttachments(s *composeLoadState) {
+	if s.root.PackSkillsDir != "" && s.root.PackMCPDir != "" {
+		return
+	}
+	skillsDir, mcpDir := DiscoverPackAttachmentRoots(s.fs, s.cityRoot)
+	if s.root.PackSkillsDir == "" {
+		s.root.PackSkillsDir = skillsDir
+	}
+	if s.root.PackMCPDir == "" {
+		s.root.PackMCPDir = mcpDir
+	}
 }
 
 // adjustPatchPaths resolves patch session_setup_script values to absolute
@@ -582,18 +623,6 @@ func populateAgentLocalAssetDirs(fs fsys.FS, root *City, cityRoot string) {
 			base = cityRoot
 		}
 		applyAgentConventionDefaults(fs, base, a)
-		if a.SkillsDir == "" {
-			skillsDir := filepath.Join(base, "agents", a.Name, "skills")
-			if info, err := fs.Stat(skillsDir); err == nil && info.IsDir() {
-				a.SkillsDir = skillsDir
-			}
-		}
-		if a.MCPDir == "" {
-			mcpDir := filepath.Join(base, "agents", a.Name, "mcp")
-			if info, err := fs.Stat(mcpDir); err == nil && info.IsDir() {
-				a.MCPDir = mcpDir
-			}
-		}
 	}
 }
 
@@ -738,39 +767,50 @@ func mergeFragment(base, fragment *City, fragMeta toml.MetaData, fragPath string
 	base.Patches.Rigs = append(base.Patches.Rigs, fragment.Patches.Rigs...)
 	base.Patches.Providers = append(base.Patches.Providers, fragment.Patches.Providers...)
 
-	// Simple sections: last-writer-wins if fragment defines them.
-	if fragMeta.IsDefined("beads") {
+	mergeFragmentCoreSections(base, fragment, fragMeta)
+	mergeFragmentRuntimeSections(base, fragment, fragMeta)
+	mergeSessionSleep(base, fragment, fragMeta, fragPath, prov)
+	mergeFragmentPolicySections(base, fragment, fragMeta, fragPath, prov)
+}
+
+func mergeFragmentCoreSections(base, fragment *City, meta toml.MetaData) {
+	if meta.IsDefined("beads") {
 		base.Beads = fragment.Beads
 	}
-	if fragMeta.IsDefined("dolt") {
+	if meta.IsDefined("dolt") {
 		base.Dolt = fragment.Dolt
 	}
-	if fragMeta.IsDefined("formulas") {
+	if meta.IsDefined("formulas") {
 		base.Formulas = fragment.Formulas
 	}
-	if fragMeta.IsDefined("daemon") {
+	if meta.IsDefined("daemon") {
 		base.Daemon = fragment.Daemon
 	}
-	if fragMeta.IsDefined("session") {
+	if meta.IsDefined("session") {
 		base.Session = fragment.Session
 	}
-	if fragMeta.IsDefined("mail") {
+}
+
+func mergeFragmentRuntimeSections(base, fragment *City, meta toml.MetaData) {
+	if meta.IsDefined("mail") {
 		base.Mail = fragment.Mail
 	}
-	if fragMeta.IsDefined("events") {
+	if meta.IsDefined("events") {
 		base.Events = fragment.Events
 	}
-	if fragMeta.IsDefined("orders") {
+	if meta.IsDefined("orders") {
 		base.Orders = fragment.Orders
 	}
-	if fragMeta.IsDefined("api") {
+	if meta.IsDefined("api") {
 		base.API = fragment.API
 	}
-	mergeSessionSleep(base, fragment, fragMeta, fragPath, prov)
-	if fragMeta.IsDefined("convergence") {
+}
+
+func mergeFragmentPolicySections(base, fragment *City, meta toml.MetaData, fragPath string, prov *Provenance) {
+	if meta.IsDefined("convergence") {
 		base.Convergence = fragment.Convergence
 	}
-	if fragMeta.IsDefined("agent_defaults") || fragMeta.IsDefined("agents") {
+	if meta.IsDefined("agent_defaults") || meta.IsDefined("agents") {
 		mergeAgentDefaults(&base.AgentDefaults, fragment.AgentDefaults, fragPath, prov)
 	}
 }
@@ -858,14 +898,20 @@ func mergeProviders(base, fragment *City, fragMeta toml.MetaData, fragPath strin
 // Warns when both define the same field (accidental collision).
 func deepMergeProvider(base, frag ProviderSpec, name string, fragMeta toml.MetaData, fragPath string, prov *Provenance) ProviderSpec {
 	result := base
+	mergeProviderScalars(&result, base, frag, name, fragMeta, fragPath, prov)
+	mergeProviderOverrideSlices(&result, base, frag, name, fragMeta, fragPath, prov)
+	mergeProviderEnv(&result, base, frag, name, fragMeta, fragPath, prov)
+	return result
+}
 
-	// Scalar fields: override if fragment defines them.
-	type scalarField struct {
-		key     string
-		hasBase func() bool
-		apply   func()
-	}
-	scalars := []scalarField{
+type providerScalarField struct {
+	key     string
+	hasBase func() bool
+	apply   func()
+}
+
+func mergeProviderScalars(result *ProviderSpec, base, frag ProviderSpec, name string, fragMeta toml.MetaData, fragPath string, prov *Provenance) {
+	scalars := []providerScalarField{
 		{
 			"display_name",
 			func() bool { return base.DisplayName != "" },
@@ -911,8 +957,9 @@ func deepMergeProvider(base, frag ProviderSpec, name string, fragMeta toml.MetaD
 			sf.apply()
 		}
 	}
+}
 
-	// Slice fields: replace entirely.
+func mergeProviderOverrideSlices(result *ProviderSpec, base, frag ProviderSpec, name string, fragMeta toml.MetaData, fragPath string, prov *Provenance) {
 	if fragMeta.IsDefined("providers", name, "args") {
 		if len(base.Args) > 0 {
 			prov.Warnings = append(prov.Warnings,
@@ -929,9 +976,9 @@ func deepMergeProvider(base, frag ProviderSpec, name string, fragMeta toml.MetaD
 		result.ProcessNames = make([]string, len(frag.ProcessNames))
 		copy(result.ProcessNames, frag.ProcessNames)
 	}
+}
 
-	// Env merges additively (individual keys override).
-	// Clone the map to avoid mutating the original base Env.
+func mergeProviderEnv(result *ProviderSpec, base, frag ProviderSpec, name string, fragMeta toml.MetaData, fragPath string, prov *Provenance) {
 	if fragMeta.IsDefined("providers", name, "env") {
 		cloned := make(map[string]string, len(result.Env)+len(frag.Env))
 		for k, v := range result.Env {
@@ -946,8 +993,6 @@ func deepMergeProvider(base, frag ProviderSpec, name string, fragMeta toml.MetaD
 		}
 		result.Env = cloned
 	}
-
-	return result
 }
 
 // mergeWorkspace per-field merges fragment workspace into base.
@@ -1168,17 +1213,40 @@ func orderedDefaultRigImportNames(imports map[string]Import, md toml.MetaData) [
 		return nil
 	}
 	seen := make(map[string]bool, len(imports))
+	names := defaultRigImportNamesFromMetadata(imports, md, seen)
+	return appendUnseenRigImportNames(names, imports, seen)
+}
+
+func defaultRigImportNamesFromMetadata(imports map[string]Import, md toml.MetaData, seen map[string]bool) []string {
 	names := make([]string, 0, len(imports))
 	for _, key := range md.Keys() {
-		if len(key) < 4 || key[0] != "defaults" || key[1] != "rig" || key[2] != "imports" {
+		name, ok := defaultRigImportName(key)
+		if !ok {
 			continue
 		}
-		name := key[3]
-		if _, ok := imports[name]; ok && !seen[name] {
-			seen[name] = true
-			names = append(names, name)
+		if _, ok := imports[name]; !ok {
+			continue
 		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
 	}
+	return names
+}
+
+func defaultRigImportName(key toml.Key) (string, bool) {
+	if len(key) < 4 {
+		return "", false
+	}
+	if key[0] != "defaults" || key[1] != "rig" || key[2] != "imports" {
+		return "", false
+	}
+	return key[3], true
+}
+
+func appendUnseenRigImportNames(names []string, imports map[string]Import, seen map[string]bool) []string {
 	if len(names) == len(imports) {
 		return names
 	}
@@ -1229,55 +1297,80 @@ func trackWorkspace(prov *Provenance, meta toml.MetaData, source string) {
 // skipped when a user pack already brings the same pack into the city
 // closure.
 func resolvedPackNames(includes []string, imports map[string]Import, sysFS fsys.FS, cityRoot string) map[string]bool {
-	names := make(map[string]bool, len(includes)+len(imports))
-	seenDirs := make(map[string]bool)
-
-	var visit func(ref, declDir string)
-	visit = func(ref, declDir string) {
-		dir, err := resolvePackRef(ref, declDir, cityRoot)
-		if err != nil {
-			return
-		}
-		absDir, absErr := filepath.Abs(dir)
-		if absErr != nil {
-			absDir = dir
-		}
-		if seenDirs[absDir] {
-			return
-		}
-		seenDirs[absDir] = true
-
-		data, err := sysFS.ReadFile(filepath.Join(dir, packFile))
-		if err != nil {
-			return
-		}
-		var pc struct {
-			Pack struct {
-				Name     string   `toml:"name"`
-				Includes []string `toml:"includes"`
-			} `toml:"pack"`
-			Imports map[string]Import `toml:"imports"`
-		}
-		if _, decErr := toml.Decode(string(data), &pc); decErr != nil || pc.Pack.Name == "" {
-			return
-		}
-
-		names[pc.Pack.Name] = true
-		for _, sub := range pc.Pack.Includes {
-			visit(sub, dir)
-		}
-		for _, imp := range pc.Imports {
-			visit(imp.Source, dir)
-		}
+	state := resolvedPackNameState{
+		sysFS:    sysFS,
+		cityRoot: cityRoot,
+		names:    make(map[string]bool, len(includes)+len(imports)),
+		seenDirs: make(map[string]bool),
 	}
-
 	for _, inc := range includes {
-		visit(inc, cityRoot)
+		visitResolvedPackName(&state, inc, cityRoot)
 	}
 	for _, imp := range imports {
-		visit(imp.Source, cityRoot)
+		visitResolvedPackName(&state, imp.Source, cityRoot)
 	}
-	return names
+	return state.names
+}
+
+type resolvedPackNameState struct {
+	sysFS    fsys.FS
+	cityRoot string
+	names    map[string]bool
+	seenDirs map[string]bool
+}
+
+type resolvedPackMetadata struct {
+	name     string
+	includes []string
+	imports  map[string]Import
+}
+
+func visitResolvedPackName(state *resolvedPackNameState, ref, declDir string) {
+	dir, err := resolvePackRef(ref, declDir, state.cityRoot)
+	if err != nil {
+		return
+	}
+	absDir, absErr := filepath.Abs(dir)
+	if absErr != nil {
+		absDir = dir
+	}
+	if state.seenDirs[absDir] {
+		return
+	}
+	state.seenDirs[absDir] = true
+	metadata, ok := readResolvedPackMetadata(state.sysFS, dir)
+	if !ok {
+		return
+	}
+	state.names[metadata.name] = true
+	for _, sub := range metadata.includes {
+		visitResolvedPackName(state, sub, dir)
+	}
+	for _, imp := range metadata.imports {
+		visitResolvedPackName(state, imp.Source, dir)
+	}
+}
+
+func readResolvedPackMetadata(sysFS fsys.FS, dir string) (resolvedPackMetadata, bool) {
+	data, err := sysFS.ReadFile(filepath.Join(dir, packFile))
+	if err != nil {
+		return resolvedPackMetadata{}, false
+	}
+	var pc struct {
+		Pack struct {
+			Name     string   `toml:"name"`
+			Includes []string `toml:"includes"`
+		} `toml:"pack"`
+		Imports map[string]Import `toml:"imports"`
+	}
+	if _, decErr := toml.Decode(string(data), &pc); decErr != nil || pc.Pack.Name == "" {
+		return resolvedPackMetadata{}, false
+	}
+	return resolvedPackMetadata{
+		name:     pc.Pack.Name,
+		includes: pc.Pack.Includes,
+		imports:  pc.Imports,
+	}, true
 }
 
 // readPackNameFromDir reads [pack].name from pack.toml in the given directory.

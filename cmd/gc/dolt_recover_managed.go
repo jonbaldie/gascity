@@ -20,11 +20,47 @@ type managedDoltRecoverReport struct {
 }
 
 func recoverManagedDoltProcess(cityPath, host, port, user, logLevel string, timeout time.Duration) (managedDoltRecoverReport, error) {
+	var err error
+	cityPath, host, port, user, logLevel, timeout, err = normalizeManagedDoltRecoveryInputs(cityPath, host, port, user, logLevel, timeout)
+	if err != nil {
+		return managedDoltRecoverReport{}, err
+	}
+
+	report := managedDoltRecoverReport{}
+	lockFile, layout, err := openManagedDoltLifecycleLock(cityPath)
+	if err != nil {
+		return report, err
+	}
+	defer func() {
+		if lockFile != nil {
+			_ = lockFile.Close()
+		}
+	}()
+	locked, observed, err := acquireManagedDoltRecoveryLock(cityPath, host, port, user, timeout, lockFile, layout, &report)
+	if err != nil {
+		return report, err
+	}
+	if observed {
+		if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
+			return report, fmt.Errorf("publish managed dolt runtime state: %w", err)
+		}
+		lockFile = nil
+		return report, nil
+	}
+	if !locked {
+		return report, fmt.Errorf("managed dolt lifecycle lock not acquired")
+	}
+	defer releaseManagedDoltLifecycleLock(lockFile)
+	lockFile = nil
+	return recoverManagedDoltProcessLocked(cityPath, host, port, user, logLevel, timeout, &report)
+}
+
+func normalizeManagedDoltRecoveryInputs(cityPath, host, port, user, logLevel string, timeout time.Duration) (string, string, string, string, string, time.Duration, error) {
 	if strings.TrimSpace(cityPath) == "" {
-		return managedDoltRecoverReport{}, fmt.Errorf("missing city path")
+		return "", "", "", "", "", 0, fmt.Errorf("missing city path")
 	}
 	if strings.TrimSpace(port) == "" {
-		return managedDoltRecoverReport{}, fmt.Errorf("missing port")
+		return "", "", "", "", "", 0, fmt.Errorf("missing port")
 	}
 	if strings.TrimSpace(host) == "" {
 		host = "0.0.0.0"
@@ -38,63 +74,68 @@ func recoverManagedDoltProcess(cityPath, host, port, user, logLevel string, time
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	return cityPath, host, port, user, logLevel, timeout, nil
+}
 
-	report := managedDoltRecoverReport{}
-	lockFile, layout, err := openManagedDoltLifecycleLock(cityPath)
-	if err != nil {
-		return report, err
-	}
-	defer func() {
-		if lockFile != nil {
-			_ = lockFile.Close()
-		}
-	}()
+func acquireManagedDoltRecoveryLock(cityPath, host, port, user string, timeout time.Duration, lockFile *os.File, layout managedDoltRuntimeLayout, report *managedDoltRecoverReport) (bool, bool, error) {
 	locked, err := tryManagedDoltLifecycleLock(lockFile)
+	if err != nil || locked {
+		return locked, false, err
+	}
+	observed, acquired, err := waitForManagedDoltLifecycleOrReady(cityPath, host, port, user, timeout, lockFile, layout, report)
 	if err != nil {
-		return report, err
+		return false, false, err
 	}
-	if !locked {
-		observed, acquired, waitErr := waitForManagedDoltLifecycleOrReady(cityPath, host, port, user, timeout, lockFile, layout, &report)
-		if waitErr != nil {
-			return report, waitErr
-		}
-		if observed {
-			if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-				return report, fmt.Errorf("publish managed dolt runtime state: %w", err)
-			}
-			lockFile = nil
-			return report, nil
-		}
-		locked = acquired
-	}
-	if !locked {
-		return report, fmt.Errorf("managed dolt lifecycle lock not acquired")
-	}
-	defer releaseManagedDoltLifecycleLock(lockFile)
-	lockFile = nil
+	return acquired, observed, nil
+}
 
+func recoverManagedDoltProcessLocked(cityPath, host, port, user, logLevel string, timeout time.Duration, report *managedDoltRecoverReport) (managedDoltRecoverReport, error) {
 	if parsedPort, parseErr := strconv.Atoi(strings.TrimSpace(port)); parseErr == nil {
 		report.Port = parsedPort
 	}
 
-	if recoverManagedDoltObservedRebindPossible(cityPath, port) {
-		if ready := observeExistingManagedDoltForRecovery(cityPath, host, port, user, recoverManagedDoltExistingObserveTimeout(timeout), &report); ready && recoverManagedDoltShouldReuseExisting(report.Port, port) {
-			report.Ready = true
-			report.Healthy = true
-			if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-				return report, fmt.Errorf("publish managed dolt runtime state: %w", err)
-			}
-			return report, nil
-		}
+	reused, err := reuseExistingManagedDoltIfReady(cityPath, host, port, user, timeout, report)
+	if err != nil {
+		return *report, err
+	}
+	if reused {
+		return *report, nil
 	}
 
-	if err := managedDoltQueryProbe(host, port, user); err == nil {
-		health, healthErr := managedDoltHealthCheck(host, port, user, true)
-		if healthErr == nil && health.ReadOnly == "true" {
-			report.DiagnosedReadOnly = true
-		}
+	diagnoseManagedDoltReadOnly(host, port, user, report)
+	if err := restartManagedDoltForRecovery(cityPath, host, port, user, logLevel, timeout, report); err != nil {
+		return *report, err
 	}
+	return finishManagedDoltRecovery(cityPath, host, user, report)
+}
 
+func reuseExistingManagedDoltIfReady(cityPath, host, port, user string, timeout time.Duration, report *managedDoltRecoverReport) (bool, error) {
+	if !recoverManagedDoltObservedRebindPossible(cityPath, port) {
+		return false, nil
+	}
+	ready := observeExistingManagedDoltForRecovery(cityPath, host, port, user, recoverManagedDoltExistingObserveTimeout(timeout), report)
+	if !ready || !recoverManagedDoltShouldReuseExisting(report.Port, port) {
+		return false, nil
+	}
+	report.Ready = true
+	report.Healthy = true
+	if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
+		return true, fmt.Errorf("publish managed dolt runtime state: %w", err)
+	}
+	return true, nil
+}
+
+func diagnoseManagedDoltReadOnly(host, port, user string, report *managedDoltRecoverReport) {
+	if err := managedDoltQueryProbe(host, port, user); err != nil {
+		return
+	}
+	health, err := managedDoltHealthCheck(host, port, user, true)
+	if err == nil && health.ReadOnly == "true" {
+		report.DiagnosedReadOnly = true
+	}
+}
+
+func restartManagedDoltForRecovery(cityPath, host, port, user, logLevel string, timeout time.Duration, report *managedDoltRecoverReport) error {
 	stopReport, stopErr := stopManagedDoltProcessWithOptions(cityPath, port, false)
 	report.HadPID = stopReport.HadPID
 	report.Forced = stopReport.Forced
@@ -105,40 +146,49 @@ func recoverManagedDoltProcess(cityPath, host, port, user, logLevel string, time
 	_ = stopErr
 
 	if err := managedDoltPreflightCleanupFn(cityPath); err != nil {
-		return report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, err)
+		return cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, err)
 	}
 	time.Sleep(time.Second)
 
 	startReport, err := startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel, timeout, false)
+	applyManagedDoltStartReport(report, startReport, port)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func applyManagedDoltStartReport(report *managedDoltRecoverReport, startReport managedDoltStartReport, requestedPort string) {
 	report.Ready = startReport.Ready
 	if startReport.PID > 0 {
 		report.PID = startReport.PID
 	}
 	if startReport.Port > 0 {
 		report.Port = startReport.Port
-	} else if portNum, parseErr := strconv.Atoi(strings.TrimSpace(port)); parseErr == nil {
-		report.Port = portNum
+		return
 	}
-	if err != nil {
-		return report, err
+	if port, err := strconv.Atoi(strings.TrimSpace(requestedPort)); err == nil {
+		report.Port = port
 	}
+}
 
+func finishManagedDoltRecovery(cityPath, host, user string, report *managedDoltRecoverReport) (managedDoltRecoverReport, error) {
 	health, err := managedDoltHealthCheck(host, strconv.Itoa(report.Port), user, true)
 	if err != nil {
-		return report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, err)
+		return *report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, err)
 	}
 	if health.ReadOnly == "true" {
 		report.Healthy = false
-		return report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("dolt server on %s:%d is still read-only after recovery", managedDoltConnectHost(host), report.Port))
+		return *report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("dolt server on %s:%d is still read-only after recovery", managedDoltConnectHost(host), report.Port))
 	}
 	report.Healthy = health.QueryReady
 	if !report.Healthy {
-		return report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("dolt server on %s:%d is not query-ready after recovery", managedDoltConnectHost(host), report.Port))
+		return *report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("dolt server on %s:%d is not query-ready after recovery", managedDoltConnectHost(host), report.Port))
 	}
 	if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-		return report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("publish managed dolt runtime state: %w", err))
+		return *report, cleanupFailedManagedDoltRecovery(cityPath, report.PID, report.Port, fmt.Errorf("publish managed dolt runtime state: %w", err))
 	}
-	return report, nil
+	return *report, nil
 }
 
 func cleanupFailedManagedDoltRecovery(cityPath string, pid, port int, cause error) error {

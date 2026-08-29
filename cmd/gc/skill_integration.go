@@ -308,26 +308,33 @@ func buildAssignedSkillsPromptFragment(
 	if agent == nil {
 		return ""
 	}
-	var shared []materialize.SkillEntry
-	if city != nil {
-		// Exclude entries that the agent-local catalog overrides —
-		// the agent's own entry wins precedence and will appear in
-		// the "assigned to you" section instead.
-		byAgentName := make(map[string]struct{}, len(agentCat.Entries))
-		for _, e := range agentCat.Entries {
-			byAgentName[e.Name] = struct{}{}
-		}
-		for _, e := range city.Entries {
-			if _, shadowed := byAgentName[e.Name]; shadowed {
-				continue
-			}
-			shared = append(shared, e)
-		}
-	}
+	shared := sharedSkillsForPrompt(city, agentCat)
 	if len(shared) == 0 && len(agentCat.Entries) == 0 {
 		return ""
 	}
+	return renderAssignedSkillsPrompt(agent, shared, agentCat)
+}
 
+func sharedSkillsForPrompt(city *materialize.CityCatalog, agentCat materialize.AgentCatalog) []materialize.SkillEntry {
+	if city == nil {
+		return nil
+	}
+	// Exclude entries that the agent-local catalog overrides.
+	byAgentName := make(map[string]struct{}, len(agentCat.Entries))
+	for _, e := range agentCat.Entries {
+		byAgentName[e.Name] = struct{}{}
+	}
+	var shared []materialize.SkillEntry
+	for _, e := range city.Entries {
+		if _, shadowed := byAgentName[e.Name]; shadowed {
+			continue
+		}
+		shared = append(shared, e)
+	}
+	return shared
+}
+
+func renderAssignedSkillsPrompt(agent *config.Agent, shared []materialize.SkillEntry, agentCat materialize.AgentCatalog) string {
 	var b strings.Builder
 	b.WriteString("## Skills available to this session\n\n")
 	fmt.Fprintf(&b, "You are `%s`. The following skills are materialized in your provider's skill directory and load automatically — you don't need to invoke anything extra.\n\n", //nolint:errcheck // fmt.Fprintf into a strings.Builder never errors

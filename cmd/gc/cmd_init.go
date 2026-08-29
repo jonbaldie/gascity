@@ -42,7 +42,11 @@ type packRigDefaults struct {
 }
 
 type initPackConfig struct {
-	Pack           initPackMeta                   `toml:"pack"`
+	Pack initPackMeta `toml:"pack"`
+	InitPackSections
+}
+
+type InitPackSections struct {
 	Imports        map[string]config.Import       `toml:"imports,omitempty"`
 	AgentDefaults  config.AgentDefaults           `toml:"agent_defaults,omitempty"`
 	AgentsDefaults config.AgentDefaults           `toml:"agents,omitempty" jsonschema:"-"`
@@ -122,28 +126,7 @@ func runWizard(stdin io.Reader, stdout io.Writer) wizardConfig {
 	}
 
 	br := bufio.NewReader(stdin)
-
-	fmt.Fprintln(stdout, "Welcome to Gas City SDK!")                                //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "")                                                        //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "Choose a config template:")                               //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "  1. minimal   — default coding agent (default)")         //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "  2. gastown   — multi-agent orchestration pack")         //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "  3. custom    — empty workspace, configure it yourself") //nolint:errcheck // best-effort stdout
-	fmt.Fprintf(stdout, "Template [1]: ")                                           //nolint:errcheck // best-effort stdout
-
-	configChoice := readLine(br)
-	configName := "minimal"
-
-	switch configChoice {
-	case "", "1", "minimal", "tutorial":
-		configName = "minimal"
-	case "2", "gastown":
-		configName = "gastown"
-	case "3", "custom":
-		configName = "custom"
-	default:
-		fmt.Fprintf(stdout, "Unknown template %q, using minimal.\n", configChoice) //nolint:errcheck // best-effort stdout
-	}
+	configName := promptWizardTemplate(br, stdout)
 
 	// Custom config → skip agent question, return minimal config.
 	if configName == "custom" {
@@ -153,41 +136,11 @@ func runWizard(stdin io.Reader, stdout io.Writer) wizardConfig {
 		}
 	}
 
-	// Build agent menu from built-in provider presets.
 	order := config.BuiltinProviderOrder()
 	builtins := config.BuiltinProviders()
-
-	fmt.Fprintln(stdout, "")                          //nolint:errcheck // best-effort stdout
-	fmt.Fprintln(stdout, "Choose your coding agent:") //nolint:errcheck // best-effort stdout
-	for i, name := range order {
-		spec := builtins[name]
-		suffix := ""
-		if i == 0 {
-			suffix = "  (default)"
-		}
-		fmt.Fprintf(stdout, "  %d. %s%s\n", i+1, spec.DisplayName, suffix) //nolint:errcheck // best-effort stdout
-	}
 	customNum := len(order) + 1
-	fmt.Fprintf(stdout, "  %d. Custom command\n", customNum) //nolint:errcheck // best-effort stdout
-	fmt.Fprintf(stdout, "Agent [1]: ")                       //nolint:errcheck // best-effort stdout
-
-	agentChoice := readLine(br)
-	var provider, startCommand string
-
-	provider = resolveAgentChoice(agentChoice, order, builtins, customNum)
-	if provider == "" {
-		// Custom command or invalid choice resolved to custom.
-		switch {
-		case agentChoice == fmt.Sprintf("%d", customNum) || agentChoice == "Custom command":
-			fmt.Fprintf(stdout, "Enter start command: ") //nolint:errcheck // best-effort stdout
-			startCommand = readLine(br)
-		case agentChoice != "":
-			fmt.Fprintf(stdout, "Unknown agent %q, using %s.\n", agentChoice, builtins[order[0]].DisplayName) //nolint:errcheck // best-effort stdout
-			provider = order[0]
-		default:
-			provider = order[0]
-		}
-	}
+	promptWizardAgentMenu(stdout, order, builtins, customNum)
+	provider, startCommand := promptWizardAgent(br, stdout, order, builtins, customNum)
 
 	return wizardConfig{
 		interactive:  true,
@@ -195,6 +148,58 @@ func runWizard(stdin io.Reader, stdout io.Writer) wizardConfig {
 		provider:     provider,
 		startCommand: startCommand,
 	}
+}
+
+func promptWizardTemplate(br *bufio.Reader, stdout io.Writer) string {
+	fmt.Fprintln(stdout, "Welcome to Gas City SDK!")                                //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "")                                                        //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "Choose a config template:")                               //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "  1. minimal   — default coding agent (default)")         //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "  2. gastown   — multi-agent orchestration pack")         //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "  3. custom    — empty workspace, configure it yourself") //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "Template [1]: ")                                           //nolint:errcheck // best-effort stdout
+	choice := readLine(br)
+	switch choice {
+	case "2", "gastown":
+		return "gastown"
+	case "3", "custom":
+		return "custom"
+	case "", "1", "minimal", "tutorial":
+		return "minimal"
+	default:
+		fmt.Fprintf(stdout, "Unknown template %q, using minimal.\n", choice) //nolint:errcheck // best-effort stdout
+		return "minimal"
+	}
+}
+
+func promptWizardAgentMenu(stdout io.Writer, order []string, builtins map[string]config.ProviderSpec, customNum int) {
+	fmt.Fprintln(stdout, "")                          //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, "Choose your coding agent:") //nolint:errcheck // best-effort stdout
+	for i, name := range order {
+		suffix := ""
+		if i == 0 {
+			suffix = "  (default)"
+		}
+		fmt.Fprintf(stdout, "  %d. %s%s\n", i+1, builtins[name].DisplayName, suffix) //nolint:errcheck // best-effort stdout
+	}
+	fmt.Fprintf(stdout, "  %d. Custom command\n", customNum) //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "Agent [1]: ")                       //nolint:errcheck // best-effort stdout
+}
+
+func promptWizardAgent(br *bufio.Reader, stdout io.Writer, order []string, builtins map[string]config.ProviderSpec, customNum int) (string, string) {
+	choice := readLine(br)
+	provider := resolveAgentChoice(choice, order, builtins, customNum)
+	if provider != "" {
+		return provider, ""
+	}
+	if choice == fmt.Sprintf("%d", customNum) || choice == "Custom command" {
+		fmt.Fprintf(stdout, "Enter start command: ") //nolint:errcheck // best-effort stdout
+		return "", readLine(br)
+	}
+	if choice != "" {
+		fmt.Fprintf(stdout, "Unknown agent %q, using %s.\n", choice, builtins[order[0]].DisplayName) //nolint:errcheck // best-effort stdout
+	}
+	return order[0], ""
 }
 
 // resolveAgentChoice maps user input to a provider name. Input can be a
@@ -295,39 +300,18 @@ func cmdInit(args []string, providerFlag, bootstrapProfileFlag string, stdout, s
 }
 
 func cmdInitWithOptions(args []string, providerFlag, bootstrapProfileFlag, nameOverride string, stdout, stderr io.Writer, skipProviderReadiness bool) int {
-	var cityPath string
-	if len(args) > 0 {
-		var err error
-		cityPath, err = filepath.Abs(args[0])
-		if err != nil {
-			fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	} else {
-		var err error
-		cityPath, err = os.Getwd()
-		if err != nil {
-			fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	cityPath, err := initTargetPath(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 	if handled, code := resumeExistingInitIfPossible(fsys.OSFS{}, cityPath, stdout, stderr, "gc init", true, skipProviderReadiness); handled {
 		return code
 	}
-	var wiz wizardConfig
-	switch {
-	case providerFlag != "" || bootstrapProfileFlag != "":
-		var err error
-		wiz, err = initWizardConfig(providerFlag, bootstrapProfileFlag)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	case isTerminal(os.Stdin):
-		wiz = runWizard(os.Stdin, stdout)
-		maybePrintWizardProviderGuidance(wiz, stdout)
-	default:
-		wiz = defaultWizardConfig()
+	wiz, err := chooseInitWizard(providerFlag, bootstrapProfileFlag, stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 	if code := doInit(fsys.OSFS{}, cityPath, wiz, nameOverride, stdout, stderr); code != 0 {
 		return code
@@ -337,6 +321,25 @@ func cmdInitWithOptions(args []string, providerFlag, bootstrapProfileFlag, nameO
 		showProgress:          true,
 		commandName:           "gc init",
 	})
+}
+
+func initTargetPath(args []string) (string, error) {
+	if len(args) > 0 {
+		return filepath.Abs(args[0])
+	}
+	return os.Getwd()
+}
+
+func chooseInitWizard(providerFlag, bootstrapProfileFlag string, stdout io.Writer) (wizardConfig, error) {
+	if providerFlag != "" || bootstrapProfileFlag != "" {
+		return initWizardConfig(providerFlag, bootstrapProfileFlag)
+	}
+	if !isTerminal(os.Stdin) {
+		return defaultWizardConfig(), nil
+	}
+	wiz := runWizard(os.Stdin, stdout)
+	maybePrintWizardProviderGuidance(wiz, stdout)
+	return wiz, nil
 }
 
 func resumeExistingInitIfPossible(fs fsys.FS, cityPath string, stdout, stderr io.Writer, commandName string, showProgress bool, skipProviderReadiness bool) (bool, int) {
@@ -540,7 +543,24 @@ func splitInitConfig(cityName string, cfg *config.City) (initPackConfig, config.
 	if cfg == nil {
 		return packCfg, config.City{}
 	}
+	cityCfg := initCityConfigWithoutPack(cfg)
+	packCfg.Agents = append([]config.Agent(nil), cfg.Agents...)
+	packCfg.NamedSessions = append([]config.NamedSession(nil), cfg.NamedSessions...)
+	packCfg.Imports = copyInitImports(cfg.Imports)
+	packCfg.Providers = copyInitProviders(cfg.Providers)
+	packCfg.AgentDefaults = cfg.AgentDefaults
+	if isZeroValue(packCfg.AgentDefaults) && !isZeroValue(cfg.AgentsDefaults) {
+		packCfg.AgentDefaults = cfg.AgentsDefaults
+	}
+	packCfg.Formulas = cfg.Formulas
+	packCfg.Patches = cfg.Patches
+	moveInitServices(&packCfg, &cityCfg, cfg.Services)
+	moveInitIncludes(&packCfg, &cityCfg, cfg.Workspace.Includes)
+	moveInitDefaultRigImports(&packCfg, &cityCfg, cfg.DefaultRigImports)
+	return packCfg, cityCfg
+}
 
+func initCityConfigWithoutPack(cfg *config.City) config.City {
 	cityCfg := *cfg
 	cityCfg.Agents = nil
 	cityCfg.NamedSessions = nil
@@ -553,55 +573,55 @@ func splitInitConfig(cityName string, cfg *config.City) (initPackConfig, config.
 	cityCfg.AgentsDefaults = config.AgentDefaults{}
 	cityCfg.Workspace.Name = ""
 	cityCfg.Workspace.Prefix = ""
+	return cityCfg
+}
 
-	packCfg.Agents = append([]config.Agent(nil), cfg.Agents...)
-	packCfg.NamedSessions = append([]config.NamedSession(nil), cfg.NamedSessions...)
-	if len(cfg.Imports) > 0 {
-		packCfg.Imports = make(map[string]config.Import, len(cfg.Imports))
-		for name, imp := range cfg.Imports {
-			packCfg.Imports[name] = imp
-		}
+func copyInitImports(imports map[string]config.Import) map[string]config.Import {
+	if len(imports) == 0 {
+		return nil
 	}
-	if len(cfg.Providers) > 0 {
-		packCfg.Providers = make(map[string]config.ProviderSpec, len(cfg.Providers))
-		for name, spec := range cfg.Providers {
-			packCfg.Providers[name] = spec
-		}
+	copy := make(map[string]config.Import, len(imports))
+	for name, value := range imports {
+		copy[name] = value
 	}
-	packCfg.AgentDefaults = cfg.AgentDefaults
-	if isZeroValue(packCfg.AgentDefaults) && !isZeroValue(cfg.AgentsDefaults) {
-		packCfg.AgentDefaults = cfg.AgentsDefaults
+	return copy
+}
+
+func copyInitProviders(providers map[string]config.ProviderSpec) map[string]config.ProviderSpec {
+	if len(providers) == 0 {
+		return nil
 	}
-	packCfg.Formulas = cfg.Formulas
-	packCfg.Patches = cfg.Patches
-	for _, svc := range cfg.Services {
-		if svc.PublishMode == "direct" {
-			cityCfg.Services = append(cityCfg.Services, svc)
+	copy := make(map[string]config.ProviderSpec, len(providers))
+	for name, value := range providers {
+		copy[name] = value
+	}
+	return copy
+}
+
+func moveInitServices(packCfg *initPackConfig, cityCfg *config.City, services []config.Service) {
+	for _, service := range services {
+		if service.PublishMode == "direct" {
+			cityCfg.Services = append(cityCfg.Services, service)
 			continue
 		}
-		packCfg.Services = append(packCfg.Services, svc)
+		packCfg.Services = append(packCfg.Services, service)
 	}
+}
 
-	if len(cfg.Workspace.Includes) > 0 {
-		packCfg.Pack.Includes = appendUniqueStrings(
-			append([]string(nil), packCfg.Pack.Includes...),
-			cfg.Workspace.Includes...,
-		)
-		cityCfg.Workspace.Includes = nil
+func moveInitIncludes(packCfg *initPackConfig, cityCfg *config.City, includes []string) {
+	if len(includes) == 0 {
+		return
 	}
-	if len(cfg.DefaultRigImports) > 0 {
-		defaults := packDefaults{
-			Rig: packRigDefaults{
-				Imports: make(map[string]config.Import, len(cfg.DefaultRigImports)),
-			},
-		}
-		for name, imp := range cfg.DefaultRigImports {
-			defaults.Rig.Imports[name] = imp
-		}
-		packCfg.Defaults = defaults
-		cityCfg.Workspace.DefaultRigIncludes = nil
+	packCfg.Pack.Includes = appendUniqueStrings(append([]string(nil), packCfg.Pack.Includes...), includes...)
+	cityCfg.Workspace.Includes = nil
+}
+
+func moveInitDefaultRigImports(packCfg *initPackConfig, cityCfg *config.City, imports map[string]config.Import) {
+	if len(imports) == 0 {
+		return
 	}
-	return packCfg, cityCfg
+	packCfg.Defaults = packDefaults{Rig: packRigDefaults{Imports: copyInitImports(imports)}}
+	cityCfg.Workspace.DefaultRigIncludes = nil
 }
 
 func decodeInitPackTemplate(data []byte, cityName string) (initPackConfig, error) {
@@ -676,29 +696,54 @@ func cmdInitFromTOMLFile(fs fsys.FS, tomlSrc, cityPath string, stdout, stderr io
 }
 
 func cmdInitFromTOMLFileWithOptions(fs fsys.FS, tomlSrc, cityPath, nameOverride string, stdout, stderr io.Writer, skipProviderReadiness bool) int {
-	// Validate the source file parses as a valid city config.
+	input, code := readInitTOMLSource(tomlSrc, cityPath, nameOverride, stderr)
+	if code != 0 {
+		return code
+	}
+	if code := prepareInitTOMLScaffold(fs, cityPath, input.cfg, stderr); code != 0 {
+		return code
+	}
+	if code := writeInitTOMLConfig(fs, cityPath, input, stderr); code != 0 {
+		return code
+	}
+
+	fmt.Fprintf(stdout, "Welcome to Gas City!\n")                                                 //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "Initialized city %q from %s.\n", input.cityName, filepath.Base(tomlSrc)) //nolint:errcheck // best-effort stdout
+	return finalizeInit(cityPath, stdout, stderr, initFinalizeOptions{
+		skipProviderReadiness: skipProviderReadiness,
+		commandName:           "gc init",
+	})
+}
+
+type initTOMLSource struct {
+	cfg        *config.City
+	pack       initPackConfig
+	cityName   string
+	cityPrefix string
+}
+
+func readInitTOMLSource(tomlSrc, cityPath, nameOverride string, stderr io.Writer) (initTOMLSource, int) {
 	data, err := os.ReadFile(tomlSrc)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc init: reading %q: %v\n", tomlSrc, err) //nolint:errcheck // best-effort stderr
-		return 1
+		return initTOMLSource{}, 1
 	}
 	cfg, err := config.Parse(data)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return initTOMLSource{}, 1
 	}
-
-	// --file creates a new city from a template; default to target dir name.
 	cityName := resolveCityName(nameOverride, "", cityPath)
-	cityPrefix := strings.TrimSpace(cfg.Workspace.Prefix)
-	templatePack, err := decodeInitPackTemplate(data, cityName)
+	pack, err := decodeInitPackTemplate(data, cityName)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return initTOMLSource{}, 1
 	}
 	cfg.Workspace.Name = cityName
+	return initTOMLSource{cfg: cfg, pack: pack, cityName: cityName, cityPrefix: strings.TrimSpace(cfg.Workspace.Prefix)}, 0
+}
 
-	// Create directory structure.
+func prepareInitTOMLScaffold(fs fsys.FS, cityPath string, cfg *config.City, stderr io.Writer) int {
 	if cityAlreadyInitializedFS(fs, cityPath) {
 		return initAlreadyInitialized(stderr)
 	}
@@ -710,67 +755,53 @@ func cmdInitFromTOMLFileWithOptions(fs fsys.FS, tomlSrc, cityPath, nameOverride 
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	// Install Claude Code hooks (settings.json).
 	if code := installClaudeHooks(fs, cityPath, stderr); code != 0 {
 		return code
 	}
+	return writeInitAgentPrompts(fs, cityPath, cfg, stderr)
+}
 
-	// Write prompt scaffolds only for the explicit agents declared by the template.
-	if code := writeInitAgentPrompts(fs, cityPath, cfg, stderr); code != 0 {
-		return code
-	}
-
-	// Rewrite legacy prompt paths on the composed config before splitting so
-	// the pack-owned [[agent]] entries pick up the V2 agents/<name>/
-	// prompt.template.md paths we actually scaffold.
-	rewriteInitPromptTemplates(cfg)
-	packCfg, cityCfg := splitInitConfig(cityName, cfg)
-	applyInitPackTemplateExtras(&packCfg, templatePack)
+func writeInitTOMLConfig(fs fsys.FS, cityPath string, input initTOMLSource, stderr io.Writer) int {
+	rewriteInitPromptTemplates(input.cfg)
+	packCfg, cityCfg := splitInitConfig(input.cityName, input.cfg)
+	applyInitPackTemplateExtras(&packCfg, input.pack)
 	if err := writeInitPackToml(fs, cityPath, packCfg); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	formulasInitDir := filepath.Join(cityPath, citylayout.FormulasRoot)
-	if rfErr := ResolveFormulas(cityPath, []string{formulasInitDir}); rfErr != nil {
-		fmt.Fprintf(stderr, "gc init: resolving formulas: %v\n", rfErr) //nolint:errcheck // best-effort stderr
+	if err := ResolveFormulas(cityPath, []string{filepath.Join(cityPath, citylayout.FormulasRoot)}); err != nil {
+		fmt.Fprintf(stderr, "gc init: resolving formulas: %v\n", err) //nolint:errcheck // best-effort stderr
 	}
-
-	// Re-marshal so the name and rewritten prompt paths are updated.
 	content, err := cityCfg.Marshal()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	// Write city.toml.
-	if err := fs.WriteFile(filepath.Join(cityPath, "city.toml"), content, 0o644); err != nil {
+	tomlPath := filepath.Join(cityPath, "city.toml")
+	if err := fs.WriteFile(tomlPath, content, 0o644); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if err := persistInitWorkspaceIdentity(fs, cityPath, filepath.Join(cityPath, "city.toml"), &cityCfg, cityName, cityPrefix); err != nil {
+	if err := persistInitWorkspaceIdentity(fs, cityPath, tomlPath, &cityCfg, input.cityName, input.cityPrefix); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	return writeInitRuntimeMetadata(fs, cityPath, input.cfg, stderr)
+}
 
-	// Write .gitignore entries for city-managed directories.
+func writeInitRuntimeMetadata(fs fsys.FS, cityPath string, cfg *config.City, stderr io.Writer) int {
 	if err := ensureGitignoreEntries(fs, cityPath, cityGitignoreEntries); err != nil {
 		fmt.Fprintf(stderr, "gc init: writing .gitignore: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if shouldBootstrapScopedFileStore(cfg) {
-		if err := bootstrapScopedFileProviderCityFS(fs, cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc init: bootstrapping file bead store: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	if !shouldBootstrapScopedFileStore(cfg) {
+		return 0
 	}
-
-	fmt.Fprintf(stdout, "Welcome to Gas City!\n")                                           //nolint:errcheck // best-effort stdout
-	fmt.Fprintf(stdout, "Initialized city %q from %s.\n", cityName, filepath.Base(tomlSrc)) //nolint:errcheck // best-effort stdout
-	return finalizeInit(cityPath, stdout, stderr, initFinalizeOptions{
-		skipProviderReadiness: skipProviderReadiness,
-		commandName:           "gc init",
-	})
+	if err := bootstrapScopedFileProviderCityFS(fs, cityPath); err != nil {
+		fmt.Fprintf(stderr, "gc init: bootstrapping file bead store: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	return 0
 }
 
 // doInit is the pure logic for "gc init". It creates the city directory
@@ -784,28 +815,47 @@ func doInit(fs fsys.FS, cityPath string, wiz wizardConfig, nameOverride string, 
 		return initAlreadyInitialized(stderr)
 	}
 	if _, err := fs.Stat(tomlPath); err == nil {
-		if !canBootstrapExistingCity(wiz) {
-			return initAlreadyInitialized(stderr)
-		}
-		if err := ensureCityScaffoldFS(fs, cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if code := installClaudeHooks(fs, cityPath, stderr); code != 0 {
+		return bootstrapExistingInit(fs, cityPath, tomlPath, wiz, nameOverride, stdout, stderr)
+	}
+	return createInitialInit(fs, cityPath, tomlPath, wiz, nameOverride, stdout, stderr)
+}
+
+func bootstrapExistingInit(fs fsys.FS, cityPath, tomlPath string, wiz wizardConfig, nameOverride string, stdout, stderr io.Writer) int {
+	if !canBootstrapExistingCity(wiz) {
+		return initAlreadyInitialized(stderr)
+	}
+	if err := ensureCityScaffoldFS(fs, cityPath); err != nil {
+		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if code := installClaudeHooks(fs, cityPath, stderr); code != 0 {
+		return code
+	}
+	if nameOverride != "" {
+		if code := overrideCityName(fs, tomlPath, nameOverride, stderr); code != 0 {
 			return code
 		}
-		if nameOverride != "" {
-			if code := overrideCityName(fs, tomlPath, nameOverride, stderr); code != 0 {
-				return code
-			}
-		}
-		cityName := resolveCityName(nameOverride, "", cityPath)
-		fmt.Fprintln(stdout, "Welcome to Gas City!")                              //nolint:errcheck // best-effort stdout
-		fmt.Fprintf(stdout, "Bootstrapped city %q runtime scaffold.\n", cityName) //nolint:errcheck // best-effort stdout
-		return 0
 	}
+	cityName := resolveCityName(nameOverride, "", cityPath)
+	fmt.Fprintln(stdout, "Welcome to Gas City!")                              //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "Bootstrapped city %q runtime scaffold.\n", cityName) //nolint:errcheck // best-effort stdout
+	return 0
+}
 
-	// Create directory structure.
+func createInitialInit(fs fsys.FS, cityPath, tomlPath string, wiz wizardConfig, nameOverride string, stdout, stderr io.Writer) int {
+	if code := prepareInitialInitDirectory(fs, cityPath, stdout, stderr); code != 0 {
+		return code
+	}
+	cityName := resolveCityName(nameOverride, "", cityPath)
+	cfg := initialInitCityConfig(cityName, wiz)
+	if code := writeInitialInitConfig(fs, cityPath, tomlPath, cityName, &cfg, stdout, stderr); code != 0 {
+		return code
+	}
+	printInitialInitResult(wiz, cityName, stdout)
+	return 0
+}
+
+func prepareInitialInitDirectory(fs fsys.FS, cityPath string, stdout, stderr io.Writer) int {
 	logInitProgress(stdout, 1, "Creating runtime scaffold")
 	if err := ensureCityScaffoldFS(fs, cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -820,11 +870,10 @@ func doInit(fs fsys.FS, cityPath string, wiz wizardConfig, nameOverride string, 
 	if code := installClaudeHooks(fs, cityPath, stderr); code != 0 {
 		return code
 	}
+	return 0
+}
 
-	// Build the initial city shape before writing prompt scaffolds so init
-	// only creates convention-discoverable prompt files for the agents the
-	// chosen city template actually declares.
-	cityName := resolveCityName(nameOverride, "", cityPath)
+func initialInitCityConfig(cityName string, wiz wizardConfig) config.City {
 	var cfg config.City
 	switch {
 	case wiz.configName == "custom":
@@ -837,27 +886,20 @@ func doInit(fs fsys.FS, cityPath string, wiz wizardConfig, nameOverride string, 
 		cfg = config.DefaultCity(cityName)
 	}
 	applyBootstrapProfile(&cfg, wiz.bootstrapProfile)
-	cityPrefix := strings.TrimSpace(cfg.Workspace.Prefix)
+	return cfg
+}
 
-	// Write prompt files only for the agents declared by the init template.
+func writeInitialInitConfig(fs fsys.FS, cityPath, tomlPath, cityName string, cfg *config.City, stdout, stderr io.Writer) int {
 	logInitProgress(stdout, 3, "Writing default prompts")
-	if code := writeInitAgentPrompts(fs, cityPath, &cfg, stderr); code != 0 {
+	if code := writeInitAgentPrompts(fs, cityPath, cfg, stderr); code != 0 {
 		return code
 	}
-
 	formulasDir := filepath.Join(cityPath, citylayout.FormulasRoot)
 	if err := ResolveFormulas(cityPath, []string{formulasDir}); err != nil {
 		fmt.Fprintf(stderr, "gc init: resolving formulas: %v\n", err) //nolint:errcheck // best-effort stderr
 	}
-
-	// Write city.toml — wizard path gets one agent + provider/startCommand;
-	// --provider path gets the same city shape non-interactively;
-	// custom path gets one mayor + no provider (user configures manually).
-	// Rewrite legacy prompt paths on the composed config before splitting so
-	// the pack-owned [[agent]] entries pick up the V2 agents/<name>/
-	// prompt.template.md paths we actually scaffold.
-	rewriteInitPromptTemplates(&cfg)
-	packCfg, cityCfg := splitInitConfig(cityName, &cfg)
+	rewriteInitPromptTemplates(cfg)
+	packCfg, cityCfg := splitInitConfig(cityName, cfg)
 	content, err := cityCfg.Marshal()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -873,23 +915,14 @@ func doInit(fs fsys.FS, cityPath string, wiz wizardConfig, nameOverride string, 
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if err := persistInitWorkspaceIdentity(fs, cityPath, tomlPath, &cityCfg, cityName, cityPrefix); err != nil {
+	if err := persistInitWorkspaceIdentity(fs, cityPath, tomlPath, &cityCfg, cityName, strings.TrimSpace(cfg.Workspace.Prefix)); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	return writeInitRuntimeMetadata(fs, cityPath, cfg, stderr)
+}
 
-	// Write .gitignore entries for city-managed directories.
-	if err := ensureGitignoreEntries(fs, cityPath, cityGitignoreEntries); err != nil {
-		fmt.Fprintf(stderr, "gc init: writing .gitignore: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if shouldBootstrapScopedFileStore(&cfg) {
-		if err := bootstrapScopedFileProviderCityFS(fs, cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc init: bootstrapping file bead store: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	}
-
+func printInitialInitResult(wiz wizardConfig, cityName string, stdout io.Writer) {
 	switch {
 	case wiz.interactive:
 		fmt.Fprintf(stdout, "Created %s config (Level 1) in %q.\n", wiz.configName, cityName) //nolint:errcheck // best-effort stdout
@@ -900,7 +933,6 @@ func doInit(fs fsys.FS, cityPath string, wiz wizardConfig, nameOverride string, 
 		fmt.Fprintln(stdout, "Welcome to Gas City!")                                     //nolint:errcheck // best-effort stdout
 		fmt.Fprintf(stdout, "Initialized city %q with default mayor agent.\n", cityName) //nolint:errcheck // best-effort stdout
 	}
-	return 0
 }
 
 func applyBootstrapProfile(cfg *config.City, profile string) {
@@ -1123,21 +1155,8 @@ func doInitFromDir(srcDir, cityPath string, stdout, stderr io.Writer) int {
 }
 
 func doInitFromDirWithOptionsFS(fs fsys.FS, srcDir, cityPath, nameOverride string, stdout, stderr io.Writer, skipProviderReadiness bool) int {
-	srcToml := filepath.Join(srcDir, "city.toml")
-	if _, err := os.Stat(srcToml); err != nil {
-		fmt.Fprintf(stderr, "gc init --from: source %q has no city.toml\n", srcDir) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if cityAlreadyInitializedFS(fs, cityPath) {
-		return initAlreadyInitialized(stderr)
-	}
-	if err := fs.MkdirAll(cityPath, 0o755); err != nil {
-		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := overlay.CopyDirWithSkip(srcDir, cityPath, initFromSkipForSourceFS(fs, srcDir), stderr); err != nil {
-		fmt.Fprintf(stderr, "gc init --from: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+	if code := copyInitSource(fs, srcDir, cityPath, stderr); code != 0 {
+		return code
 	}
 
 	copiedToml := filepath.Join(cityPath, "city.toml")
@@ -1152,8 +1171,39 @@ func doInitFromDirWithOptionsFS(fs fsys.FS, srcDir, cityPath, nameOverride strin
 			return 1
 		}
 	}
+	if code := prepareCopiedInitScaffold(fs, cityPath, cfg, stderr); code != 0 {
+		return code
+	}
+	finishCopiedInitRuntime(cityPath, copiedToml, stderr)
 
-	// Create runtime scaffold.
+	fmt.Fprintln(stdout, "Welcome to Gas City!")                                           //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "Initialized city %q from %s.\n", cityName, filepath.Base(srcDir)) //nolint:errcheck // best-effort stdout
+	return finalizeInit(cityPath, stdout, stderr, initFinalizeOptions{
+		skipProviderReadiness: skipProviderReadiness,
+		commandName:           "gc init",
+	})
+}
+
+func copyInitSource(fs fsys.FS, srcDir, cityPath string, stderr io.Writer) int {
+	if _, err := os.Stat(filepath.Join(srcDir, "city.toml")); err != nil {
+		fmt.Fprintf(stderr, "gc init --from: source %q has no city.toml\n", srcDir) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if cityAlreadyInitializedFS(fs, cityPath) {
+		return initAlreadyInitialized(stderr)
+	}
+	if err := fs.MkdirAll(cityPath, 0o755); err != nil {
+		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if err := overlay.CopyDirWithSkip(srcDir, cityPath, initFromSkipForSourceFS(fs, srcDir), stderr); err != nil {
+		fmt.Fprintf(stderr, "gc init --from: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	return 0
+}
+
+func prepareCopiedInitScaffold(fs fsys.FS, cityPath string, cfg *config.City, stderr io.Writer) int {
 	if err := ensureCityScaffoldFS(fs, cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
@@ -1162,42 +1212,35 @@ func doInitFromDirWithOptionsFS(fs fsys.FS, srcDir, cityPath, nameOverride strin
 		fmt.Fprintf(stderr, "gc init: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-
-	// Install Claude Code hooks.
 	if code := installClaudeHooks(fs, cityPath, stderr); code != 0 {
 		return code
 	}
-
-	// Write .gitignore entries for city-managed directories.
 	if err := ensureGitignoreEntries(fs, cityPath, cityGitignoreEntries); err != nil {
 		fmt.Fprintf(stderr, "gc init: writing .gitignore: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if shouldBootstrapScopedFileStore(cfg) {
-		if err := bootstrapScopedFileProviderCityFS(fs, cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc init: bootstrapping file bead store: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
+	if !shouldBootstrapScopedFileStore(cfg) {
+		return 0
+	}
+	if err := bootstrapScopedFileProviderCityFS(fs, cityPath); err != nil {
+		fmt.Fprintf(stderr, "gc init: bootstrapping file bead store: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	return 0
+}
+
+func finishCopiedInitRuntime(cityPath, copiedToml string, stderr io.Writer) {
+	expandedCfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, copiedToml)
+	if err != nil {
+		return
+	}
+	if len(expandedCfg.FormulaLayers.City) > 0 {
+		if resolveErr := ResolveFormulas(cityPath, expandedCfg.FormulaLayers.City); resolveErr != nil {
+			fmt.Fprintf(stderr, "gc init: resolving formulas: %v\n", resolveErr) //nolint:errcheck // best-effort stderr
 		}
 	}
-
-	// Resolve formulas and scripts from pack layers.
-	expandedCfg, _, loadErr := config.LoadWithIncludes(fsys.OSFS{}, copiedToml)
-	if loadErr == nil && len(expandedCfg.FormulaLayers.City) > 0 {
-		if rfErr := ResolveFormulas(cityPath, expandedCfg.FormulaLayers.City); rfErr != nil {
-			fmt.Fprintf(stderr, "gc init: resolving formulas: %v\n", rfErr) //nolint:errcheck // best-effort stderr
-		}
-	}
-	if loadErr == nil {
-		pruneLegacyConfiguredScripts(cityPath, expandedCfg, func(scope string, err error) {
-			fmt.Fprintf(stderr, "gc init: pruning legacy %s scripts: %v\n", scope, err) //nolint:errcheck // best-effort stderr
-		})
-	}
-
-	fmt.Fprintln(stdout, "Welcome to Gas City!")                                           //nolint:errcheck // best-effort stdout
-	fmt.Fprintf(stdout, "Initialized city %q from %s.\n", cityName, filepath.Base(srcDir)) //nolint:errcheck // best-effort stdout
-	return finalizeInit(cityPath, stdout, stderr, initFinalizeOptions{
-		skipProviderReadiness: skipProviderReadiness,
-		commandName:           "gc init",
+	pruneLegacyConfiguredScripts(cityPath, expandedCfg, func(scope string, pruneErr error) {
+		fmt.Fprintf(stderr, "gc init: pruning legacy %s scripts: %v\n", scope, pruneErr) //nolint:errcheck // best-effort stderr
 	})
 }
 
@@ -1219,16 +1262,13 @@ func rewriteCopiedInitFromIdentity(fs fsys.FS, cityPath, nameOverride string) (*
 	cityName := resolveCityName(nameOverride, "", cityPath)
 	cityPrefix := strings.TrimSpace(cfg.Workspace.Prefix)
 	packPath := filepath.Join(cityPath, "pack.toml")
-	if _, err := fs.Stat(packPath); err != nil {
-		if !os.IsNotExist(err) {
-			return nil, "", "", false, err
-		}
+	hasPack, err := copiedInitHasPack(fs, packPath)
+	if err != nil {
+		return nil, "", "", false, err
+	}
+	if !hasPack {
 		cfg.Workspace.Name = cityName
-		content, err := cfg.Marshal()
-		if err != nil {
-			return nil, "", "", false, err
-		}
-		if err := fs.WriteFile(copiedToml, content, 0o644); err != nil {
+		if err := writeCopiedInitCityConfig(fs, copiedToml, cfg); err != nil {
 			return nil, "", "", false, err
 		}
 		return cfg, cityName, cityPrefix, false, nil
@@ -1236,17 +1276,31 @@ func rewriteCopiedInitFromIdentity(fs fsys.FS, cityPath, nameOverride string) (*
 	cfg.Workspace.Name = ""
 	cfg.Workspace.Prefix = ""
 
-	content, err := cfg.Marshal()
-	if err != nil {
-		return nil, "", "", false, err
-	}
-	if err := fs.WriteFile(copiedToml, content, 0o644); err != nil {
+	if err := writeCopiedInitCityConfig(fs, copiedToml, cfg); err != nil {
 		return nil, "", "", false, err
 	}
 	if err := rewriteCopiedInitPackName(fs, cityPath, cityName); err != nil {
 		return nil, "", "", false, err
 	}
 	return cfg, cityName, cityPrefix, true, nil
+}
+
+func copiedInitHasPack(fs fsys.FS, packPath string) (bool, error) {
+	if _, err := fs.Stat(packPath); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func writeCopiedInitCityConfig(fs fsys.FS, copiedToml string, cfg *config.City) error {
+	content, err := cfg.Marshal()
+	if err != nil {
+		return err
+	}
+	return fs.WriteFile(copiedToml, content, 0o644)
 }
 
 func rewriteCopiedInitPackName(fs fsys.FS, cityPath, cityName string) error {
@@ -1271,55 +1325,94 @@ func rewriteCopiedInitPackName(fs fsys.FS, cityPath, cityName string) error {
 
 func rewritePackNameInCopiedPackToml(data []byte, cityName string) ([]byte, error) {
 	lines := splitPreserveNewlines(string(data))
-	lineEnding := "\n"
-	for _, line := range lines {
-		if strings.HasSuffix(line, "\n") {
-			lineEnding = "\n"
-			break
-		}
+	scan := copiedPackTomlScan{lines: lines}
+	result := scan.findName()
+	if result.nameIndex >= 0 {
+		lines[result.nameIndex] = rewritePackNameLine(lines[result.nameIndex], cityName)
+		return []byte(strings.Join(lines, "")), nil
 	}
-
-	inPackTable := false
-	sawPackTable := false
-	multilineDelimiter := ""
-	for i, line := range lines {
-		if multilineDelimiter != "" {
-			if multilineStringEndsOnLine(line, multilineDelimiter) {
-				multilineDelimiter = ""
-			}
-			continue
-		}
-
-		trimmed := strings.TrimSpace(line)
-		if isTOMLTableHeader(trimmed) {
-			if inPackTable {
-				lines = insertPackNameLine(lines, i, cityName, lineEnding)
-				return []byte(strings.Join(lines, "")), nil
-			}
-			inPackTable = isPackTableHeader(trimmed)
-			if inPackTable {
-				sawPackTable = true
-			}
-			continue
-		}
-		if !inPackTable {
-			continue
-		}
-		key, _, hasAssignment := strings.Cut(stripTOMLInlineComment(trimmed), "=")
-		if hasAssignment && strings.TrimSpace(key) == "name" {
-			lines[i] = rewritePackNameLine(line, cityName)
-			return []byte(strings.Join(lines, "")), nil
-		}
-		if delimiter := startsUnterminatedTOMLMultilineString(line); delimiter != "" {
-			multilineDelimiter = delimiter
-		}
-	}
-
-	if !sawPackTable {
+	if !result.sawPackTable {
 		return nil, fmt.Errorf("pack.toml missing [pack] table")
 	}
-	lines = insertPackNameLine(lines, len(lines), cityName, lineEnding)
+	lines = insertPackNameLine(lines, result.insertIndex, cityName, detectPackTomlLineEnding(lines))
 	return []byte(strings.Join(lines, "")), nil
+}
+
+type copiedPackTomlScan struct {
+	lines              []string
+	inPackTable        bool
+	sawPackTable       bool
+	multilineDelimiter string
+}
+
+type copiedPackTomlScanResult struct {
+	nameIndex    int
+	insertIndex  int
+	sawPackTable bool
+}
+
+func (s *copiedPackTomlScan) findName() copiedPackTomlScanResult {
+	result := copiedPackTomlScanResult{nameIndex: -1, insertIndex: len(s.lines)}
+	for i, line := range s.lines {
+		if s.multilineDelimiter != "" {
+			s.consumeMultiline(line)
+			continue
+		}
+		handled, stop := s.consumeTableHeader(line, i, &result)
+		if stop {
+			return result
+		}
+		if handled {
+			continue
+		}
+		if !s.inPackTable {
+			continue
+		}
+		if isPackNameAssignment(line) {
+			result.nameIndex = i
+			return result
+		}
+		s.multilineDelimiter = startsUnterminatedTOMLMultilineString(line)
+	}
+	result.sawPackTable = s.sawPackTable
+	return result
+}
+
+func (s *copiedPackTomlScan) consumeMultiline(line string) {
+	if multilineStringEndsOnLine(line, s.multilineDelimiter) {
+		s.multilineDelimiter = ""
+	}
+}
+
+func (s *copiedPackTomlScan) consumeTableHeader(line string, index int, result *copiedPackTomlScanResult) (bool, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !isTOMLTableHeader(trimmed) {
+		return false, false
+	}
+	if s.inPackTable {
+		result.insertIndex = index
+		result.sawPackTable = true
+		return true, true
+	}
+	s.inPackTable = isPackTableHeader(trimmed)
+	if s.inPackTable {
+		s.sawPackTable = true
+	}
+	return true, false
+}
+
+func isPackNameAssignment(line string) bool {
+	key, _, hasAssignment := strings.Cut(stripTOMLInlineComment(strings.TrimSpace(line)), "=")
+	return hasAssignment && strings.TrimSpace(key) == "name"
+}
+
+func detectPackTomlLineEnding(lines []string) string {
+	for _, line := range lines {
+		if strings.HasSuffix(line, "\n") {
+			return "\n"
+		}
+	}
+	return "\n"
 }
 
 func splitPreserveNewlines(text string) []string {
@@ -1400,43 +1493,64 @@ func stripTOMLInlineComment(line string) string {
 }
 
 func tomlInlineCommentSuffix(line string) string {
-	inBasic := false
-	inLiteral := false
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if escaped {
-			escaped = false
-			continue
+	state := tomlInlineCommentState{}
+	lineLength := len(line)
+	for i := 0; i < lineLength; i++ {
+		if suffix := state.consume(line, i); suffix != "" {
+			return suffix
 		}
-		switch {
-		case inBasic:
-			switch ch {
-			case '\\':
-				escaped = true
-			case '"':
-				inBasic = false
-			}
-		case inLiteral:
-			if ch == '\'' {
-				inLiteral = false
-			}
-		default:
-			switch ch {
-			case '#':
-				return line[i:]
-			case '"':
-				if strings.HasPrefix(line[i:], `"""`) {
-					return ""
-				}
-				inBasic = true
-			case '\'':
-				if strings.HasPrefix(line[i:], `'''`) {
-					return ""
-				}
-				inLiteral = true
-			}
+	}
+	return ""
+}
+
+type tomlInlineCommentState struct {
+	inBasic   bool
+	inLiteral bool
+	escaped   bool
+}
+
+func (s *tomlInlineCommentState) consume(line string, index int) string {
+	ch := line[index]
+	if s.escaped {
+		s.escaped = false
+		return ""
+	}
+	if s.inBasic {
+		s.consumeBasic(ch)
+		return ""
+	}
+	if s.inLiteral {
+		if ch == '\'' {
+			s.inLiteral = false
 		}
+		return ""
+	}
+	return s.consumeUnquoted(line, index)
+}
+
+func (s *tomlInlineCommentState) consumeBasic(ch byte) {
+	switch ch {
+	case '\\':
+		s.escaped = true
+	case '"':
+		s.inBasic = false
+	}
+}
+
+func (s *tomlInlineCommentState) consumeUnquoted(line string, index int) string {
+	switch line[index] {
+	case '#':
+		return line[index:]
+	case '"':
+		if strings.HasPrefix(line[index:], `"""`) {
+			return ""
+		}
+		s.inBasic = true
+	case '\'':
+		if strings.HasPrefix(line[index:], `'''`) {
+			return ""
+		}
+		s.inLiteral = true
 	}
 	return ""
 }

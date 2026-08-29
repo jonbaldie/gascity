@@ -23,41 +23,47 @@ type Formula struct {
 //  3. If EvaluatePrompt is set, the file must contain both "bd meta set" and
 //     "convergence.agent_verdict" as literal substrings
 func ValidateForConvergence(f Formula, cityPath string, readFile func(string) ([]byte, error)) error {
-	var errs []string
-
-	if !f.Convergence {
-		errs = append(errs, fmt.Sprintf("formula %q: convergence flag must be true", f.Name))
-	}
-
-	for _, name := range f.StepNames {
-		if name == EvaluateStepName {
-			errs = append(errs, fmt.Sprintf("formula %q: step name %q is reserved for controller injection", f.Name, name))
-		}
-	}
-
-	// Validate the evaluate prompt (custom or default). The default
-	// prompt lives in the user's workspace and can be edited, so it
-	// must be validated too. Skip only when no city path or readFile
-	// is provided (unit tests without a city context).
-	if cityPath != "" && readFile != nil {
-		resolved, resolveErr := ResolveEvaluateStep(cityPath, f)
-		if resolveErr != nil {
-			errs = append(errs, fmt.Sprintf("formula %q: %v", f.Name, resolveErr))
-		} else {
-			data, err := readFile(resolved.PromptPath)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("formula %q: reading evaluate prompt %q: %v", f.Name, resolved.PromptPath, err))
-			} else if vErr := ValidateEvaluatePrompt(data); vErr != nil {
-				errs = append(errs, fmt.Sprintf("formula %q: evaluate prompt %q: %v", f.Name, resolved.PromptPath, vErr))
-			}
-		}
-	}
+	errs := formulaConvergenceErrors(f)
+	errs = append(errs, evaluatePromptValidationErrors(f, cityPath, readFile)...)
 
 	if len(errs) == 0 {
 		return nil
 	}
 
 	return fmt.Errorf("convergence validation failed:\n  - %s", strings.Join(errs, "\n  - "))
+}
+
+func formulaConvergenceErrors(f Formula) []string {
+	var errs []string
+	if !f.Convergence {
+		errs = append(errs, fmt.Sprintf("formula %q: convergence flag must be true", f.Name))
+	}
+	for _, name := range f.StepNames {
+		if name == EvaluateStepName {
+			errs = append(errs, fmt.Sprintf("formula %q: step name %q is reserved for controller injection", f.Name, name))
+		}
+	}
+	return errs
+}
+
+func evaluatePromptValidationErrors(f Formula, cityPath string, readFile func(string) ([]byte, error)) []string {
+	// Validate the evaluate prompt (custom or default). The default prompt lives
+	// in the user's workspace and can be edited, so it must be validated too.
+	if cityPath == "" || readFile == nil {
+		return nil
+	}
+	resolved, err := ResolveEvaluateStep(cityPath, f)
+	if err != nil {
+		return []string{fmt.Sprintf("formula %q: %v", f.Name, err)}
+	}
+	data, err := readFile(resolved.PromptPath)
+	if err != nil {
+		return []string{fmt.Sprintf("formula %q: reading evaluate prompt %q: %v", f.Name, resolved.PromptPath, err)}
+	}
+	if err := ValidateEvaluatePrompt(data); err != nil {
+		return []string{fmt.Sprintf("formula %q: evaluate prompt %q: %v", f.Name, resolved.PromptPath, err)}
+	}
+	return nil
 }
 
 // ValidateRequiredVars checks that all required_vars are present in the

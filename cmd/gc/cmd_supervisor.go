@@ -247,53 +247,55 @@ func handleSupervisorConn(conn net.Conn, cancelFn context.CancelFunc, reconcileC
 	defer conn.Close()                                     //nolint:errcheck
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second)) //nolint:errcheck
 	scanner := bufio.NewScanner(conn)
-	if scanner.Scan() {
-		switch scanner.Text() {
-		case "stop":
-			cancelFn()
-			if _, err := conn.Write([]byte("ok\n")); err != nil {
-				return
-			}
-			if shut == nil {
-				return
-			}
-			// Wait for shutdown to complete (or client to disconnect)
-			// so we can report the final result.
-			conn.SetWriteDeadline(time.Now().Add(5 * time.Minute)) //nolint:errcheck
-			select {
-			case <-shut.done:
-			case <-time.After(5 * time.Minute):
-				return
-			}
-			res := shut.err.Load()
-			if res == nil || res.err == nil {
-				conn.Write([]byte("done:ok\n")) //nolint:errcheck
-			} else {
-				// Collapse newlines in the error so the protocol stays line-oriented.
-				msg := strings.ReplaceAll(res.err.Error(), "\n", "; ")
-				fmt.Fprintf(conn, "done:err:%s\n", msg) //nolint:errcheck
-			}
-			// One command per connection — return explicitly instead of
-			// falling through to scanner.Scan() again. The read deadline
-			// would close us anyway, but this makes the contract explicit.
-			return
-		case "ping":
-			fmt.Fprintf(conn, "%d\n", os.Getpid()) //nolint:errcheck
-		case "reload":
-			req := reconcileRequest{done: make(chan struct{})}
-			select {
-			case reconcileCh <- req:
-			case <-time.After(supervisorReloadQueueTimeout):
-				conn.Write([]byte("busy\n")) //nolint:errcheck
-				return
-			}
-			select {
-			case <-req.done:
-				conn.Write([]byte("ok\n")) //nolint:errcheck
-			case <-time.After(supervisorReloadWaitTimeout):
-				conn.Write([]byte("timeout\n")) //nolint:errcheck
-			}
-		}
+	if !scanner.Scan() {
+		return
+	}
+	switch scanner.Text() {
+	case "stop":
+		handleSupervisorStop(conn, cancelFn, shut)
+	case "ping":
+		fmt.Fprintf(conn, "%d\n", os.Getpid()) //nolint:errcheck
+	case "reload":
+		handleSupervisorReload(conn, reconcileCh)
+	}
+}
+
+func handleSupervisorStop(conn net.Conn, cancelFn context.CancelFunc, shut *shutdownState) {
+	cancelFn()
+	if _, err := conn.Write([]byte("ok\n")); err != nil || shut == nil {
+		return
+	}
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Minute)) //nolint:errcheck
+	select {
+	case <-shut.done:
+	case <-time.After(5 * time.Minute):
+		return
+	}
+	writeSupervisorStopResult(conn, shut.err.Load())
+}
+
+func writeSupervisorStopResult(conn net.Conn, res *shutdownResult) {
+	if res == nil || res.err == nil {
+		conn.Write([]byte("done:ok\n")) //nolint:errcheck
+		return
+	}
+	msg := strings.ReplaceAll(res.err.Error(), "\n", "; ")
+	fmt.Fprintf(conn, "done:err:%s\n", msg) //nolint:errcheck
+}
+
+func handleSupervisorReload(conn net.Conn, reconcileCh chan reconcileRequest) {
+	req := reconcileRequest{done: make(chan struct{})}
+	select {
+	case reconcileCh <- req:
+	case <-time.After(supervisorReloadQueueTimeout):
+		conn.Write([]byte("busy\n")) //nolint:errcheck
+		return
+	}
+	select {
+	case <-req.done:
+		conn.Write([]byte("ok\n")) //nolint:errcheck
+	case <-time.After(supervisorReloadWaitTimeout):
+		conn.Write([]byte("timeout\n")) //nolint:errcheck
 	}
 }
 
@@ -377,23 +379,12 @@ func stopSupervisorWithWait(stdout, stderr io.Writer, wait bool, waitTimeout tim
 	// restart the supervisor after we send the stop command.
 	unloadSupervisorService()
 
-	sockPath, _ := runningSupervisorSocket()
-	if sockPath == "" {
-		fmt.Fprintln(stderr, "gc supervisor stop: supervisor is not running") //nolint:errcheck
+	sockPath, conn, reader, ok := openSupervisorStopConnection(stderr)
+	if !ok {
 		return 1
 	}
-	conn, err := net.DialTimeout("unix", sockPath, 2*time.Second)
-	if err != nil {
-		fmt.Fprintln(stderr, "gc supervisor stop: supervisor is not running") //nolint:errcheck
-		return 1
-	}
-	defer conn.Close()                                     //nolint:errcheck
-	conn.Write([]byte("stop\n"))                           //nolint:errcheck
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
-	reader := bufio.NewReader(conn)
-	ackLine, err := reader.ReadString('\n')
-	if err != nil || strings.TrimSpace(ackLine) != "ok" {
-		fmt.Fprintln(stderr, "gc supervisor stop: no acknowledgment from supervisor") //nolint:errcheck
+	defer conn.Close() //nolint:errcheck
+	if !sendSupervisorStopRequest(conn, reader, stderr) {
 		return 1
 	}
 	fmt.Fprintln(stdout, "Supervisor stopping...") //nolint:errcheck
@@ -403,47 +394,70 @@ func stopSupervisorWithWait(stdout, stderr io.Writer, wait bool, waitTimeout tim
 	if waitTimeout <= 0 {
 		waitTimeout = 30 * time.Second
 	}
+	return waitForSupervisorShutdown(conn, reader, sockPath, waitTimeout, stdout, stderr)
+}
 
-	// Wait for the supervisor's post-shutdown status line. An older
-	// supervisor binary won't send one; the connection will just close.
-	// Treat EOF / timeout / unexpected input as "fall back to polling".
+func openSupervisorStopConnection(stderr io.Writer) (string, net.Conn, *bufio.Reader, bool) {
+	sockPath, _ := runningSupervisorSocket()
+	if sockPath == "" {
+		fmt.Fprintln(stderr, "gc supervisor stop: supervisor is not running") //nolint:errcheck
+		return "", nil, nil, false
+	}
+	conn, err := net.DialTimeout("unix", sockPath, 2*time.Second)
+	if err != nil {
+		fmt.Fprintln(stderr, "gc supervisor stop: supervisor is not running") //nolint:errcheck
+		return "", nil, nil, false
+	}
+	return sockPath, conn, bufio.NewReader(conn), true
+}
+
+func sendSupervisorStopRequest(conn net.Conn, reader *bufio.Reader, stderr io.Writer) bool {
+	conn.Write([]byte("stop\n"))                           //nolint:errcheck
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
+	ackLine, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSpace(ackLine) != "ok" {
+		fmt.Fprintln(stderr, "gc supervisor stop: no acknowledgment from supervisor") //nolint:errcheck
+		return false
+	}
+	return true
+}
+
+func waitForSupervisorShutdown(conn net.Conn, reader *bufio.Reader, sockPath string, waitTimeout time.Duration, stdout, stderr io.Writer) int {
 	deadline := time.Now().Add(waitTimeout)
 	conn.SetReadDeadline(deadline) //nolint:errcheck
 	statusLine, statusErr := reader.ReadString('\n')
+	if statusErr == nil {
+		return handleSupervisorStatusLine(statusLine, sockPath, deadline, stdout, stderr)
+	}
+	// Older supervisor binaries close without a done:* line. Other read
+	// errors also fall through to the socket poll, which reports timeout.
+	return finishSupervisorStopWait(sockPath, deadline, stdout, stderr)
+}
+
+func handleSupervisorStatusLine(statusLine, sockPath string, deadline time.Time, stdout, stderr io.Writer) int {
+	line := strings.TrimSpace(statusLine)
 	switch {
-	case statusErr == nil:
-		line := strings.TrimSpace(statusLine)
-		switch {
-		case line == "done:ok":
-			// Confirm the socket actually goes away, but with a small
-			// budget — the server already told us shutdown finished.
-			if err := waitForSupervisorExitUntil(sockPath, time.Now().Add(5*time.Second)); err != nil {
-				fmt.Fprintf(stderr, "gc supervisor stop: %v\n", err) //nolint:errcheck
-				return 1
-			}
-			fmt.Fprintln(stdout, "Supervisor stopped.") //nolint:errcheck
-			return 0
-		case strings.HasPrefix(line, "done:err:"):
-			fmt.Fprintf(stderr, "gc supervisor stop: %s\n", strings.TrimPrefix(line, "done:err:")) //nolint:errcheck
-			return 1
-		default:
-			fmt.Fprintf(stderr, "gc supervisor stop: unexpected status %q\n", line) //nolint:errcheck
-			// Still make sure the process actually goes away.
-			if err := waitForSupervisorExitUntil(sockPath, deadline); err != nil {
-				fmt.Fprintf(stderr, "gc supervisor stop: %v\n", err) //nolint:errcheck
-				return 1
-			}
+	case line == "done:ok":
+		if err := waitForSupervisorExitUntil(sockPath, time.Now().Add(5*time.Second)); err != nil {
+			fmt.Fprintf(stderr, "gc supervisor stop: %v\n", err) //nolint:errcheck
 			return 1
 		}
-	case errors.Is(statusErr, io.EOF):
-		// Older supervisor — no done:* line. Fall through to polling.
+		fmt.Fprintln(stdout, "Supervisor stopped.") //nolint:errcheck
+		return 0
+	case strings.HasPrefix(line, "done:err:"):
+		fmt.Fprintf(stderr, "gc supervisor stop: %s\n", strings.TrimPrefix(line, "done:err:")) //nolint:errcheck
+		return 1
 	default:
-		// Likely i/o deadline hit on ReadString. The absolute deadline is
-		// already consumed, so the fall-through waitForSupervisorExitUntil
-		// will surface the timeout error directly — there is no additional
-		// budget to retry the probe.
+		fmt.Fprintf(stderr, "gc supervisor stop: unexpected status %q\n", line) //nolint:errcheck
+		if err := waitForSupervisorExitUntil(sockPath, deadline); err != nil {
+			fmt.Fprintf(stderr, "gc supervisor stop: %v\n", err) //nolint:errcheck
+			return 1
+		}
+		return 1
 	}
+}
 
+func finishSupervisorStopWait(sockPath string, deadline time.Time, stdout, stderr io.Writer) int {
 	if err := waitForSupervisorExitUntil(sockPath, deadline); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor stop: %v\n", err) //nolint:errcheck
 		return 1
@@ -591,49 +605,59 @@ func stopManagedCity(mc *managedCity, cityPath string, stderr io.Writer) error {
 	}
 	mc.cancel()
 	timeout := managedCityStopTimeout(mc)
-	var stopErr error
-	if timeout > 0 {
-		select {
-		case <-mc.done:
-			if err := shutdownBeadsProvider(cityPath); err != nil {
-				fmt.Fprintf(stderr, "gc supervisor: city '%s': bead store: %v\n", mc.name, err) //nolint:errcheck
-			}
-			if mc.closer != nil {
-				mc.closer.Close() //nolint:errcheck
-			}
-			return nil
-		case <-time.After(timeout):
-			fmt.Fprintf(stderr, "gc supervisor: city '%s' did not exit within %s after cancel; forcing shutdown\n", mc.name, timeout) //nolint:errcheck
-			stopErr = fmt.Errorf("city %q did not exit within %s after cancel", mc.name, timeout)
+	stopErr, stopped := waitManagedCityExit(mc, timeout, stderr)
+	if !stopped {
+		forced := forceManagedCityStop(mc)
+		stopErr = waitForcedManagedCityExit(mc, forced, timeout, stderr, stopErr)
+	}
+	cleanupManagedCity(mc, cityPath, stderr)
+	return stopErr
+}
+
+func waitManagedCityExit(mc *managedCity, timeout time.Duration, stderr io.Writer) (error, bool) {
+	if timeout <= 0 {
+		return nil, false
+	}
+	select {
+	case <-mc.done:
+		return nil, true
+	case <-time.After(timeout):
+		fmt.Fprintf(stderr, "gc supervisor: city '%s' did not exit within %s after cancel; forcing shutdown\n", mc.name, timeout) //nolint:errcheck
+		return fmt.Errorf("city %q did not exit within %s after cancel", mc.name, timeout), false
+	}
+}
+
+func forceManagedCityStop(mc *managedCity) <-chan struct{} {
+	if mc.cr == nil {
+		return nil
+	}
+	return mc.cr.forceShutdownAsync()
+}
+
+func waitForcedManagedCityExit(mc *managedCity, forced <-chan struct{}, timeout time.Duration, stderr io.Writer, stopErr error) error {
+	if timeout <= 0 {
+		if forced != nil {
+			<-forced
 		}
+		return stopErr
 	}
-	var forced <-chan struct{}
-	if mc.cr != nil {
-		forced = mc.cr.forceShutdownAsync()
+	select {
+	case <-mc.done:
+		// Forced shutdown completed before the second timeout.
+		return nil
+	case <-time.After(timeout):
+		fmt.Fprintf(stderr, "gc supervisor: city '%s' did not exit within %s after forced shutdown\n", mc.name, timeout) //nolint:errcheck
+		return fmt.Errorf("city %q did not exit within %s after forced shutdown", mc.name, timeout)
 	}
-	if timeout > 0 {
-		select {
-		case <-mc.done:
-			// Forced shutdown completed before the second timeout — the
-			// city is out. Clear the pending error so we report success.
-			stopErr = nil
-		case <-time.After(timeout):
-			fmt.Fprintf(stderr, "gc supervisor: city '%s' did not exit within %s after forced shutdown\n", mc.name, timeout) //nolint:errcheck
-			stopErr = fmt.Errorf("city %q did not exit within %s after forced shutdown", mc.name, timeout)
-		}
-	} else if forced != nil {
-		// Non-positive timeout: still wait for the async force path to
-		// finish so existing callers that rely on synchronous cleanup keep
-		// their postconditions when no deadline applies.
-		<-forced
-	}
+}
+
+func cleanupManagedCity(mc *managedCity, cityPath string, stderr io.Writer) {
 	if err := shutdownBeadsProvider(cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: city '%s': bead store: %v\n", mc.name, err) //nolint:errcheck
 	}
 	if mc.closer != nil {
 		mc.closer.Close() //nolint:errcheck
 	}
-	return stopErr
 }
 
 // runSupervisor is the main supervisor loop. It acquires the lock,
@@ -655,36 +679,10 @@ func runSupervisor(stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Reconcile channel — triggers immediate reconciliation from SIGHUP
-	// or the "reload" socket command.
 	reconcileCh := make(chan reconcileRequest, 1)
-
-	// Signal handler: SIGINT/SIGTERM → shutdown, SIGHUP → immediate reconcile.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	sigCh := startSupervisorSignalHandler(ctx, cancel, reconcileCh, stderr)
 	defer signal.Stop(sigCh)
-	go func() {
-		for {
-			select {
-			case sig := <-sigCh:
-				if sig == syscall.SIGHUP {
-					fmt.Fprintln(stderr, "SIGHUP received, triggering reconciliation...") //nolint:errcheck
-					select {
-					case reconcileCh <- reconcileRequest{}:
-					default: // reconcile already pending
-					}
-					continue
-				}
-				// SIGINT/SIGTERM → shutdown.
-				cancel()
-				return
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
 
-	// Load supervisor config.
 	supCfg, err := supervisor.LoadConfig(supervisor.ConfigPath())
 	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: config: %v\n", err) //nolint:errcheck
@@ -692,13 +690,57 @@ func runSupervisor(stdout, stderr io.Writer) int {
 	}
 
 	reg := supervisor.NewRegistry(supervisor.RegistryPath())
-
-	// Track managed cities via atomic-snapshot registry. API reads are
-	// lock-free (atomic pointer load); mutations go through citiesMu.
 	registry := newCityRegistry()
+	apiState, ok := startSupervisorAPI(supCfg, registry, stdout, stderr)
+	if !ok {
+		return 1
+	}
+	defer shutdownSupervisorAPI(apiState)
 
-	// Start API server with city-namespaced routing (Phase 2).
-	startedAt := time.Now()
+	controlState, ok := startSupervisorControl(cancel, reconcileCh, stderr)
+	if !ok {
+		return 1
+	}
+	defer shutdownSupervisorControl(controlState)
+
+	fmt.Fprintln(stdout, "Supervisor started.") //nolint:errcheck
+	state := &supervisorLoopState{ctx: ctx, supCfg: supCfg, reg: reg, registry: registry, reconcileCh: reconcileCh, shut: controlState.shut}
+	return runSupervisorLoop(state, stdout, stderr)
+}
+
+func startSupervisorSignalHandler(ctx context.Context, cancel context.CancelFunc, reconcileCh chan reconcileRequest, stderr io.Writer) chan os.Signal {
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go supervisorSignalLoop(ctx, cancel, reconcileCh, sigCh, stderr)
+	return sigCh
+}
+
+func supervisorSignalLoop(ctx context.Context, cancel context.CancelFunc, reconcileCh chan reconcileRequest, sigCh chan os.Signal, stderr io.Writer) {
+	for {
+		select {
+		case sig := <-sigCh:
+			if sig == syscall.SIGHUP {
+				fmt.Fprintln(stderr, "SIGHUP received, triggering reconciliation...") //nolint:errcheck
+				select {
+				case reconcileCh <- reconcileRequest{}:
+				default:
+				}
+				continue
+			}
+			cancel()
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+type supervisorAPIRuntime struct {
+	mux   *api.SupervisorMux
+	pprof *http.Server
+}
+
+func startSupervisorAPI(supCfg supervisor.Config, registry *cityRegistry, stdout, stderr io.Writer) (*supervisorAPIRuntime, bool) {
 	bind := supCfg.Supervisor.BindOrDefault()
 	port := supCfg.Supervisor.PortOrDefault()
 	nonLocal := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
@@ -706,150 +748,176 @@ func runSupervisor(stdout, stderr io.Writer) int {
 	if readOnly {
 		fmt.Fprintf(stderr, "gc supervisor: binding to %s — mutation endpoints disabled (non-localhost)\n", bind) //nolint:errcheck
 	}
-	apiMux := api.NewSupervisorMux(registry, NewInitializer(), readOnly, version, startedAt)
-
+	buildVersion, _, _ := buildMetadata()
+	state := &supervisorAPIRuntime{mux: api.NewSupervisorMux(registry, NewInitializer(), readOnly, buildVersion, time.Now())}
 	pprofSrv, pprofErr := api.StartPprof("")
 	if pprofErr != nil {
 		fmt.Fprintf(stderr, "gc supervisor: pprof: %v\n", pprofErr) //nolint:errcheck
 	}
-	if pprofSrv != nil {
-		defer func() {
-			shutCtx, c := context.WithTimeout(context.Background(), 2*time.Second)
-			defer c()
-			pprofSrv.Shutdown(shutCtx) //nolint:errcheck
-		}()
-	}
-
+	state.pprof = pprofSrv
 	addr := net.JoinHostPort(bind, strconv.Itoa(port))
-	apiLis, apiErr := net.Listen("tcp", addr)
-	if apiErr != nil {
-		fmt.Fprintf(stderr, "gc supervisor: api: listen %s failed: %v\n", addr, apiErr) //nolint:errcheck
-		return 1
+	apiLis, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc supervisor: api: listen %s failed: %v\n", addr, err) //nolint:errcheck
+		shutdownSupervisorAPI(state)
+		return nil, false
 	}
-	go func() {
-		if err := apiMux.Serve(apiLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintf(stderr, "gc supervisor: api: %v\n", err) //nolint:errcheck
-		}
-	}()
-	defer func() {
-		shutCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
-		defer c()
-		apiMux.Shutdown(shutCtx) //nolint:errcheck
-	}()
+	go serveSupervisorAPI(state.mux, apiLis, stderr)
 	fmt.Fprintf(stdout, "Supervisor API listening on http://%s\n", addr) //nolint:errcheck
+	return state, true
+}
 
-	// Control socket — uses supervisor-specific path, not the per-city controller socket.
+func serveSupervisorAPI(mux *api.SupervisorMux, lis net.Listener, stderr io.Writer) {
+	if err := mux.Serve(lis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(stderr, "gc supervisor: api: %v\n", err) //nolint:errcheck
+	}
+}
+
+func shutdownSupervisorAPI(state *supervisorAPIRuntime) {
+	if state == nil {
+		return
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if state.mux != nil {
+		state.mux.Shutdown(shutCtx) //nolint:errcheck
+	}
+	cancel()
+	if state.pprof != nil {
+		pprofCtx, pprofCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		state.pprof.Shutdown(pprofCtx) //nolint:errcheck
+		pprofCancel()
+	}
+}
+
+type supervisorControlRuntime struct {
+	lis      net.Listener
+	sockPath string
+	shut     *shutdownState
+}
+
+func startSupervisorControl(cancel context.CancelFunc, reconcileCh chan reconcileRequest, stderr io.Writer) (*supervisorControlRuntime, bool) {
 	sockPath := supervisorSocketPath()
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: creating socket dir: %v\n", err) //nolint:errcheck
-		return 1
+		return nil, false
 	}
 	shut := newShutdownState()
 	lis, err := startSupervisorSocket(sockPath, cancel, reconcileCh, shut)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: %v\n", err) //nolint:errcheck
-		return 1
+		return nil, false
 	}
-	// Socket teardown order matters. Defers run in LIFO, so listed last =
-	// executes first. We want:
-	//   1. Signal shutdown completion (shut.finish) so blocked "stop"
-	//      handlers can write their done:* line.
-	//   2. Brief pause (0.5s) so those writes reach the client before the
-	//      socket closes.
-	//   3. Close listener + remove socket path.
-	// The ctx.Done() branch below calls shut.finish directly before it
-	// returns; this defer is the safety net for any other return path
-	// (early errors, panics) so socket handlers never block forever.
-	defer func() {
-		lis.Close()         //nolint:errcheck
-		os.Remove(sockPath) //nolint:errcheck
-	}()
-	defer func() {
-		select {
-		case <-shut.done:
-		default:
-			shut.finish(fmt.Errorf("supervisor exited before shutdown aggregation"))
-		}
-		// Give in-flight "stop" handlers a short window to emit their
-		// done:* line before the listener closes.
-		time.Sleep(500 * time.Millisecond)
-	}()
+	return &supervisorControlRuntime{lis: lis, sockPath: sockPath, shut: shut}, true
+}
 
-	fmt.Fprintln(stdout, "Supervisor started.") //nolint:errcheck
+func shutdownSupervisorControl(state *supervisorControlRuntime) {
+	if state == nil {
+		return
+	}
+	select {
+	case <-state.shut.done:
+	default:
+		state.shut.finish(fmt.Errorf("supervisor exited before shutdown aggregation"))
+	}
+	time.Sleep(500 * time.Millisecond)
+	state.lis.Close()         //nolint:errcheck
+	os.Remove(state.sockPath) //nolint:errcheck
+}
 
-	// Reconciliation loop.
-	interval := supCfg.Supervisor.PatrolIntervalDuration()
-	ticker := time.NewTicker(interval)
+type supervisorLoopState struct {
+	ctx         context.Context
+	supCfg      supervisor.Config
+	reg         *supervisor.Registry
+	registry    *cityRegistry
+	reconcileCh chan reconcileRequest
+	shut        *shutdownState
+}
+
+func runSupervisorLoop(state *supervisorLoopState, stdout, stderr io.Writer) int {
+	ticker := time.NewTicker(state.supCfg.Supervisor.PatrolIntervalDuration())
 	defer ticker.Stop()
-
-	// safeReconcile wraps reconcileCities with panic recovery so a bug
-	// in the reconciliation loop doesn't crash the entire supervisor.
-	safeReconcile := func() {
-		defer func() {
-			if r := recover(); r != nil {
-				fmt.Fprintf(stderr, "gc supervisor: reconcile panicked: %v\n", r) //nolint:errcheck
-			}
-		}()
-		reconcileCities(reg, registry, supCfg.Publication, stdout, stderr)
-	}
-
-	// Initial reconcile.
-	safeReconcile()
-
+	safeSupervisorReconcile(state, stdout, stderr)
 	for {
 		select {
 		case <-ticker.C:
-			safeReconcile()
-		case req := <-reconcileCh:
-			safeReconcile()
-			// Also poke all running cities so they immediately reconcile
-			// their agents (e.g. after a child process was killed).
-			snap := registry.Snapshot()
-			for _, v := range snap.all {
-				if v.Started && v.cs != nil {
-					v.cs.Poke()
-				}
-			}
+			safeSupervisorReconcile(state, stdout, stderr)
+		case req := <-state.reconcileCh:
+			safeSupervisorReconcile(state, stdout, stderr)
+			pokeRunningCities(state.registry)
 			if req.done != nil {
 				close(req.done)
 			}
-		case <-ctx.Done():
-			// Shutdown all cities. Collect under lock, then stop outside
-			// to avoid blocking API requests during graceful shutdown.
-			var toStop map[string]*managedCity
-			registry.BatchUpdate(func(
-				cities map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				toStop = make(map[string]*managedCity, len(cities))
-				for k, v := range cities {
-					v.tombstoned.Store(true)
-					toStop[k] = v
-					delete(cities, k)
-				}
-			})
-			var stopFailures []string
-			for name, mc := range toStop {
-				fmt.Fprintf(stdout, "Stopping city '%s'...\n", name) //nolint:errcheck
-				if err := stopManagedCity(mc, name, stderr); err != nil {
-					stopFailures = append(stopFailures, fmt.Sprintf("%s: %s", name, err.Error()))
-					fmt.Fprintf(stdout, "City '%s' stop reported error (see stderr).\n", name) //nolint:errcheck
-				} else {
-					fmt.Fprintf(stdout, "City '%s' stopped.\n", name) //nolint:errcheck
-				}
-			}
-			var shutErr error
-			if len(stopFailures) > 0 {
-				shutErr = fmt.Errorf("%d cities did not shut down cleanly: %s", len(stopFailures), strings.Join(stopFailures, "; "))
-				fmt.Fprintf(stderr, "gc supervisor: %v\n", shutErr) //nolint:errcheck
-			}
-			shut.finish(shutErr)
-			fmt.Fprintln(stdout, "Supervisor stopped.") //nolint:errcheck
-			return 0
+		case <-state.ctx.Done():
+			return shutdownSupervisorCities(state, stdout, stderr)
 		}
 	}
+}
+
+func safeSupervisorReconcile(state *supervisorLoopState, stdout, stderr io.Writer) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(stderr, "gc supervisor: reconcile panicked: %v\n", r) //nolint:errcheck
+		}
+	}()
+	reconcileCities(state.reg, state.registry, state.supCfg.Publication, stdout, stderr)
+}
+
+func pokeRunningCities(registry *cityRegistry) {
+	for _, v := range registry.Snapshot().all {
+		if v.Started && v.cs != nil {
+			v.cs.Poke()
+		}
+	}
+}
+
+func shutdownSupervisorCities(state *supervisorLoopState, stdout, stderr io.Writer) int {
+	toStop := collectSupervisorCities(state.registry)
+	stopFailures := stopSupervisorCities(toStop, stdout, stderr)
+	shutErr := supervisorShutdownError(stopFailures, stderr)
+	state.shut.finish(shutErr)
+	fmt.Fprintln(stdout, "Supervisor stopped.") //nolint:errcheck
+	return 0
+}
+
+func collectSupervisorCities(registry *cityRegistry) map[string]*managedCity {
+	var toStop map[string]*managedCity
+	registry.BatchUpdate(func(
+		cities map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		toStop = make(map[string]*managedCity, len(cities))
+		for k, v := range cities {
+			v.tombstoned.Store(true)
+			toStop[k] = v
+			delete(cities, k)
+		}
+	})
+	return toStop
+}
+
+func stopSupervisorCities(toStop map[string]*managedCity, stdout, stderr io.Writer) []string {
+	var failures []string
+	for name, mc := range toStop {
+		fmt.Fprintf(stdout, "Stopping city '%s'...\n", name) //nolint:errcheck
+		if err := stopManagedCity(mc, name, stderr); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %s", name, err.Error()))
+			fmt.Fprintf(stdout, "City '%s' stop reported error (see stderr).\n", name) //nolint:errcheck
+			continue
+		}
+		fmt.Fprintf(stdout, "City '%s' stopped.\n", name) //nolint:errcheck
+	}
+	return failures
+}
+
+func supervisorShutdownError(stopFailures []string, stderr io.Writer) error {
+	if len(stopFailures) == 0 {
+		return nil
+	}
+	shutErr := fmt.Errorf("%d cities did not shut down cleanly: %s", len(stopFailures), strings.Join(stopFailures, "; "))
+	fmt.Fprintf(stderr, "gc supervisor: %v\n", shutErr) //nolint:errcheck
+	return shutErr
 }
 
 // panicRecord tracks consecutive panic count and next-eligible-restart time
@@ -877,90 +945,110 @@ func reconcileCities(
 	publication supervisor.PublicationConfig,
 	stdout, stderr io.Writer,
 ) {
+	_, toStart, ok := prepareSupervisorCities(reg, cr, stdout, stderr)
+	if !ok {
+		return
+	}
+	for _, entry := range toStart {
+		startSupervisorCity(entry, cr, publication, stdout, stderr)
+	}
+}
+
+func prepareSupervisorCities(
+	reg *supervisor.Registry,
+	cr *cityRegistry,
+	stdout, stderr io.Writer,
+) (map[string]supervisor.CityEntry, []supervisor.CityEntry, bool) {
 	entries, err := reg.List()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: registry: %v\n", err) //nolint:errcheck
-		return
+		return nil, nil, false
 	}
+	desired := desiredSupervisorCities(entries)
+	stopUnregisteredSupervisorCities(desired, cr, stdout, stderr)
+	clearStaleSupervisorBackoff(desired, cr)
+	restartDriftedSupervisorCities(desired, cr, stdout, stderr)
+	toStart := collectSupervisorStartEntries(desired, cr)
+	return desired, toStart, true
+}
 
-	// Build desired set.
+func desiredSupervisorCities(entries []supervisor.CityEntry) map[string]supervisor.CityEntry {
 	desired := make(map[string]supervisor.CityEntry, len(entries))
-	for _, e := range entries {
-		desired[e.Path] = e
+	for _, entry := range entries {
+		desired[entry.Path] = entry
 	}
+	return desired
+}
 
-	// Stop cities no longer in registry. Collect under lock, stop outside
-	// to avoid blocking API requests during graceful shutdown.
-	var toStop []*managedCity
-	var toStopPaths []string
+type supervisorCityStop struct {
+	path string
+	city *managedCity
+}
+
+func collectUnregisteredSupervisorCities(desired map[string]supervisor.CityEntry, cr *cityRegistry) []supervisorCityStop {
+	var stopped []supervisorCityStop
 	cr.BatchUpdate(func(
 		cities map[string]*managedCity,
 		_ map[string]cityInitProgress,
 		_ map[string]*initFailRecord,
 		_ map[string]*panicRecord,
 	) {
-		for path, mc := range cities {
-			if _, ok := desired[path]; !ok {
-				mc.tombstoned.Store(true)
-				toStop = append(toStop, mc)
-				toStopPaths = append(toStopPaths, path)
-				delete(cities, path)
+		for path, city := range cities {
+			if _, ok := desired[path]; ok {
+				continue
 			}
+			city.tombstoned.Store(true)
+			stopped = append(stopped, supervisorCityStop{path: path, city: city})
+			delete(cities, path)
 		}
 	})
+	return stopped
+}
 
-	for i, mc := range toStop {
-		path := toStopPaths[i]
-		cityName := mc.name
+func stopUnregisteredSupervisorCities(desired map[string]supervisor.CityEntry, cr *cityRegistry, stdout, stderr io.Writer) {
+	for _, item := range collectUnregisteredSupervisorCities(desired, cr) {
+		cityName := item.city.name
 		if cityName == "" {
-			cityName = filepath.Base(path)
+			cityName = filepath.Base(item.path)
 		}
 		fmt.Fprintf(stdout, "Unregistered city '%s', stopping...\n", cityName) //nolint:errcheck
-		stopErr := stopManagedCity(mc, path, stderr)
-		// Clear backoff so re-registering starts immediately.
-		cr.BatchUpdate(func(
-			_ map[string]*managedCity,
-			_ map[string]cityInitProgress,
-			initFailures map[string]*initFailRecord,
-			panicHistory map[string]*panicRecord,
-		) {
-			delete(panicHistory, path)
-			delete(initFailures, path)
-		})
-		// Emit the terminal unregister event to the city's event log
-		// so /v0/events/stream subscribers observe completion without
-		// polling. The event lands on disk BEFORE the running-city
-		// provider is dropped from the multiplexer, so connected
-		// subscribers see the event via the running-provider path.
-		// Best-effort: a failure to open the recorder just means
-		// subscribers learn via GET /v0/cities instead.
-		evType := events.CityUnregistered
-		var payload []byte
-		if stopErr == nil {
-			fmt.Fprintf(stdout, "City '%s' stopped.\n", cityName) //nolint:errcheck
-			p, _ := json.Marshal(api.CityUnregisteredPayload{Name: cityName, Path: path})
-			payload = p
-		} else {
-			evType = events.CityUnregisterFailed
-			p, _ := json.Marshal(api.CityUnregisterFailedPayload{Name: cityName, Path: path, Error: stopErr.Error()})
-			payload = p
-		}
-		if fr, frErr := events.NewFileRecorder(filepath.Join(path, ".gc", "events.jsonl"), stderr); frErr == nil {
-			fr.Record(events.Event{
-				Type:    evType,
-				Actor:   "gc",
-				Subject: cityName,
-				Payload: payload,
-			})
-			fr.Close() //nolint:errcheck // best-effort
-		}
+		stopErr := stopManagedCity(item.city, item.path, stderr)
+		clearSupervisorBackoff(cr, item.path)
+		emitSupervisorUnregisterEvent(item.path, cityName, stopErr, stdout, stderr)
 	}
+}
 
-	// Clear panicHistory and initFailures for any path no longer in the
-	// desired set. This handles the case where a city panicked or failed
-	// init (self-removed from cities + recorded backoff) and was then
-	// unregistered — without this, re-registering the fixed city would
-	// inherit the old backoff.
+func clearSupervisorBackoff(cr *cityRegistry, path string) {
+	cr.BatchUpdate(func(
+		_ map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		initFailures map[string]*initFailRecord,
+		panicHistory map[string]*panicRecord,
+	) {
+		delete(panicHistory, path)
+		delete(initFailures, path)
+	})
+}
+
+func emitSupervisorUnregisterEvent(path, cityName string, stopErr error, stdout, stderr io.Writer) {
+	evType := events.CityUnregistered
+	var payload []byte
+	if stopErr == nil {
+		fmt.Fprintf(stdout, "City '%s' stopped.\n", cityName) //nolint:errcheck
+		payload, _ = json.Marshal(api.CityUnregisteredPayload{Name: cityName, Path: path})
+	} else {
+		evType = events.CityUnregisterFailed
+		payload, _ = json.Marshal(api.CityUnregisterFailedPayload{Name: cityName, Path: path, Error: stopErr.Error()})
+	}
+	fr, err := events.NewFileRecorder(filepath.Join(path, ".gc", "events.jsonl"), stderr)
+	if err != nil {
+		return
+	}
+	fr.Record(events.Event{Type: evType, Actor: "gc", Subject: cityName, Payload: payload})
+	fr.Close() //nolint:errcheck // best-effort
+}
+
+func clearStaleSupervisorBackoff(desired map[string]supervisor.CityEntry, cr *cityRegistry) {
 	cr.BatchUpdate(func(
 		_ map[string]*managedCity,
 		_ map[string]cityInitProgress,
@@ -978,35 +1066,41 @@ func reconcileCities(
 			}
 		}
 	})
+}
 
-	// Detect name drift: if a running city's registry name changed,
-	// schedule a stop/restart so live routing matches registry identity.
-	var nameDriftPaths []string
-	var nameDriftCities []*managedCity
+type supervisorNameDrift struct {
+	path string
+	city *managedCity
+}
+
+func collectSupervisorNameDrift(desired map[string]supervisor.CityEntry, cr *cityRegistry) []supervisorNameDrift {
+	var drift []supervisorNameDrift
 	cr.BatchUpdate(func(
 		cities map[string]*managedCity,
 		_ map[string]cityInitProgress,
 		_ map[string]*initFailRecord,
 		_ map[string]*panicRecord,
 	) {
-		for path, mc := range cities {
-			if entry, ok := desired[path]; ok {
-				if entry.EffectiveName() != mc.name {
-					nameDriftPaths = append(nameDriftPaths, path)
-					nameDriftCities = append(nameDriftCities, mc)
-					delete(cities, path)
-				}
+		for path, city := range cities {
+			entry, ok := desired[path]
+			if !ok || entry.EffectiveName() == city.name {
+				continue
 			}
+			drift = append(drift, supervisorNameDrift{path: path, city: city})
+			delete(cities, path)
 		}
 	})
-	for i, mc := range nameDriftCities {
-		fmt.Fprintf(stdout, "City name changed at '%s', restarting...\n", nameDriftPaths[i]) //nolint:errcheck
-		_ = stopManagedCity(mc, nameDriftPaths[i], stderr)
-	}
+	return drift
+}
 
-	// Start new cities (and name-drifted restarts). Build list under lock,
-	// then release lock for I/O-heavy initialization (config loading, bead
-	// lifecycle, formula materialization, etc.).
+func restartDriftedSupervisorCities(desired map[string]supervisor.CityEntry, cr *cityRegistry, stdout, stderr io.Writer) {
+	for _, item := range collectSupervisorNameDrift(desired, cr) {
+		fmt.Fprintf(stdout, "City name changed at '%s', restarting...\n", item.path) //nolint:errcheck
+		_ = stopManagedCity(item.city, item.path, stderr)
+	}
+}
+
+func collectSupervisorStartEntries(desired map[string]supervisor.CityEntry, cr *cityRegistry) []supervisor.CityEntry {
 	var toStart []supervisor.CityEntry
 	cr.ReadCallback(func(
 		cities map[string]*managedCity,
@@ -1015,572 +1109,683 @@ func reconcileCities(
 		_ map[string]*panicRecord,
 	) {
 		for path, entry := range desired {
-			if _, running := cities[path]; !running {
-				if _, initializing := initStatus[path]; initializing {
-					continue
-				}
-				toStart = append(toStart, entry)
-			}
-		}
-	})
-
-	for _, entry := range toStart {
-		path := entry.Path
-		name := entry.EffectiveName()
-
-		// Crash-loop backoff: skip cities that panicked recently.
-		skipBackoff := func() bool {
-			var skip bool
-			cr.ReadCallback(func(
-				_ map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				panicHistory map[string]*panicRecord,
-			) {
-				pr := panicHistory[path]
-				skip = pr != nil && time.Now().Before(pr.backoff)
-			})
-			return skip
-		}()
-		if skipBackoff {
-			continue
-		}
-
-		// Init failure backoff: skip cities whose init failed recently,
-		// unless the config file has been modified (user may have fixed it).
-		tomlPath := filepath.Join(path, "city.toml")
-		var skipInit bool
-		var ifr *initFailRecord
-		cr.ReadCallback(func(
-			_ map[string]*managedCity,
-			_ map[string]cityInitProgress,
-			initFailures map[string]*initFailRecord,
-			_ map[string]*panicRecord,
-		) {
-			rec := initFailures[path]
-			if rec != nil && time.Now().Before(rec.backoff) {
-				skipInit = true
-				cp := *rec
-				ifr = &cp
-			}
-		})
-		if skipInit {
-			// Check if config was modified since last failure.
-			if info, err := os.Stat(tomlPath); err != nil || !info.ModTime().After(ifr.configMod) {
+			if _, running := cities[path]; running {
 				continue
 			}
-			// Config changed — reset backoff and retry.
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				initFailures map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(initFailures, path)
-			})
-		}
-
-		// recordInitFailure logs the error and records backoff state.
-		recordInitFailure := func(cityName, msg string) {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': %s (skipping)\n", cityName, msg) //nolint:errcheck
-			var configMod time.Time
-			if info, stErr := os.Stat(tomlPath); stErr == nil {
-				configMod = info.ModTime()
+			if _, initializing := initStatus[path]; initializing {
+				continue
 			}
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				initFailures map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				ifrec := initFailures[path]
-				if ifrec == nil {
-					ifrec = &initFailRecord{}
-					initFailures[path] = ifrec
-				}
-				ifrec.count++
-				exp := ifrec.count - 1
-				if exp > 5 {
-					exp = 5
-				}
-				delay := time.Duration(10<<exp) * time.Second
-				if delay > 5*time.Minute {
-					delay = 5 * time.Minute
-				}
-				ifrec.backoff = time.Now().Add(delay)
-				ifrec.configMod = configMod
-				ifrec.lastError = msg
-				fmt.Fprintf(stderr, "gc supervisor: city '%s': init failure #%d, next retry in %s\n", cityName, ifrec.count, delay) //nolint:errcheck
+			toStart = append(toStart, entry)
+		}
+	})
+	return toStart
+}
+
+type supervisorCityPreparation struct {
+	path     string
+	name     string
+	tomlPath string
+	cfg      *config.City
+	prov     *config.Provenance
+}
+
+func prepareSupervisorCityStart(entry supervisor.CityEntry, cr *cityRegistry, stderr io.Writer) (*supervisorCityPreparation, bool) {
+	path := entry.Path
+	name := entry.EffectiveName()
+	if supervisorCrashBackoffActive(path, cr) {
+		return nil, false
+	}
+	tomlPath := filepath.Join(path, "city.toml")
+	if previous := supervisorInitBackoff(path, cr); previous != nil {
+		if !supervisorConfigChanged(tomlPath, previous) {
+			return nil, false
+		}
+		clearSupervisorInitFailure(cr, path)
+	}
+	recordFailure := func(msg string) {
+		recordSupervisorInitFailure(cr, path, tomlPath, name, msg, stderr)
+	}
+	if err := ensureLegacyNamedPacksCached(path); err != nil {
+		recordFailure(fmt.Sprintf("fetching packs: %v", err))
+		return nil, false
+	}
+	cfg, prov, err := loadSupervisorCityConfig(path)
+	if err != nil {
+		recordFailure(err.Error())
+		return nil, false
+	}
+	emitSupervisorLoadCityConfigWarnings(stderr, path, prov)
+	if liveName := cfg.Workspace.Name; liveName != "" && liveName != name {
+		fmt.Fprintf(stderr, "gc supervisor: city '%s': using registered name; city.toml workspace.name is %q\n", name, liveName) //nolint:errcheck
+	}
+	applyRuntimeCityIdentity(cfg, name)
+	setSupervisorInitStatus(cr, path, name, "loading_config")
+	progress := func(status string) {
+		setSupervisorInitStatus(cr, path, name, status)
+	}
+	if err := prepareCityForSupervisor(path, name, cfg, stderr, progress); err != nil {
+		clearSupervisorInitStatus(cr, path)
+		emitSupervisorInitFailure(path, name, err, stderr)
+		recordFailure(fmt.Sprintf("init: %v", err))
+		return nil, false
+	}
+	return &supervisorCityPreparation{path: path, name: name, tomlPath: tomlPath, cfg: cfg, prov: prov}, true
+}
+
+func supervisorCrashBackoffActive(path string, cr *cityRegistry) bool {
+	var active bool
+	cr.ReadCallback(func(
+		_ map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		panicHistory map[string]*panicRecord,
+	) {
+		record := panicHistory[path]
+		active = record != nil && time.Now().Before(record.backoff)
+	})
+	return active
+}
+
+func supervisorInitBackoff(path string, cr *cityRegistry) *initFailRecord {
+	var previous *initFailRecord
+	cr.ReadCallback(func(
+		_ map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		initFailures map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		record := initFailures[path]
+		if record == nil || !time.Now().Before(record.backoff) {
+			return
+		}
+		copy := *record
+		previous = &copy
+	})
+	return previous
+}
+
+func supervisorConfigChanged(tomlPath string, previous *initFailRecord) bool {
+	if previous == nil {
+		return false
+	}
+	info, err := os.Stat(tomlPath)
+	return err == nil && info.ModTime().After(previous.configMod)
+}
+
+func clearSupervisorInitFailure(cr *cityRegistry, path string) {
+	cr.BatchUpdate(func(
+		_ map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		initFailures map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		delete(initFailures, path)
+	})
+}
+
+func setSupervisorInitStatus(cr *cityRegistry, path, name, status string) {
+	cr.BatchUpdate(func(
+		_ map[string]*managedCity,
+		initStatus map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		initStatus[path] = cityInitProgress{name: name, status: status}
+	})
+}
+
+func clearSupervisorInitStatus(cr *cityRegistry, path string) {
+	cr.BatchUpdate(func(
+		_ map[string]*managedCity,
+		initStatus map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		delete(initStatus, path)
+	})
+}
+
+func emitSupervisorInitFailure(path, cityName string, initErr error, stderr io.Writer) {
+	fr, err := events.NewFileRecorder(filepath.Join(path, ".gc", "events.jsonl"), stderr)
+	if err != nil {
+		return
+	}
+	payload, marshalErr := json.Marshal(api.CityInitFailedPayload{Name: cityName, Path: path, Error: initErr.Error()})
+	if marshalErr == nil {
+		fr.Record(events.Event{Type: events.CityInitFailed, Actor: "gc", Subject: cityName, Payload: payload})
+	}
+	fr.Close() //nolint:errcheck // best-effort
+}
+
+func recordSupervisorInitFailure(cr *cityRegistry, path, tomlPath, cityName, msg string, stderr io.Writer) {
+	fmt.Fprintf(stderr, "gc supervisor: city '%s': %s (skipping)\n", cityName, msg) //nolint:errcheck
+	var configMod time.Time
+	if info, err := os.Stat(tomlPath); err == nil {
+		configMod = info.ModTime()
+	}
+	cr.BatchUpdate(func(
+		_ map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		initFailures map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		record := initFailures[path]
+		if record == nil {
+			record = &initFailRecord{}
+			initFailures[path] = record
+		}
+		record.count++
+		exponent := record.count - 1
+		if exponent > 5 {
+			exponent = 5
+		}
+		delay := time.Duration(10<<exponent) * time.Second
+		if delay > 5*time.Minute {
+			delay = 5 * time.Minute
+		}
+		record.backoff = time.Now().Add(delay)
+		record.configMod = configMod
+		record.lastError = msg
+		fmt.Fprintf(stderr, "gc supervisor: city '%s': init failure #%d, next retry in %s\n", cityName, record.count, delay) //nolint:errcheck
+	})
+}
+
+func supervisorPostPrepareStep(cr *cityRegistry, path, cityName string, stderr io.Writer) func(string, func() error) error {
+	return func(status string, fn func() error) error {
+		setSupervisorInitStatus(cr, path, cityName, status)
+		started := time.Now()
+		err := fn()
+		if dur := time.Since(started); dur > time.Second {
+			fmt.Fprintf(stderr, "gc supervisor: city '%s': %s took %s\n", cityName, status, dur.Round(10*time.Millisecond)) //nolint:errcheck
+		}
+		return err
+	}
+}
+
+type supervisorCityEventResources struct {
+	rec       events.Recorder
+	eventProv events.Provider
+	file      *events.FileRecorder
+}
+
+func openSupervisorCityEventResources(path string, stderr io.Writer) supervisorCityEventResources {
+	resources := supervisorCityEventResources{rec: events.Discard}
+	fr, err := events.NewFileRecorder(filepath.Join(path, ".gc", "events.jsonl"), stderr)
+	if err != nil {
+		return resources
+	}
+	resources.rec = fr
+	resources.eventProv = fr
+	resources.file = fr
+	return resources
+}
+
+type supervisorCityPoolInputs struct {
+	dops              drainOps
+	poolSessions      map[string]time.Duration
+	poolDeathHandlers map[string]poolDeathInfo
+}
+
+type supervisorCityChannels struct {
+	pokeCh              chan struct{}
+	configDirty         *atomic.Bool
+	reloadReqCh         chan reloadRequest
+	cityCtx             context.Context
+	cityCancel          context.CancelFunc
+	done                chan struct{}
+	convergenceReqCh    chan convergenceRequest
+	controlDispatcherCh chan struct{}
+}
+
+type supervisorCityRuntimeInputs struct {
+	pool         supervisorCityPoolInputs
+	watchTargets []config.WatchTarget
+	configRev    string
+	channels     supervisorCityChannels
+}
+
+func buildSupervisorCityRuntimeInputs(cfg *config.City, prov *config.Provenance, cityName, path string, sp runtime.Provider, stderr io.Writer) supervisorCityRuntimeInputs {
+	cityCtx, cityCancel := context.WithCancel(context.Background())
+	return supervisorCityRuntimeInputs{
+		pool: supervisorCityPoolInputs{
+			dops:              newDrainOps(sp),
+			poolSessions:      computePoolSessions(cfg, cityName, path, sp),
+			poolDeathHandlers: computePoolDeathHandlers(cfg, cityName, path, sp, stderr),
+		},
+		watchTargets: config.WatchTargets(prov, cfg, path),
+		configRev:    config.Revision(fsys.OSFS{}, prov, cfg, path),
+		channels: supervisorCityChannels{
+			pokeCh:              make(chan struct{}, 1),
+			configDirty:         &atomic.Bool{},
+			reloadReqCh:         make(chan reloadRequest),
+			cityCtx:             cityCtx,
+			cityCancel:          cityCancel,
+			done:                make(chan struct{}),
+			convergenceReqCh:    make(chan convergenceRequest, 16),
+			controlDispatcherCh: make(chan struct{}, 1),
+		},
+	}
+}
+
+func buildSupervisorCityRuntime(
+	prep supervisorCityPreparation,
+	publication supervisor.PublicationConfig,
+	sp runtime.Provider,
+	events supervisorCityEventResources,
+	inputs supervisorCityRuntimeInputs,
+	cr *cityRegistry,
+	stdout, stderr io.Writer,
+) *CityRuntime {
+	return newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = prep.path
+		p.CityName = prep.name
+		p.TomlPath = prep.tomlPath
+		p.WatchTargets = inputs.watchTargets
+		p.ConfigRev = inputs.configRev
+		p.ConfigDirty = inputs.channels.configDirty
+		p.Cfg = prep.cfg
+		p.SP = sp
+		p.Publication = publication
+		p.BuildFn = supervisorBuildAgentsFn(prep.path, prep.name, stderr)
+		p.BuildFnWithSessionBeads = supervisorBuildAgentsFnWithSessionBeads(prep.path, prep.name, stderr)
+		p.Dops = inputs.pool.dops
+		p.Rec = events.rec
+		p.PoolSessions = inputs.pool.poolSessions
+		p.PoolDeathHandlers = inputs.pool.poolDeathHandlers
+		p.ReloadReqCh = inputs.channels.reloadReqCh
+		p.ConvergenceReqCh = inputs.channels.convergenceReqCh
+		p.PokeCh = inputs.channels.pokeCh
+		p.ControlDispatcherCh = inputs.channels.controlDispatcherCh
+		p.OnStarted = func() {
+			cr.UpdateCallback(prep.path, func(m *managedCity) {
+				m.started = true
 			})
 		}
-
-		if err := ensureLegacyNamedPacksCached(path); err != nil {
-			recordInitFailure(name, fmt.Sprintf("fetching packs: %v", err))
-			continue
+		p.OnStatus = func(status string) {
+			cr.UpdateCallback(prep.path, func(m *managedCity) {
+				m.status = status
+			})
 		}
+		p.LogPrefix = "gc supervisor"
+		p.Stdout = stdout
+		p.Stderr = stderr
+		return p
+	}())
+}
 
-		// Load city config with provenance so WatchTargets covers included files.
-		// System packs are appended as extra includes for normal pack expansion.
-		cfg, prov, loadErr := loadSupervisorCityConfig(path)
-		if loadErr != nil {
-			recordInitFailure(name, loadErr.Error())
-			continue
+func openSupervisorControllerState(
+	prep supervisorCityPreparation,
+	sp runtime.Provider,
+	events supervisorCityEventResources,
+	inputs supervisorCityRuntimeInputs,
+	cityRuntime *CityRuntime,
+) *controllerState {
+	cs := newControllerState(inputs.channels.cityCtx, prep.cfg, sp, events.eventProv, prep.name, prep.path)
+	cs.ct = cityRuntime.crashTrack()
+	cs.pokeCh = inputs.channels.pokeCh
+	cs.configDirty = inputs.channels.configDirty
+	cs.services = cityRuntime.svc
+	cs.startBeadEventWatcher(inputs.channels.cityCtx)
+	cityRuntime.setControllerState(cs)
+	return cs
+}
+
+func createSupervisorSessionProvider(cfg *config.City, path string) (runtime.Provider, error) {
+	providerName := effectiveProviderName(cfg.Session.Provider)
+	ctx := sessionProviderContextForCity(cfg, path, providerName)
+	snapshot := loadProviderSessionSnapshot(ctx)
+	return newSessionProviderFromContextWithError(ctx, snapshot)
+}
+
+func prepareSupervisorCityProvider(runStep func(string, func() error) error, cfg *config.City, path string) (runtime.Provider, error) {
+	var provider runtime.Provider
+	err := runStep("creating_session_provider", func() error {
+		resolved, err := createSupervisorSessionProvider(cfg, path)
+		if err == nil {
+			provider = resolved
 		}
-		emitSupervisorLoadCityConfigWarnings(stderr, path, prov)
+		return err
+	})
+	return provider, err
+}
 
-		// Use registered name as authoritative identity. city.toml may keep a
-		// different workspace.name because registration aliases are machine-local.
-		cityName := name // from entry.EffectiveName()
-		if liveName := cfg.Workspace.Name; liveName != "" && liveName != cityName {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': using registered name; city.toml workspace.name is %q\n", //nolint:errcheck
-				cityName, liveName)
+func checkSupervisorCityAgentImages(runStep func(string, func() error) error, provider runtime.Provider, cfg *config.City, stderr io.Writer) error {
+	return runStep("checking_agent_images", func() error {
+		return checkAgentImages(provider, cfg.Agents, stderr)
+	})
+}
+
+type supervisorCityLaunchState struct {
+	prep           supervisorCityPreparation
+	registry       *cityRegistry
+	inputs         supervisorCityRuntimeInputs
+	eventResources supervisorCityEventResources
+	cityRuntime    *CityRuntime
+	managed        *managedCity
+	stdout         io.Writer
+	stderr         io.Writer
+}
+
+type supervisorCityLoopIdentity struct {
+	name     string
+	path     string
+	sockPath string
+}
+
+type supervisorCityLoopResources struct {
+	fileRecorder *events.FileRecorder
+	listener     net.Listener
+	sockInfo     os.FileInfo
+	lock         *os.File
+	cityRuntime  *CityRuntime
+	cityContext  context.Context
+	done         chan struct{}
+}
+
+type supervisorCityLoopState struct {
+	identity  supervisorCityLoopIdentity
+	resources supervisorCityLoopResources
+	registry  *cityRegistry
+	managed   *managedCity
+	stderr    io.Writer
+}
+
+func cleanupSupervisorCityStart(state supervisorCityLaunchState, lock *os.File, listener net.Listener, sockPath string) {
+	if listener != nil {
+		listener.Close() //nolint:errcheck
+	}
+	if sockPath != "" {
+		os.Remove(sockPath) //nolint:errcheck
+	}
+	if lock != nil {
+		lock.Close() //nolint:errcheck
+	}
+	state.inputs.channels.cityCancel()
+	state.cityRuntime.shutdown()
+	if state.eventResources.file != nil {
+		state.eventResources.file.Close() //nolint:errcheck
+	}
+	state.registry.BatchUpdate(func(
+		cities map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		_ map[string]*panicRecord,
+	) {
+		delete(cities, state.prep.path)
+	})
+}
+
+func abortSupervisorCityAlreadyRunning(state supervisorCityLaunchState) {
+	clearSupervisorInitStatus(state.registry, state.prep.path)
+	state.inputs.channels.cityCancel()
+	state.cityRuntime.shutdown()
+	if state.eventResources.file != nil {
+		state.eventResources.file.Close() //nolint:errcheck
+	}
+}
+
+func startSupervisorCitySocket(state supervisorCityLaunchState) (*os.File, net.Listener, string, error) {
+	lock, err := acquireControllerLock(state.prep.path)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("controller lock: %w", err)
+	}
+	sockPath := filepath.Join(state.prep.path, ".gc", "controller.sock")
+	listener, err := startControllerSocket(
+		state.prep.path,
+		state.inputs.channels.cityCancel,
+		state.inputs.channels.configDirty,
+		state.inputs.channels.reloadReqCh,
+		state.inputs.channels.convergenceReqCh,
+		state.inputs.channels.pokeCh,
+		state.inputs.channels.controlDispatcherCh,
+	)
+	if err != nil {
+		lock.Close() //nolint:errcheck // no socket to race with
+		return nil, nil, "", fmt.Errorf("controller socket: %w", err)
+	}
+	return lock, listener, sockPath, nil
+}
+
+func writeSupervisorCityToken(state supervisorCityLaunchState) error {
+	controllerToken, err := convergence.GenerateToken()
+	if err != nil {
+		return fmt.Errorf("controller token: %w", err)
+	}
+	_ = controllerToken // available for future waves via function parameters
+	if err := convergence.WriteToken(state.prep.path, controllerToken); err != nil {
+		return fmt.Errorf("controller token write: %w", err)
+	}
+	return nil
+}
+
+func removeSupervisorCitySocket(info os.FileInfo, sockPath string) {
+	if info == nil {
+		return
+	}
+	if current, err := os.Stat(sockPath); err == nil && os.SameFile(info, current) {
+		os.Remove(sockPath) //nolint:errcheck
+	}
+}
+
+func recordSupervisorCityExit(state supervisorCityLoopState) {
+	state.registry.BatchUpdate(func(
+		cities map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		panicHistory map[string]*panicRecord,
+	) {
+		delete(panicHistory, state.identity.path)
+		deleteManagedCityIfCurrent(cities, state.identity.path, state.managed)
+	})
+}
+
+func recordSupervisorCityPanic(state supervisorCityLoopState, recovered any) {
+	fmt.Fprintf(state.stderr, "gc supervisor: city '%s' panicked: %v\n", state.identity.name, recovered) //nolint:errcheck
+	func() {
+		defer func() { recover() }() //nolint:errcheck
+		state.resources.cityRuntime.shutdown()
+	}()
+	if err := shutdownBeadsProvider(state.identity.path); err != nil {
+		fmt.Fprintf(state.stderr, "gc supervisor: city '%s': bead store: %v\n", state.identity.name, err) //nolint:errcheck
+	}
+	if state.resources.fileRecorder != nil {
+		state.resources.fileRecorder.Close() //nolint:errcheck
+	}
+	state.registry.BatchUpdate(func(
+		cities map[string]*managedCity,
+		_ map[string]cityInitProgress,
+		_ map[string]*initFailRecord,
+		panicHistory map[string]*panicRecord,
+	) {
+		pr := panicHistory[state.identity.path]
+		if pr == nil {
+			pr = &panicRecord{}
+			panicHistory[state.identity.path] = pr
 		}
-		applyRuntimeCityIdentity(cfg, cityName)
+		pr.count++
+		exponent := pr.count - 1
+		if exponent > 5 {
+			exponent = 5 // prevent int overflow at high panic counts
+		}
+		delay := time.Duration(10<<exponent) * time.Second
+		if delay > 5*time.Minute {
+			delay = 5 * time.Minute
+		}
+		pr.backoff = time.Now().Add(delay)
+		fmt.Fprintf(state.stderr, "gc supervisor: city '%s' panic #%d, next retry in %s\n", state.identity.name, pr.count, delay) //nolint:errcheck
+		deleteManagedCityIfCurrent(cities, state.identity.path, state.managed)
+	})
+}
 
-		// Track initialization progress for the API.
+func finishSupervisorCityLoop(state supervisorCityLoopState, recovered any) {
+	if recovered != nil {
+		recordSupervisorCityPanic(state, recovered)
+	} else {
+		recordSupervisorCityExit(state)
+	}
+	close(state.resources.done)
+}
+
+func runSupervisorCityLoop(state supervisorCityLoopState) {
+	defer func() {
+		finishSupervisorCityLoop(state, recover())
+	}()
+	defer state.resources.lock.Close()                 //nolint:errcheck // release controller lock (last released)
+	defer convergence.RemoveToken(state.identity.path) //nolint:errcheck // best-effort cleanup
+	defer removeSupervisorCitySocket(state.resources.sockInfo, state.identity.sockPath)
+	defer state.resources.listener.Close() //nolint:errcheck // close listener (after socket removal)
+	defer telemetry.RecordControllerLifecycle(context.Background(), "stopped")
+	state.resources.cityRuntime.run(state.resources.cityContext)
+}
+
+func launchSupervisorCity(state supervisorCityLaunchState) {
+	path := state.prep.path
+	cityName := state.prep.name
+	if publishManagedCity(state.registry, path, state.managed) {
+		abortSupervisorCityAlreadyRunning(state)
+		return
+	}
+
+	lock, listener, sockPath, err := startSupervisorCitySocket(state)
+	if err != nil {
+		fmt.Fprintf(state.stderr, "gc supervisor: city '%s': %v\n", cityName, err) //nolint:errcheck
+		cleanupSupervisorCityStart(state, lock, listener, sockPath)
+		recordSupervisorInitFailure(state.registry, path, state.prep.tomlPath, cityName, err.Error(), state.stderr)
+		return
+	}
+	if err := writeSupervisorCityToken(state); err != nil {
+		fmt.Fprintf(state.stderr, "gc supervisor: city '%s': %v\n", cityName, err) //nolint:errcheck
+		cleanupSupervisorCityStart(state, lock, listener, sockPath)
+		recordSupervisorInitFailure(state.registry, path, state.prep.tomlPath, cityName, err.Error(), state.stderr)
+		return
+	}
+
+	sockInfo, _ := os.Stat(sockPath)
+	if ul, ok := listener.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	go runSupervisorCityLoop(supervisorCityLoopState{
+		identity: supervisorCityLoopIdentity{name: cityName, path: path, sockPath: sockPath},
+		resources: supervisorCityLoopResources{
+			fileRecorder: state.eventResources.file,
+			listener:     listener,
+			sockInfo:     sockInfo,
+			lock:         lock,
+			cityRuntime:  state.cityRuntime,
+			cityContext:  state.inputs.channels.cityCtx,
+			done:         state.inputs.channels.done,
+		},
+		registry: state.registry,
+		managed:  state.managed,
+		stderr:   state.stderr,
+	})
+
+	state.eventResources.rec.Record(events.Event{Type: events.ControllerStarted, Actor: "gc"})
+	readyPayload, readyErr := json.Marshal(api.CityReadyPayload{Name: cityName, Path: path})
+	if readyErr == nil {
+		state.eventResources.rec.Record(events.Event{
+			Type:    events.CityReady,
+			Actor:   "gc",
+			Subject: cityName,
+			Payload: readyPayload,
+		})
+	}
+	telemetry.RecordControllerLifecycle(context.Background(), "started")
+	fmt.Fprintf(state.stdout, "Launching city '%s' (%s)\n", cityName, path) //nolint:errcheck
+}
+
+func startSupervisorCity(entry supervisor.CityEntry, cr *cityRegistry, publication supervisor.PublicationConfig, stdout, stderr io.Writer) {
+	prep, ok := prepareSupervisorCityStart(entry, cr, stderr)
+	if !ok {
+		return
+	}
+	path, name, tomlPath := prep.path, prep.name, prep.tomlPath
+	cfg, prov := prep.cfg, prep.prov
+	cityName := name
+	runPostPrepareStep := supervisorPostPrepareStep(cr, path, cityName, stderr)
+	recordInitFailure := func(failedCityName, msg string) {
+		recordSupervisorInitFailure(cr, path, tomlPath, failedCityName, msg, stderr)
+	}
+
+	// Warn if city has its own API port.
+	if cfg.API.Port > 0 {
+		fmt.Fprintf(stderr, "gc supervisor: city '%s' has [api] port=%d which is ignored under supervisor mode\n", //nolint:errcheck
+			cityName, cfg.API.Port)
+	}
+
+	sp, spErr := prepareSupervisorCityProvider(runPostPrepareStep, cfg, path)
+	if spErr != nil {
 		cr.BatchUpdate(func(
 			_ map[string]*managedCity,
 			initStatus map[string]cityInitProgress,
 			_ map[string]*initFailRecord,
 			_ map[string]*panicRecord,
 		) {
-			initStatus[path] = cityInitProgress{name: cityName, status: "loading_config"}
+			delete(initStatus, path)
 		})
-
-		// Run critical city initialization (same steps as cmd_start.go).
-		if err := prepareCityForSupervisor(path, cityName, cfg, stderr, func(status string) {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				initStatus[path] = cityInitProgress{name: cityName, status: status}
-			})
-		}); err != nil {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(initStatus, path)
-			})
-			// Emit city.init_failed to the city's event file so
-			// clients watching /v0/events/stream observe async
-			// failure signal without polling. Best-effort: if the
-			// file recorder can't open (e.g. .gc/ missing or
-			// permissions), fall through to recordInitFailure which
-			// surfaces the error via /v0/cities.
-			evPath := filepath.Join(path, ".gc", "events.jsonl")
-			if fr, frErr := events.NewFileRecorder(evPath, stderr); frErr == nil {
-				if payload, mErr := json.Marshal(api.CityInitFailedPayload{
-					Name:  cityName,
-					Path:  path,
-					Error: err.Error(),
-				}); mErr == nil {
-					fr.Record(events.Event{
-						Type:    events.CityInitFailed,
-						Actor:   "gc",
-						Subject: cityName,
-						Payload: payload,
-					})
-				}
-				fr.Close() //nolint:errcheck // best-effort
-			}
-			recordInitFailure(cityName, fmt.Sprintf("init: %v", err))
-			continue
-		}
-
-		runPostPrepareStep := func(status string, fn func() error) error {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				initStatus[path] = cityInitProgress{name: cityName, status: status}
-			})
-			started := time.Now()
-			err := fn()
-			if dur := time.Since(started); dur > time.Second {
-				fmt.Fprintf(stderr, "gc supervisor: city '%s': %s took %s\n", cityName, status, dur.Round(10*time.Millisecond)) //nolint:errcheck
-			}
-			return err
-		}
-
-		// Warn if city has its own API port.
-		if cfg.API.Port > 0 {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s' has [api] port=%d which is ignored under supervisor mode\n", //nolint:errcheck
-				cityName, cfg.API.Port)
-		}
-
-		var sp runtime.Provider
-		spErr := runPostPrepareStep("creating_session_provider", func() error {
-			providerName := effectiveProviderName(cfg.Session.Provider)
-			ctx := sessionProviderContextForCity(cfg, path, providerName)
-			snapshot := loadProviderSessionSnapshot(ctx)
-			resolvedSP, err := newSessionProviderFromContextWithError(ctx, snapshot)
-			if err != nil {
-				return err
-			}
-			sp = resolvedSP
-			return nil
-		})
-		if spErr != nil {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(initStatus, path)
-			})
-			recordInitFailure(cityName, fmt.Sprintf("session provider: %v", spErr))
-			continue
-		}
-
-		// Fail-fast image pre-check for container providers (same as doStart).
-		if err := runPostPrepareStep("checking_agent_images", func() error {
-			return checkAgentImages(sp, cfg.Agents, stderr)
-		}); err != nil {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(initStatus, path)
-			})
-			recordInitFailure(cityName, err.Error())
-			continue
-		}
-
-		rec := events.Discard
-		var eventProv events.Provider
-		evPath := filepath.Join(path, ".gc", "events.jsonl")
-		fr, frErr := events.NewFileRecorder(evPath, stderr)
-		if frErr == nil {
-			rec = fr
-			eventProv = fr
-		}
-
-		dops := newDrainOps(sp)
-		poolSessions := computePoolSessions(cfg, cityName, path, sp)
-		poolDeathHandlers := computePoolDeathHandlers(cfg, cityName, path, sp, stderr)
-		watchTargets := config.WatchTargets(prov, cfg, path)
-		configRev := config.Revision(fsys.OSFS{}, prov, cfg, path)
-		pokeCh := make(chan struct{}, 1)
-		configDirty := &atomic.Bool{}
-		reloadReqCh := make(chan reloadRequest)
-		cityCtx, cityCancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		mc := &managedCity{name: cityName, cancel: cityCancel, done: done, closer: fr}
-
-		convergenceReqCh := make(chan convergenceRequest, 16)
-		controlDispatcherCh := make(chan struct{}, 1)
-
-		var cityRuntime *CityRuntime
-		if err := runPostPrepareStep("building_city_runtime", func() error {
-			cityRuntime = newCityRuntime(CityRuntimeParams{
-				CityPath:                path,
-				CityName:                cityName,
-				TomlPath:                tomlPath,
-				WatchTargets:            watchTargets,
-				ConfigRev:               configRev,
-				ConfigDirty:             configDirty,
-				Cfg:                     cfg,
-				SP:                      sp,
-				Publication:             publication,
-				BuildFn:                 supervisorBuildAgentsFn(path, cityName, stderr),
-				BuildFnWithSessionBeads: supervisorBuildAgentsFnWithSessionBeads(path, cityName, stderr),
-				Dops:                    dops,
-				Rec:                     rec,
-				PoolSessions:            poolSessions,
-				PoolDeathHandlers:       poolDeathHandlers,
-				ReloadReqCh:             reloadReqCh,
-				ConvergenceReqCh:        convergenceReqCh,
-				PokeCh:                  pokeCh,
-				ControlDispatcherCh:     controlDispatcherCh,
-				OnStarted: func() {
-					cr.UpdateCallback(path, func(m *managedCity) {
-						m.started = true
-					})
-				},
-				OnStatus: func(status string) {
-					cr.UpdateCallback(path, func(m *managedCity) {
-						m.status = status
-					})
-				},
-				LogPrefix: "gc supervisor",
-				Stdout:    stdout,
-				Stderr:    stderr,
-			})
-			return nil
-		}); err != nil {
-			recordInitFailure(cityName, fmt.Sprintf("city runtime: %v", err))
-			continue
-		}
-		mc.cr = cityRuntime
-
-		// Wire API state.
-		var cs *controllerState
-		if err := runPostPrepareStep("opening_controller_state", func() error {
-			cs = newControllerState(cityCtx, cfg, sp, eventProv, cityName, path)
-			return nil
-		}); err != nil {
-			recordInitFailure(cityName, fmt.Sprintf("controller state: %v", err))
-			continue
-		}
-		cs.ct = cityRuntime.crashTrack()
-		cs.pokeCh = pokeCh
-		cs.configDirty = configDirty
-		cs.services = cityRuntime.svc
-		cs.startBeadEventWatcher(cityCtx)
-		cityRuntime.setControllerState(cs)
-
-		// Run pool on_boot hooks (same as runController does).
-		if err := runPostPrepareStep("running_pool_on_boot", func() error {
-			runPoolOnBoot(cfg, path, shellRunHook, stderr)
-			return nil
-		}); err != nil {
-			recordInitFailure(cityName, fmt.Sprintf("pool on_boot: %v", err))
-			continue
-		}
-
-		// Insert into map BEFORE launching goroutine to prevent races
-		// where an early panic deletes a non-existent entry, leaving a
-		// zombie after the post-launch insertion.
-		alreadyRunning := publishManagedCity(cr, path, mc)
-		if alreadyRunning {
-			cr.BatchUpdate(func(
-				_ map[string]*managedCity,
-				initStatus map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(initStatus, path)
-			})
-			cityCancel()
-			cityRuntime.shutdown()
-			if fr != nil {
-				fr.Close() //nolint:errcheck
-			}
-			continue
-		}
-
-		// Acquire controller lock to prevent split-brain with standalone
-		// controllers (mirrors runController in controller.go).
-		lock, lockErr := acquireControllerLock(path)
-		if lockErr != nil {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': controller lock: %v\n", cityName, lockErr) //nolint:errcheck
-			cityCancel()
-			cityRuntime.shutdown()
-			if fr != nil {
-				fr.Close() //nolint:errcheck
-			}
-			cr.BatchUpdate(func(
-				cities map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(cities, path)
-			})
-			recordInitFailure(cityName, fmt.Sprintf("controller lock: %v", lockErr))
-			continue
-		}
-
-		// Start controller socket AFTER the alreadyRunning check so we
-		// never destroy a live city's socket or leak a listener.
-		sockPath := filepath.Join(path, ".gc", "controller.sock")
-		lis, lisErr := startControllerSocket(path, cityCancel, configDirty, reloadReqCh, convergenceReqCh, pokeCh, controlDispatcherCh)
-		if lisErr != nil {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': controller socket: %v\n", cityName, lisErr) //nolint:errcheck
-			lock.Close()                                                                               //nolint:errcheck // no socket to race with
-			cityCancel()
-			cityRuntime.shutdown()
-			if fr != nil {
-				fr.Close() //nolint:errcheck
-			}
-			cr.BatchUpdate(func(
-				cities map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(cities, path)
-			})
-			recordInitFailure(cityName, fmt.Sprintf("controller socket: %v", lisErr))
-			continue
-		}
-
-		// Generate controller token for convergence ACL
-		// (mirrors runController in controller.go).
-		controllerToken, tokenErr := convergence.GenerateToken()
-		if tokenErr != nil {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': controller token: %v\n", cityName, tokenErr) //nolint:errcheck
-			lis.Close()                                                                                 //nolint:errcheck
-			os.Remove(sockPath)                                                                         //nolint:errcheck
-			lock.Close()                                                                                //nolint:errcheck // lock released last
-			cityCancel()
-			cityRuntime.shutdown()
-			if fr != nil {
-				fr.Close() //nolint:errcheck
-			}
-			cr.BatchUpdate(func(
-				cities map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(cities, path)
-			})
-			recordInitFailure(cityName, fmt.Sprintf("controller token: %v", tokenErr))
-			continue
-		}
-		_ = controllerToken // available for future waves via function parameters
-		if err := convergence.WriteToken(path, controllerToken); err != nil {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': writing controller token: %v\n", cityName, err) //nolint:errcheck
-			lis.Close()                                                                                    //nolint:errcheck
-			os.Remove(sockPath)                                                                            //nolint:errcheck
-			lock.Close()                                                                                   //nolint:errcheck // lock released last
-			cityCancel()
-			cityRuntime.shutdown()
-			if fr != nil {
-				fr.Close() //nolint:errcheck
-			}
-			cr.BatchUpdate(func(
-				cities map[string]*managedCity,
-				_ map[string]cityInitProgress,
-				_ map[string]*initFailRecord,
-				_ map[string]*panicRecord,
-			) {
-				delete(cities, path)
-			})
-			recordInitFailure(cityName, fmt.Sprintf("controller token write: %v", err))
-			continue
-		}
-
-		// Capture the socket's os.FileInfo so the goroutine can perform
-		// ownership-safe socket removal on exit via os.SameFile — a
-		// replacement city that re-bound the same path won't have its
-		// socket unlinked. Uses os.SameFile for cross-platform safety.
-		sockInfo, _ := os.Stat(sockPath)
-
-		// Disable automatic socket unlinking on listener close so our
-		// ownership-safe removal logic is the sole path for cleanup.
-		// Without this, l.Close() unconditionally unlinks the socket
-		// file, defeating the SameFile check.
-		if ul, ok := lis.(*net.UnixListener); ok {
-			ul.SetUnlinkOnClose(false)
-		}
-
-		go func(n, p string, cityFr *events.FileRecorder, l net.Listener, sock string, origSockInfo os.FileInfo, lk *os.File) {
-			// Recovery and close(done) defer is pushed FIRST so it
-			// executes LAST (Go LIFO), preserving the invariant that
-			// completion is signaled only after all resource cleanup.
-			defer func() {
-				if r := recover(); r != nil {
-					fmt.Fprintf(stderr, "gc supervisor: city '%s' panicked: %v\n", n, r) //nolint:errcheck
-					// Gracefully stop agents so they aren't orphaned.
-					// Wrap in recovery to prevent nested panic from crashing
-					// the entire supervisor.
-					func() {
-						defer func() { recover() }() //nolint:errcheck
-						cityRuntime.shutdown()
-					}()
-					if err := shutdownBeadsProvider(p); err != nil {
-						fmt.Fprintf(stderr, "gc supervisor: city '%s': bead store: %v\n", n, err) //nolint:errcheck
-					}
-					// Close the file recorder (only on panic — normal exit
-					// leaves it for the external caller via mc.closer).
-					if cityFr != nil {
-						cityFr.Close() //nolint:errcheck
-					}
-					// Record panic for crash-loop backoff and remove from
-					// cities map in a single batch update.
-					cr.BatchUpdate(func(
-						cities map[string]*managedCity,
-						_ map[string]cityInitProgress,
-						_ map[string]*initFailRecord,
-						panicHistory map[string]*panicRecord,
-					) {
-						pr := panicHistory[p]
-						if pr == nil {
-							pr = &panicRecord{}
-							panicHistory[p] = pr
-						}
-						pr.count++
-						// Exponential backoff: 10s, 20s, 40s, ... capped at 5 min.
-						exp := pr.count - 1
-						if exp > 5 {
-							exp = 5 // prevent int overflow at high panic counts
-						}
-						delay := time.Duration(10<<exp) * time.Second
-						if delay > 5*time.Minute {
-							delay = 5 * time.Minute
-						}
-						pr.backoff = time.Now().Add(delay)
-						fmt.Fprintf(stderr, "gc supervisor: city '%s' panic #%d, next retry in %s\n", n, pr.count, delay) //nolint:errcheck
-						deleteManagedCityIfCurrent(cities, p, mc)
-					})
-				} else {
-					// Normal exit (context canceled) — reset panic counter
-					// and remove from map in a single critical section.
-					cr.BatchUpdate(func(
-						cities map[string]*managedCity,
-						_ map[string]cityInitProgress,
-						_ map[string]*initFailRecord,
-						panicHistory map[string]*panicRecord,
-					) {
-						delete(panicHistory, p)
-						deleteManagedCityIfCurrent(cities, p, mc)
-					})
-				}
-				// Signal completion last — ensures all cleanup is done before
-				// waiters (shutdown/unregister paths) proceed.
-				close(done)
-			}()
-			// Resource cleanup defers pushed AFTER recovery/done so they
-			// execute BEFORE it in LIFO order: resources are released,
-			// then done is closed.
-			defer lk.Close()                 //nolint:errcheck // release controller lock (last released)
-			defer convergence.RemoveToken(p) //nolint:errcheck // best-effort cleanup
-			defer func() {
-				// Ownership-safe socket removal: only unlink if the
-				// on-disk file is the same one we created, so a
-				// replacement city's socket is never destroyed.
-				if origSockInfo != nil {
-					if cur, err := os.Stat(sock); err == nil {
-						if os.SameFile(origSockInfo, cur) {
-							os.Remove(sock) //nolint:errcheck
-						}
-					}
-				}
-			}()
-			defer l.Close() //nolint:errcheck // close listener (after socket removal)
-			defer telemetry.RecordControllerLifecycle(context.Background(), "stopped")
-			cityRuntime.run(cityCtx)
-		}(cityName, path, fr, lis, sockPath, sockInfo, lock)
-
-		rec.Record(events.Event{Type: events.ControllerStarted, Actor: "gc"})
-		// Signal city.ready on the supervisor event bus so clients
-		// that POST /v0/city and subscribe to /v0/events/stream
-		// observe completion without polling. Handler returned 202
-		// synchronously; this event is the async completion signal.
-		readyPayload, readyErr := json.Marshal(api.CityReadyPayload{Name: cityName, Path: path})
-		if readyErr == nil {
-			rec.Record(events.Event{
-				Type:    events.CityReady,
-				Actor:   "gc",
-				Subject: cityName,
-				Payload: readyPayload,
-			})
-		}
-		telemetry.RecordControllerLifecycle(context.Background(), "started")
-		fmt.Fprintf(stdout, "Launching city '%s' (%s)\n", cityName, path) //nolint:errcheck
+		recordInitFailure(cityName, fmt.Sprintf("session provider: %v", spErr))
+		return
 	}
+
+	// Fail-fast image pre-check for container providers (same as doStart).
+	if err := checkSupervisorCityAgentImages(runPostPrepareStep, sp, cfg, stderr); err != nil {
+		cr.BatchUpdate(func(
+			_ map[string]*managedCity,
+			initStatus map[string]cityInitProgress,
+			_ map[string]*initFailRecord,
+			_ map[string]*panicRecord,
+		) {
+			delete(initStatus, path)
+		})
+		recordInitFailure(cityName, err.Error())
+		return
+	}
+
+	eventResources := openSupervisorCityEventResources(path, stderr)
+	runtimeInputs := buildSupervisorCityRuntimeInputs(cfg, prov, cityName, path, sp, stderr)
+	channels := runtimeInputs.channels
+	fr := eventResources.file
+	mc := &managedCity{name: cityName, cancel: channels.cityCancel, done: channels.done, closer: fr}
+
+	var cityRuntime *CityRuntime
+	if err := runPostPrepareStep("building_city_runtime", func() error {
+		cityRuntime = buildSupervisorCityRuntime(*prep, publication, sp, eventResources, runtimeInputs, cr, stdout, stderr)
+		return nil
+	}); err != nil {
+		recordInitFailure(cityName, fmt.Sprintf("city runtime: %v", err))
+		return
+	}
+	mc.cr = cityRuntime
+
+	// Wire API state.
+	if err := runPostPrepareStep("opening_controller_state", func() error {
+		_ = openSupervisorControllerState(*prep, sp, eventResources, runtimeInputs, cityRuntime)
+		return nil
+	}); err != nil {
+		recordInitFailure(cityName, fmt.Sprintf("controller state: %v", err))
+		return
+	}
+
+	// Run pool on_boot hooks (same as runController does).
+	if err := runPostPrepareStep("running_pool_on_boot", func() error {
+		runPoolOnBoot(prep.cfg, prep.path, shellRunHook, stderr)
+		return nil
+	}); err != nil {
+		recordInitFailure(cityName, fmt.Sprintf("pool on_boot: %v", err))
+		return
+	}
+
+	launchSupervisorCity(supervisorCityLaunchState{
+		prep:           *prep,
+		registry:       cr,
+		inputs:         runtimeInputs,
+		eventResources: eventResources,
+		cityRuntime:    cityRuntime,
+		managed:        mc,
+		stdout:         stdout,
+		stderr:         stderr,
+	})
 }
 
 var supervisorLoadWarningSeen sync.Map
@@ -1640,19 +1845,38 @@ func loadSupervisorCityConfig(cityPath string) (*config.City, *config.Provenance
 // that cmd_start.go performs before runController. Without these, cities
 // would have no formulas, no bead stores, and no resolved rig paths.
 func prepareCityForSupervisor(cityPath, cityName string, cfg *config.City, stderr io.Writer, progress func(string)) error {
-	runStep := func(status string, fn func() error) error {
-		if progress != nil && status != "" {
-			progress(status)
-		}
-		started := time.Now()
-		err := fn()
-		if dur := time.Since(started); dur > time.Second {
-			fmt.Fprintf(stderr, "gc supervisor: city '%s': %s took %s\n", cityName, status, dur.Round(10*time.Millisecond)) //nolint:errcheck
-		}
+	if err := validateSupervisorCityConfig(cfg); err != nil {
 		return err
 	}
+	refreshSupervisorCityArtifacts(cityPath, cityName, stderr)
+	ensureInitArtifacts(cityPath, stderr, "gc supervisor")
+	if err := prepareSupervisorBeads(cityPath, cityName, cfg, stderr, progress); err != nil {
+		return err
+	}
+	resolveSupervisorFormulas(cityPath, cityName, cfg, stderr, progress)
+	pruneSupervisorLegacyScripts(cityPath, cityName, cfg, stderr, progress)
+	if err := validateSupervisorAgents(cfg, cityName, stderr, progress); err != nil {
+		return err
+	}
+	if err := prepareSupervisorSkills(cityPath, cityName, cfg, stderr, progress); err != nil {
+		return err
+	}
+	return validateSupervisorHooks(cfg, cityName, stderr, progress)
+}
 
-	// Validate rigs.
+func runSupervisorInitStep(cityName string, stderr io.Writer, progress func(string), status string, fn func() error) error {
+	if progress != nil && status != "" {
+		progress(status)
+	}
+	started := time.Now()
+	err := fn()
+	if dur := time.Since(started); dur > time.Second {
+		fmt.Fprintf(stderr, "gc supervisor: city '%s': %s took %s\n", cityName, status, dur.Round(10*time.Millisecond)) //nolint:errcheck
+	}
+	return err
+}
+
+func validateSupervisorCityConfig(cfg *config.City) error {
 	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
 		return fmt.Errorf("validate rigs: %w", err)
 	}
@@ -1662,42 +1886,36 @@ func prepareCityForSupervisor(cityPath, cityName string, cfg *config.City, stder
 	if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
 		return fmt.Errorf("validate services: %w", err)
 	}
+	return nil
+}
 
-	// Refresh builtin packs after config validation so commands and managed
-	// provider assets are present before the bead lifecycle starts.
-	// gc-beads-bd now ships inside the bd pack's assets/scripts/ and is
-	// materialized alongside the rest of the pack content.
+func refreshSupervisorCityArtifacts(cityPath, cityName string, stderr io.Writer) {
 	if err := MaterializeBuiltinPacks(cityPath); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: city '%s': builtin packs: %v\n", cityName, err) //nolint:errcheck
-		// Non-fatal.
 	}
+}
 
-	// Install local agent hooks after builtin packs are refreshed.
-	ensureInitArtifacts(cityPath, stderr, "gc supervisor")
-
-	// Resolve rig paths and start bead store lifecycle.
+func prepareSupervisorBeads(cityPath, cityName string, cfg *config.City, stderr io.Writer, progress func(string)) error {
 	resolveRigPaths(cityPath, cfg.Rigs)
-	if err := runStep("starting_bead_store", func() error {
+	if err := runSupervisorInitStep(cityName, stderr, progress, "starting_bead_store", func() error {
 		return startBeadsLifecycle(cityPath, cityName, cfg, stderr)
 	}); err != nil {
 		return fmt.Errorf("beads lifecycle: %w", err)
 	}
-
-	// Post-startup bead provider health check.
-	if err := runStep("checking_bead_store_health", func() error {
+	if err := runSupervisorInitStep(cityName, stderr, progress, "checking_bead_store_health", func() error {
 		return healthBeadsProvider(cityPath)
 	}); err != nil {
 		fmt.Fprintf(stderr, "gc supervisor: city '%s': beads health: %v\n", cityName, err) //nolint:errcheck
-		// Non-fatal.
 	}
+	return nil
+}
 
-	// Resolve formula symlinks.
-	// System formulas/orders now arrive via the core bootstrap pack.
+func resolveSupervisorFormulas(cityPath, cityName string, cfg *config.City, stderr io.Writer, progress func(string)) {
 	if progress != nil {
 		progress("resolving_formulas")
 	}
 	if len(cfg.FormulaLayers.City) > 0 {
-		if err := runStep("resolving_city_formulas", func() error {
+		if err := runSupervisorInitStep(cityName, stderr, progress, "resolving_city_formulas", func() error {
 			return ResolveFormulas(cityPath, cfg.FormulaLayers.City)
 		}); err != nil {
 			fmt.Fprintf(stderr, "gc supervisor: city '%s': city formulas: %v\n", cityName, err) //nolint:errcheck
@@ -1706,80 +1924,72 @@ func prepareCityForSupervisor(cityPath, cityName string, cfg *config.City, stder
 	for _, r := range cfg.Rigs {
 		layers, ok := cfg.FormulaLayers.Rigs[r.Name]
 		if !ok || len(layers) == 0 {
-			// Rigs without explicit formula layers inherit city formulas
-			// so pool agents can use default sling formulas (mol-do-work).
 			layers = cfg.FormulaLayers.City
 		}
-		if len(layers) > 0 {
-			status := fmt.Sprintf("resolving_rig_formulas:%s", r.Name)
-			if err := runStep(status, func() error {
-				return ResolveFormulas(r.Path, layers)
-			}); err != nil {
-				fmt.Fprintf(stderr, "gc supervisor: city '%s': rig %q formulas: %v\n", cityName, r.Name, err) //nolint:errcheck
-			}
+		if len(layers) == 0 {
+			continue
+		}
+		status := fmt.Sprintf("resolving_rig_formulas:%s", r.Name)
+		if err := runSupervisorInitStep(cityName, stderr, progress, status, func() error {
+			return ResolveFormulas(r.Path, layers)
+		}); err != nil {
+			fmt.Fprintf(stderr, "gc supervisor: city '%s': rig %q formulas: %v\n", cityName, r.Name, err) //nolint:errcheck
 		}
 	}
+}
 
-	// Prune legacy top-level scripts/ symlinks left by pre-PackV2 runtimes.
+func pruneSupervisorLegacyScripts(cityPath, cityName string, cfg *config.City, stderr io.Writer, progress func(string)) {
 	if progress != nil {
 		progress("pruning_legacy_scripts")
 	}
 	pruneLegacyConfiguredScripts(cityPath, cfg, func(scope string, err error) {
 		fmt.Fprintf(stderr, "gc supervisor: city '%s': pruning legacy %s scripts: %v\n", cityName, scope, err) //nolint:errcheck
 	})
+}
 
-	// Validate agents.
-	if err := runStep("validating_agents", func() error {
+func validateSupervisorAgents(cfg *config.City, cityName string, stderr io.Writer, progress func(string)) error {
+	if err := runSupervisorInitStep(cityName, stderr, progress, "validating_agents", func() error {
 		return config.ValidateAgents(cfg.Agents)
 	}); err != nil {
 		return fmt.Errorf("validate agents: %w", err)
 	}
+	return nil
+}
 
-	// Skill collision validation precedes materialization so a
-	// collision cannot produce half-written sinks. Errors abort the
-	// tick without touching materialization state; the operator
-	// sees the collision message on the supervisor's stderr stream.
-	if err := runStep("validating_skill_collisions", func() error {
+func prepareSupervisorSkills(cityPath, cityName string, cfg *config.City, stderr io.Writer, progress func(string)) error {
+	if err := runSupervisorInitStep(cityName, stderr, progress, "validating_skill_collisions", func() error {
 		return checkSkillCollisions(cfg, cityPath)
 	}); err != nil {
 		return fmt.Errorf("validate skill collisions: %w", err)
 	}
-
-	// Stage-1 skill materialization. Runs on every tick so
-	// catalog edits land without requiring a supervisor restart.
-	// Idempotent — converged passes create nothing new.
-	// runStage1SkillMaterialization logs all errors inline and
-	// returns nil; this step cannot fail the tick.
-	_ = runStep("materializing_skills", func() error {
+	_ = runSupervisorInitStep(cityName, stderr, progress, "materializing_skills", func() error {
 		return runStage1SkillMaterialization(cityPath, cfg, stderr)
 	})
-
-	if err := runStep("projecting_mcp", func() error {
+	if err := runSupervisorInitStep(cityName, stderr, progress, "projecting_mcp", func() error {
 		return runStage1MCPProjection(cityPath, cfg, exec.LookPath, stderr)
 	}); err != nil {
 		return fmt.Errorf("project MCP: %w", err)
 	}
+	return nil
+}
 
-	// Validate install_agent_hooks (workspace + all agents).
-	if err := runStep("validating_hooks", func() error {
-		if ih := cfg.Workspace.InstallAgentHooks; len(ih) > 0 {
-			if err := hooks.Validate(ih); err != nil {
+func validateSupervisorHooks(cfg *config.City, cityName string, stderr io.Writer, progress func(string)) error {
+	return runSupervisorInitStep(cityName, stderr, progress, "validating_hooks", func() error {
+		if len(cfg.Workspace.InstallAgentHooks) > 0 {
+			if err := hooks.Validate(cfg.Workspace.InstallAgentHooks); err != nil {
 				return fmt.Errorf("workspace hooks: %w", err)
 			}
 		}
 		for _, a := range cfg.Agents {
-			if len(a.InstallAgentHooks) > 0 {
-				if err := hooks.Validate(a.InstallAgentHooks); err != nil {
-					return fmt.Errorf("agent %q hooks: %w", a.QualifiedName(), err)
-				}
+			if len(a.InstallAgentHooks) == 0 {
+				continue
+			}
+			if err := hooks.Validate(a.InstallAgentHooks); err != nil {
+				return fmt.Errorf("agent %q hooks: %w", a.QualifiedName(), err)
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-
-	return nil
+	})
 }
 
 // effectiveProviderName returns the provider name respecting GC_SESSION env override.
@@ -1802,7 +2012,11 @@ func supervisorBuildAgentsFn(cityPath, cityName string, stderr io.Writer) func(*
 func supervisorBuildAgentsFnWithSessionBeads(cityPath, cityName string, stderr io.Writer) func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult {
 	beaconTime := time.Now()
 	return func(c *config.City, sp runtime.Provider, store beads.Store, rigStores map[string]beads.Store, sessionBeads *sessionBeadSnapshot, trace *sessionReconcilerTraceCycle) DesiredStateResult {
-		return buildDesiredStateWithSessionBeads(cityName, cityPath, beaconTime, c, sp, store, rigStores, sessionBeads, trace, stderr)
+		return buildDesiredStateWithSessionBeads(desiredStateBuildRequest{
+			cityName: cityName, cityPath: cityPath, beaconTime: beaconTime,
+			cfg: c, sp: sp, store: store, rigStores: rigStores,
+			sessionBeads: sessionBeads, trace: trace, stderr: stderr,
+		})
 	}
 }
 

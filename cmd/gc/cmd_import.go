@@ -35,20 +35,9 @@ var (
 const cityPackSchema = 1
 
 type cityPackManifest struct {
-	Pack                  config.PackMeta                `toml:"pack"`
-	Imports               map[string]config.Import       `toml:"imports,omitempty"`
-	AgentDefaults         config.AgentDefaults           `toml:"agent_defaults,omitempty"`
-	Defaults              cityPackDefaults               `toml:"defaults,omitempty"`
-	DefaultRigImportOrder []string                       `toml:"-"`
-	Agents                []config.Agent                 `toml:"agent,omitempty"`
-	NamedSessions         []config.NamedSession          `toml:"named_session,omitempty"`
-	Services              []config.Service               `toml:"service,omitempty"`
-	Providers             map[string]config.ProviderSpec `toml:"providers,omitempty"`
-	Formulas              config.FormulasConfig          `toml:"formulas,omitempty"`
-	Patches               config.Patches                 `toml:"patches,omitempty"`
-	Doctor                []config.PackDoctorEntry       `toml:"doctor,omitempty"`
-	Commands              []config.PackCommandEntry      `toml:"commands,omitempty"`
-	Global                config.PackGlobal              `toml:"global,omitempty"`
+	CityPackManifestBody
+	Defaults              cityPackDefaults `toml:"defaults,omitempty"`
+	DefaultRigImportOrder []string         `toml:"-"`
 }
 
 type cityPackDefaults struct {
@@ -59,7 +48,8 @@ type cityPackRigDefaults struct {
 	Imports map[string]config.Import `toml:"imports,omitempty"`
 }
 
-type cityPackManifestBody struct {
+// CityPackManifestBody contains the persisted pack manifest fields.
+type CityPackManifestBody struct {
 	Pack          config.PackMeta                `toml:"pack"`
 	Imports       map[string]config.Import       `toml:"imports,omitempty"`
 	AgentDefaults config.AgentDefaults           `toml:"agent_defaults,omitempty"`
@@ -241,7 +231,7 @@ func newImportWhyCmd(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func resolveImportRoot() (string, error) {
-	if raw := strings.TrimSpace(cityFlag); raw != "" {
+	if raw := strings.TrimSpace(cityFlag.String()); raw != "" {
 		return validateImportRootPath(raw)
 	}
 	if raw, ok := resolveExplicitImportPathEnv(); ok {
@@ -313,7 +303,7 @@ func (s *importScopeState) isRootPackScope() bool {
 }
 
 func loadImportScopeFS(fs fsys.FS, cityPath string) (*importScopeState, error) {
-	targetRig := strings.TrimSpace(rigFlag)
+	targetRig := strings.TrimSpace(rigFlag.String())
 	if targetRig == "" {
 		manifest, err := loadCityPackManifestFS(fs, cityPath)
 		if err != nil {
@@ -365,24 +355,17 @@ func collectAllImportsFS(fs fsys.FS, cityPath string) (map[string]config.Import,
 	if err != nil {
 		return nil, err
 	}
-	for name, imp := range packManifest.Imports {
-		all["pack:"+name] = imp
-	}
-	if len(packManifest.Defaults.Rig.Imports) > 0 {
-		defaults, err := config.LoadRootPackDefaultRigImports(fs, cityPath)
-		if err != nil {
-			return nil, err
-		}
-		for _, bound := range defaults {
-			all["default-rig:"+bound.Binding] = bound.Import
-		}
+	addNamedImports(all, "pack:", packManifest.Imports)
+	if err := addDefaultRigImports(fs, cityPath, packManifest, all); err != nil {
+		return nil, err
 	}
 
-	if _, err := fs.Stat(filepath.Join(cityPath, "city.toml")); err != nil {
-		if os.IsNotExist(err) {
-			return all, nil
-		}
+	cityExists, err := cityImportManifestExists(fs, cityPath)
+	if err != nil {
 		return nil, err
+	}
+	if !cityExists {
+		return all, nil
 	}
 
 	cfg, err := loadCityImportManifestFS(fs, cityPath)
@@ -390,11 +373,40 @@ func collectAllImportsFS(fs fsys.FS, cityPath string) (map[string]config.Import,
 		return nil, err
 	}
 	for _, rig := range cfg.Rigs {
-		for name, imp := range rig.Imports {
-			all["rig:"+rig.Name+":"+name] = imp
-		}
+		addNamedImports(all, "rig:"+rig.Name+":", rig.Imports)
 	}
 	return all, nil
+}
+
+func addNamedImports(all map[string]config.Import, prefix string, imports map[string]config.Import) {
+	for name, imp := range imports {
+		all[prefix+name] = imp
+	}
+}
+
+func addDefaultRigImports(fs fsys.FS, cityPath string, packManifest *cityPackManifest, all map[string]config.Import) error {
+	if len(packManifest.Defaults.Rig.Imports) == 0 {
+		return nil
+	}
+	defaults, err := config.LoadRootPackDefaultRigImports(fs, cityPath)
+	if err != nil {
+		return err
+	}
+	for _, bound := range defaults {
+		all["default-rig:"+bound.Binding] = bound.Import
+	}
+	return nil
+}
+
+func cityImportManifestExists(fs fsys.FS, cityPath string) (bool, error) {
+	_, err := fs.Stat(filepath.Join(cityPath, "city.toml"))
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 func collectInspectableImportsFS(fs fsys.FS, cityPath string, scope *importScopeState) (map[string]config.Import, error) {
@@ -469,78 +481,98 @@ func findImportRigIndex(cityPath string, rigs []config.Rig, target string) (int,
 
 //nolint:unparam // keep fs injectable for parity with the other import helpers and direct tests.
 func doImportAdd(fs fsys.FS, cityPath, source, nameOverride, versionFlag string, stdout, stderr io.Writer) int {
-	scope, err := loadImportScopeFS(fs, cityPath)
+	plan, err := prepareImportAdd(fs, cityPath, source, nameOverride, versionFlag)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import add: %v\n", err) //nolint:errcheck
 		return 1
 	}
-
-	source, gitBacked, err := normalizeImportAddSource(fs, cityPath, source)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
+	if err := persistImportAdd(fs, cityPath, plan); err != nil {
+		fmt.Fprintf(stderr, "gc import add %q: %v\n", plan.source, err) //nolint:errcheck
 		return 1
 	}
+	fmt.Fprintf(stdout, "Added import %q from %s\n", plan.name, plan.source) //nolint:errcheck
+	return 0
+}
 
+type importAddPlan struct {
+	scope   *importScopeState
+	name    string
+	source  string
+	version string
+}
+
+func prepareImportAdd(fs fsys.FS, cityPath, source, nameOverride, versionFlag string) (importAddPlan, error) {
+	scope, err := loadImportScopeFS(fs, cityPath)
+	if err != nil {
+		return importAddPlan{}, err
+	}
+	normalizedSource, gitBacked, err := normalizeImportAddSource(fs, cityPath, source)
+	if err != nil {
+		return importAddPlan{}, fmt.Errorf("%q: %w", source, err)
+	}
+	name, err := validateImportAddName(scope, normalizedSource, nameOverride)
+	if err != nil {
+		return importAddPlan{}, err
+	}
+	version, err := resolveImportAddVersion(normalizedSource, gitBacked, versionFlag)
+	if err != nil {
+		return importAddPlan{}, err
+	}
+	return importAddPlan{scope: scope, name: name, source: normalizedSource, version: version}, nil
+}
+
+func validateImportAddName(scope *importScopeState, source, nameOverride string) (string, error) {
 	name := nameOverride
 	if name == "" {
 		name = deriveImportName(source)
 	}
 	if name == "" {
-		fmt.Fprintln(stderr, "gc import add: could not derive import name; use --name") //nolint:errcheck
-		return 1
+		return "", fmt.Errorf("could not derive import name; use --name")
 	}
 	if strings.HasPrefix(name, "default-rig:") {
-		fmt.Fprintf(stderr, "gc import add: import name %q uses reserved prefix \"default-rig:\"\n", name) //nolint:errcheck
-		return 1
+		return "", fmt.Errorf("import name %q uses reserved prefix \"default-rig:\"", name)
 	}
 	if _, exists := scope.imports[name]; exists {
-		fmt.Fprintf(stderr, "gc import add: import %q already exists\n", name) //nolint:errcheck
-		return 1
+		return "", fmt.Errorf("import %q already exists", name)
 	}
+	return name, nil
+}
 
-	version := versionFlag
-	if gitBacked {
-		if hasRepositoryRefInSource(source) {
-			fmt.Fprintf(stderr, "gc import add %q: embed refs in --version, not in the source URL\n", source) //nolint:errcheck
-			return 1
+func resolveImportAddVersion(source string, gitBacked bool, versionFlag string) (string, error) {
+	if !gitBacked {
+		if versionFlag != "" {
+			return "", fmt.Errorf("import %q: --version is only valid for git-backed imports", source)
 		}
-		if version == "" {
-			version, err = defaultImportVersionForSource(source)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
-				return 1
-			}
-		}
-	} else if version != "" {
-		fmt.Fprintf(stderr, "gc import add %q: --version is only valid for git-backed imports\n", source) //nolint:errcheck
-		return 1
+		return "", nil
 	}
+	if hasRepositoryRefInSource(source) {
+		return "", fmt.Errorf("import %q: embed refs in --version, not in the source URL", source)
+	}
+	if versionFlag != "" {
+		return versionFlag, nil
+	}
+	version, err := defaultImportVersionForSource(source)
+	if err != nil {
+		return "", fmt.Errorf("import %q: %w", source, err)
+	}
+	return version, nil
+}
 
-	scope.imports[name] = config.Import{
-		Source:  source,
-		Version: version,
-	}
+func persistImportAdd(fs fsys.FS, cityPath string, plan importAddPlan) error {
+	plan.scope.imports[plan.name] = config.Import{Source: plan.source, Version: plan.version}
 	allImports, err := collectAllImportsFS(fs, cityPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
-		return 1
+		return err
 	}
-	allImports[scope.syntheticKey(name)] = scope.imports[name]
+	allImports[plan.scope.syntheticKey(plan.name)] = plan.scope.imports[plan.name]
 	lock, err := syncImports(cityPath, allImports, packman.InstallResolveIfNeeded)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
-		return 1
+		return err
 	}
-	if err := scope.save(); err != nil {
-		fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
-		return 1
+	if err := plan.scope.save(); err != nil {
+		return err
 	}
-	if err := writeImportLockfile(fs, cityPath, lock); err != nil {
-		fmt.Fprintf(stderr, "gc import add %q: %v\n", source, err) //nolint:errcheck
-		return 1
-	}
-	fmt.Fprintf(stdout, "Added import %q from %s\n", name, source) //nolint:errcheck
-	return 0
+	return writeImportLockfile(fs, cityPath, lock)
 }
 
 //nolint:unparam // FS seam is intentional for command tests and symmetry with doImportAdd.
@@ -691,32 +723,7 @@ func doImportUpgrade(cityPath, target string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var lock *packman.Lockfile
-	if target == "" {
-		lock, err = syncImports(cityPath, allImports, packman.InstallUpgrade)
-	} else {
-		inspectImports, inspectErr := collectInspectableImportsFS(fsys.OSFS{}, cityPath, scope)
-		if inspectErr != nil {
-			fmt.Fprintf(stderr, "gc import upgrade: %v\n", inspectErr) //nolint:errcheck
-			return 1
-		}
-		targetImp, ok := lookupInspectableImport(target, inspectImports)
-		if !ok {
-			fmt.Fprintf(stderr, "gc import upgrade: import %q not found\n", target) //nolint:errcheck
-			return 1
-		}
-		if !isRemoteImportSource(targetImp.Source) {
-			fmt.Fprintf(stderr, "gc import upgrade: import %q is a path import and cannot be upgraded\n", target) //nolint:errcheck
-			return 1
-		}
-		lock, err = syncImportsSelective(cityPath, allImports, map[string]struct{}{
-			targetImp.Source: {},
-		})
-		if err != nil {
-			fmt.Fprintf(stderr, "gc import upgrade %q: %v\n", target, err) //nolint:errcheck
-			return 1
-		}
-	}
+	lock, err := resolveImportUpgrade(cityPath, target, scope, allImports)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc import upgrade: %v\n", err) //nolint:errcheck
 		return 1
@@ -733,29 +740,36 @@ func doImportUpgrade(cityPath, target string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func doImportList(cityPath string, tree bool, stdout, stderr io.Writer) int {
-	scope, err := loadImportScopeFS(fsys.OSFS{}, cityPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc import list: %v\n", err) //nolint:errcheck
-		return 1
-	}
-	lock, err := readImportLockfile(fsys.OSFS{}, cityPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc import list: %v\n", err) //nolint:errcheck
-		return 1
+func resolveImportUpgrade(cityPath, target string, scope *importScopeState, allImports map[string]config.Import) (*packman.Lockfile, error) {
+	if target == "" {
+		return syncImports(cityPath, allImports, packman.InstallUpgrade)
 	}
 	inspectImports, err := collectInspectableImportsFS(fsys.OSFS{}, cityPath, scope)
 	if err != nil {
+		return nil, err
+	}
+	targetImp, ok := lookupInspectableImport(target, inspectImports)
+	if !ok {
+		return nil, fmt.Errorf("import %q not found", target)
+	}
+	if !isRemoteImportSource(targetImp.Source) {
+		return nil, fmt.Errorf("import %q is a path import and cannot be upgraded", target)
+	}
+	lock, err := syncImportsSelective(cityPath, allImports, map[string]struct{}{targetImp.Source: {}})
+	if err != nil {
+		return nil, fmt.Errorf("import %q: %w", target, err)
+	}
+	return lock, nil
+}
+
+func doImportList(cityPath string, tree bool, stdout, stderr io.Writer) int {
+	list, err := loadImportListData(cityPath)
+	if err != nil {
 		fmt.Fprintf(stderr, "gc import list: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	var directNames []string
-	for name := range inspectImports {
-		directNames = append(directNames, name)
-	}
-	sort.Strings(directNames)
 	if tree {
-		if err := writeImportTree(stdout, inspectImports, lock); err != nil {
+		if err := writeImportTree(stdout, list.inspectImports, list.lock); err != nil {
 			fmt.Fprintf(stderr, "gc import list: %v\n", err) //nolint:errcheck
 			return 1
 		}
@@ -767,30 +781,72 @@ func doImportList(cityPath string, tree bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gc import list: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	allowLockOnlyFallback := len(allImports) == len(inspectImports)
+	allowLockOnlyFallback := len(allImports) == len(list.inspectImports)
 
-	graph, graphErr := buildImportGraph(inspectImports, lock)
+	graph, graphErr := buildImportGraph(list.inspectImports, list.lock)
 	if graphErr != nil && !allowLockOnlyFallback {
 		fmt.Fprintf(stderr, "gc import list: %v\n", graphErr) //nolint:errcheck
 		return 1
 	}
 
-	directSources := make(map[string]bool)
-	for _, name := range directNames {
-		imp := inspectImports[name]
-		if !isRemoteImportSource(imp.Source) {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, "(path)") //nolint:errcheck
-			continue
-		}
-		directSources[imp.Source] = true
-		pack, ok := lock.Packs[imp.Source]
-		if !ok {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, "(unlocked)") //nolint:errcheck
-			continue
-		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, pack.Version) //nolint:errcheck
-	}
+	directSources := writeImportListDirect(stdout, list.directNames, list.inspectImports, list.lock)
+	writeImportListTransitive(stdout, graph, list.lock, directSources, allowLockOnlyFallback)
+	return 0
+}
 
+type importListData struct {
+	inspectImports map[string]config.Import
+	directNames    []string
+	lock           *packman.Lockfile
+}
+
+func loadImportListData(cityPath string) (importListData, error) {
+	scope, err := loadImportScopeFS(fsys.OSFS{}, cityPath)
+	if err != nil {
+		return importListData{}, err
+	}
+	lock, err := readImportLockfile(fsys.OSFS{}, cityPath)
+	if err != nil {
+		return importListData{}, err
+	}
+	inspectImports, err := collectInspectableImportsFS(fsys.OSFS{}, cityPath, scope)
+	if err != nil {
+		return importListData{}, err
+	}
+	directNames := make([]string, 0, len(inspectImports))
+	for name := range inspectImports {
+		directNames = append(directNames, name)
+	}
+	sort.Strings(directNames)
+	return importListData{inspectImports: inspectImports, directNames: directNames, lock: lock}, nil
+}
+
+func writeImportListDirect(stdout io.Writer, names []string, imports map[string]config.Import, lock *packman.Lockfile) map[string]bool {
+	directSources := make(map[string]bool)
+	for _, name := range names {
+		imp := imports[name]
+		if source := writeImportListDirectEntry(stdout, name, imp, lock); source != "" {
+			directSources[source] = true
+		}
+	}
+	return directSources
+}
+
+func writeImportListDirectEntry(stdout io.Writer, name string, imp config.Import, lock *packman.Lockfile) string {
+	if !isRemoteImportSource(imp.Source) {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, "(path)") //nolint:errcheck
+		return ""
+	}
+	pack, ok := lock.Packs[imp.Source]
+	if !ok {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, "(unlocked)") //nolint:errcheck
+		return imp.Source
+	}
+	fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", name, imp.Source, imp.Version, pack.Version) //nolint:errcheck
+	return imp.Source
+}
+
+func writeImportListTransitive(stdout io.Writer, graph []*importGraphNode, lock *packman.Lockfile, directSources map[string]bool, allowLockOnlyFallback bool) {
 	transitive := collectTransitiveImports(graph, directSources)
 	if len(transitive) == 0 && allowLockOnlyFallback {
 		for source, pack := range lock.Packs {
@@ -805,10 +861,8 @@ func doImportList(cityPath string, tree bool, stdout, stderr io.Writer) int {
 	}
 	sort.Strings(transitiveSources)
 	for _, source := range transitiveSources {
-		pack := transitive[source]
-		fmt.Fprintf(stdout, "(transitive)\t%s\t\t%s\n", source, pack.Version) //nolint:errcheck
+		fmt.Fprintf(stdout, "(transitive)\t%s\t\t%s\n", source, transitive[source].Version) //nolint:errcheck
 	}
-	return 0
 }
 
 func doImportWhy(cityPath, target string, stdout, stderr io.Writer) int {
@@ -863,52 +917,61 @@ func writeImportTree(stdout io.Writer, imports map[string]config.Import, lock *p
 }
 
 func writeImportTreeNode(stdout io.Writer, name string, imp config.Import, lock *packman.Lockfile, prefix string, direct bool, seen map[string]bool) error {
-	line := name
-	if isRemoteImportSource(imp.Source) {
-		pack, ok := lock.Packs[imp.Source]
-		if !ok {
-			line += fmt.Sprintf(" (unlocked) - %s", imp.Source)
-			_, err := fmt.Fprintln(stdout, prefix+line)
-			return err
-		}
-		if imp.Version != "" {
-			line += fmt.Sprintf(" %s (%s) - %s", pack.Version, imp.Version, imp.Source)
-		} else {
-			line += fmt.Sprintf(" %s - %s", pack.Version, imp.Source)
-		}
-		if !direct && seen[imp.Source] {
-			_, err := fmt.Fprintln(stdout, prefix+line)
-			return err
-		}
-		seen[imp.Source] = true
-		_, err := fmt.Fprintln(stdout, prefix+line)
-		if err != nil {
-			return err
-		}
-		if !imp.ImportIsTransitive() {
-			return nil
-		}
+	if !isRemoteImportSource(imp.Source) {
+		return writeImportPathNode(stdout, name, imp, prefix)
+	}
+	return writeRemoteImportTreeNode(stdout, name, imp, lock, prefix, direct, seen)
+}
 
-		children, err := packman.ReadCachedPackImports(imp.Source, pack.Commit)
-		if err != nil {
-			return err
-		}
-		childNames := make([]string, 0, len(children))
-		for childName := range children {
-			childNames = append(childNames, childName)
-		}
-		sort.Strings(childNames)
-		for _, childName := range childNames {
-			if err := writeImportTreeNode(stdout, childName, children[childName], lock, prefix+"  ", false, seen); err != nil {
-				return err
-			}
-		}
+func writeImportPathNode(stdout io.Writer, name string, imp config.Import, prefix string) error {
+	_, err := fmt.Fprintf(stdout, "%s%s (path) - %s\n", prefix, name, imp.Source)
+	return err
+}
+
+func writeRemoteImportTreeNode(stdout io.Writer, name string, imp config.Import, lock *packman.Lockfile, prefix string, direct bool, seen map[string]bool) error {
+	pack, ok := lock.Packs[imp.Source]
+	if !ok {
+		_, err := fmt.Fprintf(stdout, "%s%s (unlocked) - %s\n", prefix, name, imp.Source)
+		return err
+	}
+	line := formatRemoteImportTreeLine(name, imp, pack.Version)
+	if !direct && seen[imp.Source] {
+		_, err := fmt.Fprintln(stdout, prefix+line)
+		return err
+	}
+	seen[imp.Source] = true
+	if _, err := fmt.Fprintln(stdout, prefix+line); err != nil {
+		return err
+	}
+	if !imp.ImportIsTransitive() {
 		return nil
 	}
+	return writeRemoteImportTreeChildren(stdout, imp.Source, pack.Commit, lock, prefix, seen)
+}
 
-	line += fmt.Sprintf(" (path) - %s", imp.Source)
-	_, err := fmt.Fprintln(stdout, prefix+line)
-	return err
+func formatRemoteImportTreeLine(name string, imp config.Import, version string) string {
+	if imp.Version != "" {
+		return fmt.Sprintf("%s %s (%s) - %s", name, version, imp.Version, imp.Source)
+	}
+	return fmt.Sprintf("%s %s - %s", name, version, imp.Source)
+}
+
+func writeRemoteImportTreeChildren(stdout io.Writer, source, commit string, lock *packman.Lockfile, prefix string, seen map[string]bool) error {
+	children, err := packman.ReadCachedPackImports(source, commit)
+	if err != nil {
+		return err
+	}
+	childNames := make([]string, 0, len(children))
+	for childName := range children {
+		childNames = append(childNames, childName)
+	}
+	sort.Strings(childNames)
+	for _, childName := range childNames {
+		if err := writeImportTreeNode(stdout, childName, children[childName], lock, prefix+"  ", false, seen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type importGraphNode struct {
@@ -944,22 +1007,36 @@ func buildImportGraphNode(name string, imp config.Import, lock *packman.Lockfile
 		Import:     imp,
 		directRoot: direct,
 	}
-	if !isRemoteImportSource(imp.Source) {
+	expand, err := prepareImportGraphExpansion(node, lock, stack)
+	if err != nil {
+		return nil, err
+	}
+	if !expand {
 		return node, nil
 	}
-	pack, ok := lock.Packs[imp.Source]
+	if err := buildImportGraphChildren(node, lock, stack); err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+func prepareImportGraphExpansion(node *importGraphNode, lock *packman.Lockfile, stack map[string]bool) (bool, error) {
+	if !isRemoteImportSource(node.Import.Source) {
+		return false, nil
+	}
+	pack, ok := lock.Packs[node.Import.Source]
 	if !ok {
-		return node, nil
+		return false, nil
 	}
 	node.Resolved = pack
 	node.HasLock = true
-	if !imp.ImportIsTransitive() || stack[imp.Source] {
-		return node, nil
-	}
+	return node.Import.ImportIsTransitive() && !stack[node.Import.Source], nil
+}
 
-	children, err := packman.ReadCachedPackImports(imp.Source, pack.Commit)
+func buildImportGraphChildren(node *importGraphNode, lock *packman.Lockfile, stack map[string]bool) error {
+	children, err := packman.ReadCachedPackImports(node.Import.Source, node.Resolved.Commit)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	childNames := make([]string, 0, len(children))
 	for childName := range children {
@@ -971,17 +1048,17 @@ func buildImportGraphNode(name string, imp config.Import, lock *packman.Lockfile
 	for key, value := range stack {
 		nextStack[key] = value
 	}
-	nextStack[imp.Source] = true
+	nextStack[node.Import.Source] = true
 
 	node.Children = make([]*importGraphNode, 0, len(childNames))
 	for _, childName := range childNames {
 		child, err := buildImportGraphNode(childName, children[childName], lock, nextStack, false)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		node.Children = append(node.Children, child)
 	}
-	return node, nil
+	return nil
 }
 
 func collectTransitiveImports(nodes []*importGraphNode, directSources map[string]bool) map[string]packman.LockedPack {
@@ -1007,6 +1084,17 @@ func collectTransitiveImports(nodes []*importGraphNode, directSources map[string
 }
 
 func findImportWhyMatches(nodes []*importGraphNode, target string) ([][]*importGraphNode, error) {
+	sourceMatches, nameMatches := collectImportWhyMatches(nodes, target)
+	if len(sourceMatches) > 0 {
+		return sourceMatches, nil
+	}
+	if len(nameMatches) == 0 {
+		return nil, fmt.Errorf("import %q not found", target)
+	}
+	return resolveImportWhyNameMatches(target, nameMatches)
+}
+
+func collectImportWhyMatches(nodes []*importGraphNode, target string) ([][]*importGraphNode, [][]*importGraphNode) {
 	var sourceMatches [][]*importGraphNode
 	var nameMatches [][]*importGraphNode
 	var walk func(node *importGraphNode, path []*importGraphNode)
@@ -1028,14 +1116,10 @@ func findImportWhyMatches(nodes []*importGraphNode, target string) ([][]*importG
 	for _, node := range nodes {
 		walk(node, nil)
 	}
+	return sourceMatches, nameMatches
+}
 
-	if len(sourceMatches) > 0 {
-		return sourceMatches, nil
-	}
-	if len(nameMatches) == 0 {
-		return nil, fmt.Errorf("import %q not found", target)
-	}
-
+func resolveImportWhyNameMatches(target string, nameMatches [][]*importGraphNode) ([][]*importGraphNode, error) {
 	sources := make(map[string]bool)
 	for _, path := range nameMatches {
 		last := path[len(path)-1]
@@ -1065,30 +1149,44 @@ func writeImportWhy(stdout io.Writer, target string, matches [][]*importGraphNod
 		return fmt.Errorf("no matches")
 	}
 	primary := matches[0][len(matches[0])-1]
-	label := target
-	if primary.Name != "" && target == primary.Import.Source {
-		label = primary.Import.Source
-	} else if primary.Name != "" {
-		label = primary.Name
+	if err := writeImportWhySummary(stdout, target, primary, hasDirectImportWhyMatch(matches)); err != nil {
+		return err
 	}
+	if err := writeImportWhyDetails(stdout, primary); err != nil {
+		return err
+	}
+	return writeImportWhyPaths(stdout, matches)
+}
 
-	direct := false
+func importWhyLabel(target string, primary *importGraphNode) string {
+	if primary.Name == "" {
+		return target
+	}
+	if target == primary.Import.Source {
+		return primary.Import.Source
+	}
+	return primary.Name
+}
+
+func hasDirectImportWhyMatch(matches [][]*importGraphNode) bool {
 	for _, path := range matches {
 		if len(path) == 1 {
-			direct = true
-			break
+			return true
 		}
 	}
+	return false
+}
 
+func writeImportWhySummary(stdout io.Writer, target string, primary *importGraphNode, direct bool) error {
+	relation := "present transitively"
 	if direct {
-		if _, err := fmt.Fprintf(stdout, "%s is a direct import\n", label); err != nil {
-			return err
-		}
-	} else {
-		if _, err := fmt.Fprintf(stdout, "%s is present transitively\n", label); err != nil {
-			return err
-		}
+		relation = "a direct import"
 	}
+	_, err := fmt.Fprintf(stdout, "%s is %s\n", importWhyLabel(target, primary), relation)
+	return err
+}
+
+func writeImportWhyDetails(stdout io.Writer, primary *importGraphNode) error {
 	if _, err := fmt.Fprintf(stdout, "source: %s\n", primary.Import.Source); err != nil {
 		return err
 	}
@@ -1102,6 +1200,10 @@ func writeImportWhy(stdout io.Writer, target string, matches [][]*importGraphNod
 			return err
 		}
 	}
+	return nil
+}
+
+func writeImportWhyPaths(stdout io.Writer, matches [][]*importGraphNode) error {
 	for _, path := range matches {
 		if len(path) <= 1 {
 			continue
@@ -1124,16 +1226,26 @@ func loadCityPackManifestFS(fs fsys.FS, cityPath string) (*cityPackManifest, err
 		if !os.IsNotExist(err) {
 			return nil, err
 		}
-		manifest := &cityPackManifest{
+		return defaultCityPackManifest(fs, cityPath), nil
+	}
+	return decodeCityPackManifest(fs, cityPath, data)
+}
+
+// defaultCityPackManifest returns the initial manifest for a new city.
+func defaultCityPackManifest(fs fsys.FS, cityPath string) *cityPackManifest {
+	return &cityPackManifest{
+		CityPackManifestBody: CityPackManifestBody{
 			Pack: config.PackMeta{
 				Name:   defaultCityPackName(fs, cityPath),
 				Schema: cityPackSchema,
 			},
 			Imports: make(map[string]config.Import),
-		}
-		return manifest, nil
+		},
 	}
+}
 
+// decodeCityPackManifest decodes and fills defaults for a stored manifest.
+func decodeCityPackManifest(fs fsys.FS, cityPath string, data []byte) (*cityPackManifest, error) {
 	var manifest cityPackManifest
 	if _, err := toml.Decode(string(data), &manifest); err != nil {
 		return nil, fmt.Errorf("parsing pack.toml: %w", err)
@@ -1175,20 +1287,7 @@ func writeCityPackManifest(fs fsys.FS, cityPath string, manifest *cityPackManife
 	}
 
 	var buf bytes.Buffer
-	body := cityPackManifestBody{
-		Pack:          manifest.Pack,
-		Imports:       manifest.Imports,
-		AgentDefaults: manifest.AgentDefaults,
-		Agents:        manifest.Agents,
-		NamedSessions: manifest.NamedSessions,
-		Services:      manifest.Services,
-		Providers:     manifest.Providers,
-		Formulas:      manifest.Formulas,
-		Patches:       manifest.Patches,
-		Doctor:        manifest.Doctor,
-		Commands:      manifest.Commands,
-		Global:        manifest.Global,
-	}
+	body := manifest.CityPackManifestBody
 	if err := toml.NewEncoder(&buf).Encode(body); err != nil {
 		return fmt.Errorf("encoding pack.toml: %w", err)
 	}
@@ -1199,10 +1298,26 @@ func writeCityPackManifest(fs fsys.FS, cityPath string, manifest *cityPackManife
 }
 
 func writeOrderedDefaultRigImports(buf *bytes.Buffer, manifest *cityPackManifest) error {
-	if manifest == nil || len(manifest.Defaults.Rig.Imports) == 0 {
+	names := orderedDefaultRigImportNames(manifest)
+	if len(names) == 0 {
 		return nil
 	}
 
+	for _, name := range names {
+		imp := manifest.Defaults.Rig.Imports[name]
+		fmt.Fprintf(buf, "\n[defaults.rig.imports.%s]\n", strconv.Quote(name)) //nolint:errcheck
+		if err := toml.NewEncoder(buf).Encode(imp); err != nil {
+			return fmt.Errorf("encoding defaults.rig.imports.%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// orderedDefaultRigImportNames keeps explicit order and sorts remaining imports.
+func orderedDefaultRigImportNames(manifest *cityPackManifest) []string {
+	if manifest == nil || len(manifest.Defaults.Rig.Imports) == 0 {
+		return nil
+	}
 	seen := make(map[string]bool, len(manifest.Defaults.Rig.Imports))
 	names := make([]string, 0, len(manifest.Defaults.Rig.Imports))
 	for _, name := range manifest.DefaultRigImportOrder {
@@ -1218,16 +1333,7 @@ func writeOrderedDefaultRigImports(buf *bytes.Buffer, manifest *cityPackManifest
 		}
 	}
 	sort.Strings(remaining)
-	names = append(names, remaining...)
-
-	for _, name := range names {
-		imp := manifest.Defaults.Rig.Imports[name]
-		fmt.Fprintf(buf, "\n[defaults.rig.imports.%s]\n", strconv.Quote(name)) //nolint:errcheck
-		if err := toml.NewEncoder(buf).Encode(imp); err != nil {
-			return fmt.Errorf("encoding defaults.rig.imports.%s: %w", name, err)
-		}
-	}
-	return nil
+	return append(names, remaining...)
 }
 
 func defaultCityPackName(fs fsys.FS, cityPath string) string {

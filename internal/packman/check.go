@@ -185,6 +185,10 @@ func (s *importCheckState) walkImport(name string, imp config.Import) {
 	if !ok {
 		return
 	}
+	s.walkNestedImports(name, imp, locked.Commit, packDir)
+}
+
+func (s *importCheckState) walkNestedImports(name string, imp config.Import, commit, packDir string) {
 	nested, err := readPackImports(packDir)
 	if err != nil {
 		s.closureIncomplete = true
@@ -192,17 +196,14 @@ func (s *importCheckState) walkImport(name string, imp config.Import) {
 			Code:       "invalid-cached-pack",
 			ImportName: name,
 			Source:     imp.Source,
-			Commit:     locked.Commit,
+			Commit:     commit,
 			Path:       filepath.Join(packDir, "pack.toml"),
 			Message:    err.Error(),
 			RepairHint: `run "gc import install"`,
 		})
 		return
 	}
-	if !imp.ImportIsTransitive() {
-		return
-	}
-	if s.seen[imp.Source] {
+	if !imp.ImportIsTransitive() || s.seen[imp.Source] {
 		return
 	}
 	s.seen[imp.Source] = true
@@ -214,8 +215,7 @@ func (s *importCheckState) walkImport(name string, imp config.Import) {
 func (s *importCheckState) validateCachedPack(name, source, commit string) (string, bool) {
 	cachePath, err := RepoCachePath(source, commit)
 	if err != nil {
-		s.closureIncomplete = true
-		s.addIssue(CheckIssue{
+		return "", s.cacheValidationIssue(CheckIssue{
 			Code:       "invalid-cache-path",
 			ImportName: name,
 			Source:     source,
@@ -223,93 +223,28 @@ func (s *importCheckState) validateCachedPack(name, source, commit string) (stri
 			Message:    err.Error(),
 			RepairHint: `run "gc import install"`,
 		})
+	}
+
+	if !s.validateCachedRepo(name, source, commit, cachePath) {
 		return "", false
 	}
 
-	gitPath := filepath.Join(cachePath, ".git")
-	if st, err := os.Stat(gitPath); err != nil {
-		if os.IsNotExist(err) {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
-				Code:       "missing-cache",
-				ImportName: name,
-				Source:     source,
-				Commit:     commit,
-				Path:       cachePath,
-				Message:    "locked import is missing from the local repo cache",
-				RepairHint: `run "gc import install"`,
-			})
-			return "", false
-		}
-		s.closureIncomplete = true
-		s.addIssue(CheckIssue{
-			Code:       "unreadable-cache",
-			ImportName: name,
-			Source:     source,
-			Commit:     commit,
-			Path:       gitPath,
-			Message:    fmt.Sprintf("cannot inspect cached repository: %v", err),
-			RepairHint: `run "gc import install"`,
-		})
+	packDir := cachedPackDir(source, cachePath)
+	if !s.validateCachedPackManifest(name, source, commit, packDir) {
 		return "", false
-	} else if st.IsDir() || st.Mode().IsRegular() {
-		head, err := runGit(cachePath, "rev-parse", "HEAD")
-		if err != nil {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
-				Code:       "unreadable-cache-git",
-				ImportName: name,
-				Source:     source,
-				Commit:     commit,
-				Path:       cachePath,
-				Message:    fmt.Sprintf("cannot read cached repository HEAD: %v", err),
-				RepairHint: `run "gc import install"`,
-			})
-			return "", false
-		}
-		if !sameCommit(head, commit) {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
-				Code:       "cache-checkout-mismatch",
-				ImportName: name,
-				Source:     source,
-				Commit:     commit,
-				Path:       cachePath,
-				Message:    fmt.Sprintf("cached repository is checked out at %s, expected %s", strings.TrimSpace(head), commit),
-				RepairHint: `run "gc import install"`,
-			})
-			return "", false
-		}
-		dirty, err := cachedRepoDirty(cachePath)
-		if err != nil {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
-				Code:       "unreadable-cache-git",
-				ImportName: name,
-				Source:     source,
-				Commit:     commit,
-				Path:       cachePath,
-				Message:    fmt.Sprintf("cannot read cached repository status: %v", err),
-				RepairHint: `run "gc import install"`,
-			})
-			return "", false
-		}
-		if dirty {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
-				Code:       "cache-worktree-dirty",
-				ImportName: name,
-				Source:     source,
-				Commit:     commit,
-				Path:       cachePath,
-				Message:    "cached repository has local worktree changes",
-				RepairHint: `run "gc import install"`,
-			})
-			return "", false
-		}
-	} else {
-		s.closureIncomplete = true
-		s.addIssue(CheckIssue{
+	}
+
+	return packDir, true
+}
+
+func (s *importCheckState) validateCachedRepo(name, source, commit, cachePath string) bool {
+	gitPath := filepath.Join(cachePath, ".git")
+	st, err := os.Stat(gitPath)
+	if err != nil {
+		return s.cachedRepoStatIssue(name, source, commit, cachePath, gitPath, err)
+	}
+	if !st.IsDir() && !st.Mode().IsRegular() {
+		return s.cacheValidationIssue(CheckIssue{
 			Code:       "invalid-cache",
 			ImportName: name,
 			Source:     source,
@@ -318,50 +253,133 @@ func (s *importCheckState) validateCachedPack(name, source, commit string) (stri
 			Message:    "cached repository .git entry is not a file or directory",
 			RepairHint: `run "gc import install"`,
 		})
-		return "", false
 	}
+	if !s.validateCachedRepoHead(name, source, commit, cachePath) {
+		return false
+	}
+	return s.validateCachedRepoClean(name, source, commit, cachePath)
+}
 
-	packDir := cachedPackDir(source, cachePath)
-	if st, err := os.Stat(filepath.Join(packDir, "pack.toml")); err != nil {
+func (s *importCheckState) cachedRepoStatIssue(name, source, commit, cachePath, gitPath string, err error) bool {
+	if os.IsNotExist(err) {
+		return s.cacheValidationIssue(CheckIssue{
+			Code:       "missing-cache",
+			ImportName: name,
+			Source:     source,
+			Commit:     commit,
+			Path:       cachePath,
+			Message:    "locked import is missing from the local repo cache",
+			RepairHint: `run "gc import install"`,
+		})
+	}
+	return s.cacheValidationIssue(CheckIssue{
+		Code:       "unreadable-cache",
+		ImportName: name,
+		Source:     source,
+		Commit:     commit,
+		Path:       gitPath,
+		Message:    fmt.Sprintf("cannot inspect cached repository: %v", err),
+		RepairHint: `run "gc import install"`,
+	})
+}
+
+func (s *importCheckState) validateCachedRepoHead(name, source, commit, cachePath string) bool {
+	head, err := runGit(cachePath, "rev-parse", "HEAD")
+	if err != nil {
+		return s.cacheValidationIssue(CheckIssue{
+			Code:       "unreadable-cache-git",
+			ImportName: name,
+			Source:     source,
+			Commit:     commit,
+			Path:       cachePath,
+			Message:    fmt.Sprintf("cannot read cached repository HEAD: %v", err),
+			RepairHint: `run "gc import install"`,
+		})
+	}
+	if sameCommit(head, commit) {
+		return true
+	}
+	return s.cacheValidationIssue(CheckIssue{
+		Code:       "cache-checkout-mismatch",
+		ImportName: name,
+		Source:     source,
+		Commit:     commit,
+		Path:       cachePath,
+		Message:    fmt.Sprintf("cached repository is checked out at %s, expected %s", strings.TrimSpace(head), commit),
+		RepairHint: `run "gc import install"`,
+	})
+}
+
+func (s *importCheckState) validateCachedRepoClean(name, source, commit, cachePath string) bool {
+	dirty, err := cachedRepoDirty(cachePath)
+	if err != nil {
+		return s.cacheValidationIssue(CheckIssue{
+			Code:       "unreadable-cache-git",
+			ImportName: name,
+			Source:     source,
+			Commit:     commit,
+			Path:       cachePath,
+			Message:    fmt.Sprintf("cannot read cached repository status: %v", err),
+			RepairHint: `run "gc import install"`,
+		})
+	}
+	if dirty {
+		return s.cacheValidationIssue(CheckIssue{
+			Code:       "cache-worktree-dirty",
+			ImportName: name,
+			Source:     source,
+			Commit:     commit,
+			Path:       cachePath,
+			Message:    "cached repository has local worktree changes",
+			RepairHint: `run "gc import install"`,
+		})
+	}
+	return true
+}
+
+func (s *importCheckState) validateCachedPackManifest(name, source, commit, packDir string) bool {
+	packPath := filepath.Join(packDir, "pack.toml")
+	st, err := os.Stat(packPath)
+	if err != nil {
 		if os.IsNotExist(err) {
-			s.closureIncomplete = true
-			s.addIssue(CheckIssue{
+			return s.cacheValidationIssue(CheckIssue{
 				Code:       "missing-cached-pack",
 				ImportName: name,
 				Source:     source,
 				Commit:     commit,
-				Path:       filepath.Join(packDir, "pack.toml"),
+				Path:       packPath,
 				Message:    "cached import is missing pack.toml",
 				RepairHint: `run "gc import install"`,
 			})
-			return "", false
 		}
-		s.closureIncomplete = true
-		s.addIssue(CheckIssue{
+		return s.cacheValidationIssue(CheckIssue{
 			Code:       "unreadable-cached-pack",
 			ImportName: name,
 			Source:     source,
 			Commit:     commit,
-			Path:       filepath.Join(packDir, "pack.toml"),
+			Path:       packPath,
 			Message:    fmt.Sprintf("cannot inspect cached pack.toml: %v", err),
 			RepairHint: `run "gc import install"`,
 		})
-		return "", false
-	} else if st.IsDir() {
-		s.closureIncomplete = true
-		s.addIssue(CheckIssue{
+	}
+	if st.IsDir() {
+		return s.cacheValidationIssue(CheckIssue{
 			Code:       "invalid-cached-pack",
 			ImportName: name,
 			Source:     source,
 			Commit:     commit,
-			Path:       filepath.Join(packDir, "pack.toml"),
+			Path:       packPath,
 			Message:    "cached pack.toml is a directory",
 			RepairHint: `run "gc import install"`,
 		})
-		return "", false
 	}
+	return true
+}
 
-	return packDir, true
+func (s *importCheckState) cacheValidationIssue(issue CheckIssue) bool {
+	s.closureIncomplete = true
+	s.addIssue(issue)
+	return false
 }
 
 func (s *importCheckState) reportStaleLockEntries() {

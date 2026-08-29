@@ -87,6 +87,10 @@ func (c *ImplicitImportCacheCheck) Fix(_ *CheckContext) error {
 	if len(bootstrap.BootstrapPacks) == 0 {
 		return nil
 	}
+	return fixBootstrapImplicitImportCaches()
+}
+
+func fixBootstrapImplicitImportCaches() error {
 	importsBefore, implicitPath, err := config.ReadImplicitImports()
 	if err != nil {
 		return err
@@ -109,12 +113,15 @@ func (c *ImplicitImportCacheCheck) Fix(_ *CheckContext) error {
 		return nil
 	}
 	gcHome = filepath.Dir(implicitPathAfter)
+	return pruneLegacyImplicitImportCaches(gcHome, importsAfter, issuesBefore)
+}
 
-	for _, issue := range issuesBefore {
+func pruneLegacyImplicitImportCaches(gcHome string, imports map[string]config.ImplicitImport, issues []implicitImportCacheIssue) error {
+	for _, issue := range issues {
 		if issue.legacyPath == "" || issue.legacyPath == issue.canonicalPath {
 			continue
 		}
-		imp, ok := importsAfter[issue.name]
+		imp, ok := imports[issue.name]
 		if !ok {
 			continue
 		}
@@ -126,7 +133,6 @@ func (c *ImplicitImportCacheCheck) Fix(_ *CheckContext) error {
 			return fmt.Errorf("removing stale legacy cache for %q: %w", issue.name, err)
 		}
 	}
-
 	return nil
 }
 
@@ -148,61 +154,64 @@ func inspectBootstrapImplicitImportCaches(gcHome string, imports map[string]conf
 
 	var issues []implicitImportCacheIssue
 	for _, name := range names {
-		imp := imports[name]
-		if imp.Commit == "" {
-			continue
-		}
-
-		entry, ok := bootstrapByName[name]
-		if !ok {
-			continue
-		}
-		if config.NormalizeRemoteSource(entry.Source) != config.NormalizeRemoteSource(imp.Source) {
-			continue
-		}
-
-		canonical := config.GlobalRepoCachePath(gcHome, imp.Source, imp.Commit)
-		hasCanonical := hasImplicitImportPack(canonical)
-		legacy := legacyImplicitImportCachePath(gcHome, entry.Source, imp.Commit)
-		hasLegacy := legacy != canonical && hasImplicitImportPack(legacy)
-
-		switch {
-		case !hasCanonical && hasLegacy:
-			issues = append(issues, implicitImportCacheIssue{
-				name:          name,
-				canonicalPath: canonical,
-				legacyPath:    legacy,
-				status:        StatusError,
-				message: fmt.Sprintf(
-					"implicit import %q is cached only under legacy key %s; expected canonical cache at %s",
-					name, legacy, canonical,
-				),
-			})
-		case !hasCanonical:
-			issues = append(issues, implicitImportCacheIssue{
-				name:          name,
-				canonicalPath: canonical,
-				status:        StatusError,
-				message: fmt.Sprintf(
-					"implicit import %q is missing bootstrap cache at %s",
-					name, canonical,
-				),
-			})
-		case hasLegacy:
-			issues = append(issues, implicitImportCacheIssue{
-				name:          name,
-				canonicalPath: canonical,
-				legacyPath:    legacy,
-				status:        StatusWarning,
-				message: fmt.Sprintf(
-					"implicit import %q has stale legacy cache %s alongside canonical cache %s",
-					name, legacy, canonical,
-				),
-			})
+		if issue, ok := inspectBootstrapImplicitImport(gcHome, name, imports[name], bootstrapByName); ok {
+			issues = append(issues, issue)
 		}
 	}
 
 	return issues
+}
+
+func inspectBootstrapImplicitImport(gcHome, name string, imp config.ImplicitImport, bootstrapByName map[string]bootstrap.Entry) (implicitImportCacheIssue, bool) {
+	if imp.Commit == "" {
+		return implicitImportCacheIssue{}, false
+	}
+	entry, ok := bootstrapByName[name]
+	if !ok || config.NormalizeRemoteSource(entry.Source) != config.NormalizeRemoteSource(imp.Source) {
+		return implicitImportCacheIssue{}, false
+	}
+
+	canonical := config.GlobalRepoCachePath(gcHome, imp.Source, imp.Commit)
+	hasCanonical := hasImplicitImportPack(canonical)
+	legacy := legacyImplicitImportCachePath(gcHome, entry.Source, imp.Commit)
+	hasLegacy := legacy != canonical && hasImplicitImportPack(legacy)
+
+	switch {
+	case !hasCanonical && hasLegacy:
+		return implicitImportCacheIssue{
+			name:          name,
+			canonicalPath: canonical,
+			legacyPath:    legacy,
+			status:        StatusError,
+			message: fmt.Sprintf(
+				"implicit import %q is cached only under legacy key %s; expected canonical cache at %s",
+				name, legacy, canonical,
+			),
+		}, true
+	case !hasCanonical:
+		return implicitImportCacheIssue{
+			name:          name,
+			canonicalPath: canonical,
+			status:        StatusError,
+			message: fmt.Sprintf(
+				"implicit import %q is missing bootstrap cache at %s",
+				name, canonical,
+			),
+		}, true
+	case hasLegacy:
+		return implicitImportCacheIssue{
+			name:          name,
+			canonicalPath: canonical,
+			legacyPath:    legacy,
+			status:        StatusWarning,
+			message: fmt.Sprintf(
+				"implicit import %q has stale legacy cache %s alongside canonical cache %s",
+				name, legacy, canonical,
+			),
+		}, true
+	default:
+		return implicitImportCacheIssue{}, false
+	}
 }
 
 func ensureBootstrapForDoctor(gcHome string) error {

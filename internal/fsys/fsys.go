@@ -13,33 +13,33 @@ import (
 // FS abstracts the filesystem operations used by CLI commands.
 type FS interface {
 	// MkdirAll creates a directory path and all parents that do not exist.
-	MkdirAll(path string, perm os.FileMode) error
+	MkdirAll(_ string, _ os.FileMode) error
 
 	// WriteFile writes data to the named file, creating it if necessary.
-	WriteFile(name string, data []byte, perm os.FileMode) error
+	WriteFile(_ string, _ []byte, _ os.FileMode) error
 
 	// ReadFile reads the named file and returns its contents.
-	ReadFile(name string) ([]byte, error)
+	ReadFile(_ string) ([]byte, error)
 
 	// Stat returns file info for the named file.
-	Stat(name string) (os.FileInfo, error)
+	Stat(_ string) (os.FileInfo, error)
 
 	// Lstat returns file info for the named file without following symlinks.
 	// Callers that must reject symlinked targets should call Lstat and check
 	// the mode's ModeSymlink bit before touching the path.
-	Lstat(name string) (os.FileInfo, error)
+	Lstat(_ string) (os.FileInfo, error)
 
 	// ReadDir reads the named directory and returns its entries.
-	ReadDir(name string) ([]os.DirEntry, error)
+	ReadDir(_ string) ([]os.DirEntry, error)
 
 	// Rename renames (moves) oldpath to newpath.
-	Rename(oldpath, newpath string) error
+	Rename(_ string, _ string) error
 
 	// Remove removes the named file or empty directory.
-	Remove(name string) error
+	Remove(_ string) error
 
 	// Chmod changes the mode of the named file or directory.
-	Chmod(name string, mode os.FileMode) error
+	Chmod(_ string, _ os.FileMode) error
 }
 
 // OSFS implements [FS] by delegating to the os package.

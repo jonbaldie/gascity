@@ -56,10 +56,18 @@ type workflowDeleteResponse struct {
 // humaHandleConvoyList is the Huma-typed handler for GET /v0/convoys.
 func (s *Server) humaHandleConvoyList(ctx context.Context, input *ConvoyListInput) (*ListOutput[beads.Bead], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
+	pp := convoyListPageParams(input)
+	convoys, pa := s.listConvoyBeads()
+	if pa.totalOutage() {
+		return nil, pa.outageError()
+	}
+	return convoyListResponse(s.latestIndex(), convoys, pa, pp), nil
+}
 
+func convoyListPageParams(input *ConvoyListInput) pageParams {
 	pp := pageParams{Limit: 50}
 	if input.Limit > 0 {
 		pp.Limit = input.Limit
@@ -71,15 +79,16 @@ func (s *Server) humaHandleConvoyList(ctx context.Context, input *ConvoyListInpu
 		pp.Offset = decodeCursor(input.Cursor)
 		pp.IsPaging = true
 	}
+	return pp
+}
 
+func (s *Server) listConvoyBeads() ([]beads.Bead, partialAggregator) {
 	stores := s.state.BeadStores()
-	rigNames := sortedRigNames(stores)
 	var convoys []beads.Bead
 	var pa partialAggregator
-	for _, rigName := range rigNames {
-		store := stores[rigName]
+	for _, rigName := range sortedRigNames(stores) {
 		pa.attempt()
-		list, err := store.List(beads.ListQuery{Type: "convoy"})
+		list, err := stores[rigName].List(beads.ListQuery{Type: "convoy"})
 		if err != nil {
 			pa.record("rig "+rigName, err)
 			continue
@@ -87,15 +96,14 @@ func (s *Server) humaHandleConvoyList(ctx context.Context, input *ConvoyListInpu
 		pa.success()
 		convoys = append(convoys, list...)
 	}
-	if pa.totalOutage() {
-		return nil, pa.outageError()
-	}
+	return convoys, pa
+}
 
+func convoyListResponse(index uint64, convoys []beads.Bead, pa partialAggregator, pp pageParams) *ListOutput[beads.Bead] {
 	if convoys == nil {
 		convoys = []beads.Bead{}
 	}
 
-	index := s.latestIndex()
 	if !pp.IsPaging {
 		total := len(convoys)
 		if pp.Limit < len(convoys) {
@@ -109,7 +117,7 @@ func (s *Server) humaHandleConvoyList(ctx context.Context, input *ConvoyListInpu
 				Partial:       pa.partial(),
 				PartialErrors: pa.messages(),
 			},
-		}, nil
+		}
 	}
 
 	page, total, nextCursor := paginate(convoys, pp)
@@ -125,7 +133,7 @@ func (s *Server) humaHandleConvoyList(ctx context.Context, input *ConvoyListInpu
 			Partial:       pa.partial(),
 			PartialErrors: pa.messages(),
 		},
-	}, nil
+	}
 }
 
 // humaHandleConvoyGet is the Huma-typed handler for GET /v0/convoy/{id}.
@@ -134,20 +142,24 @@ func (s *Server) humaHandleConvoyGet(_ context.Context, input *ConvoyGetInput) (
 
 	// Formula-compiled convoy (graph workflow): build the full DAG snapshot.
 	if isGraphConvoyID(s, id) {
-		index := s.latestIndex()
-		snapshot, err := s.buildWorkflowSnapshot(id, "", "", index)
-		if err != nil {
-			if errors.Is(err, errWorkflowNotFound) {
-				return nil, huma.Error404NotFound("workflow " + id + " not found")
-			}
-			return nil, huma.Error500InternalServerError("workflow snapshot failed")
-		}
-		return &IndexOutput[convoyGetResponse]{
-			Index: index,
-			Body:  convoyGetResponse{workflowSnapshotResponse: snapshot},
-		}, nil
+		return s.convoyGraphResponse(id)
 	}
+	return s.convoySimpleResponse(id)
+}
 
+func (s *Server) convoyGraphResponse(id string) (*IndexOutput[convoyGetResponse], error) {
+	index := s.latestIndex()
+	snapshot, err := s.buildWorkflowSnapshot(id, "", "", index)
+	if err != nil {
+		if errors.Is(err, errWorkflowNotFound) {
+			return nil, huma.Error404NotFound("workflow " + id + " not found")
+		}
+		return nil, huma.Error500InternalServerError("workflow snapshot failed")
+	}
+	return &IndexOutput[convoyGetResponse]{Index: index, Body: convoyGetResponse{workflowSnapshotResponse: snapshot}}, nil
+}
+
+func (s *Server) convoySimpleResponse(id string) (*IndexOutput[convoyGetResponse], error) {
 	stores := s.state.BeadStores()
 	for _, rigName := range sortedRigNames(stores) {
 		store := stores[rigName]
@@ -162,36 +174,28 @@ func (s *Server) humaHandleConvoyGet(_ context.Context, input *ConvoyGetInput) (
 			return nil, huma.Error404NotFound("bead " + id + " is not a convoy")
 		}
 
-		children, err := store.List(beads.ListQuery{
-			ParentID:      id,
-			IncludeClosed: true,
-			Sort:          beads.SortCreatedAsc,
-		})
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		if children == nil {
-			children = []beads.Bead{}
-		}
-
-		total := len(children)
-		closed := 0
-		for _, c := range children {
-			if c.Status == "closed" {
-				closed++
-			}
-		}
-
-		return &IndexOutput[convoyGetResponse]{
-			Index: s.latestIndex(),
-			Body: convoyGetResponse{
-				Convoy:   &b,
-				Children: children,
-				Progress: &convoyProgress{Total: total, Closed: closed},
-			},
-		}, nil
+		return s.simpleConvoyResponse(store, b)
 	}
 	return nil, huma.Error404NotFound("convoy " + id + " not found")
+}
+
+func (s *Server) simpleConvoyResponse(store beads.Store, convoy beads.Bead) (*IndexOutput[convoyGetResponse], error) {
+	children, err := store.List(beads.ListQuery{ParentID: convoy.ID, IncludeClosed: true, Sort: beads.SortCreatedAsc})
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if children == nil {
+		children = []beads.Bead{}
+	}
+	closed := 0
+	for _, child := range children {
+		if child.Status == "closed" {
+			closed++
+		}
+	}
+	return &IndexOutput[convoyGetResponse]{Index: s.latestIndex(), Body: convoyGetResponse{
+		Convoy: &convoy, Children: children, Progress: &convoyProgress{Total: len(children), Closed: closed},
+	}}, nil
 }
 
 // humaHandleConvoyCreate is the Huma-typed handler for POST /v0/convoys.
@@ -307,40 +311,50 @@ func (s *Server) humaHandleConvoyRemove(_ context.Context, input *ConvoyRemoveIn
 		if b.Type != "convoy" {
 			return nil, huma.Error400BadRequest("bead " + id + " is not a convoy")
 		}
-		// Pre-validate all items exist and belong to this convoy.
-		for _, itemID := range input.Body.Items {
-			item, gerr := store.Get(itemID)
-			if gerr != nil {
-				if errors.Is(gerr, beads.ErrNotFound) {
-					return nil, huma.Error404NotFound("item " + itemID + " not found")
-				}
-				return nil, huma.Error500InternalServerError(gerr.Error())
-			}
-			if item.ParentID != id {
-				return nil, huma.Error400BadRequest("item " + itemID + " does not belong to convoy " + id)
-			}
-		}
-		// Unlink items by clearing their ParentID. Same rollback shape
-		// as ConvoyAdd: record the old parent per item so a mid-loop
-		// failure can restore the convoy to its pre-call state.
-		prevParent := make(map[string]string, len(input.Body.Items))
-		for _, itemID := range input.Body.Items {
-			prevParent[itemID] = id
-		}
-		applied := make([]string, 0, len(input.Body.Items))
-		empty := ""
-		for _, itemID := range input.Body.Items {
-			if err := store.Update(itemID, beads.UpdateOpts{ParentID: &empty}); err != nil {
-				rollbackConvoyMembership(store, applied, prevParent, "convoy.remove")
-				return nil, huma.Error500InternalServerError("failed to unlink item " + itemID + ": " + err.Error())
-			}
-			applied = append(applied, itemID)
+		if err := removeConvoyItems(store, id, input.Body.Items); err != nil {
+			return nil, err
 		}
 		resp := &OKResponse{}
 		resp.Body.Status = "updated"
 		return resp, nil
 	}
 	return nil, huma.Error404NotFound("convoy " + id + " not found")
+}
+
+func removeConvoyItems(store beads.Store, convoyID string, itemIDs []string) error {
+	if err := validateConvoyRemovalItems(store, convoyID, itemIDs); err != nil {
+		return err
+	}
+	prevParent := make(map[string]string, len(itemIDs))
+	for _, itemID := range itemIDs {
+		prevParent[itemID] = convoyID
+	}
+	empty := ""
+	applied := make([]string, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		if err := store.Update(itemID, beads.UpdateOpts{ParentID: &empty}); err != nil {
+			rollbackConvoyMembership(store, applied, prevParent, "convoy.remove")
+			return huma.Error500InternalServerError("failed to unlink item " + itemID + ": " + err.Error())
+		}
+		applied = append(applied, itemID)
+	}
+	return nil
+}
+
+func validateConvoyRemovalItems(store beads.Store, convoyID string, itemIDs []string) error {
+	for _, itemID := range itemIDs {
+		item, err := store.Get(itemID)
+		if err != nil {
+			if errors.Is(err, beads.ErrNotFound) {
+				return huma.Error404NotFound("item " + itemID + " not found")
+			}
+			return huma.Error500InternalServerError(err.Error())
+		}
+		if item.ParentID != convoyID {
+			return huma.Error400BadRequest("item " + itemID + " does not belong to convoy " + convoyID)
+		}
+	}
+	return nil
 }
 
 // rollbackConvoyMembership reverses a series of ParentID updates. If a
@@ -476,58 +490,7 @@ func (s *Server) humaDeleteWorkflow(workflowID string) (*OKResponse, error) {
 		if info.store == nil {
 			continue
 		}
-
-		var ids []string
-		seen := make(map[string]struct{}, 4)
-		rootIDs := make([]string, 0, 2)
-		rootSeen := make(map[string]struct{}, 2)
-		addID := func(id string) {
-			if id == "" {
-				return
-			}
-			if _, ok := seen[id]; ok {
-				return
-			}
-			seen[id] = struct{}{}
-			ids = append(ids, id)
-		}
-		addRoot := func(root beads.Bead) {
-			if !isWorkflowRoot(root) || !matchesWorkflowID(root, workflowID) {
-				return
-			}
-			if _, ok := rootSeen[root.ID]; ok {
-				return
-			}
-			rootSeen[root.ID] = struct{}{}
-			rootIDs = append(rootIDs, root.ID)
-			addID(root.ID)
-		}
-		if root, err := info.store.Get(workflowID); err == nil {
-			addRoot(root)
-		}
-		if roots, err := info.store.List(beads.ListQuery{
-			Metadata: map[string]string{
-				"gc.kind":        "workflow",
-				"gc.workflow_id": workflowID,
-			},
-			IncludeClosed: true,
-		}); err == nil {
-			for _, root := range roots {
-				addRoot(root)
-			}
-		}
-		for _, rootID := range rootIDs {
-			all, err := info.store.List(beads.ListQuery{
-				Metadata:      map[string]string{"gc.root_bead_id": rootID},
-				IncludeClosed: true,
-			})
-			if err != nil {
-				continue
-			}
-			for _, b := range all {
-				addID(b.ID)
-			}
-		}
+		ids := discoverWorkflowIDs(info, workflowID, nil)
 		if len(ids) == 0 {
 			continue
 		}
@@ -542,6 +505,75 @@ func (s *Server) humaDeleteWorkflow(workflowID string) (*OKResponse, error) {
 	resp := &OKResponse{}
 	resp.Body.Status = "deleted"
 	return resp, nil
+}
+
+func discoverWorkflowIDs(info workflowStoreInfo, workflowID string, record func(string, error)) []string {
+	collector := workflowIDCollector{seen: make(map[string]struct{}, 4), rootSeen: make(map[string]struct{}, 2)}
+	collectWorkflowRoots(info, workflowID, record, &collector)
+	collectWorkflowDescendants(info, record, &collector)
+	return collector.ids
+}
+
+type workflowIDCollector struct {
+	seen     map[string]struct{}
+	rootSeen map[string]struct{}
+	rootIDs  []string
+	ids      []string
+}
+
+func (c *workflowIDCollector) addID(id string) {
+	if id == "" {
+		return
+	}
+	if _, ok := c.seen[id]; ok {
+		return
+	}
+	c.seen[id] = struct{}{}
+	c.ids = append(c.ids, id)
+}
+
+func (c *workflowIDCollector) addRoot(root beads.Bead, workflowID string) {
+	if !isWorkflowRoot(root) || !matchesWorkflowID(root, workflowID) {
+		return
+	}
+	if _, ok := c.rootSeen[root.ID]; ok {
+		return
+	}
+	c.rootSeen[root.ID] = struct{}{}
+	c.rootIDs = append(c.rootIDs, root.ID)
+	c.addID(root.ID)
+}
+
+func collectWorkflowRoots(info workflowStoreInfo, workflowID string, record func(string, error), collector *workflowIDCollector) {
+	if root, err := info.store.Get(workflowID); err == nil {
+		collector.addRoot(root, workflowID)
+	} else if record != nil && !errors.Is(err, beads.ErrNotFound) {
+		record("store "+info.scopeRef+" get root", err)
+	}
+	if roots, err := info.store.List(beads.ListQuery{Metadata: map[string]string{
+		"gc.kind": "workflow", "gc.workflow_id": workflowID,
+	}, IncludeClosed: true}); err == nil {
+		for _, root := range roots {
+			collector.addRoot(root, workflowID)
+		}
+	} else if record != nil {
+		record("store "+info.scopeRef+" list roots", err)
+	}
+}
+
+func collectWorkflowDescendants(info workflowStoreInfo, record func(string, error), collector *workflowIDCollector) {
+	for _, rootID := range collector.rootIDs {
+		all, err := info.store.List(beads.ListQuery{Metadata: map[string]string{"gc.root_bead_id": rootID}, IncludeClosed: true})
+		if err != nil {
+			if record != nil {
+				record("store "+info.scopeRef+" list descendants", err)
+			}
+			continue
+		}
+		for _, bead := range all {
+			collector.addID(bead.ID)
+		}
+	}
 }
 
 // storeError converts a bead store error into the appropriate Huma error.
@@ -586,142 +618,121 @@ func (s *Server) humaHandleWorkflowDelete(_ context.Context, input *WorkflowDele
 	Body workflowDeleteResponse
 }, error,
 ) {
-	workflowID := strings.TrimSpace(input.WorkflowID)
-	if workflowID == "" {
-		return nil, huma.Error400BadRequest("convoy id is required")
+	request, err := parseWorkflowDeleteRequest(input)
+	if err != nil {
+		return nil, err
 	}
 
-	scopeKind := strings.TrimSpace(input.ScopeKind)
-	scopeRef := strings.TrimSpace(input.ScopeRef)
-	deleteFromStore := input.Delete
-
 	stores := s.workflowStores()
-
-	closed := 0
-	deleted := 0
+	result := workflowDeleteResult{}
 	found := false
 	var pa partialAggregator
 
 	for _, info := range stores {
-		if info.store == nil {
+		if !workflowDeleteStoreIncluded(info, request.scopeKind, request.scopeRef) {
 			continue
 		}
-		if scopeKind != "" && info.scopeKind != scopeKind {
-			continue
+		storeResult := deleteWorkflowFromStore(info, request.workflowID, request.delete, &pa)
+		if storeResult.found {
+			found = true
 		}
-		if scopeRef != "" && info.scopeRef != scopeRef {
-			continue
-		}
-
-		var ids []string
-		seen := make(map[string]struct{}, 4)
-		rootIDs := make([]string, 0, 2)
-		rootSeen := make(map[string]struct{}, 2)
-		addID := func(id string) {
-			if id == "" {
-				return
-			}
-			if _, ok := seen[id]; ok {
-				return
-			}
-			seen[id] = struct{}{}
-			ids = append(ids, id)
-		}
-		addRoot := func(root beads.Bead) {
-			if !isWorkflowRoot(root) || !matchesWorkflowID(root, workflowID) {
-				return
-			}
-			if _, ok := rootSeen[root.ID]; ok {
-				return
-			}
-			rootSeen[root.ID] = struct{}{}
-			rootIDs = append(rootIDs, root.ID)
-			addID(root.ID)
-		}
-		if root, err := info.store.Get(workflowID); err == nil {
-			addRoot(root)
-		} else if !errors.Is(err, beads.ErrNotFound) {
-			pa.record("store "+info.scopeRef+" get root", err)
-		}
-		if roots, err := info.store.List(beads.ListQuery{
-			Metadata: map[string]string{
-				"gc.kind":        "workflow",
-				"gc.workflow_id": workflowID,
-			},
-			IncludeClosed: true,
-		}); err == nil {
-			for _, root := range roots {
-				addRoot(root)
-			}
-		} else {
-			pa.record("store "+info.scopeRef+" list roots", err)
-		}
-		for _, rootID := range rootIDs {
-			all, err := info.store.List(beads.ListQuery{
-				Metadata:      map[string]string{"gc.root_bead_id": rootID},
-				IncludeClosed: true,
-			})
-			if err != nil {
-				pa.record("store "+info.scopeRef+" list descendants", err)
-				continue
-			}
-			for _, b := range all {
-				addID(b.ID)
-			}
-		}
-		if len(ids) == 0 {
-			continue
-		}
-		found = true
-
-		// Phase 1: Batch close all open beads.
-		n, closeErr := info.store.CloseAll(ids, map[string]string{"gc.outcome": "skipped"})
-		closed += n
-		if closeErr != nil {
-			pa.record("store "+info.scopeRef+" close", closeErr)
-		}
-
-		// Phase 2: Delete if requested.
-		if deleteFromStore {
-			for _, id := range ids {
-				if deps, err := info.store.DepList(id, "down"); err == nil {
-					for _, dep := range deps {
-						if err := info.store.DepRemove(id, dep.DependsOnID); err != nil {
-							pa.record("store "+info.scopeRef+" dep-remove "+id+"→"+dep.DependsOnID, err)
-						}
-					}
-				} else {
-					pa.record("store "+info.scopeRef+" dep-list down "+id, err)
-				}
-				if deps, err := info.store.DepList(id, "up"); err == nil {
-					for _, dep := range deps {
-						if err := info.store.DepRemove(dep.IssueID, id); err != nil {
-							pa.record("store "+info.scopeRef+" dep-remove "+dep.IssueID+"→"+id, err)
-						}
-					}
-				} else {
-					pa.record("store "+info.scopeRef+" dep-list up "+id, err)
-				}
-				if err := info.store.Delete(id); err != nil {
-					pa.record("store "+info.scopeRef+" delete "+id, err)
-					continue
-				}
-				deleted++
-			}
-		}
+		result.closed += storeResult.closed
+		result.deleted += storeResult.deleted
 	}
 
 	if !found {
-		return nil, huma.Error404NotFound("workflow " + workflowID + " not found")
+		return nil, huma.Error404NotFound("workflow " + request.workflowID + " not found")
 	}
 
 	return &struct {
 		Body workflowDeleteResponse
 	}{Body: workflowDeleteResponse{
-		WorkflowID:    workflowID,
-		Closed:        closed,
-		Deleted:       deleted,
+		WorkflowID:    request.workflowID,
+		Closed:        result.closed,
+		Deleted:       result.deleted,
 		Partial:       pa.partial(),
 		PartialErrors: pa.messages(),
 	}}, nil
+}
+
+type workflowDeleteRequest struct {
+	workflowID string
+	scopeKind  string
+	scopeRef   string
+	delete     bool
+}
+
+type workflowDeleteResult struct {
+	closed  int
+	deleted int
+	found   bool
+}
+
+func parseWorkflowDeleteRequest(input *WorkflowDeleteInput) (workflowDeleteRequest, error) {
+	workflowID := strings.TrimSpace(input.WorkflowID)
+	if workflowID == "" {
+		return workflowDeleteRequest{}, huma.Error400BadRequest("convoy id is required")
+	}
+	return workflowDeleteRequest{workflowID: workflowID, scopeKind: strings.TrimSpace(input.ScopeKind), scopeRef: strings.TrimSpace(input.ScopeRef), delete: input.Delete}, nil
+}
+
+func workflowDeleteStoreIncluded(info workflowStoreInfo, scopeKind, scopeRef string) bool {
+	if info.store == nil {
+		return false
+	}
+	if scopeKind != "" && info.scopeKind != scopeKind {
+		return false
+	}
+	return scopeRef == "" || info.scopeRef == scopeRef
+}
+
+func deleteWorkflowFromStore(info workflowStoreInfo, workflowID string, deleteFromStore bool, pa *partialAggregator) workflowDeleteResult {
+	ids := discoverWorkflowIDs(info, workflowID, pa.record)
+	if len(ids) == 0 {
+		return workflowDeleteResult{}
+	}
+	n, err := info.store.CloseAll(ids, map[string]string{"gc.outcome": "skipped"})
+	if err != nil {
+		pa.record("store "+info.scopeRef+" close", err)
+	}
+	result := workflowDeleteResult{closed: n, found: true}
+	if deleteFromStore {
+		result.deleted = deleteWorkflowBeads(info, ids, pa)
+	}
+	return result
+}
+
+func deleteWorkflowBeads(info workflowStoreInfo, ids []string, pa *partialAggregator) int {
+	deleted := 0
+	for _, id := range ids {
+		removeWorkflowDependencies(info, id, pa)
+		if err := info.store.Delete(id); err != nil {
+			pa.record("store "+info.scopeRef+" delete "+id, err)
+			continue
+		}
+		deleted++
+	}
+	return deleted
+}
+
+func removeWorkflowDependencies(info workflowStoreInfo, id string, pa *partialAggregator) {
+	removeWorkflowDependencyDirection(info, id, "down", pa)
+	removeWorkflowDependencyDirection(info, id, "up", pa)
+}
+
+func removeWorkflowDependencyDirection(info workflowStoreInfo, id, direction string, pa *partialAggregator) {
+	deps, err := info.store.DepList(id, direction)
+	if err != nil {
+		pa.record("store "+info.scopeRef+" dep-list "+direction+" "+id, err)
+		return
+	}
+	for _, dep := range deps {
+		issueID, dependsOnID := id, dep.DependsOnID
+		if direction == "up" {
+			issueID, dependsOnID = dep.IssueID, id
+		}
+		if err := info.store.DepRemove(issueID, dependsOnID); err != nil {
+			pa.record("store "+info.scopeRef+" dep-remove "+issueID+"→"+dependsOnID, err)
+		}
+	}
 }

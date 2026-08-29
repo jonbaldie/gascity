@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"github.com/gastownhall/gascity/internal/beads"
 )
 
 func TestParseBeadFormat(t *testing.T) {
@@ -56,5 +58,21 @@ func TestToonVal(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("toonVal(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+func TestFilterBeads(t *testing.T) {
+	beadList := []beads.Bead{
+		{ID: "open-frontend", Status: "open", Labels: []string{"frontend"}},
+		{ID: "closed-frontend", Status: "closed", Labels: []string{"frontend"}},
+		{ID: "open-backend", Status: "open", Labels: []string{"backend"}},
+	}
+
+	got := filterBeads(beadList, beadFilters{label: "frontend", status: "open"})
+	if len(got) != 1 {
+		t.Fatalf("filtered bead count = %d, want 1", len(got))
+	}
+	if got[0].ID != "open-frontend" {
+		t.Errorf("filtered bead ID = %q, want %q", got[0].ID, "open-frontend")
 	}
 }

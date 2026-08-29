@@ -198,28 +198,54 @@ func managedLocalDoltHost(host string) bool {
 }
 
 func resolvedRuntimeCityDoltTarget(cityPath string, allowRecovery bool) (contract.DoltConnectionTarget, bool, error) {
-	if target, ok, err := canonicalScopeDoltTarget(cityPath, cityPath); err != nil {
-		if !allowRecovery || !contract.IsManagedRuntimeUnavailable(err) {
-			return contract.DoltConnectionTarget{}, false, err
-		}
+	if target, ok, err := canonicalRuntimeCityTarget(cityPath, allowRecovery); err != nil {
+		return contract.DoltConnectionTarget{}, false, err
 	} else if ok {
 		return target, true, nil
 	}
-	if host, port, ok, invalid := resolveConfiguredCityDoltTarget(cityPath); invalid {
-		return contract.DoltConnectionTarget{}, false, fmt.Errorf("invalid canonical city endpoint state")
+	if target, ok, err := configuredRuntimeCityTarget(cityPath); err != nil {
+		return contract.DoltConnectionTarget{}, false, err
 	} else if ok {
-		return contract.DoltConnectionTarget{Host: host, Port: port, External: true}, true, nil
+		return target, true, nil
 	}
-
-	hostOverride := strings.TrimSpace(os.Getenv("GC_DOLT_HOST"))
-	if hostOverride != "" && !managedLocalDoltHost(hostOverride) {
-		return contract.DoltConnectionTarget{
-			Host:     hostOverride,
-			Port:     strings.TrimSpace(os.Getenv("GC_DOLT_PORT")),
-			External: true,
-		}, true, nil
+	if target, ok := externalDoltEnvironmentTarget(); ok {
+		return target, true, nil
 	}
+	return recoveredManagedCityTarget(cityPath, allowRecovery)
+}
 
+func canonicalRuntimeCityTarget(cityPath string, allowRecovery bool) (contract.DoltConnectionTarget, bool, error) {
+	target, ok, err := canonicalScopeDoltTarget(cityPath, cityPath)
+	if err == nil || !allowRecovery || !contract.IsManagedRuntimeUnavailable(err) {
+		return target, ok, err
+	}
+	return contract.DoltConnectionTarget{}, false, nil
+}
+
+func configuredRuntimeCityTarget(cityPath string) (contract.DoltConnectionTarget, bool, error) {
+	host, port, ok, invalid := resolveConfiguredCityDoltTarget(cityPath)
+	if invalid {
+		return contract.DoltConnectionTarget{}, false, fmt.Errorf("invalid canonical city endpoint state")
+	}
+	if !ok {
+		return contract.DoltConnectionTarget{}, false, nil
+	}
+	return contract.DoltConnectionTarget{Host: host, Port: port, External: true}, true, nil
+}
+
+func externalDoltEnvironmentTarget() (contract.DoltConnectionTarget, bool) {
+	host := strings.TrimSpace(os.Getenv("GC_DOLT_HOST"))
+	if host == "" || managedLocalDoltHost(host) {
+		return contract.DoltConnectionTarget{}, false
+	}
+	return contract.DoltConnectionTarget{
+		Host:     host,
+		Port:     strings.TrimSpace(os.Getenv("GC_DOLT_PORT")),
+		External: true,
+	}, true
+}
+
+func recoveredManagedCityTarget(cityPath string, allowRecovery bool) (contract.DoltConnectionTarget, bool, error) {
 	if port := currentManagedDoltPort(cityPath); port != "" {
 		return contract.DoltConnectionTarget{Host: "127.0.0.1", Port: port}, true, nil
 	}
@@ -345,25 +371,10 @@ func rigAllowsResolvedCityTargetFallback(cityPath, rigPath string) bool {
 }
 
 func applyResolvedRigDoltEnv(env map[string]string, cityPath, rigPath string, explicitRig *config.Rig, allowRecovery bool) error {
-	if usedCanonical, err := applyCanonicalScopeDoltEnv(env, cityPath, rigPath); err != nil {
-		var invalid *contract.InvalidCanonicalConfigError
-		if errors.As(err, &invalid) {
-			fallback, fallbackErr := contract.AllowsInvalidInheritedCityFallback(fsys.OSFS{}, cityPath, rigPath)
-			if fallbackErr == nil && fallback {
-				return applyResolvedCityDoltEnv(env, cityPath, allowRecovery)
-			}
-		}
-		if rigAllowsResolvedCityTargetFallback(cityPath, rigPath) {
-			return applyResolvedCityDoltEnv(env, cityPath, allowRecovery)
-		}
-		if allowRecovery && contract.IsManagedRuntimeUnavailable(err) && rigAllowsManagedCityRuntimeRecovery(cityPath, rigPath) {
-			return applyResolvedCityDoltEnv(env, cityPath, true)
-		}
+	if handled, err := applyCanonicalRigDoltEnv(env, cityPath, rigPath, allowRecovery); handled {
 		return err
-	} else if usedCanonical {
-		return nil
 	}
-	if explicitRig != nil && (explicitRig.DoltHost != "" || explicitRig.DoltPort != "") {
+	if hasLegacyRigDoltTarget(explicitRig) {
 		applyLegacyRigExternalTarget(env, *explicitRig)
 		applyResolvedDoltAuthEnv(env, rigPath, "")
 		mirrorBeadsDoltEnv(env)
@@ -372,6 +383,37 @@ func applyResolvedRigDoltEnv(env map[string]string, cityPath, rigPath string, ex
 	// Rigs without local endpoint authority inherit the resolved city target.
 	// A minimal local .beads/config.yaml must not suppress valid city compat fallback.
 	return applyResolvedCityDoltEnv(env, cityPath, allowRecovery)
+}
+
+func applyCanonicalRigDoltEnv(env map[string]string, cityPath, rigPath string, allowRecovery bool) (bool, error) {
+	usedCanonical, err := applyCanonicalScopeDoltEnv(env, cityPath, rigPath)
+	if err == nil {
+		return usedCanonical, nil
+	}
+	return true, applyCanonicalRigDoltFallback(env, cityPath, rigPath, allowRecovery, err)
+}
+
+func applyCanonicalRigDoltFallback(env map[string]string, cityPath, rigPath string, allowRecovery bool, cause error) error {
+	if invalidInheritedCityFallbackAllowed(cityPath, rigPath, cause) || rigAllowsResolvedCityTargetFallback(cityPath, rigPath) {
+		return applyResolvedCityDoltEnv(env, cityPath, allowRecovery)
+	}
+	if allowRecovery && contract.IsManagedRuntimeUnavailable(cause) && rigAllowsManagedCityRuntimeRecovery(cityPath, rigPath) {
+		return applyResolvedCityDoltEnv(env, cityPath, true)
+	}
+	return cause
+}
+
+func invalidInheritedCityFallbackAllowed(cityPath, rigPath string, cause error) bool {
+	var invalid *contract.InvalidCanonicalConfigError
+	if !errors.As(cause, &invalid) {
+		return false
+	}
+	fallback, err := contract.AllowsInvalidInheritedCityFallback(fsys.OSFS{}, cityPath, rigPath)
+	return err == nil && fallback
+}
+
+func hasLegacyRigDoltTarget(rig *config.Rig) bool {
+	return rig != nil && (rig.DoltHost != "" || rig.DoltPort != "")
 }
 
 func applyLegacyRigExternalTarget(env map[string]string, rig config.Rig) {

@@ -104,79 +104,74 @@ func walkCommandDirs(fs fsys.FS, packDir, packName, dir string, words []string, 
 }
 
 func discoveredCommandFromDir(fs fsys.FS, packDir, packName, commandDir string, defaultWords []string) (DiscoveredCommand, bool, error) {
-	runRel := "run.sh"
-	helpPath := filepath.Join(commandDir, "help.md")
-	manifestPath := filepath.Join(commandDir, "command.toml")
-	words := append([]string{}, defaultWords...)
-	description := ""
-
-	if data, err := fs.ReadFile(manifestPath); err == nil {
-		var manifest commandManifest
-		if _, err := toml.Decode(string(data), &manifest); err != nil {
-			rel, _ := filepath.Rel(filepath.Join(packDir, "commands"), manifestPath)
-			return DiscoveredCommand{}, false, fmt.Errorf("commands/%s: %w", filepath.ToSlash(rel), err)
-		}
-		if len(manifest.Command) > 0 {
-			words = append([]string{}, manifest.Command...)
-		}
-		if manifest.Description != "" {
-			description = manifest.Description
-		}
-		if manifest.Run != "" {
-			runRel = manifest.Run
-		}
+	definition, err := readCommandDefinition(fs, packDir, commandDir, defaultWords)
+	if err != nil {
+		return DiscoveredCommand{}, false, err
 	}
-
-	if strings.Contains(runRel, "{{") {
-		runPath := runRel
-		helpFile := ""
-		if _, err := fs.Stat(helpPath); err == nil {
-			helpFile = helpPath
-		}
-
-		relDir, err := filepath.Rel(filepath.Join(packDir, "commands"), commandDir)
-		if err != nil {
-			relDir = commandDir
-		}
-
-		return DiscoveredCommand{
-			Name:        filepath.ToSlash(relDir),
-			Command:     append([]string{}, words...),
-			Description: description,
-			RunScript:   runPath,
-			HelpFile:    helpFile,
-			SourceDir:   commandDir,
-			PackDir:     packDir,
-			PackName:    packName,
-		}, true, nil
+	if strings.Contains(definition.run, "{{") {
+		return discoveredCommand(packDir, packName, commandDir, definition, definition.run, commandHelpFile(fs, commandDir)), true, nil
 	}
-
-	runPath, err := resolveContainedRunPath(packDir, commandDir, runRel)
+	runPath, err := resolveContainedRunPath(packDir, commandDir, definition.run)
 	if err != nil {
 		return DiscoveredCommand{}, false, err
 	}
 	if _, err := fs.Stat(runPath); err != nil {
 		return DiscoveredCommand{}, false, nil
 	}
+	return discoveredCommand(packDir, packName, commandDir, definition, runPath, commandHelpFile(fs, commandDir)), true, nil
+}
 
-	helpFile := ""
-	if _, err := fs.Stat(helpPath); err == nil {
-		helpFile = helpPath
+type commandDefinition struct {
+	words       []string
+	description string
+	run         string
+}
+
+func readCommandDefinition(fs fsys.FS, packDir, commandDir string, defaultWords []string) (commandDefinition, error) {
+	definition := commandDefinition{words: append([]string{}, defaultWords...), run: "run.sh"}
+	manifestPath := filepath.Join(commandDir, "command.toml")
+	data, err := fs.ReadFile(manifestPath)
+	if err != nil {
+		return definition, nil
 	}
+	var manifest commandManifest
+	if _, err := toml.Decode(string(data), &manifest); err != nil {
+		rel, _ := filepath.Rel(filepath.Join(packDir, "commands"), manifestPath)
+		return commandDefinition{}, fmt.Errorf("commands/%s: %w", filepath.ToSlash(rel), err)
+	}
+	if len(manifest.Command) > 0 {
+		definition.words = append([]string{}, manifest.Command...)
+	}
+	if manifest.Description != "" {
+		definition.description = manifest.Description
+	}
+	if manifest.Run != "" {
+		definition.run = manifest.Run
+	}
+	return definition, nil
+}
 
+func commandHelpFile(fs fsys.FS, commandDir string) string {
+	helpPath := filepath.Join(commandDir, "help.md")
+	if _, err := fs.Stat(helpPath); err == nil {
+		return helpPath
+	}
+	return ""
+}
+
+func discoveredCommand(packDir, packName, commandDir string, definition commandDefinition, runPath, helpFile string) DiscoveredCommand {
 	relDir, err := filepath.Rel(filepath.Join(packDir, "commands"), commandDir)
 	if err != nil {
 		relDir = commandDir
 	}
-
 	return DiscoveredCommand{
 		Name:        filepath.ToSlash(relDir),
-		Command:     append([]string{}, words...),
-		Description: description,
+		Command:     append([]string{}, definition.words...),
+		Description: definition.description,
 		RunScript:   runPath,
 		HelpFile:    helpFile,
 		SourceDir:   commandDir,
 		PackDir:     packDir,
 		PackName:    packName,
-	}, true, nil
+	}
 }

@@ -57,76 +57,106 @@ func releaseOrphanedPoolAssignments(
 	assignedWorkStores []beads.Store,
 	rigStores map[string]beads.Store,
 ) []releasedPoolAssignment {
-	if store == nil || cfg == nil || len(assignedWorkBeads) == 0 {
+	if !orphanedPoolReleaseInputsValid(store, cfg, assignedWorkBeads) {
 		return nil
 	}
 	storeAware := len(assignedWorkStores) > 0
-	if storeAware && len(assignedWorkStores) != len(assignedWorkBeads) {
-		log.Printf("releaseOrphanedPoolAssignments: assigned work/store length mismatch: work=%d stores=%d", len(assignedWorkBeads), len(assignedWorkStores))
+	logOrphanedPoolStoreMismatch(storeAware, len(assignedWorkBeads), assignedWorkStores)
+	ctx := orphanedPoolReleaseContext{
+		store:           store,
+		cfg:             cfg,
+		openIdentifiers: openPoolSessionIdentifiers(openSessionBeads),
+		assignedStores:  assignedWorkStores,
+		rigStores:       rigStores,
+		storeAware:      storeAware,
 	}
-
-	openIdentifiers := make(map[string]struct{}, len(openSessionBeads)*3)
-	for _, sb := range openSessionBeads {
-		if sb.Status == "closed" {
-			continue
-		}
-		if id := strings.TrimSpace(sb.ID); id != "" {
-			openIdentifiers[id] = struct{}{}
-		}
-		if sn := strings.TrimSpace(sb.Metadata["session_name"]); sn != "" {
-			openIdentifiers[sn] = struct{}{}
-		}
-		if ni := strings.TrimSpace(sb.Metadata["configured_named_identity"]); ni != "" {
-			openIdentifiers[ni] = struct{}{}
-		}
-	}
-
 	var released []releasedPoolAssignment
 	for i, wb := range assignedWorkBeads {
-		if wb.Status != "open" && wb.Status != "in_progress" {
-			continue
-		}
-		assignee := strings.TrimSpace(wb.Assignee)
-		template := strings.TrimSpace(wb.Metadata["gc.routed_to"])
-		if template == "" {
-			continue
-		}
-		agentCfg := findAgentByTemplate(cfg, template)
-		if agentCfg == nil || !agentCfg.SupportsGenericEphemeralSessions() {
-			continue
-		}
-		if assignee == "" {
-			if wb.Status != "in_progress" {
-				continue
-			}
-		} else {
-			if _, ok := openIdentifiers[assignee]; ok {
-				continue
-			}
-			if assigneePreservesNamedSessionRoute(cfg, template, assignee) {
-				continue
-			}
-		}
-
-		var ownerStore beads.Store
-		if storeAware {
-			if i >= len(assignedWorkStores) || assignedWorkStores[i] == nil {
-				log.Printf("releaseOrphanedPoolAssignments: missing owner store for assigned work %q at index %d", wb.ID, i)
-				continue
-			}
-			ownerStore = assignedWorkStores[i]
-		} else {
-			ownerStore = storeForPoolAssignment(cfg, store, rigStores, wb)
-			if ownerStore == nil {
-				continue
-			}
-		}
-		if !releaseOrphanedPoolAssignment(ownerStore, wb.ID) {
+		if !ctx.isOrphaned(wb) || !ctx.releaseAt(i, wb) {
 			continue
 		}
 		released = append(released, releasedPoolAssignment{ID: wb.ID, Index: i})
 	}
 	return released
+}
+
+func orphanedPoolReleaseInputsValid(store beads.Store, cfg *config.City, assignedWorkBeads []beads.Bead) bool {
+	return store != nil && cfg != nil && len(assignedWorkBeads) > 0
+}
+
+func logOrphanedPoolStoreMismatch(storeAware bool, workCount int, assignedStores []beads.Store) {
+	if storeAware && len(assignedStores) != workCount {
+		log.Printf("releaseOrphanedPoolAssignments: assigned work/store length mismatch: work=%d stores=%d", workCount, len(assignedStores))
+	}
+}
+
+func openPoolSessionIdentifiers(sessionBeads []beads.Bead) map[string]struct{} {
+	identifiers := make(map[string]struct{}, len(sessionBeads)*3)
+	for _, sb := range sessionBeads {
+		if sb.Status == "closed" {
+			continue
+		}
+		addPoolSessionIdentifier(identifiers, sb.ID)
+		addPoolSessionIdentifier(identifiers, sb.Metadata["session_name"])
+		addPoolSessionIdentifier(identifiers, sb.Metadata["configured_named_identity"])
+	}
+	return identifiers
+}
+
+func addPoolSessionIdentifier(identifiers map[string]struct{}, value string) {
+	if identifier := strings.TrimSpace(value); identifier != "" {
+		identifiers[identifier] = struct{}{}
+	}
+}
+
+type orphanedPoolReleaseContext struct {
+	store           beads.Store
+	cfg             *config.City
+	openIdentifiers map[string]struct{}
+	assignedStores  []beads.Store
+	rigStores       map[string]beads.Store
+	storeAware      bool
+}
+
+func (ctx orphanedPoolReleaseContext) isOrphaned(wb beads.Bead) bool {
+	if wb.Status != "open" && wb.Status != "in_progress" {
+		return false
+	}
+	template := strings.TrimSpace(wb.Metadata["gc.routed_to"])
+	if template == "" {
+		return false
+	}
+	agentCfg := findAgentByTemplate(ctx.cfg, template)
+	if agentCfg == nil || !agentCfg.SupportsGenericEphemeralSessions() {
+		return false
+	}
+	assignee := strings.TrimSpace(wb.Assignee)
+	if assignee == "" {
+		return wb.Status == "in_progress"
+	}
+	if _, ok := ctx.openIdentifiers[assignee]; ok {
+		return false
+	}
+	return !assigneePreservesNamedSessionRoute(ctx.cfg, template, assignee)
+}
+
+func (ctx orphanedPoolReleaseContext) releaseAt(index int, wb beads.Bead) bool {
+	ownerStore := ctx.ownerStore(index, wb)
+	if ownerStore == nil {
+		return false
+	}
+	return releaseOrphanedPoolAssignment(ownerStore, wb.ID)
+}
+
+func (ctx orphanedPoolReleaseContext) ownerStore(index int, wb beads.Bead) beads.Store {
+	if ctx.storeAware {
+		if index >= len(ctx.assignedStores) || ctx.assignedStores[index] == nil {
+			log.Printf("releaseOrphanedPoolAssignments: missing owner store for assigned work %q at index %d", wb.ID, index)
+			return nil
+		}
+		return ctx.assignedStores[index]
+	}
+	return storeForPoolAssignment(ctx.cfg, ctx.store, ctx.rigStores, wb)
 }
 
 func storeForPoolAssignment(cfg *config.City, cityStore beads.Store, rigStores map[string]beads.Store, wb beads.Bead) beads.Store {

@@ -33,31 +33,15 @@ type LookPathFunc func(string) (string, error)
 //     clears Args/OptionsSchema/EffectiveDefaults)
 //  5. Default prompt_mode to "arg" if still empty
 func ResolveProvider(agent *Agent, ws *Workspace, cityProviders map[string]ProviderSpec, lookPath LookPathFunc) (*ResolvedProvider, error) {
-	// Step 1: agent.StartCommand is the escape hatch.
-	if agent.StartCommand != "" {
-		mode := strings.TrimSpace(agent.PromptMode)
-		if mode == "" {
-			mode = "none"
-		}
-		return &ResolvedProvider{Command: agent.StartCommand, PromptMode: mode, PromptFlag: agent.PromptFlag}, nil
+	if resolved, ok := resolveAgentStartCommand(agent); ok {
+		return resolved, nil
 	}
-
-	// Step 2: determine provider name.
-	name := agent.Provider
-	if name == "" && ws != nil {
-		name = ws.Provider
+	name, direct, err := resolveProviderSelection(agent, ws, lookPath)
+	if err != nil {
+		return nil, err
 	}
-	if name == "" {
-		// No provider name — check workspace start_command escape hatch.
-		if ws != nil && ws.StartCommand != "" {
-			return &ResolvedProvider{Command: ws.StartCommand, PromptMode: "none"}, nil
-		}
-		// Auto-detect: scan PATH for known binaries.
-		detected, err := detectProviderName(lookPath)
-		if err != nil {
-			return nil, err
-		}
-		name = detected
+	if direct != nil {
+		return direct, nil
 	}
 
 	// Step 3: look up the ProviderSpec.
@@ -85,12 +69,7 @@ func ResolveProvider(agent *Agent, ws *Workspace, cityProviders map[string]Provi
 	// EffectiveDefaults are cleared because start_command is the complete
 	// command line — appending schema-derived flags would conflict with
 	// the user's explicit command.
-	if agent.StartCommand == "" && ws != nil && ws.StartCommand != "" {
-		resolved.Command = ws.StartCommand
-		resolved.Args = nil
-		resolved.OptionsSchema = nil
-		resolved.EffectiveDefaults = nil
-	}
+	applyWorkspaceStartCommand(resolved, agent, ws)
 
 	// Step 5: default prompt_mode.
 	if resolved.PromptMode == "" {
@@ -98,6 +77,45 @@ func ResolveProvider(agent *Agent, ws *Workspace, cityProviders map[string]Provi
 	}
 
 	return resolved, nil
+}
+
+func resolveAgentStartCommand(agent *Agent) (*ResolvedProvider, bool) {
+	if agent.StartCommand == "" {
+		return nil, false
+	}
+	mode := strings.TrimSpace(agent.PromptMode)
+	if mode == "" {
+		mode = "none"
+	}
+	return &ResolvedProvider{Command: agent.StartCommand, PromptMode: mode, PromptFlag: agent.PromptFlag}, true
+}
+
+func resolveProviderSelection(agent *Agent, ws *Workspace, lookPath LookPathFunc) (string, *ResolvedProvider, error) {
+	name := agent.Provider
+	if name == "" && ws != nil {
+		name = ws.Provider
+	}
+	if name != "" {
+		return name, nil, nil
+	}
+	if ws != nil && ws.StartCommand != "" {
+		return "", &ResolvedProvider{Command: ws.StartCommand, PromptMode: "none"}, nil
+	}
+	detected, err := detectProviderName(lookPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return detected, nil, nil
+}
+
+func applyWorkspaceStartCommand(resolved *ResolvedProvider, agent *Agent, ws *Workspace) {
+	if agent.StartCommand != "" || ws == nil || ws.StartCommand == "" {
+		return
+	}
+	resolved.Command = ws.StartCommand
+	resolved.Args = nil
+	resolved.OptionsSchema = nil
+	resolved.EffectiveDefaults = nil
 }
 
 // ResolveInstallHooks returns the hook providers to install for an agent.
@@ -124,53 +142,65 @@ func lookupProvider(name string, cityProviders map[string]ProviderSpec, lookPath
 	// City-level providers take precedence.
 	if cityProviders != nil {
 		if spec, ok := cityProviders[name]; ok {
-			if spec.Command != "" {
-				if _, err := lookPath(spec.pathCheckBinary()); err != nil {
-					return nil, fmt.Errorf("%w: provider %q command %q", ErrProviderNotInPATH, name, spec.pathCheckBinary())
-				}
-			}
-			// Phase 2+: if the spec has explicit Base declared,
-			// resolve via the chain walker so inherited fields propagate.
-			// Wrapper providers (aimux-wrapped codex) rely on this path to
-			// pick up PermissionModes / OptionsSchema / ReadyDelayMs from
-			// the built-in ancestor. base = "" is an explicit standalone
-			// opt-out and must not fall through to legacy auto-inheritance.
-			if spec.Base != nil {
-				if strings.TrimSpace(*spec.Base) == "" {
-					return &spec, nil
-				}
-				resolved, err := ResolveProviderChain(name, spec, cityProviders)
-				if err != nil {
-					return nil, err
-				}
-				merged := resolvedChainToSpec(resolved, spec)
-				return &merged, nil
-			}
-			// Phase A legacy: layer city overrides on top of the built-in
-			// if the provider name or command matches a known builtin.
-			builtins := BuiltinProviders()
-			if base, ok := builtins[name]; ok {
-				merged := MergeProviderOverBuiltin(base, spec)
-				return &merged, nil
-			}
-			if base, ok := builtins[spec.Command]; ok {
-				merged := MergeProviderOverBuiltin(base, spec)
-				return &merged, nil
-			}
-			return &spec, nil
+			return resolveCityProvider(name, spec, cityProviders, lookPath)
 		}
 	}
 
 	// Fall back to built-in presets.
 	builtins := BuiltinProviders()
 	if spec, ok := builtins[name]; ok {
-		if _, err := lookPath(spec.pathCheckBinary()); err != nil {
+		if _, err := lookPath(pathCheckBinary(spec)); err != nil {
 			return nil, fmt.Errorf("%w: %q", ErrProviderNotInPATH, name)
 		}
 		return &spec, nil
 	}
 
 	return nil, fmt.Errorf("%w: %q", ErrProviderNotFound, name)
+}
+
+func resolveCityProvider(name string, spec ProviderSpec, cityProviders map[string]ProviderSpec, lookPath LookPathFunc) (*ProviderSpec, error) {
+	if err := verifyCityProviderBinary(name, spec, lookPath); err != nil {
+		return nil, err
+	}
+	if spec.Base != nil {
+		return resolveCityProviderBase(name, spec, cityProviders)
+	}
+	return mergeCityProviderWithBuiltin(name, spec)
+}
+
+func verifyCityProviderBinary(name string, spec ProviderSpec, lookPath LookPathFunc) error {
+	if spec.Command == "" {
+		return nil
+	}
+	if _, err := lookPath(pathCheckBinary(spec)); err != nil {
+		return fmt.Errorf("%w: provider %q command %q", ErrProviderNotInPATH, name, pathCheckBinary(spec))
+	}
+	return nil
+}
+
+func resolveCityProviderBase(name string, spec ProviderSpec, cityProviders map[string]ProviderSpec) (*ProviderSpec, error) {
+	if strings.TrimSpace(*spec.Base) == "" {
+		return &spec, nil
+	}
+	resolved, err := ResolveProviderChain(name, spec, cityProviders)
+	if err != nil {
+		return nil, err
+	}
+	merged := resolvedChainToSpec(resolved, spec)
+	return &merged, nil
+}
+
+func mergeCityProviderWithBuiltin(name string, spec ProviderSpec) (*ProviderSpec, error) {
+	builtins := BuiltinProviders()
+	if base, ok := builtins[name]; ok {
+		merged := MergeProviderOverBuiltin(base, spec)
+		return &merged, nil
+	}
+	if base, ok := builtins[spec.Command]; ok {
+		merged := MergeProviderOverBuiltin(base, spec)
+		return &merged, nil
+	}
+	return &spec, nil
 }
 
 // MergeProviderOverBuiltin layers city-level provider fields over a built-in
@@ -185,20 +215,26 @@ func lookupProvider(name string, cityProviders map[string]ProviderSpec, lookPath
 // suppresses the feature even when inherited from a built-in with &true.
 func MergeProviderOverBuiltin(base, city ProviderSpec) ProviderSpec {
 	result := base
+	mergeProviderControlFields(&result, city)
+	mergeProviderBasicScalars(&result, city)
+	mergeProviderCapabilities(&result, city)
+	mergeProviderSessionScalars(&result, city)
+	pruneOptionDefaults := mergeProviderSlices(&result, base, city)
+	mergeProviderMaps(&result, base, city, pruneOptionDefaults)
+	return result
+}
 
-	// Inheritance control fields: presence-aware for Base.
+func mergeProviderControlFields(result *ProviderSpec, city ProviderSpec) {
 	if city.Base != nil {
-		// City explicitly declared base (may be "" for opt-out, or a
-		// named value). Copy the pointer so the presence is preserved
-		// through the merge; we do not deep-copy the underlying string.
 		b := *city.Base
 		result.Base = &b
 	}
 	if city.OptionsSchemaMerge != "" {
 		result.OptionsSchemaMerge = city.OptionsSchemaMerge
 	}
+}
 
-	// Scalar fields: override if city defines them.
+func mergeProviderBasicScalars(result *ProviderSpec, city ProviderSpec) {
 	if city.DisplayName != "" {
 		result.DisplayName = city.DisplayName
 	}
@@ -217,8 +253,9 @@ func MergeProviderOverBuiltin(base, city ProviderSpec) ProviderSpec {
 	if city.ReadyPromptPrefix != "" {
 		result.ReadyPromptPrefix = city.ReadyPromptPrefix
 	}
-	// Tri-state capability bools: city pointer wins when non-nil,
-	// otherwise base is preserved (including base's own &false).
+}
+
+func mergeProviderCapabilities(result *ProviderSpec, city ProviderSpec) {
 	if city.EmitsPermissionWarning != nil {
 		result.EmitsPermissionWarning = city.EmitsPermissionWarning
 	}
@@ -231,6 +268,9 @@ func MergeProviderOverBuiltin(base, city ProviderSpec) ProviderSpec {
 	if city.SupportsHooks != nil {
 		result.SupportsHooks = city.SupportsHooks
 	}
+}
+
+func mergeProviderSessionScalars(result *ProviderSpec, city ProviderSpec) {
 	if city.InstructionsFile != "" {
 		result.InstructionsFile = city.InstructionsFile
 	}
@@ -246,15 +286,15 @@ func MergeProviderOverBuiltin(base, city ProviderSpec) ProviderSpec {
 	if city.SessionIDFlag != "" {
 		result.SessionIDFlag = city.SessionIDFlag
 	}
-
 	if city.TitleModel != "" {
 		result.TitleModel = city.TitleModel
 	}
 	if city.ACPCommand != "" {
 		result.ACPCommand = city.ACPCommand
 	}
+}
 
-	// Slice fields: replace entirely when non-nil.
+func mergeProviderSlices(result *ProviderSpec, base, city ProviderSpec) map[string]bool {
 	if city.Args != nil {
 		result.Args = city.Args
 	}
@@ -265,106 +305,122 @@ func MergeProviderOverBuiltin(base, city ProviderSpec) ProviderSpec {
 	if city.ProcessNames != nil {
 		result.ProcessNames = city.ProcessNames
 	}
-	pruneOptionDefaults := map[string]bool{}
-	if city.OptionsSchema != nil {
-		if city.OptionsSchemaMerge == "by_key" {
-			result.OptionsSchema, pruneOptionDefaults = mergeOptionsSchemaByKey(base.OptionsSchema, city.OptionsSchema)
-		} else {
-			result.OptionsSchema = city.OptionsSchema
-			pruneOptionDefaults = optionKeysRemovedByReplacement(base.OptionsSchema, city.OptionsSchema)
-		}
-	}
+	pruneOptionDefaults := mergeProviderOptionsSchema(result, base, city)
 	if city.PrintArgs != nil {
 		result.PrintArgs = city.PrintArgs
 	}
 	if city.ACPArgs != nil {
 		result.ACPArgs = city.ACPArgs
 	}
+	return pruneOptionDefaults
+}
 
-	// Map fields: merge additively (city keys win).
+func mergeProviderOptionsSchema(result *ProviderSpec, base, city ProviderSpec) map[string]bool {
+	if city.OptionsSchema == nil {
+		return nil
+	}
+	if city.OptionsSchemaMerge == "by_key" {
+		var pruned map[string]bool
+		result.OptionsSchema, pruned = mergeOptionsSchemaByKey(base.OptionsSchema, city.OptionsSchema)
+		return pruned
+	}
+	result.OptionsSchema = city.OptionsSchema
+	return optionKeysRemovedByReplacement(base.OptionsSchema, city.OptionsSchema)
+}
+
+func mergeProviderMaps(result *ProviderSpec, base, city ProviderSpec, pruneOptionDefaults map[string]bool) {
 	if city.PermissionModes != nil {
-		merged := make(map[string]string, len(base.PermissionModes)+len(city.PermissionModes))
-		for k, v := range base.PermissionModes {
-			merged[k] = v
-		}
-		for k, v := range city.PermissionModes {
-			merged[k] = v
-		}
-		result.PermissionModes = merged
+		result.PermissionModes = mergeStringMap(base.PermissionModes, city.PermissionModes)
 	}
 	if city.Env != nil {
-		merged := make(map[string]string, len(base.Env)+len(city.Env))
-		for k, v := range base.Env {
-			merged[k] = v
-		}
-		for k, v := range city.Env {
-			merged[k] = v
-		}
-		result.Env = merged
+		result.Env = mergeStringMap(base.Env, city.Env)
 	}
-
-	// OptionDefaults: merge additively (city keys win), same as Env and PermissionModes.
 	if city.OptionDefaults != nil {
-		merged := make(map[string]string, len(base.OptionDefaults)+len(city.OptionDefaults))
-		for k, v := range base.OptionDefaults {
-			merged[k] = v
-		}
-		for k, v := range city.OptionDefaults {
-			merged[k] = v
-		}
-		result.OptionDefaults = merged
+		result.OptionDefaults = mergeStringMap(base.OptionDefaults, city.OptionDefaults)
 	}
 	if len(pruneOptionDefaults) > 0 && result.OptionDefaults != nil {
-		merged := make(map[string]string, len(result.OptionDefaults))
-		for k, v := range result.OptionDefaults {
-			if !pruneOptionDefaults[k] {
-				merged[k] = v
-			}
-		}
-		result.OptionDefaults = merged
+		result.OptionDefaults = removeOptionDefaults(result.OptionDefaults, pruneOptionDefaults)
 	}
+}
 
-	return result
+func mergeStringMap(base, overlay map[string]string) map[string]string {
+	merged := make(map[string]string, len(base)+len(overlay))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range overlay {
+		merged[k] = v
+	}
+	return merged
+}
+
+func removeOptionDefaults(values map[string]string, removed map[string]bool) map[string]string {
+	kept := make(map[string]string, len(values))
+	for k, v := range values {
+		if !removed[k] {
+			kept[k] = v
+		}
+	}
+	return kept
 }
 
 func mergeOptionsSchemaByKey(base, city []ProviderOption) ([]ProviderOption, map[string]bool) {
 	out := make([]ProviderOption, 0, len(base)+len(city))
 	index := make(map[string]int, len(base)+len(city))
 	pruned := make(map[string]bool)
+	out = appendBaseOptions(out, index, base)
+	out = appendCityOptions(out, index, pruned, city)
+	return out, pruned
+}
+
+func appendBaseOptions(out []ProviderOption, index map[string]int, base []ProviderOption) []ProviderOption {
 	for _, opt := range base {
-		if opt.Key == "" {
-			out = append(out, opt)
-			continue
-		}
-		index[opt.Key] = len(out)
-		out = append(out, opt)
-	}
-	for _, opt := range city {
-		if opt.Omit {
-			if idx, ok := index[opt.Key]; ok {
-				out = append(out[:idx], out[idx+1:]...)
-				delete(index, opt.Key)
-				for k, v := range index {
-					if v > idx {
-						index[k] = v - 1
-					}
-				}
-			}
-			if opt.Key != "" {
-				pruned[opt.Key] = true
-			}
-			continue
-		}
-		if idx, ok := index[opt.Key]; ok && opt.Key != "" {
-			out[idx] = opt
-			continue
-		}
 		if opt.Key != "" {
 			index[opt.Key] = len(out)
 		}
 		out = append(out, opt)
 	}
-	return out, pruned
+	return out
+}
+
+func appendCityOptions(out []ProviderOption, index map[string]int, pruned map[string]bool, city []ProviderOption) []ProviderOption {
+	for _, opt := range city {
+		if opt.Omit {
+			out = omitOption(out, index, opt.Key)
+			if opt.Key != "" {
+				pruned[opt.Key] = true
+			}
+			continue
+		}
+		out = appendOrReplaceOption(out, index, opt)
+	}
+	return out
+}
+
+func omitOption(out []ProviderOption, index map[string]int, key string) []ProviderOption {
+	idx, ok := index[key]
+	if !ok {
+		return out
+	}
+	out = append(out[:idx], out[idx+1:]...)
+	delete(index, key)
+	for k, v := range index {
+		if v > idx {
+			index[k] = v - 1
+		}
+	}
+	return out
+}
+
+func appendOrReplaceOption(out []ProviderOption, index map[string]int, opt ProviderOption) []ProviderOption {
+	if idx, ok := index[opt.Key]; ok && opt.Key != "" {
+		out[idx] = opt
+		return out
+	}
+	if opt.Key != "" {
+		index[opt.Key] = len(out)
+	}
+	return append(out, opt)
 }
 
 func optionKeysRemovedByReplacement(base, replacement []ProviderOption) map[string]bool {
@@ -431,31 +487,37 @@ func BuiltinFamily(name string, cityProviders map[string]ProviderSpec) string {
 			// A city provider with an explicit base declaration owns its
 			// family identity, even when it shadows a built-in name.
 			if spec.Base != nil {
-				if strings.TrimSpace(*spec.Base) == "" {
-					return ""
-				}
-				resolved, err := ResolveProviderChain(name, spec, cityProviders)
-				if err != nil {
-					return ""
-				}
-				return resolved.BuiltinAncestor
+				return builtinFamilyWithExplicitBase(name, spec, cityProviders)
 			}
 			// Phase A legacy auto-inheritance: no `base` declared. Same-name
 			// shadowing and command-match both retain the legacy built-in family.
-			if _, ok := builtins[name]; ok {
-				return name
-			}
-			if spec.Command != "" {
-				if _, ok := builtins[spec.Command]; ok {
-					return spec.Command
-				}
-			}
-			return ""
+			return legacyBuiltinFamily(name, spec, builtins)
 		}
 	}
 	// Direct built-in match when there is no city-level shadowing provider.
 	if _, ok := builtins[name]; ok {
 		return name
+	}
+	return ""
+}
+
+func builtinFamilyWithExplicitBase(name string, spec ProviderSpec, cityProviders map[string]ProviderSpec) string {
+	if strings.TrimSpace(*spec.Base) == "" {
+		return ""
+	}
+	resolved, err := ResolveProviderChain(name, spec, cityProviders)
+	if err != nil {
+		return ""
+	}
+	return resolved.BuiltinAncestor
+}
+
+func legacyBuiltinFamily(name string, spec ProviderSpec, builtins map[string]ProviderSpec) string {
+	if _, ok := builtins[name]; ok {
+		return name
+	}
+	if _, ok := builtins[spec.Command]; ok {
+		return spec.Command
 	}
 	return ""
 }
@@ -467,7 +529,7 @@ func detectProviderName(lookPath LookPathFunc) (string, error) {
 	order := BuiltinProviderOrder()
 	for _, name := range order {
 		spec := builtins[name]
-		if _, err := lookPath(spec.pathCheckBinary()); err == nil {
+		if _, err := lookPath(pathCheckBinary(spec)); err == nil {
 			return name, nil
 		}
 	}
@@ -476,98 +538,84 @@ func detectProviderName(lookPath LookPathFunc) (string, error) {
 
 // specToResolved converts a ProviderSpec to a ResolvedProvider.
 func specToResolved(name string, spec *ProviderSpec) *ResolvedProvider {
-	rp := &ResolvedProvider{
-		Name:                   name,
-		Command:                spec.Command,
-		PromptMode:             spec.PromptMode,
-		PromptFlag:             spec.PromptFlag,
-		ReadyDelayMs:           spec.ReadyDelayMs,
-		ReadyPromptPrefix:      spec.ReadyPromptPrefix,
-		EmitsPermissionWarning: derefBool(spec.EmitsPermissionWarning),
-		SupportsACP:            derefBool(spec.SupportsACP),
-		SupportsHooks:          derefBool(spec.SupportsHooks),
-		InstructionsFile:       spec.InstructionsFile,
-		ResumeFlag:             spec.ResumeFlag,
-		ResumeStyle:            spec.ResumeStyle,
-		ResumeCommand:          spec.ResumeCommand,
-		SessionIDFlag:          spec.SessionIDFlag,
-		TitleModel:             spec.TitleModel,
-		ACPCommand:             spec.ACPCommand,
-	}
-	// Deep-copy OptionsSchema to avoid aliasing the spec's slice.
-	if len(spec.OptionsSchema) > 0 {
-		rp.OptionsSchema = make([]ProviderOption, len(spec.OptionsSchema))
-		for i, opt := range spec.OptionsSchema {
-			rp.OptionsSchema[i] = opt
-			if len(opt.Choices) > 0 {
-				rp.OptionsSchema[i].Choices = make([]OptionChoice, len(opt.Choices))
-				for j, c := range opt.Choices {
-					rp.OptionsSchema[i].Choices[j] = c
-					if len(c.FlagArgs) > 0 {
-						rp.OptionsSchema[i].Choices[j].FlagArgs = make([]string, len(c.FlagArgs))
-						copy(rp.OptionsSchema[i].Choices[j].FlagArgs, c.FlagArgs)
-					}
-					if len(c.FlagAliases) > 0 {
-						rp.OptionsSchema[i].Choices[j].FlagAliases = cloneStringSlices(c.FlagAliases)
-					}
-				}
-			}
-		}
-	}
-	// Default InstructionsFile to "AGENTS.md" if unset.
+	rp := newResolvedProvider(name, spec)
+	rp.OptionsSchema = deepCopyProviderOptions(spec.OptionsSchema)
 	if rp.InstructionsFile == "" {
 		rp.InstructionsFile = "AGENTS.md"
 	}
-	// Copy slices to avoid aliasing.
-	if len(spec.Args) > 0 {
-		rp.Args = make([]string, len(spec.Args))
-		copy(rp.Args, spec.Args)
-	}
+	var inferredDefaults map[string]string
+	rp.Args, inferredDefaults = resolvedProviderArgs(spec)
+	rp.EffectiveDefaults = resolvedProviderDefaults(spec, rp.OptionsSchema, inferredDefaults)
+	copyResolvedProviderCollections(rp, spec)
+	return rp
+}
 
-	// Strip schema-managed flags from Args. This handles backward compatibility:
-	// if a city.toml still has schema-managed flags in args (e.g.,
-	// --dangerously-skip-permissions), they get removed because the option is
-	// covered by OptionsSchema. Inferred defaults preserve user intent.
-	if len(rp.OptionsSchema) > 0 && len(rp.Args) > 0 {
-		allFlags := CollectAllSchemaFlags(rp.OptionsSchema)
-		inferredDefaults := make(map[string]string)
-		// Seed with existing OptionDefaults so they aren't overridden.
-		for k, v := range spec.OptionDefaults {
-			inferredDefaults[k] = v
-		}
-		rp.Args = stripArgsSlice(rp.Args, allFlags, rp.OptionsSchema, inferredDefaults)
-		// Compute EffectiveDefaults using inferred defaults (which include
-		// both the spec's OptionDefaults and any values inferred from stripped Args).
-		rp.EffectiveDefaults = ComputeEffectiveDefaults(rp.OptionsSchema, inferredDefaults, nil)
-	} else {
-		rp.EffectiveDefaults = ComputeEffectiveDefaults(rp.OptionsSchema, spec.OptionDefaults, nil)
+func newResolvedProvider(name string, spec *ProviderSpec) *ResolvedProvider {
+	return &ResolvedProvider{
+		Command:       spec.Command,
+		PromptMode:    spec.PromptMode,
+		PromptFlag:    spec.PromptFlag,
+		ResumeFlag:    spec.ResumeFlag,
+		ResumeStyle:   spec.ResumeStyle,
+		ResumeCommand: spec.ResumeCommand,
+		SessionIDFlag: spec.SessionIDFlag,
+		ResolvedProviderTransport: ResolvedProviderTransport{
+			Name:        name,
+			SupportsACP: derefBool(spec.SupportsACP),
+			ACPCommand:  spec.ACPCommand,
+		},
+		ResolvedProviderOptions: ResolvedProviderOptions{
+			TitleModel: spec.TitleModel,
+		},
+		ResolvedProviderState: ResolvedProviderState{
+			ReadyDelayMs:           spec.ReadyDelayMs,
+			ReadyPromptPrefix:      spec.ReadyPromptPrefix,
+			EmitsPermissionWarning: derefBool(spec.EmitsPermissionWarning),
+			SupportsHooks:          derefBool(spec.SupportsHooks),
+			InstructionsFile:       spec.InstructionsFile,
+		},
 	}
+}
 
+func resolvedProviderArgs(spec *ProviderSpec) ([]string, map[string]string) {
+	args := cloneNonEmptyStrings(spec.Args)
+	if len(spec.OptionsSchema) == 0 || len(args) == 0 {
+		return args, nil
+	}
+	inferredDefaults := cloneStringMap(spec.OptionDefaults)
+	allFlags := CollectAllSchemaFlags(spec.OptionsSchema)
+	args = stripArgsSlice(args, allFlags, spec.OptionsSchema, inferredDefaults)
+	return args, inferredDefaults
+}
+
+func resolvedProviderDefaults(spec *ProviderSpec, schema []ProviderOption, inferred map[string]string) map[string]string {
+	if inferred == nil {
+		return ComputeEffectiveDefaults(schema, spec.OptionDefaults, nil)
+	}
+	return ComputeEffectiveDefaults(schema, inferred, nil)
+}
+
+func copyResolvedProviderCollections(rp *ResolvedProvider, spec *ProviderSpec) {
 	if len(spec.ProcessNames) > 0 {
-		rp.ProcessNames = make([]string, len(spec.ProcessNames))
-		copy(rp.ProcessNames, spec.ProcessNames)
+		rp.ProcessNames = cloneStrings(spec.ProcessNames)
 	}
 	if len(spec.Env) > 0 {
-		rp.Env = make(map[string]string, len(spec.Env))
-		for k, v := range spec.Env {
-			rp.Env[k] = v
-		}
+		rp.Env = cloneStringMap(spec.Env)
 	}
 	if len(spec.PermissionModes) > 0 {
-		rp.PermissionModes = make(map[string]string, len(spec.PermissionModes))
-		for k, v := range spec.PermissionModes {
-			rp.PermissionModes[k] = v
-		}
+		rp.PermissionModes = cloneStringMap(spec.PermissionModes)
 	}
 	if len(spec.PrintArgs) > 0 {
-		rp.PrintArgs = make([]string, len(spec.PrintArgs))
-		copy(rp.PrintArgs, spec.PrintArgs)
+		rp.PrintArgs = cloneStrings(spec.PrintArgs)
 	}
-	if spec.ACPArgs != nil {
-		rp.ACPArgs = make([]string, len(spec.ACPArgs))
-		copy(rp.ACPArgs, spec.ACPArgs)
+	rp.ACPArgs = cloneStrings(spec.ACPArgs)
+}
+
+func cloneNonEmptyStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
 	}
-	return rp
+	return cloneStrings(values)
 }
 
 // AgentHasHooks reports whether an agent has provider hooks installed
@@ -609,9 +657,18 @@ func AgentHasHooks(agent *Agent, ws *Workspace, providerName string, cityProvide
 // resolved provider. Env merges additively (agent keys add to / override
 // base keys). All other fields replace when set.
 func mergeAgentOverrides(rp *ResolvedProvider, agent *Agent) {
+	mergeAgentProviderFields(rp, agent)
+	mergeAgentOverrideMaps(rp, agent)
+}
+
+func mergeAgentProviderFields(rp *ResolvedProvider, agent *Agent) {
+	mergeAgentCoreFields(rp, agent)
+	mergeAgentLifecycleFields(rp, agent)
+}
+
+func mergeAgentCoreFields(rp *ResolvedProvider, agent *Agent) {
 	if len(agent.Args) > 0 {
-		rp.Args = make([]string, len(agent.Args))
-		copy(rp.Args, agent.Args)
+		rp.Args = cloneStrings(agent.Args)
 	}
 	if agent.PromptMode != "" {
 		rp.PromptMode = agent.PromptMode
@@ -622,6 +679,9 @@ func mergeAgentOverrides(rp *ResolvedProvider, agent *Agent) {
 	if agent.ReadyDelayMs != nil {
 		rp.ReadyDelayMs = *agent.ReadyDelayMs
 	}
+}
+
+func mergeAgentLifecycleFields(rp *ResolvedProvider, agent *Agent) {
 	if agent.ReadyPromptPrefix != "" {
 		rp.ReadyPromptPrefix = agent.ReadyPromptPrefix
 	}
@@ -635,7 +695,9 @@ func mergeAgentOverrides(rp *ResolvedProvider, agent *Agent) {
 	if agent.ResumeCommand != "" {
 		rp.ResumeCommand = agent.ResumeCommand
 	}
-	// Env merges additively.
+}
+
+func mergeAgentOverrideMaps(rp *ResolvedProvider, agent *Agent) {
 	if len(agent.Env) > 0 {
 		if rp.Env == nil {
 			rp.Env = make(map[string]string, len(agent.Env))
@@ -644,8 +706,6 @@ func mergeAgentOverrides(rp *ResolvedProvider, agent *Agent) {
 			rp.Env[k] = v
 		}
 	}
-
-	// OptionDefaults: agent overrides merge on top of effective defaults.
 	if len(agent.OptionDefaults) > 0 {
 		if rp.EffectiveDefaults == nil {
 			rp.EffectiveDefaults = make(map[string]string)
@@ -663,10 +723,17 @@ func mergeAgentOverrides(rp *ResolvedProvider, agent *Agent) {
 // doesn't carry (DisplayName, PathCheck).
 func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 	out := leaf
+	applyResolvedCommandFields(&out, r)
+	applyResolvedCapabilities(&out, r, leaf)
+	applyResolvedSessionFields(&out, r)
+	applyResolvedCollections(&out, r)
+	applyResolvedDefaults(&out, r)
+	return out
+}
+
+func applyResolvedCommandFields(out *ProviderSpec, r ResolvedProvider) {
 	out.Command = r.Command
-	if r.Args != nil {
-		out.Args = append([]string(nil), r.Args...)
-	}
+	out.Args = cloneIfNonNil(r.Args)
 	if r.PromptMode != "" {
 		out.PromptMode = r.PromptMode
 	}
@@ -680,10 +747,18 @@ func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 		out.ReadyPromptPrefix = r.ReadyPromptPrefix
 	}
 	if r.ProcessNames != nil {
-		out.ProcessNames = append([]string(nil), r.ProcessNames...)
+		out.ProcessNames = cloneStrings(r.ProcessNames)
 	}
-	// Tri-state *bool: preserve from leaf if set; else fold from the
-	// resolved value only when some chain layer explicitly contributed it.
+}
+
+func cloneIfNonNil(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	return cloneStrings(values)
+}
+
+func applyResolvedCapabilities(out *ProviderSpec, r ResolvedProvider, leaf ProviderSpec) {
 	if leaf.EmitsPermissionWarning == nil && providerBoolFieldSet(r, "emits_permission_warning") {
 		v := r.EmitsPermissionWarning
 		out.EmitsPermissionWarning = &v
@@ -696,6 +771,14 @@ func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 		v := r.SupportsHooks
 		out.SupportsHooks = &v
 	}
+}
+
+func applyResolvedSessionFields(out *ProviderSpec, r ResolvedProvider) {
+	applyResolvedResumeFields(out, r)
+	applyResolvedIdentityFields(out, r)
+}
+
+func applyResolvedResumeFields(out *ProviderSpec, r ResolvedProvider) {
 	if r.InstructionsFile != "" {
 		out.InstructionsFile = r.InstructionsFile
 	}
@@ -708,6 +791,9 @@ func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 	if r.ResumeCommand != "" {
 		out.ResumeCommand = r.ResumeCommand
 	}
+}
+
+func applyResolvedIdentityFields(out *ProviderSpec, r ResolvedProvider) {
 	if r.SessionIDFlag != "" {
 		out.SessionIDFlag = r.SessionIDFlag
 	}
@@ -718,30 +804,26 @@ func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 		out.ACPCommand = r.ACPCommand
 	}
 	if r.ACPArgs != nil {
-		out.ACPArgs = make([]string, len(r.ACPArgs))
-		copy(out.ACPArgs, r.ACPArgs)
+		out.ACPArgs = cloneStrings(r.ACPArgs)
 	}
+}
+
+func applyResolvedCollections(out *ProviderSpec, r ResolvedProvider) {
 	if r.PrintArgs != nil {
-		out.PrintArgs = append([]string(nil), r.PrintArgs...)
+		out.PrintArgs = cloneStrings(r.PrintArgs)
 	}
 	if r.Env != nil {
-		out.Env = make(map[string]string, len(r.Env))
-		for k, v := range r.Env {
-			out.Env[k] = v
-		}
+		out.Env = cloneStringMap(r.Env)
 	}
 	if r.PermissionModes != nil {
-		out.PermissionModes = make(map[string]string, len(r.PermissionModes))
-		for k, v := range r.PermissionModes {
-			out.PermissionModes[k] = v
-		}
+		out.PermissionModes = cloneStringMap(r.PermissionModes)
 	}
 	if r.OptionsSchema != nil {
 		out.OptionsSchema = deepCopyProviderOptions(r.OptionsSchema)
 	}
-	// EffectiveDefaults on ResolvedProvider is the merged defaults; fold
-	// into OptionDefaults on the spec so downstream specToResolved picks
-	// it up when rebuilding.
+}
+
+func applyResolvedDefaults(out *ProviderSpec, r ResolvedProvider) {
 	if r.EffectiveDefaults != nil {
 		if out.OptionDefaults == nil {
 			out.OptionDefaults = make(map[string]string, len(r.EffectiveDefaults))
@@ -752,7 +834,6 @@ func resolvedChainToSpec(r ResolvedProvider, leaf ProviderSpec) ProviderSpec {
 			}
 		}
 	}
-	return out
 }
 
 func providerBoolFieldSet(r ResolvedProvider, field string) bool {

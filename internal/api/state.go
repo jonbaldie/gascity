@@ -29,14 +29,14 @@ type State interface {
 
 	// BeadStore returns the bead store for a rig (by name).
 	// Returns nil if the rig doesn't exist.
-	BeadStore(rig string) beads.Store
+	BeadStore(_ string) beads.Store
 
 	// BeadStores returns all rig names and their stores.
 	BeadStores() map[string]beads.Store
 
 	// MailProvider returns the mail provider for a rig.
 	// Returns nil if the rig doesn't exist.
-	MailProvider(rig string) mail.Provider
+	MailProvider(_ string) mail.Provider
 
 	// MailProviders returns all rig names and their mail providers.
 	MailProviders() map[string]mail.Provider
@@ -58,12 +58,12 @@ type State interface {
 
 	// IsQuarantined reports whether an agent (by session name) is
 	// currently quarantined due to crash-loop detection.
-	IsQuarantined(sessionName string) bool
+	IsQuarantined(_ string) bool
 
 	// ClearCrashHistory removes in-memory crash tracking for a session.
 	// Called by wake to prevent the in-memory tracker from immediately
 	// re-quarantining a session whose dolt metadata was just cleared.
-	ClearCrashHistory(sessionName string)
+	ClearCrashHistory(_ string)
 
 	// CityBeadStore returns the city-level bead store for session beads.
 	// Returns nil if no store is available.
@@ -147,16 +147,16 @@ type StateMutator interface {
 	// --- Desired-state mutations (write to city.toml) ---
 
 	// SuspendAgent marks an agent as suspended in the config.
-	SuspendAgent(name string) error
+	SuspendAgent(_ string) error
 
 	// ResumeAgent marks an agent as no longer suspended.
-	ResumeAgent(name string) error
+	ResumeAgent(_ string) error
 
 	// SuspendRig suspends a rig in the config.
-	SuspendRig(name string) error
+	SuspendRig(_ string) error
 
 	// ResumeRig resumes a rig in the config.
-	ResumeRig(name string) error
+	ResumeRig(_ string) error
 
 	// SuspendCity sets workspace.suspended = true.
 	SuspendCity() error
@@ -165,57 +165,57 @@ type StateMutator interface {
 	ResumeCity() error
 
 	// CreateAgent adds a new agent to city.toml.
-	CreateAgent(a config.Agent) error
+	CreateAgent(_ config.Agent) error
 
 	// UpdateAgent partially updates an existing agent definition in city.toml.
-	UpdateAgent(name string, patch AgentUpdate) error
+	UpdateAgent(_ string, _ AgentUpdate) error
 
 	// DeleteAgent removes an agent from city.toml.
-	DeleteAgent(name string) error
+	DeleteAgent(_ string) error
 
 	// CreateRig adds a new rig to city.toml.
-	CreateRig(r config.Rig) error
+	CreateRig(_ config.Rig) error
 
 	// UpdateRig partially updates a rig in city.toml.
-	UpdateRig(name string, patch RigUpdate) error
+	UpdateRig(_ string, _ RigUpdate) error
 
 	// DeleteRig removes a rig from city.toml.
-	DeleteRig(name string) error
+	DeleteRig(_ string) error
 
 	// CreateProvider adds a new city-level provider to city.toml.
-	CreateProvider(name string, spec config.ProviderSpec) error
+	CreateProvider(_ string, _ config.ProviderSpec) error
 
 	// UpdateProvider partially updates an existing city-level provider.
-	UpdateProvider(name string, patch ProviderUpdate) error
+	UpdateProvider(_ string, _ ProviderUpdate) error
 
 	// DeleteProvider removes a city-level provider from city.toml.
-	DeleteProvider(name string) error
+	DeleteProvider(_ string) error
 
 	// --- Patch resource mutations ---
 
 	// SetAgentPatch creates or replaces an agent patch.
-	SetAgentPatch(patch config.AgentPatch) error
+	SetAgentPatch(_ config.AgentPatch) error
 
 	// DeleteAgentPatch removes an agent patch by qualified name.
-	DeleteAgentPatch(name string) error
+	DeleteAgentPatch(_ string) error
 
 	// SetRigPatch creates or replaces a rig patch.
-	SetRigPatch(patch config.RigPatch) error
+	SetRigPatch(_ config.RigPatch) error
 
 	// DeleteRigPatch removes a rig patch by name.
-	DeleteRigPatch(name string) error
+	DeleteRigPatch(_ string) error
 
 	// SetProviderPatch creates or replaces a provider patch.
-	SetProviderPatch(patch config.ProviderPatch) error
+	SetProviderPatch(_ config.ProviderPatch) error
 
 	// DeleteProviderPatch removes a provider patch by name.
-	DeleteProviderPatch(name string) error
+	DeleteProviderPatch(_ string) error
 
 	// --- Order overrides ---
 
 	// EnableOrder enables an order via overrides in city.toml.
-	EnableOrder(name, rig string) error
+	EnableOrder(_ string, _ string) error
 
 	// DisableOrder disables an order via overrides in city.toml.
-	DisableOrder(name, rig string) error
+	DisableOrder(_ string, _ string) error
 }

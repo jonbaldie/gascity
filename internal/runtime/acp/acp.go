@@ -13,9 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,13 +26,6 @@ import (
 // Nudge racing with Stop still converges to the best-effort nil contract
 // rather than surfacing a spurious error before SIGKILL lands.
 const nudgePostWriteDrainTimeout = 5 * time.Second
-
-// Config holds ACP provider settings.
-type Config struct {
-	HandshakeTimeout  time.Duration // default 30s
-	NudgeBusyTimeout  time.Duration // default 60s
-	OutputBufferLines int           // default 1000
-}
 
 func (c *Config) handshakeTimeout() time.Duration {
 	if c.HandshakeTimeout <= 0 {
@@ -55,16 +46,6 @@ func (c *Config) outputBufferLines() int {
 		return defaultOutputBufferLines
 	}
 	return c.OutputBufferLines
-}
-
-// Provider manages agent sessions using the Agent Client Protocol.
-type Provider struct {
-	mu            sync.Mutex
-	dir           string                  // socket/meta file directory
-	conns         map[string]*sessionConn // in-process tracking
-	workDirs      map[string]string       // session name → workDir (for CopyTo)
-	cfg           Config
-	activityWrite func(path string, data []byte) error // test seam
 }
 
 // Compile-time check.
@@ -105,271 +86,6 @@ func (p *Provider) SupportsTransport(transport string) bool {
 	return transport == "acp"
 }
 
-// Start spawns an ACP agent process, performs the JSON-RPC handshake, and
-// optionally sends the initial nudge. Returns an error if a session with
-// that name already exists or the handshake fails.
-func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
-	p.mu.Lock()
-
-	// Check in-memory tracking first.
-	if existing, ok := p.conns[name]; ok {
-		if existing.alive() {
-			p.mu.Unlock()
-			return fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name)
-		}
-		delete(p.conns, name)
-	}
-
-	// Check socket for cross-process case.
-	if p.socketAlive(name) {
-		p.mu.Unlock()
-		return fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name)
-	}
-
-	// Reserve the name with a sentinel so concurrent Start calls for the
-	// same name are rejected while we perform the slow handshake outside
-	// the lock. The sentinel's done channel is open (not closed), so
-	// alive() returns true and duplicate checks above will reject.
-	// The cancel func lets Stop abort an in-progress handshake immediately.
-	hsCtx, hsCancel := context.WithCancel(ctx)
-	sentinel := &sessionConn{done: make(chan struct{}), cancel: hsCancel, pending: make(map[int64]chan JSONRPCMessage)}
-	p.conns[name] = sentinel
-
-	// Store workDir for CopyTo.
-	if cfg.WorkDir != "" {
-		p.workDirs[name] = cfg.WorkDir
-	}
-
-	p.mu.Unlock()
-
-	// clearSentinel removes the reservation on failure.
-	clearSentinel := func() {
-		p.mu.Lock()
-		if p.conns[name] == sentinel {
-			delete(p.conns, name)
-			delete(p.workDirs, name)
-		}
-		p.mu.Unlock()
-	}
-
-	if err := runtime.StageWorkDir(cfg.WorkDir, cfg.OverlayDir, cfg.CopyFiles); err != nil {
-		clearSentinel()
-		return fmt.Errorf("staging workdir for %q: %w", name, err)
-	}
-
-	command := cfg.Command
-	if cfg.PromptSuffix != "" {
-		if cfg.PromptFlag != "" {
-			command = command + " " + cfg.PromptFlag + " " + cfg.PromptSuffix
-		} else {
-			command = command + " " + cfg.PromptSuffix
-		}
-	}
-	if command == "" {
-		clearSentinel()
-		return fmt.Errorf("acp provider requires a command")
-	}
-
-	cmd := exec.Command("sh", "-c", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if cfg.WorkDir != "" {
-		cmd.Dir = cfg.WorkDir
-	}
-
-	// Build environment: inherit parent env + apply overrides.
-	env := os.Environ()
-	if len(cfg.Env) > 0 {
-		keys := make([]string, 0, len(cfg.Env))
-		for k := range cfg.Env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			env = append(env, k+"="+cfg.Env[k])
-		}
-	}
-	cmd.Env = env
-
-	// Set up stdio pipes for JSON-RPC.
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		clearSentinel()
-		return fmt.Errorf("creating stdin pipe for %q: %w", name, err)
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		clearSentinel()
-		return fmt.Errorf("creating stdout pipe for %q: %w", name, err)
-	}
-	// Capture stderr to a bounded buffer for diagnostics. We use our
-	// own pipe + goroutine (not cmd.Stderr) so that cmd.Wait() does not
-	// block waiting for the stderr copy to finish after process kill.
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		clearSentinel()
-		return fmt.Errorf("creating stderr pipe for %q: %w", name, err)
-	}
-	cmd.Stderr = stderrW
-	var stderrBuf limitedWriter
-	stderrBuf.max = 4096
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, readErr := stderrR.Read(buf)
-			if n > 0 {
-				stderrBuf.Write(buf[:n]) //nolint:errcheck
-			}
-			if readErr != nil {
-				break
-			}
-		}
-		stderrR.Close() //nolint:errcheck
-	}()
-
-	if err := cmd.Start(); err != nil {
-		stderrW.Close() //nolint:errcheck
-		clearSentinel()
-		return fmt.Errorf("starting session %q: %w", name, err)
-	}
-	// Close the write end — child inherits it; we only read.
-	stderrW.Close() //nolint:errcheck
-
-	// Create control socket for cross-process discovery.
-	processDone := make(chan struct{})
-	lis, err := p.startControlSocket(name, cmd, processDone)
-	if err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-		clearSentinel()
-		return fmt.Errorf("creating control socket for %q: %w", name, err)
-	}
-
-	sc := newSessionConn(cmd, stdinPipe, lis, p.cfg.outputBufferLines(), processDone)
-
-	// Start readLoop before handshake so we can receive responses.
-	go sc.readLoop(stdoutPipe)
-
-	// Monitor process exit — clean up pending state, socket, and listener.
-	// Socket cleanup happens BEFORE close(done) so that callers waiting
-	// on sc.done (e.g., terminateProcess) can rely on the socket being
-	// gone when done fires. Without this ordering, IsRunning can race:
-	// Stop deletes the conn from the map, terminateProcess waits on done,
-	// done closes, Stop returns — but the socket is still alive, so
-	// IsRunning falls through to socketAlive and returns true.
-	go func() {
-		_ = cmd.Wait()
-		// Order the read loop's exit ahead of the publisher's final flush so a
-		// session/update the loop did dispatch cannot race publication
-		// shutdown. This is ordering, not a drain guarantee: cmd.Wait closes
-		// the stdout read end itself, so bytes still unread at that point are
-		// not guaranteed to be dispatched.
-		<-sc.readDone
-		sc.drainPending()
-		sc.closeActivityPublisher()
-		lis.Close()                 //nolint:errcheck
-		os.Remove(p.sockPath(name)) //nolint:errcheck
-		_ = os.Remove(p.sockNamePath(name))
-		close(processDone)
-	}()
-
-	// Perform ACP handshake with a deadline. hsCtx (created above with
-	// WithCancelCause) is already cancellable by Stop. Add a timeout
-	// child so handshake_timeout applies even when the parent has a
-	// longer deadline.
-	hsTimeoutCtx, hsTimeoutCancel := context.WithTimeout(hsCtx, p.cfg.handshakeTimeout())
-	defer hsTimeoutCancel()
-
-	if err := p.handshake(hsTimeoutCtx, sc, cfg.WorkDir, cfg.MCPServers); err != nil {
-		// Handshake failed — kill the process. The monitor goroutine
-		// handles listener/socket cleanup when the process exits.
-		_ = stdinPipe.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-sc.done
-		clearSentinel()
-		// Include stderr tail in the error for diagnostics.
-		if stderr := stderrBuf.String(); stderr != "" {
-			return fmt.Errorf("acp handshake for %q: %w\nagent stderr:\n%s", name, err, stderr)
-		}
-		return fmt.Errorf("acp handshake for %q: %w", name, err)
-	}
-
-	// Before committing the real conn, check whether Stop was called
-	// during the handshake (which cancels hsCtx). If so, kill the process
-	// and clean up — the caller of Stop expects the session to be gone.
-	if err := hsCtx.Err(); err != nil {
-		_ = stdinPipe.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-sc.done
-		clearSentinel()
-		return fmt.Errorf("session %q was stopped during startup", name)
-	}
-
-	// Seed the sidecar synchronously at handshake completion. Start must not
-	// advertise a cross-process activity-capable session until the first
-	// durable value exists. Later updates use the non-blocking publisher.
-	seed := time.Now()
-	if err := p.publishActivity(name, seed); err != nil {
-		_ = stdinPipe.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-sc.done
-		p.mu.Lock()
-		if p.conns[name] == sentinel {
-			delete(p.conns, name)
-			delete(p.workDirs, name)
-			p.cleanupMeta(name)
-		}
-		p.mu.Unlock()
-		return fmt.Errorf("publishing initial activity for %q: %w", name, err)
-	}
-	publisher := newActivityPublisher(
-		activityPublishInterval,
-		time.Now(),
-		func(stamp time.Time) error { return p.publishActivity(name, stamp) },
-		func(err error) {
-			fmt.Fprintf(os.Stderr, "acp: publishing activity for %q: %v\n", name, err)
-		},
-	)
-	if err := sc.installActivityPublisher(publisher, seed); err != nil {
-		_ = stdinPipe.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-sc.done
-		p.mu.Lock()
-		if p.conns[name] == sentinel {
-			delete(p.conns, name)
-			delete(p.workDirs, name)
-			p.cleanupMeta(name)
-		}
-		p.mu.Unlock()
-		return fmt.Errorf("starting activity publication for %q: %w", name, err)
-	}
-
-	// Commit the real connection only if the startup sentinel still owns the
-	// name. Stop may have removed it while the initial atomic write was in
-	// progress.
-	p.mu.Lock()
-	if p.conns[name] != sentinel {
-		p.mu.Unlock()
-		_ = stdinPipe.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-sc.done
-		p.mu.Lock()
-		if _, replaced := p.conns[name]; !replaced {
-			p.cleanupMeta(name)
-		}
-		p.mu.Unlock()
-		return fmt.Errorf("session %q was stopped during startup", name)
-	}
-	p.conns[name] = sc
-	p.mu.Unlock()
-
-	// Send initial nudge if configured (best-effort, outside lock).
-	if cfg.Nudge != "" {
-		_ = p.Nudge(name, runtime.TextContent(cfg.Nudge))
-	}
-
-	return nil
-}
-
 // handshake performs the ACP initialize → initialized → session/new sequence.
 func (p *Provider) handshake(ctx context.Context, sc *sessionConn, workDir string, mcpServers []runtime.MCPServerConfig) error {
 	// Step 1: Send "initialize" request.
@@ -378,53 +94,57 @@ func (p *Provider) handshake(ctx context.Context, sc *sessionConn, workDir strin
 	if err != nil {
 		return fmt.Errorf("sending initialize: %w", err)
 	}
-	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return fmt.Errorf("connection closed during initialize")
-		}
-		if resp.Error != nil {
-			return fmt.Errorf("initialize error: %s", resp.Error.Message)
-		}
-	case <-ctx.Done():
-		return fmt.Errorf("initialize timeout: %w", ctx.Err())
-	case <-sc.done:
-		return fmt.Errorf("process exited during initialize")
+	resp, err := waitForHandshakeResponse(ctx, sc, ch, "initialize")
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("initialize error: %s", resp.Error.Message)
 	}
 
 	// Step 2: Send "initialized" notification.
 	if err := sc.sendNotification(newInitializedNotification()); err != nil {
 		return fmt.Errorf("sending initialized: %w", err)
 	}
+	return p.startACPSession(ctx, sc, workDir, mcpServers)
+}
 
-	// Step 3: Send "session/new" request.
+func (p *Provider) startACPSession(ctx context.Context, sc *sessionConn, workDir string, mcpServers []runtime.MCPServerConfig) error {
 	newReq, _ := newSessionNewRequest(workDir, mcpServers)
-	ch, err = sc.sendRequest(newReq)
+	ch, err := sc.sendRequest(newReq)
 	if err != nil {
 		return fmt.Errorf("sending session/new: %w", err)
 	}
+	resp, err := waitForHandshakeResponse(ctx, sc, ch, "session/new")
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("session/new error: %s", resp.Error.Message)
+	}
+	var result SessionNewResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		return fmt.Errorf("decoding session/new result: %w", err)
+	}
+	sc.mu.Lock()
+	sc.sessionID = result.SessionID
+	sc.mu.Unlock()
+
+	return nil
+}
+
+func waitForHandshakeResponse(ctx context.Context, sc *sessionConn, ch <-chan JSONRPCMessage, phase string) (JSONRPCMessage, error) {
 	select {
 	case resp, ok := <-ch:
 		if !ok {
-			return fmt.Errorf("connection closed during session/new")
+			return JSONRPCMessage{}, fmt.Errorf("connection closed during %s", phase)
 		}
-		if resp.Error != nil {
-			return fmt.Errorf("session/new error: %s", resp.Error.Message)
-		}
-		var result SessionNewResult
-		if err := json.Unmarshal(resp.Result, &result); err != nil {
-			return fmt.Errorf("decoding session/new result: %w", err)
-		}
-		sc.mu.Lock()
-		sc.sessionID = result.SessionID
-		sc.mu.Unlock()
+		return resp, nil
 	case <-ctx.Done():
-		return fmt.Errorf("session/new timeout: %w", ctx.Err())
+		return JSONRPCMessage{}, fmt.Errorf("%s timeout: %w", phase, ctx.Err())
 	case <-sc.done:
-		return fmt.Errorf("process exited during session/new")
+		return JSONRPCMessage{}, fmt.Errorf("process exited during %s", phase)
 	}
-
-	return nil
 }
 
 // Stop terminates the named session. Returns nil if it doesn't exist
@@ -438,29 +158,31 @@ func (p *Provider) Stop(name string) error {
 	p.mu.Unlock()
 
 	if ok {
-		if !sc.alive() {
-			p.cleanupMeta(name)
-			return nil
-		}
-		// Guard against sentinel sessionConn (nil cmd/stdin during handshake).
-		// Signal the in-progress handshake to abort via the cancel func.
-		if sc.cmd == nil {
-			if sc.cancel != nil {
-				sc.cancel()
-			}
-			return nil
-		}
-		_ = sc.stdin.Close()
-		err := terminateProcess(sc)
-		if err == nil || runtime.IsSessionGone(err) {
-			p.cleanupMeta(name)
-			return nil
-		}
-		return err
+		return p.stopTrackedConnection(name, sc)
 	}
 
 	// Fall back to socket (cross-process case).
-	err := p.stopBySocket(name)
+	return p.finishStop(name, p.stopBySocket(name))
+}
+
+func (p *Provider) stopTrackedConnection(name string, sc *sessionConn) error {
+	if !sc.alive() {
+		p.cleanupMeta(name)
+		return nil
+	}
+	// Guard against sentinel sessionConn (nil cmd/stdin during handshake).
+	// Signal the in-progress handshake to abort via the cancel func.
+	if sc.cmd == nil {
+		if sc.cancel != nil {
+			sc.cancel()
+		}
+		return nil
+	}
+	_ = sc.stdin.Close()
+	return p.finishStop(name, terminateProcess(sc))
+}
+
+func (p *Provider) finishStop(name string, err error) error {
 	if err == nil || runtime.IsSessionGone(err) {
 		p.cleanupMeta(name)
 		return nil
@@ -520,16 +242,24 @@ func (p *Provider) ProcessAlive(name string, processNames []string) bool {
 // become idle before sending. Returns nil if the session doesn't exist or
 // the agent process exits during the send (best-effort).
 func (p *Provider) Nudge(name string, content []runtime.ContentBlock) error {
+	sc := p.liveNudgeConnection(name)
+	if sc == nil {
+		return nil
+	}
+	return p.nudgeConnection(name, sc, content)
+}
+
+func (p *Provider) liveNudgeConnection(name string) *sessionConn {
 	p.mu.Lock()
 	sc, ok := p.conns[name]
 	p.mu.Unlock()
-	if !ok {
+	if !ok || !sc.alive() {
 		return nil
 	}
-	if !sc.alive() {
-		return nil
-	}
+	return sc
+}
 
+func (p *Provider) nudgeConnection(name string, sc *sessionConn, content []runtime.ContentBlock) error {
 	// Serialize nudges per-session so that waitIdle → setActivePrompt →
 	// sendRequest is atomic with respect to other concurrent Nudge calls.
 	sc.nudgeMu.Lock()
@@ -564,34 +294,33 @@ func (p *Provider) Nudge(name string, content []runtime.ContentBlock) error {
 	ch, err := sc.sendRequest(msg)
 	if err != nil {
 		sc.clearActivePrompt(id)
-		// Non-pipe failures (e.g., marshal errors) have nothing to do with
-		// the agent lifecycle, so surface them immediately rather than
-		// stalling the caller on sc.done.
-		if !isPipeWriteError(err) {
-			return fmt.Errorf("sending prompt to %q: %w", name, err)
-		}
-		// Pipe write failed — the agent process is exiting (e.g., a prior
-		// Interrupt delivered SIGINT and the agent died, or Stop closed
-		// our stdin end between the alive() check and the write).
-		// Sync on the existing lifecycle event: cmd.Wait() → drainPending →
-		// close(sc.done). Once that fires, this is identical to the
-		// !sc.alive() case above, so honor the best-effort contract by
-		// returning nil. The bound matches terminateProcess's SIGTERM grace
-		// period; the common path returns in microseconds.
-		select {
-		case <-sc.done:
-			// A chronically flapping agent would otherwise be silent here;
-			// a single stderr line lets ops distinguish "nothing happened"
-			// from "agent died mid-write."
-			fmt.Fprintf(os.Stderr, "acp: nudge to %q skipped (agent exiting): %v\n", name, err)
-			return nil
-		case <-time.After(nudgePostWriteDrainTimeout):
-			return fmt.Errorf("sending prompt to %q: %w", name, err)
-		}
+		return nudgeSendError(name, sc, err)
 	}
 
-	// Drain the response channel in the background. If the agent
-	// returns a JSON-RPC error, log it rather than silently dropping.
+	drainNudgeResponse(name, ch)
+	return nil
+}
+
+func nudgeSendError(name string, sc *sessionConn, err error) error {
+	// Non-pipe failures (for example marshal errors) have nothing to do with
+	// the agent lifecycle, so return them immediately.
+	if !isPipeWriteError(err) {
+		return fmt.Errorf("sending prompt to %q: %w", name, err)
+	}
+	// Pipe writes can race shutdown. Wait for the existing lifecycle event;
+	// then the best-effort nudge contract permits a nil result.
+	select {
+	case <-sc.done:
+		fmt.Fprintf(os.Stderr, "acp: nudge to %q skipped (agent exiting): %v\n", name, err)
+		return nil
+	case <-time.After(nudgePostWriteDrainTimeout):
+		return fmt.Errorf("sending prompt to %q: %w", name, err)
+	}
+}
+
+func drainNudgeResponse(name string, ch <-chan JSONRPCMessage) {
+	// Drain the response channel in the background. If the agent returns a
+	// JSON-RPC error, log it rather than silently dropping it.
 	go func() {
 		resp, ok := <-ch
 		if !ok {
@@ -603,8 +332,6 @@ func (p *Provider) Nudge(name string, content []runtime.ContentBlock) error {
 			fmt.Fprintf(os.Stderr, "acp: prompt error for %q: %s\n", name, resp.Error.Message)
 		}
 	}()
-
-	return nil
 }
 
 // Pending reports structured pending interactions. ACP only tracks whether an
@@ -915,26 +642,7 @@ func (p *Provider) sendSocketCommand(name, command string, timeout time.Duration
 		firstActionableErr error
 	)
 	for _, sp := range []string{p.sockPath(name), p.legacySockPath(name)} {
-		err := func(path string) error {
-			conn, err := net.DialTimeout("unix", path, timeout)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()                        //nolint:errcheck
-			conn.SetDeadline(time.Now().Add(timeout)) //nolint:errcheck
-			_, err = fmt.Fprintf(conn, "%s\n", command)
-			if err != nil {
-				return err
-			}
-			scanner := bufio.NewScanner(conn)
-			if scanner.Scan() && scanner.Text() == "ok" {
-				return nil
-			}
-			if err := scanner.Err(); err != nil {
-				return err
-			}
-			return fmt.Errorf("unexpected response from socket")
-		}(sp)
+		err := sendSocketRequest(sp, command, timeout)
 		if err == nil {
 			return nil
 		}
@@ -947,6 +655,26 @@ func (p *Provider) sendSocketCommand(name, command string, timeout time.Duration
 		return firstActionableErr
 	}
 	return lastErr
+}
+
+func sendSocketRequest(path, command string, timeout time.Duration) error {
+	conn, err := net.DialTimeout("unix", path, timeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()                        //nolint:errcheck
+	conn.SetDeadline(time.Now().Add(timeout)) //nolint:errcheck
+	if _, err := fmt.Fprintf(conn, "%s\n", command); err != nil {
+		return err
+	}
+	scanner := bufio.NewScanner(conn)
+	if scanner.Scan() && scanner.Text() == "ok" {
+		return nil
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("unexpected response from socket")
 }
 
 // stopBySocket connects to a session's control socket and asks it to stop.

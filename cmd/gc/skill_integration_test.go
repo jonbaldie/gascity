@@ -244,8 +244,8 @@ func TestSharedSkillCatalogForAgentDoesNotFallBackWhenRigCatalogFails(t *testing
 	if params.skillCatalog == nil {
 		t.Fatal("city skill catalog should still load")
 	}
-	if got := params.sharedSkillCatalogForAgent(&config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}); got != nil {
-		t.Fatalf("sharedSkillCatalogForAgent() = %+v, want nil when rig catalog load fails", got)
+	if got := params.sharedSkillCatalogSnapshotForAgent(&config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}); got != nil {
+		t.Fatalf("sharedSkillCatalogSnapshotForAgent() = %+v, want nil when rig catalog load fails", got)
 	}
 	if !strings.Contains(stderr.String(), `LoadCityCatalog rig "fe"`) {
 		t.Fatalf("stderr = %q, want rig catalog load error", stderr.String())
@@ -276,16 +276,16 @@ func TestSharedSkillCatalogForAgentUsesCachedRigCatalogAfterFailure(t *testing.T
 	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
-	if got := params.sharedSkillCatalogForAgent(agent); got == nil || len(got.Entries) == 0 {
-		t.Fatalf("baseline sharedSkillCatalogForAgent() = %+v, want non-empty rig catalog", got)
+	if got := params.sharedSkillCatalogSnapshotForAgent(agent); got == nil || len(got.Entries) == 0 {
+		t.Fatalf("baseline sharedSkillCatalogSnapshotForAgent() = %+v, want non-empty rig catalog", got)
 	}
 
 	replaceWithSelfSymlink(t, rigCatalog)
 	var stderr strings.Builder
 	params = newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, &stderr)
-	got := params.sharedSkillCatalogForAgent(agent)
+	got := params.sharedSkillCatalogSnapshotForAgent(agent)
 	if got == nil || len(got.Entries) == 0 {
-		t.Fatalf("sharedSkillCatalogForAgent() = %+v, want cached rig catalog after transient failure", got)
+		t.Fatalf("sharedSkillCatalogSnapshotForAgent() = %+v, want cached rig catalog after transient failure", got)
 	}
 	if !strings.Contains(stderr.String(), `LoadCityCatalog rig "fe"`) {
 		t.Errorf("stderr = %q, want rig catalog load error", stderr.String())
@@ -311,15 +311,15 @@ func TestNewAgentBuildParams_EmptyRigCatalogClearsLastGoodCatalog(t *testing.T) 
 	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
-	if got := params.sharedSkillCatalogForAgent(agent); got == nil || len(got.Entries) == 0 {
-		t.Fatalf("baseline sharedSkillCatalogForAgent() = %+v, want non-empty rig catalog", got)
+	if got := params.sharedSkillCatalogSnapshotForAgent(agent); got == nil || len(got.Entries) == 0 {
+		t.Fatalf("baseline sharedSkillCatalogSnapshotForAgent() = %+v, want non-empty rig catalog", got)
 	}
 
 	if err := os.RemoveAll(filepath.Join(realRigCatalog, "ops")); err != nil {
 		t.Fatal(err)
 	}
 	params = newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
-	got := params.sharedSkillCatalogForAgent(agent)
+	got := params.sharedSkillCatalogSnapshotForAgent(agent)
 	if got == nil {
 		t.Fatal("empty successful rig catalog should be represented as an empty catalog, not nil")
 	}

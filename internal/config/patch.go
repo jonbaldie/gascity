@@ -14,38 +14,16 @@ type Patches struct {
 	Providers []ProviderPatch `toml:"providers,omitempty"`
 }
 
-// AgentPatch modifies an existing agent identified by (Dir, Name).
-// Pointer fields distinguish "not set" from "set to zero value."
-type AgentPatch struct {
-	// Dir is the targeting key (required with Name). Identifies the agent's
-	// working directory scope. Empty for city-scoped agents.
-	Dir string `toml:"dir" jsonschema:"required"`
-	// Name is the targeting key (required). Must match an existing agent's name.
-	Name string `toml:"name" jsonschema:"required"`
-	// WorkDir overrides the agent's session working directory.
-	WorkDir *string `toml:"work_dir,omitempty"`
-	// Scope overrides the agent's scope ("city" or "rig").
-	Scope *string `toml:"scope,omitempty"`
-	// Suspended overrides the agent's suspended state.
-	Suspended *bool `toml:"suspended,omitempty"`
-	// Pool overrides legacy [pool] fields that map to session scaling.
+type agentPatchPrompt struct {
 	Pool *PoolOverride `toml:"pool,omitempty"`
 	// Env adds or overrides environment variables.
-	Env map[string]string `toml:"env,omitempty"`
-	// EnvRemove lists env var keys to remove after merging.
 	EnvRemove []string `toml:"env_remove,omitempty"`
 	// PreStart overrides the agent's pre_start commands.
 	PreStart []string `toml:"pre_start,omitempty"`
 	// PromptTemplate overrides the prompt template path.
 	// Relative paths resolve against the city directory.
-	PromptTemplate *string `toml:"prompt_template,omitempty"`
-	// Session overrides the session transport ("acp").
 	Session *string `toml:"session,omitempty"`
 	// Provider overrides the provider name.
-	Provider *string `toml:"provider,omitempty"`
-	// StartCommand overrides the start command.
-	StartCommand *string `toml:"start_command,omitempty"`
-	// Nudge overrides the nudge text.
 	Nudge *string `toml:"nudge,omitempty"`
 	// IdleTimeout overrides the idle timeout. Duration string (e.g., "30s", "5m", "1h").
 	IdleTimeout *string `toml:"idle_timeout,omitempty"`
@@ -75,6 +53,9 @@ type AgentPatch struct {
 	//
 	// Deprecated: removed in v0.16. Tombstone — accepted but ignored. See
 	// engdocs/proposals/skill-materialization.md
+}
+
+type agentPatchHooks struct {
 	MCPAppend []string `toml:"mcp_append,omitempty"`
 	// HooksInstalled overrides automatic hook detection.
 	HooksInstalled *bool `toml:"hooks_installed,omitempty"`
@@ -102,6 +83,9 @@ type AgentPatch struct {
 	// Attach overrides the agent's attach setting.
 	Attach *bool `toml:"attach,omitempty"`
 	// DependsOn overrides the agent's dependency list.
+}
+
+type agentPatchMeta struct {
 	DependsOn []string `toml:"depends_on,omitempty"`
 	// ResumeCommand overrides the agent's resume_command template.
 	ResumeCommand *string `toml:"resume_command,omitempty"`
@@ -119,8 +103,6 @@ type AgentPatch struct {
 	// InjectFragmentsAppend appends to the agent's inject_fragments list.
 	InjectFragmentsAppend []string `toml:"inject_fragments_append,omitempty"`
 	// MaxActiveSessions overrides the agent-level cap on concurrent sessions.
-	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
-	// MinActiveSessions overrides the minimum number of sessions to keep alive.
 	MinActiveSessions *int `toml:"min_active_sessions,omitempty"`
 	// ScaleCheck overrides the command template whose output reports new
 	// unassigned session demand for bead-backed reconciliation. Supports the
@@ -131,6 +113,45 @@ type AgentPatch struct {
 	// (patch keys win over existing agent keys).
 	// Example: option_defaults = { model = "sonnet" }
 	OptionDefaults map[string]string `toml:"option_defaults,omitempty"`
+}
+
+// AgentPatch modifies an existing agent identified by (Dir, Name).
+// Pointer fields distinguish "not set" from "set to zero value."
+type AgentPatch struct {
+	// Dir is the targeting key (required with Name). Identifies the agent's
+	// working directory scope. Empty for city-scoped agents.
+	Dir string `toml:"dir" jsonschema:"required"`
+	// Name is the targeting key (required). Must match an existing agent's name.
+	Name string `toml:"name" jsonschema:"required"`
+	// WorkDir overrides the agent's session working directory.
+	WorkDir *string `toml:"work_dir,omitempty"`
+	// Scope overrides the agent's scope ("city" or "rig").
+	Scope *string `toml:"scope,omitempty"`
+	// Suspended overrides the agent's suspended state.
+	Suspended *bool `toml:"suspended,omitempty"`
+	// Pool overrides legacy [pool] fields that map to session scaling.
+	Env map[string]string `toml:"env,omitempty"`
+	// EnvRemove lists env var keys to remove after merging.
+	Provider *string `toml:"provider,omitempty"`
+	// StartCommand overrides the start command.
+	StartCommand *string `toml:"start_command,omitempty"`
+	// Nudge overrides the nudge text.
+	PromptTemplate *string `toml:"prompt_template,omitempty"`
+	// Session overrides the session transport ("acp").
+	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
+	// MinActiveSessions overrides the minimum number of sessions to keep alive.
+	agentPatchPrompt
+	agentPatchHooks
+	agentPatchMeta
+}
+
+func agentPatchFieldAnchor(p *AgentPatch) {
+	if p == nil {
+		return
+	}
+	_ = p.agentPatchPrompt
+	_ = p.agentPatchHooks
+	_ = p.agentPatchMeta
 }
 
 // PoolOverride modifies legacy [pool] fields that map to session scaling. Nil fields are not changed.
@@ -256,6 +277,24 @@ func applyAgentPatch(cfg *City, patch *AgentPatch) error {
 }
 
 func applyAgentPatchFields(a *Agent, p *AgentPatch) {
+	applyAgentPatchExecution(a, p)
+	applyAgentPatchTiming(a, p)
+	applyAgentPatchLifecycle(a, p)
+	applyAgentPatchRouting(a, p)
+	applyAgentPatchFragments(a, p)
+	applyAgentPatchEnvironment(a, p)
+	applyAgentPatchScaling(a, p)
+	if p.Pool != nil {
+		applyPoolOverride(a, p.Pool)
+	}
+}
+
+func applyAgentPatchExecution(a *Agent, p *AgentPatch) {
+	applyAgentPatchIdentity(a, p)
+	applyAgentPatchCommands(a, p)
+}
+
+func applyAgentPatchIdentity(a *Agent, p *AgentPatch) {
 	if p.WorkDir != nil {
 		a.WorkDir = *p.WorkDir
 	}
@@ -264,12 +303,6 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	}
 	if p.Suspended != nil {
 		a.Suspended = *p.Suspended
-	}
-	if len(p.PreStart) > 0 {
-		a.PreStart = append([]string(nil), p.PreStart...)
-	}
-	if len(p.PreStartAppend) > 0 {
-		a.PreStart = append(a.PreStart, p.PreStartAppend...)
 	}
 	if p.PromptTemplate != nil {
 		a.PromptTemplate = *p.PromptTemplate
@@ -280,12 +313,23 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if p.Provider != nil {
 		a.Provider = *p.Provider
 	}
+}
+
+func applyAgentPatchCommands(a *Agent, p *AgentPatch) {
 	if p.StartCommand != nil {
 		a.StartCommand = *p.StartCommand
 	}
 	if p.Nudge != nil {
 		a.Nudge = *p.Nudge
 	}
+}
+
+func applyAgentPatchTiming(a *Agent, p *AgentPatch) {
+	applyAgentPatchIdlePolicy(a, p)
+	applyAgentPatchHookState(a, p)
+}
+
+func applyAgentPatchIdlePolicy(a *Agent, p *AgentPatch) {
 	if p.IdleTimeout != nil {
 		a.IdleTimeout = *p.IdleTimeout
 	}
@@ -299,12 +343,24 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if len(p.InstallAgentHooksAppend) > 0 {
 		a.InstallAgentHooks = append(a.InstallAgentHooks, p.InstallAgentHooksAppend...)
 	}
+}
+
+func applyAgentPatchHookState(a *Agent, p *AgentPatch) {
+	if len(p.PreStart) > 0 {
+		a.PreStart = append([]string(nil), p.PreStart...)
+	}
+	if len(p.PreStartAppend) > 0 {
+		a.PreStart = append(a.PreStart, p.PreStartAppend...)
+	}
 	if p.HooksInstalled != nil {
 		a.HooksInstalled = p.HooksInstalled
 	}
 	if p.InjectAssignedSkills != nil {
 		a.InjectAssignedSkills = p.InjectAssignedSkills
 	}
+}
+
+func applyAgentPatchLifecycle(a *Agent, p *AgentPatch) {
 	if len(p.SessionSetup) > 0 {
 		a.SessionSetup = append([]string(nil), p.SessionSetup...)
 	}
@@ -320,6 +376,9 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if len(p.SessionLiveAppend) > 0 {
 		a.SessionLive = append(a.SessionLive, p.SessionLiveAppend...)
 	}
+}
+
+func applyAgentPatchRouting(a *Agent, p *AgentPatch) {
 	if p.OverlayDir != nil {
 		a.OverlayDir = *p.OverlayDir
 	}
@@ -342,6 +401,9 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if p.WakeMode != nil {
 		a.WakeMode = *p.WakeMode
 	}
+}
+
+func applyAgentPatchFragments(a *Agent, p *AgentPatch) {
 	if len(p.InjectFragments) > 0 {
 		a.InjectFragments = append([]string(nil), p.InjectFragments...)
 	}
@@ -351,6 +413,9 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if len(p.InjectFragmentsAppend) > 0 {
 		a.InjectFragments = append(a.InjectFragments, p.InjectFragmentsAppend...)
 	}
+}
+
+func applyAgentPatchEnvironment(a *Agent, p *AgentPatch) {
 	// Env: additive merge.
 	if len(p.Env) > 0 {
 		if a.Env == nil {
@@ -364,6 +429,9 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	for _, k := range p.EnvRemove {
 		delete(a.Env, k)
 	}
+}
+
+func applyAgentPatchScaling(a *Agent, p *AgentPatch) {
 	if p.MaxActiveSessions != nil {
 		a.MaxActiveSessions = p.MaxActiveSessions
 	}
@@ -373,6 +441,10 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 	if p.ScaleCheck != nil {
 		a.ScaleCheck = *p.ScaleCheck
 	}
+	applyAgentPatchOptionDefaults(a, p)
+}
+
+func applyAgentPatchOptionDefaults(a *Agent, p *AgentPatch) {
 	// OptionDefaults: additive merge (patch keys win).
 	if len(p.OptionDefaults) > 0 {
 		if a.OptionDefaults == nil {
@@ -381,10 +453,6 @@ func applyAgentPatchFields(a *Agent, p *AgentPatch) {
 		for k, v := range p.OptionDefaults {
 			a.OptionDefaults[k] = v
 		}
-	}
-	// Pool: sub-field patching.
-	if p.Pool != nil {
-		applyPoolOverride(a, p.Pool)
 	}
 }
 
@@ -447,53 +515,33 @@ func applyProviderPatch(cfg *City, patch *ProviderPatch) error {
 		return fmt.Errorf("provider %q not found in merged config", patch.Name)
 	}
 	if patch.Replace {
-		// Full replacement — build a new spec from patch fields only.
-		var newSpec ProviderSpec
-		if patch.Base != nil {
-			newSpec.Base = *patch.Base
-		}
-		if patch.Command != nil {
-			newSpec.Command = *patch.Command
-		}
-		if patch.ACPCommand != nil {
-			newSpec.ACPCommand = *patch.ACPCommand
-		}
-		if len(patch.Args) > 0 {
-			newSpec.Args = make([]string, len(patch.Args))
-			copy(newSpec.Args, patch.Args)
-		}
-		if patch.ACPArgs != nil {
-			newSpec.ACPArgs = make([]string, len(patch.ACPArgs))
-			copy(newSpec.ACPArgs, patch.ACPArgs)
-		}
-		if len(patch.ArgsAppend) > 0 {
-			newSpec.ArgsAppend = make([]string, len(patch.ArgsAppend))
-			copy(newSpec.ArgsAppend, patch.ArgsAppend)
-		}
-		if patch.OptionsSchemaMerge != nil {
-			newSpec.OptionsSchemaMerge = *patch.OptionsSchemaMerge
-		}
-		if patch.PromptMode != nil {
-			newSpec.PromptMode = *patch.PromptMode
-		}
-		if patch.PromptFlag != nil {
-			newSpec.PromptFlag = *patch.PromptFlag
-		}
-		if patch.ReadyDelayMs != nil {
-			newSpec.ReadyDelayMs = *patch.ReadyDelayMs
-		}
-		if len(patch.Env) > 0 {
-			newSpec.Env = make(map[string]string, len(patch.Env))
-			for k, v := range patch.Env {
-				newSpec.Env[k] = v
-			}
-		}
-		cfg.Providers[patch.Name] = newSpec
+		cfg.Providers[patch.Name] = providerSpecFromPatch(patch)
 		return nil
 	}
-	// Deep merge: only set fields override.
+	applyProviderPatchFields(&spec, patch)
+	cfg.Providers[patch.Name] = spec
+	return nil
+}
+
+func providerSpecFromPatch(patch *ProviderPatch) ProviderSpec {
+	var spec ProviderSpec
+	applyProviderPatchCore(&spec, patch)
+	applyProviderPatchArgs(&spec, patch)
+	applyProviderPatchOptions(&spec, patch)
+	applyProviderReplacementEnv(&spec, patch)
+	return spec
+}
+
+func applyProviderPatchFields(spec *ProviderSpec, patch *ProviderPatch) {
+	applyProviderPatchCore(spec, patch)
+	applyProviderPatchArgs(spec, patch)
+	applyProviderPatchOptions(spec, patch)
+	applyProviderMergeEnv(spec, patch)
+}
+
+func applyProviderPatchCore(spec *ProviderSpec, patch *ProviderPatch) {
 	if patch.Base != nil {
-		spec.Base = *patch.Base // outer nil handled above; *patch.Base may be nil (clear) or valid
+		spec.Base = *patch.Base
 	}
 	if patch.Command != nil {
 		spec.Command = *patch.Command
@@ -501,6 +549,9 @@ func applyProviderPatch(cfg *City, patch *ProviderPatch) error {
 	if patch.ACPCommand != nil {
 		spec.ACPCommand = *patch.ACPCommand
 	}
+}
+
+func applyProviderPatchArgs(spec *ProviderSpec, patch *ProviderPatch) {
 	if len(patch.Args) > 0 {
 		spec.Args = make([]string, len(patch.Args))
 		copy(spec.Args, patch.Args)
@@ -513,6 +564,9 @@ func applyProviderPatch(cfg *City, patch *ProviderPatch) error {
 		spec.ArgsAppend = make([]string, len(patch.ArgsAppend))
 		copy(spec.ArgsAppend, patch.ArgsAppend)
 	}
+}
+
+func applyProviderPatchOptions(spec *ProviderSpec, patch *ProviderPatch) {
 	if patch.OptionsSchemaMerge != nil {
 		spec.OptionsSchemaMerge = *patch.OptionsSchemaMerge
 	}
@@ -525,7 +579,19 @@ func applyProviderPatch(cfg *City, patch *ProviderPatch) error {
 	if patch.ReadyDelayMs != nil {
 		spec.ReadyDelayMs = *patch.ReadyDelayMs
 	}
-	// Env: additive merge.
+}
+
+func applyProviderReplacementEnv(spec *ProviderSpec, patch *ProviderPatch) {
+	if len(patch.Env) == 0 {
+		return
+	}
+	spec.Env = make(map[string]string, len(patch.Env))
+	for k, v := range patch.Env {
+		spec.Env[k] = v
+	}
+}
+
+func applyProviderMergeEnv(spec *ProviderSpec, patch *ProviderPatch) {
 	if len(patch.Env) > 0 {
 		if spec.Env == nil {
 			spec.Env = make(map[string]string, len(patch.Env))
@@ -537,8 +603,6 @@ func applyProviderPatch(cfg *City, patch *ProviderPatch) error {
 	for _, k := range patch.EnvRemove {
 		delete(spec.Env, k)
 	}
-	cfg.Providers[patch.Name] = spec
-	return nil
 }
 
 func qualifiedNameFromPatch(dir, name string) string {

@@ -46,7 +46,23 @@ func RunProviderTests(t *testing.T, newSession Factory) {
 // (group 6). Each test creates a fresh session via the factory.
 func RunLifecycleTests(t *testing.T, newSession Factory) {
 	t.Helper()
+	runLifecycleStartTests(t, newSession)
+	runLifecycleStopTests(t, newSession)
+	runLifecycleInterruptAndQueryTests(t, newSession)
+	runLifecycleDiscoveryTests(t, newSession)
+	runLifecycleDiscoveryRemainderTests(t, newSession)
+	runLifecycleProcessTests(t, newSession)
+}
 
+func runLifecycleStartTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleStartCreates(t, newSession)
+	runLifecycleStartDuplicate(t, newSession)
+	runLifecycleStartConcurrent(t, newSession)
+}
+
+func runLifecycleStartCreates(t *testing.T, newSession Factory) {
+	t.Helper()
 	// --- Group 1: Lifecycle ---
 
 	t.Run("Start_CreatesRunningSession", func(t *testing.T) {
@@ -60,7 +76,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Error("IsRunning = false after Start, want true")
 		}
 	})
+}
 
+func runLifecycleStartDuplicate(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Start_DuplicateReturnsError", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -73,7 +92,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Error("second Start should return error for duplicate name")
 		}
 	})
+}
 
+func runLifecycleStartConcurrent(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Start_ConcurrentDistinctSessions", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -104,7 +126,18 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			}
 		}
 	})
+}
 
+func runLifecycleStopTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleStopMakesNotRunning(t, newSession)
+	runLifecycleStopNotRunning(t, newSession)
+	runLifecycleStopAlreadyStopped(t, newSession)
+	runLifecycleStopConcurrent(t, newSession)
+}
+
+func runLifecycleStopMakesNotRunning(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Stop_MakesSessionNotRunning", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -118,14 +151,20 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Error("IsRunning = true after Stop, want false")
 		}
 	})
+}
 
+func runLifecycleStopNotRunning(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Stop_Idempotent_NotRunning", func(t *testing.T) {
 		sp, _, _ := newSession(t)
 		if err := sp.Stop("never-started-conformance-session"); err != nil {
 			t.Errorf("Stop on never-started session: %v", err)
 		}
 	})
+}
 
+func runLifecycleStopAlreadyStopped(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Stop_Idempotent_AlreadyStopped", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -138,7 +177,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Errorf("second Stop should be idempotent: %v", err)
 		}
 	})
+}
 
+func runLifecycleStopConcurrent(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Stop_ConcurrentDistinctSessions", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -169,7 +211,17 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			}
 		}
 	})
+}
 
+func runLifecycleInterruptAndQueryTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleInterruptConcurrent(t, newSession)
+	runLifecycleUnknownQuery(t, newSession)
+	runLifecycleConcurrentQuery(t, newSession)
+}
+
+func runLifecycleInterruptConcurrent(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("Interrupt_ConcurrentDistinctSessions", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -200,14 +252,20 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			}
 		}
 	})
+}
 
+func runLifecycleUnknownQuery(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("IsRunning_UnknownSession", func(t *testing.T) {
 		sp, _, _ := newSession(t)
 		if sp.IsRunning("unknown-conformance-session-never-existed") {
 			t.Error("IsRunning = true for unknown session, want false")
 		}
 	})
+}
 
+func runLifecycleConcurrentQuery(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("IsRunning_ConcurrentDistinctSessions", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -238,7 +296,16 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			}
 		}
 	})
+}
 
+func runLifecycleDiscoveryTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleDiscoveryFinds(t, newSession)
+	runLifecycleDiscoveryPrefix(t, newSession)
+}
+
+func runLifecycleDiscoveryFinds(t *testing.T, newSession Factory) {
+	t.Helper()
 	// --- Group 3: Discovery ---
 
 	t.Run("ListRunning_FindsSessions", func(t *testing.T) {
@@ -265,7 +332,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Errorf("ListRunning missing %q in %v", name2, names)
 		}
 	})
+}
 
+func runLifecycleDiscoveryPrefix(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ListRunning_PrefixFiltering", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		if err := sp.Start(context.Background(), name1, cfg1); err != nil {
@@ -291,7 +361,17 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Errorf("ListRunning(%q) should not contain %q, got %v", name1, name2, names)
 		}
 	})
+}
 
+func runLifecycleDiscoveryRemainderTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleDiscoveryExcludesStopped(t, newSession)
+	runLifecycleDiscoveryEmptyPrefix(t, newSession)
+	runLifecycleDiscoveryConcurrent(t, newSession)
+}
+
+func runLifecycleDiscoveryExcludesStopped(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ListRunning_ExcludesStopped", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -309,7 +389,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Errorf("stopped session %q should not appear in ListRunning, got %v", name, names)
 		}
 	})
+}
 
+func runLifecycleDiscoveryEmptyPrefix(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ListRunning_EmptyPrefix", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -325,7 +408,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Errorf("ListRunning(\"\") should find %q, got %v", name, names)
 		}
 	})
+}
 
+func runLifecycleDiscoveryConcurrent(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ListRunning_ConcurrentDistinctPrefixes", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -361,7 +447,17 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			}
 		}
 	})
+}
 
+func runLifecycleProcessTests(t *testing.T, newSession Factory) {
+	t.Helper()
+	runLifecycleProcessEmptyNames(t, newSession)
+	runLifecycleProcessAfterStop(t, newSession)
+	runLifecycleProcessConcurrent(t, newSession)
+}
+
+func runLifecycleProcessEmptyNames(t *testing.T, newSession Factory) {
+	t.Helper()
 	// --- Group 6: ProcessAlive ---
 
 	t.Run("ProcessAlive_EmptyNamesReturnsTrue", func(t *testing.T) {
@@ -375,7 +471,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Error("ProcessAlive with empty names = false, want true")
 		}
 	})
+}
 
+func runLifecycleProcessAfterStop(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ProcessAlive_FalseAfterStop", func(t *testing.T) {
 		sp, cfg, name := newSession(t)
 		if err := sp.Start(context.Background(), name, cfg); err != nil {
@@ -389,7 +488,10 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 			t.Error("ProcessAlive after Stop = true, want false")
 		}
 	})
+}
 
+func runLifecycleProcessConcurrent(t *testing.T, newSession Factory) {
+	t.Helper()
 	t.Run("ProcessAlive_ConcurrentDistinctSessions", func(t *testing.T) {
 		sp, cfg1, name1 := newSession(t)
 		_, cfg2, name2 := newSession(t)
@@ -429,9 +531,22 @@ func RunLifecycleTests(t *testing.T, newSession Factory) {
 func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name string) {
 	t.Helper()
 	_ = cfg // reserved for future use
+	runSessionMetadataTests(t, sp, name)
+	runSessionObservationTests(t, sp, name)
+	runSessionSignalingTests(t, sp, name)
+}
 
-	// --- Group 2: Metadata ---
+func runSessionMetadataTests(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
+	runSessionSetGetMeta(t, sp, name)
+	runSessionGetUnsetMeta(t, sp, name)
+	runSessionRemoveMeta(t, sp, name)
+	runSessionOverwriteMeta(t, sp, name)
+	runSessionMultipleMeta(t, sp, name)
+}
 
+func runSessionSetGetMeta(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
 	t.Run("SetGetMeta_RoundTrip", func(t *testing.T) {
 		if err := sp.SetMeta(name, "test-key", "test-value"); err != nil {
 			t.Fatalf("SetMeta: %v", err)
@@ -444,7 +559,10 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("GetMeta = %q, want %q", val, "test-value")
 		}
 	})
+}
 
+func runSessionGetUnsetMeta(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
 	t.Run("GetMeta_UnsetKey", func(t *testing.T) {
 		val, err := sp.GetMeta(name, "nonexistent-key")
 		if err != nil {
@@ -454,7 +572,10 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("GetMeta on unset key = %q, want empty", val)
 		}
 	})
+}
 
+func runSessionRemoveMeta(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
 	t.Run("RemoveMeta_ThenGetReturnsEmpty", func(t *testing.T) {
 		if err := sp.SetMeta(name, "remove-me", "value"); err != nil {
 			t.Fatalf("SetMeta: %v", err)
@@ -470,7 +591,10 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("GetMeta after RemoveMeta = %q, want empty", val)
 		}
 	})
+}
 
+func runSessionOverwriteMeta(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
 	t.Run("SetMeta_OverwritesPrevious", func(t *testing.T) {
 		if err := sp.SetMeta(name, "key", "v1"); err != nil {
 			t.Fatalf("SetMeta v1: %v", err)
@@ -486,7 +610,10 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("GetMeta = %q, want %q", val, "v2")
 		}
 	})
+}
 
+func runSessionMultipleMeta(t *testing.T, sp runtime.Provider, name string) {
+	t.Helper()
 	t.Run("Meta_MultipleKeys", func(t *testing.T) {
 		if err := sp.SetMeta(name, "key1", "val1"); err != nil {
 			t.Fatalf("SetMeta key1: %v", err)
@@ -510,9 +637,9 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("key2 = %q, want %q", v2, "val2")
 		}
 	})
+}
 
-	// --- Group 4: Observation (best-effort) ---
-
+func runSessionObservationTests(t *testing.T, sp runtime.Provider, name string) {
 	t.Run("Peek_NoError", func(t *testing.T) {
 		_, err := sp.Peek(name, 10)
 		if err != nil {
@@ -542,9 +669,9 @@ func RunSessionTests(t *testing.T, sp runtime.Provider, cfg runtime.Config, name
 			t.Errorf("CopyTo: %v", err)
 		}
 	})
+}
 
-	// --- Group 5: Signaling (best-effort) ---
-
+func runSessionSignalingTests(t *testing.T, sp runtime.Provider, name string) {
 	t.Run("SendKeys_RunningSession", func(t *testing.T) {
 		if err := sp.SendKeys(name, "Enter"); err != nil {
 			t.Errorf("SendKeys: %v", err)

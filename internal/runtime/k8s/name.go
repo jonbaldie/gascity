@@ -27,6 +27,19 @@ const startupGracePeriod = 240 * time.Second
 // K8s names: lowercase, alphanumeric + '-', max 63 chars, must start/end
 // with alphanumeric. Compatible with gc-session-k8s sanitize_name.
 func SanitizeName(name string) string {
+	s := sanitizeK8sNameCharacters(name)
+	s = strings.TrimLeft(s, "-")
+	if len(s) > 63 {
+		s = s[:63]
+	}
+	s = strings.TrimRight(s, "-")
+	if s == "" && name != "" {
+		return "unknown"
+	}
+	return s
+}
+
+func sanitizeK8sNameCharacters(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(name) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
@@ -35,25 +48,7 @@ func SanitizeName(name string) string {
 			b.WriteByte('-')
 		}
 	}
-	s := b.String()
-
-	// Trim leading dashes.
-	s = strings.TrimLeft(s, "-")
-
-	// Truncate to 63 chars.
-	if len(s) > 63 {
-		s = s[:63]
-	}
-
-	// Trim trailing dashes.
-	s = strings.TrimRight(s, "-")
-
-	// Return "unknown" for non-empty input that sanitized to nothing
-	// (e.g., all-special-char input). Empty input returns empty.
-	if s == "" && name != "" {
-		return "unknown"
-	}
-	return s
+	return b.String()
 }
 
 // SanitizeLabel converts a value to a valid K8s label value.

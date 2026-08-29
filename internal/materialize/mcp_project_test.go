@@ -433,8 +433,6 @@ func TestApplyMCPProjectionSnapshotsExistingContentBeforeFirstAdoption(t *testin
 	}
 
 	var stderr strings.Builder
-	restore := SetAdoptionStderr(&stderr)
-	defer restore()
 
 	proj, err := BuildMCPProjection(MCPProviderClaude, dir, []MCPServer{
 		{Name: "alpha", Transport: MCPTransportStdio, Command: "uvx"},
@@ -442,8 +440,8 @@ func TestApplyMCPProjectionSnapshotsExistingContentBeforeFirstAdoption(t *testin
 	if err != nil {
 		t.Fatalf("BuildMCPProjection: %v", err)
 	}
-	if err := proj.Apply(fsys.OSFS{}); err != nil {
-		t.Fatalf("Apply: %v", err)
+	if err := proj.ApplyWithStderr(fsys.OSFS{}, &stderr); err != nil {
+		t.Fatalf("ApplyWithStderr: %v", err)
 	}
 
 	// The pre-existing hand-authored file must have been preserved under
@@ -502,15 +500,13 @@ func TestApplyMCPProjectionDoesNotSnapshotWhenApplyIsNoop(t *testing.T) {
 	}
 
 	var stderr strings.Builder
-	restore := SetAdoptionStderr(&stderr)
-	defer restore()
 
 	empty, err := BuildMCPProjection(MCPProviderClaude, dir, nil)
 	if err != nil {
 		t.Fatalf("BuildMCPProjection: %v", err)
 	}
-	if err := empty.Apply(fsys.OSFS{}); err != nil {
-		t.Fatalf("Apply(empty, unmanaged): %v", err)
+	if err := empty.ApplyWithStderr(fsys.OSFS{}, &stderr); err != nil {
+		t.Fatalf("ApplyWithStderr(empty, unmanaged): %v", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(dir, ".gc", "mcp-adopted")); !os.IsNotExist(err) {

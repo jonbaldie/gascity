@@ -214,69 +214,49 @@ type AttachResult struct {
 // incremented. This prevents concurrent processors from spawning duplicate
 // attempts.
 func Attach(ctx context.Context, store beads.Store, recipe *formula.Recipe, attachBeadID string, opts AttachOptions) (*AttachResult, error) {
-	if recipe == nil {
-		return nil, fmt.Errorf("recipe is nil")
-	}
-	if attachBeadID == "" {
-		return nil, fmt.Errorf("attach bead ID is required")
+	if err := validateAttachInput(recipe, attachBeadID); err != nil {
+		return nil, err
 	}
 
-	parentBead, err := store.Get(attachBeadID)
+	parentBead, rootBeadID, rootStoreRef, err := attachParent(store, attachBeadID)
 	if err != nil {
-		return nil, fmt.Errorf("attach bead %s: %w", attachBeadID, err)
+		return nil, err
 	}
 
-	rootBeadID := parentBead.Metadata["gc.root_bead_id"]
-	if rootBeadID == "" {
-		rootBeadID = attachBeadID
+	// Idempotency is checked before epoch fencing so crash retries with stale
+	// epochs still return an existing result.
+	existing, err := attachExisting(store, rootBeadID, attachBeadID, opts.IdempotencyKey)
+	if err != nil {
+		return nil, err
 	}
-	rootStoreRef := parentBead.Metadata["gc.root_store_ref"]
-
-	// Idempotency: check for existing sub-DAG with the same key.
-	// This runs before epoch fencing so that crash-retries with stale epochs
-	// still return the existing result instead of failing.
-	if opts.IdempotencyKey != "" {
-		if existing, err := findExistingAttach(store, rootBeadID, attachBeadID, opts.IdempotencyKey); err != nil {
-			return nil, fmt.Errorf("idempotency check: %w", err)
-		} else if existing != nil {
-			return existing, nil
-		}
+	if existing != nil {
+		return existing, nil
+	}
+	result, err := instantiateAttach(ctx, store, recipe, opts, parentBead, rootBeadID, rootStoreRef)
+	if err != nil {
+		return nil, err
 	}
 
-	// Epoch fencing: verify no concurrent processor has advanced the control bead.
-	// Only checked for new attaches (not duplicates, which return above).
-	if opts.ExpectedEpoch > 0 {
-		currentEpoch := 0
-		if raw := parentBead.Metadata["gc.control_epoch"]; raw != "" {
-			currentEpoch, _ = strconv.Atoi(raw)
-		}
-		if currentEpoch != opts.ExpectedEpoch {
-			return nil, ErrEpochConflict
-		}
+	if err := finishAttach(store, attachBeadID, result.RootID, opts.ExpectedEpoch); err != nil {
+		return nil, err
+	}
+
+	return &AttachResult{
+		RootID:         result.RootID,
+		WorkflowRootID: rootBeadID,
+		Created:        result.Created,
+		IDMapping:      result.IDMapping,
+	}, nil
+}
+
+func instantiateAttach(ctx context.Context, store beads.Store, recipe *formula.Recipe, opts AttachOptions, parentBead beads.Bead, rootBeadID, rootStoreRef string) (*Result, error) {
+	if err := verifyAttachEpoch(parentBead, opts.ExpectedEpoch); err != nil {
+		return nil, err
 	}
 	if err := ValidateRecipeRuntimeVars(recipe, Options{Title: opts.Title, Vars: opts.Vars}); err != nil {
 		return nil, fmt.Errorf("validate runtime vars: %w", err)
 	}
-
-	// Stamp every step with the parent workflow's graph metadata.
-	for i := range recipe.Steps {
-		if recipe.Steps[i].Metadata == nil {
-			recipe.Steps[i].Metadata = make(map[string]string)
-		}
-		recipe.Steps[i].Metadata["gc.root_bead_id"] = rootBeadID
-		if rootStoreRef != "" {
-			recipe.Steps[i].Metadata["gc.root_store_ref"] = rootStoreRef
-		}
-	}
-
-	// Stamp idempotency key on the root step.
-	if opts.IdempotencyKey != "" && len(recipe.Steps) > 0 {
-		if recipe.Steps[0].Metadata == nil {
-			recipe.Steps[0].Metadata = make(map[string]string)
-		}
-		recipe.Steps[0].Metadata["gc.idempotency_key"] = opts.IdempotencyKey
-	}
-
+	stampAttachMetadata(recipe, rootBeadID, rootStoreRef, opts.IdempotencyKey)
 	result, err := Instantiate(ctx, store, recipe, Options{
 		Title:            opts.Title,
 		Vars:             opts.Vars,
@@ -286,26 +266,87 @@ func Attach(ctx context.Context, store beads.Store, recipe *formula.Recipe, atta
 	if err != nil {
 		return nil, fmt.Errorf("instantiate: %w", err)
 	}
+	return result, nil
+}
 
-	// Wire blocking dep: attach bead blocks on sub-DAG root.
-	if err := store.DepAdd(attachBeadID, result.RootID, "blocks"); err != nil {
-		return nil, fmt.Errorf("dep %s -> %s: %w", attachBeadID, result.RootID, err)
+func validateAttachInput(recipe *formula.Recipe, attachBeadID string) error {
+	if recipe == nil {
+		return fmt.Errorf("recipe is nil")
 	}
+	if attachBeadID == "" {
+		return fmt.Errorf("attach bead ID is required")
+	}
+	return nil
+}
 
-	// Increment epoch after successful attach.
-	if opts.ExpectedEpoch > 0 {
-		nextEpoch := strconv.Itoa(opts.ExpectedEpoch + 1)
-		if err := store.SetMetadata(attachBeadID, "gc.control_epoch", nextEpoch); err != nil {
-			return nil, fmt.Errorf("incrementing epoch on %s: %w", attachBeadID, err)
+func attachParent(store beads.Store, attachBeadID string) (beads.Bead, string, string, error) {
+	parentBead, err := store.Get(attachBeadID)
+	if err != nil {
+		return beads.Bead{}, "", "", fmt.Errorf("attach bead %s: %w", attachBeadID, err)
+	}
+	rootBeadID := parentBead.Metadata["gc.root_bead_id"]
+	if rootBeadID == "" {
+		rootBeadID = attachBeadID
+	}
+	return parentBead, rootBeadID, parentBead.Metadata["gc.root_store_ref"], nil
+}
+
+func attachExisting(store beads.Store, rootBeadID, attachBeadID, key string) (*AttachResult, error) {
+	if key == "" {
+		return nil, nil
+	}
+	existing, err := findExistingAttach(store, rootBeadID, attachBeadID, key)
+	if err != nil {
+		return nil, fmt.Errorf("idempotency check: %w", err)
+	}
+	return existing, nil
+}
+
+func verifyAttachEpoch(parentBead beads.Bead, expectedEpoch int) error {
+	if expectedEpoch <= 0 {
+		return nil
+	}
+	currentEpoch := 0
+	if raw := parentBead.Metadata["gc.control_epoch"]; raw != "" {
+		currentEpoch, _ = strconv.Atoi(raw)
+	}
+	if currentEpoch != expectedEpoch {
+		return ErrEpochConflict
+	}
+	return nil
+}
+
+func stampAttachMetadata(recipe *formula.Recipe, rootBeadID, rootStoreRef, idempotencyKey string) {
+	for i := range recipe.Steps {
+		if recipe.Steps[i].Metadata == nil {
+			recipe.Steps[i].Metadata = make(map[string]string)
+		}
+		recipe.Steps[i].Metadata["gc.root_bead_id"] = rootBeadID
+		if rootStoreRef != "" {
+			recipe.Steps[i].Metadata["gc.root_store_ref"] = rootStoreRef
 		}
 	}
+	if idempotencyKey == "" || len(recipe.Steps) == 0 {
+		return
+	}
+	if recipe.Steps[0].Metadata == nil {
+		recipe.Steps[0].Metadata = make(map[string]string)
+	}
+	recipe.Steps[0].Metadata["gc.idempotency_key"] = idempotencyKey
+}
 
-	return &AttachResult{
-		RootID:         result.RootID,
-		WorkflowRootID: rootBeadID,
-		Created:        result.Created,
-		IDMapping:      result.IDMapping,
-	}, nil
+func finishAttach(store beads.Store, attachBeadID, rootID string, expectedEpoch int) error {
+	if err := store.DepAdd(attachBeadID, rootID, "blocks"); err != nil {
+		return fmt.Errorf("dep %s -> %s: %w", attachBeadID, rootID, err)
+	}
+	if expectedEpoch <= 0 {
+		return nil
+	}
+	nextEpoch := strconv.Itoa(expectedEpoch + 1)
+	if err := store.SetMetadata(attachBeadID, "gc.control_epoch", nextEpoch); err != nil {
+		return fmt.Errorf("incrementing epoch on %s: %w", attachBeadID, err)
+	}
+	return nil
 }
 
 // findExistingAttach checks if a sub-DAG root with the given idempotency key
@@ -321,28 +362,11 @@ func findExistingAttach(store beads.Store, rootBeadID, attachBeadID, key string)
 		return nil, err
 	}
 	for _, b := range all {
-		if b.Metadata["gc.idempotency_key"] != key {
+		if !matchesExistingAttach(b, key, rootBeadID) {
 			continue
 		}
-		if b.Metadata["gc.root_bead_id"] != rootBeadID {
-			continue
-		}
-		// Found existing sub-DAG root. Ensure dep is wired.
-		deps, err := store.DepList(attachBeadID, "down")
-		if err != nil {
+		if err := ensureAttachDependency(store, attachBeadID, b.ID); err != nil {
 			return nil, err
-		}
-		depExists := false
-		for _, d := range deps {
-			if d.DependsOnID == b.ID && d.Type == "blocks" {
-				depExists = true
-				break
-			}
-		}
-		if !depExists {
-			if err := store.DepAdd(attachBeadID, b.ID, "blocks"); err != nil {
-				return nil, err
-			}
 		}
 		return &AttachResult{
 			RootID:         b.ID,
@@ -351,6 +375,23 @@ func findExistingAttach(store beads.Store, rootBeadID, attachBeadID, key string)
 		}, nil
 	}
 	return nil, nil
+}
+
+func matchesExistingAttach(bead beads.Bead, key, rootBeadID string) bool {
+	return bead.Metadata["gc.idempotency_key"] == key && bead.Metadata["gc.root_bead_id"] == rootBeadID
+}
+
+func ensureAttachDependency(store beads.Store, attachBeadID, rootID string) error {
+	deps, err := store.DepList(attachBeadID, "down")
+	if err != nil {
+		return err
+	}
+	for _, dep := range deps {
+		if dep.DependsOnID == rootID && dep.Type == "blocks" {
+			return nil
+		}
+	}
+	return store.DepAdd(attachBeadID, rootID, "blocks")
 }
 
 // Instantiate creates beads from a pre-compiled Recipe. Use this when
@@ -379,188 +420,257 @@ func Instantiate(ctx context.Context, store beads.Store, recipe *formula.Recipe,
 	// Merge variable defaults from recipe with caller-provided vars.
 	vars := applyVarDefaults(opts.Vars, recipe.Vars)
 	priorityOverride := clonePriority(opts.PriorityOverride)
-
-	// Build the list of beads to create.
-	idMapping := make(map[string]string, len(recipe.Steps))
-	createdParentByStep := make(map[string]string, len(recipe.Steps))
-	var createdIDs []string
-	embeddedDeps := make(map[string]bool)
-	pendingAssignees := make(map[string]string)
-	graphWorkflow := len(recipe.Steps) > 0 && recipe.Steps[0].Metadata["gc.kind"] == "workflow"
-
-	for i, step := range recipe.Steps {
-		// For RootOnly recipes, only create the root bead.
-		if recipe.RootOnly && i > 0 {
-			break
-		}
-
-		b := stepToBead(step, vars, priorityOverride)
-		if opts.DeferAssignees {
-			deferBeadRouting(&b)
-		}
-		hasFutureBlocker := false
-		for _, dep := range recipe.Deps {
-			if dep.StepID != step.ID || dep.Type == "parent-child" {
-				continue
-			}
-			dependsOnBeadID, ok := idMapping[dep.DependsOnID]
-			if !ok || dependsOnBeadID == "" {
-				hasFutureBlocker = true
-				continue
-			}
-			if dep.Type == "blocks" {
-				b.Needs = append(b.Needs, dependsOnBeadID)
-			} else {
-				b.Needs = append(b.Needs, dep.Type+":"+dependsOnBeadID)
-			}
-			embeddedDeps[dep.StepID+"|"+dep.DependsOnID+"|"+dep.Type] = true
-		}
-		// Root bead overrides.
-		if step.IsRoot {
-			if !opts.PreserveRootType && step.Metadata["gc.kind"] != "workflow" {
-				b.Type = "molecule"
-			}
-			b.Ref = recipe.Name
-			if opts.Title != "" {
-				b.Title = formula.Substitute(opts.Title, vars)
-			}
-			if opts.ParentID != "" && step.Metadata["gc.kind"] != "workflow" {
-				b.ParentID = opts.ParentID
-			}
-			if opts.IdempotencyKey != "" {
-				if b.Metadata == nil {
-					b.Metadata = make(map[string]string, 1)
-				}
-				b.Metadata["idempotency_key"] = opts.IdempotencyKey
-			}
-		} else {
-			// Non-root beads: resolve ParentID from the parent-child deps.
-			for _, dep := range recipe.Deps {
-				if dep.StepID == step.ID && dep.Type == "parent-child" {
-					if parentBeadID, ok := idMapping[dep.DependsOnID]; ok {
-						b.ParentID = parentBeadID
-					}
-					break
-				}
-			}
-			// Set Ref to the step ID suffix (after the formula name prefix).
-			b.Ref = step.ID
-			if b.Metadata == nil {
-				b.Metadata = make(map[string]string, 1)
-			}
-			if b.Metadata["gc.step_ref"] == "" {
-				b.Metadata["gc.step_ref"] = step.ID
-			}
-
-			if graphWorkflow || step.Metadata["gc.kind"] != "" {
-				if b.Metadata["gc.root_bead_id"] == "" {
-					if rootBeadID, ok := idMapping[recipe.Steps[0].ID]; ok && rootBeadID != "" {
-						b.Metadata["gc.root_bead_id"] = rootBeadID
-					}
-				}
-			}
-
-			// Inline Ralph attempt beads need the actual logical bead ID at runtime.
-			// Stamp it during instantiation while the recipe-step -> bead mapping is live.
-			if logicalStepID, ok := logicalRecipeStepID(step); ok {
-				if logicalBeadID, exists := idMapping[logicalStepID]; exists {
-					if b.Metadata == nil {
-						b.Metadata = make(map[string]string, 1)
-					}
-					b.Metadata["gc.logical_bead_id"] = logicalBeadID
-				}
-			}
-
-			// Graph-first workflows must not expose partially wired steps to
-			// live workers. Create non-root beads unassigned, wire the full graph,
-			// then assign them in a final pass.
-			if graphWorkflow && b.Assignee != "" && hasFutureBlocker {
-				pendingAssignees[step.ID] = b.Assignee
-				b.Assignee = ""
-			}
-		}
-
-		// Catch unresolved {{...}} in the bead title — the field agents see
-		// first. Unresolved placeholders here cause agent churn (#618).
-		// Description is intentionally excluded: formulas may embed {{...}}
-		// as agent-readable templates resolved at claim time.
-		if strings.Contains(b.Title, "{{") {
-			if residual := formula.CheckResidualVars(b.Title); len(residual) > 0 {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", step.ID, strings.Join(residual, ", "))
-			}
-		}
-		if err := validateTimeoutMetadataVars(step.ID, b.Metadata); err != nil {
-			markFailed(store, createdIDs)
-			return nil, err
-		}
-
-		created, err := store.Create(b)
-		if err != nil {
-			// Best-effort cleanup: mark already-created beads as failed.
-			markFailed(store, createdIDs)
-			return nil, fmt.Errorf("creating bead for step %q: %w", step.ID, err)
-		}
-
-		idMapping[step.ID] = created.ID
-		createdParentByStep[step.ID] = created.ParentID
-		createdIDs = append(createdIDs, created.ID)
-
+	state := newInstantiateState(recipe)
+	if err := instantiateSteps(store, recipe, vars, priorityOverride, opts, state); err != nil {
+		return nil, err
 	}
-
-	// Wire dependencies using the IDMapping.
-	if !recipe.RootOnly {
-		for _, dep := range recipe.Deps {
-			fromID, fromOK := idMapping[dep.StepID]
-			toID, toOK := idMapping[dep.DependsOnID]
-			if !fromOK || !toOK {
-				continue // step was filtered out (RootOnly or condition)
-			}
-			if embeddedDeps[dep.StepID+"|"+dep.DependsOnID+"|"+dep.Type] {
-				continue
-			}
-			if dep.Type == "parent-child" && createdParentByStep[dep.StepID] != toID {
-				parentID := toID
-				if err := store.Update(fromID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
-					markFailed(store, createdIDs)
-					return nil, fmt.Errorf("setting parent for dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
-				}
-				createdParentByStep[dep.StepID] = toID
-			}
-			if err := store.DepAdd(fromID, toID, dep.Type); err != nil {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("wiring dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
-			}
-		}
+	if err := wireInstantiateDependencies(store, recipe, state); err != nil {
+		return nil, err
 	}
-
-	if graphWorkflow {
-		for stepID, assignee := range pendingAssignees {
-			if assignee == "" {
-				continue
-			}
-			beadID, ok := idMapping[stepID]
-			if !ok || beadID == "" {
-				continue
-			}
-			if err := store.Update(beadID, beads.UpdateOpts{Assignee: &assignee}); err != nil {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("assigning graph step %q: %w", stepID, err)
-			}
-		}
-	}
-
-	rootID := ""
-	if len(createdIDs) > 0 {
-		rootID = createdIDs[0]
+	if err := assignInstantiateAssignees(store, state); err != nil {
+		return nil, err
 	}
 
 	return &Result{
-		RootID:        rootID,
-		GraphWorkflow: graphWorkflow,
-		IDMapping:     idMapping,
-		Created:       len(createdIDs),
+		RootID:        firstCreatedID(state.createdIDs),
+		GraphWorkflow: state.graphWorkflow,
+		IDMapping:     state.idMapping,
+		Created:       len(state.createdIDs),
 	}, nil
+}
+
+type instantiateState struct {
+	idMapping           map[string]string
+	createdParentByStep map[string]string
+	createdIDs          []string
+	embeddedDeps        map[string]bool
+	pendingAssignees    map[string]string
+	graphWorkflow       bool
+	rootStepID          string
+}
+
+func newInstantiateState(recipe *formula.Recipe) *instantiateState {
+	return &instantiateState{
+		idMapping:           make(map[string]string, len(recipe.Steps)),
+		createdParentByStep: make(map[string]string, len(recipe.Steps)),
+		embeddedDeps:        make(map[string]bool),
+		pendingAssignees:    make(map[string]string),
+		graphWorkflow:       recipe.Steps[0].Metadata["gc.kind"] == "workflow",
+		rootStepID:          recipe.Steps[0].ID,
+	}
+}
+
+func instantiateSteps(store beads.Store, recipe *formula.Recipe, vars map[string]string, priorityOverride *int, opts Options, state *instantiateState) error {
+	for i, step := range recipe.Steps {
+		if recipe.RootOnly && i > 0 {
+			break
+		}
+		if err := instantiateStep(store, recipe, step, vars, priorityOverride, opts, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func instantiateStep(store beads.Store, recipe *formula.Recipe, step formula.RecipeStep, vars map[string]string, priorityOverride *int, opts Options, state *instantiateState) error {
+	b := stepToBead(step, vars, priorityOverride)
+	if opts.DeferAssignees {
+		deferBeadRouting(&b)
+	}
+	hasFutureBlocker := embedInstantiateDeps(&b, step.ID, recipe.Deps, state)
+	if step.IsRoot {
+		prepareInstantiateRoot(&b, recipe, step, vars, opts)
+	} else {
+		prepareInstantiateChild(&b, recipe, step, hasFutureBlocker, state)
+	}
+	if err := validateInstantiateBead(step.ID, b); err != nil {
+		markFailed(store, state.createdIDs)
+		return err
+	}
+	created, err := store.Create(b)
+	if err != nil {
+		markFailed(store, state.createdIDs)
+		return fmt.Errorf("creating bead for step %q: %w", step.ID, err)
+	}
+	state.idMapping[step.ID] = created.ID
+	state.createdParentByStep[step.ID] = created.ParentID
+	state.createdIDs = append(state.createdIDs, created.ID)
+	return nil
+}
+
+func embedInstantiateDeps(b *beads.Bead, stepID string, deps []formula.RecipeDep, state *instantiateState) bool {
+	hasFutureBlocker := false
+	for _, dep := range deps {
+		if dep.StepID != stepID || dep.Type == "parent-child" {
+			continue
+		}
+		dependsOnBeadID, ok := state.idMapping[dep.DependsOnID]
+		if !ok || dependsOnBeadID == "" {
+			hasFutureBlocker = true
+			continue
+		}
+		b.Needs = appendBeadNeed(b.Needs, dep.Type, dependsOnBeadID)
+		state.embeddedDeps[dependencyKey(dep)] = true
+	}
+	return hasFutureBlocker
+}
+
+func appendBeadNeed(needs []string, depType, beadID string) []string {
+	if depType == "blocks" {
+		return append(needs, beadID)
+	}
+	return append(needs, depType+":"+beadID)
+}
+
+func dependencyKey(dep formula.RecipeDep) string {
+	return dep.StepID + "|" + dep.DependsOnID + "|" + dep.Type
+}
+
+func prepareInstantiateRoot(b *beads.Bead, recipe *formula.Recipe, step formula.RecipeStep, vars map[string]string, opts Options) {
+	if !opts.PreserveRootType && step.Metadata["gc.kind"] != "workflow" {
+		b.Type = "molecule"
+	}
+	b.Ref = recipe.Name
+	if opts.Title != "" {
+		b.Title = formula.Substitute(opts.Title, vars)
+	}
+	if opts.ParentID != "" && step.Metadata["gc.kind"] != "workflow" {
+		b.ParentID = opts.ParentID
+	}
+	if opts.IdempotencyKey != "" {
+		ensureBeadMetadataWithCapacity(b, 1)
+		b.Metadata["idempotency_key"] = opts.IdempotencyKey
+	}
+}
+
+func prepareInstantiateChild(b *beads.Bead, recipe *formula.Recipe, step formula.RecipeStep, hasFutureBlocker bool, state *instantiateState) {
+	if parentStepID := instantiateParentStepID(recipe.Deps, step.ID); parentStepID != "" {
+		b.ParentID = state.idMapping[parentStepID]
+	}
+	b.Ref = step.ID
+	ensureBeadMetadataWithCapacity(b, 1)
+	if b.Metadata["gc.step_ref"] == "" {
+		b.Metadata["gc.step_ref"] = step.ID
+	}
+	stampInstantiateRootID(b, step, state)
+	stampInstantiateLogicalID(b, step, state)
+	deferInstantiateAssignee(b, step.ID, hasFutureBlocker, state)
+}
+
+func instantiateParentStepID(deps []formula.RecipeDep, stepID string) string {
+	for _, dep := range deps {
+		if dep.StepID == stepID && dep.Type == "parent-child" {
+			return dep.DependsOnID
+		}
+	}
+	return ""
+}
+
+func ensureBeadMetadataWithCapacity(b *beads.Bead, extra int) {
+	if b.Metadata == nil {
+		b.Metadata = make(map[string]string, extra)
+	}
+}
+
+func stampInstantiateRootID(b *beads.Bead, step formula.RecipeStep, state *instantiateState) {
+	if !state.graphWorkflow && step.Metadata["gc.kind"] == "" {
+		return
+	}
+	if b.Metadata["gc.root_bead_id"] == "" {
+		if rootBeadID := state.idMapping[state.rootStepID]; rootBeadID != "" {
+			b.Metadata["gc.root_bead_id"] = rootBeadID
+		}
+	}
+}
+
+func stampInstantiateLogicalID(b *beads.Bead, step formula.RecipeStep, state *instantiateState) {
+	logicalStepID, ok := logicalRecipeStepID(step)
+	if !ok {
+		return
+	}
+	logicalBeadID, exists := state.idMapping[logicalStepID]
+	if !exists {
+		return
+	}
+	ensureBeadMetadataWithCapacity(b, 1)
+	b.Metadata["gc.logical_bead_id"] = logicalBeadID
+}
+
+func deferInstantiateAssignee(b *beads.Bead, stepID string, hasFutureBlocker bool, state *instantiateState) {
+	if !state.graphWorkflow || b.Assignee == "" || !hasFutureBlocker {
+		return
+	}
+	state.pendingAssignees[stepID] = b.Assignee
+	b.Assignee = ""
+}
+
+func validateInstantiateBead(stepID string, b beads.Bead) error {
+	if strings.Contains(b.Title, "{{") {
+		if residual := formula.CheckResidualVars(b.Title); len(residual) > 0 {
+			return fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", stepID, strings.Join(residual, ", "))
+		}
+	}
+	return validateTimeoutMetadataVars(stepID, b.Metadata)
+}
+
+func wireInstantiateDependencies(store beads.Store, recipe *formula.Recipe, state *instantiateState) error {
+	if recipe.RootOnly {
+		return nil
+	}
+	for _, dep := range recipe.Deps {
+		if err := wireInstantiateDependency(store, dep, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func wireInstantiateDependency(store beads.Store, dep formula.RecipeDep, state *instantiateState) error {
+	fromID, fromOK := state.idMapping[dep.StepID]
+	toID, toOK := state.idMapping[dep.DependsOnID]
+	if !fromOK || !toOK || state.embeddedDeps[dependencyKey(dep)] {
+		return nil
+	}
+	if dep.Type == "parent-child" && state.createdParentByStep[dep.StepID] != toID {
+		parentID := toID
+		if err := store.Update(fromID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
+			markFailed(store, state.createdIDs)
+			return fmt.Errorf("setting parent for dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
+		}
+		state.createdParentByStep[dep.StepID] = toID
+	}
+	if err := store.DepAdd(fromID, toID, dep.Type); err != nil {
+		markFailed(store, state.createdIDs)
+		return fmt.Errorf("wiring dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
+	}
+	return nil
+}
+
+func assignInstantiateAssignees(store beads.Store, state *instantiateState) error {
+	if !state.graphWorkflow {
+		return nil
+	}
+	for stepID, assignee := range state.pendingAssignees {
+		if assignee == "" {
+			continue
+		}
+		beadID, ok := state.idMapping[stepID]
+		if !ok || beadID == "" {
+			continue
+		}
+		if err := store.Update(beadID, beads.UpdateOpts{Assignee: &assignee}); err != nil {
+			markFailed(store, state.createdIDs)
+			return fmt.Errorf("assigning graph step %q: %w", stepID, err)
+		}
+	}
+	return nil
+}
+
+func firstCreatedID(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
 }
 
 // InstantiateFragment creates beads from a rootless recipe fragment and stamps
@@ -568,22 +678,15 @@ func Instantiate(ctx context.Context, store beads.Store, recipe *formula.Recipe,
 func InstantiateFragment(ctx context.Context, store beads.Store, recipe *formula.FragmentRecipe, opts FragmentOptions) (*FragmentResult, error) {
 	_ = ctx
 
-	if recipe == nil {
-		return nil, fmt.Errorf("recipe is nil")
-	}
-	if opts.RootID == "" {
-		return nil, fmt.Errorf("fragment instantiation requires RootID")
+	if err := validateFragmentInput(recipe, opts.RootID); err != nil {
+		return nil, err
 	}
 	if len(recipe.Steps) == 0 {
 		return &FragmentResult{IDMapping: map[string]string{}}, nil
 	}
-	priorityOverride := clonePriority(opts.PriorityOverride)
-	if priorityOverride == nil {
-		root, err := store.Get(opts.RootID)
-		if err != nil {
-			return nil, fmt.Errorf("loading root bead %s: %w", opts.RootID, err)
-		}
-		priorityOverride = clonePriority(root.Priority)
+	priorityOverride, err := fragmentPriority(store, opts)
+	if err != nil {
+		return nil, err
 	}
 	if IsGraphApplyEnabled() {
 		if applier, ok := store.(beads.GraphApplyStore); ok {
@@ -592,13 +695,11 @@ func InstantiateFragment(ctx context.Context, store beads.Store, recipe *formula
 		}
 		graphApplyTracef("graph-apply fragment-unavailable root=%s store=%T", opts.RootID, store)
 	}
+	return instantiateFragmentDAG(store, recipe, opts, priorityOverride)
+}
 
+func instantiateFragmentDAG(store beads.Store, recipe *formula.FragmentRecipe, opts FragmentOptions, priorityOverride *int) (*FragmentResult, error) {
 	vars := applyVarDefaults(opts.Vars, recipe.Vars)
-	idMapping := make(map[string]string, len(recipe.Steps))
-	var createdIDs []string
-	createdParentByStep := make(map[string]string, len(recipe.Steps))
-	embeddedDeps := make(map[string]bool)
-	pendingAssignees := make(map[string]string)
 	existingLogicalBeadIDs, err := existingLogicalBeadIDIndex(store, opts.RootID)
 	if err != nil {
 		return nil, fmt.Errorf("indexing existing logical beads: %w", err)
@@ -608,123 +709,199 @@ func InstantiateFragment(ctx context.Context, store beads.Store, recipe *formula
 		return nil, err
 	}
 	recipeParentByStep := recipeParentDeps(recipe.Deps)
-
-	for _, step := range recipe.Steps {
-		b := stepToBead(step, vars, priorityOverride)
-		hasFutureBlocker := false
-		for _, dep := range recipe.Deps {
-			if dep.StepID != step.ID || dep.Type == "parent-child" {
-				continue
-			}
-			dependsOnBeadID, ok := idMapping[dep.DependsOnID]
-			if !ok || dependsOnBeadID == "" {
-				hasFutureBlocker = true
-				continue
-			}
-			if dep.Type == "blocks" {
-				b.Needs = append(b.Needs, dependsOnBeadID)
-			} else {
-				b.Needs = append(b.Needs, dep.Type+":"+dependsOnBeadID)
-			}
-			embeddedDeps[dep.StepID+"|"+dep.DependsOnID+"|"+dep.Type] = true
-		}
-		for _, dep := range externalDepsByStep[step.ID] {
-			if dep.Type == "parent-child" {
-				continue
-			}
-			if dep.Type == "blocks" {
-				b.Needs = append(b.Needs, dep.DependsOnID)
-			} else {
-				b.Needs = append(b.Needs, dep.Type+":"+dep.DependsOnID)
-			}
-		}
-		for _, dep := range recipe.Deps {
-			if dep.StepID == step.ID && dep.Type == "parent-child" {
-				if parentBeadID, ok := idMapping[dep.DependsOnID]; ok {
-					b.ParentID = parentBeadID
-					break
-				}
-			}
-		}
-		for _, dep := range externalDepsByStep[step.ID] {
-			if b.ParentID == "" && recipeParentByStep[step.ID] == "" && dep.Type == "parent-child" && dep.DependsOnID != "" {
-				b.ParentID = dep.DependsOnID
-				break
-			}
-		}
-
-		if b.Metadata == nil {
-			b.Metadata = make(map[string]string, 2)
-		}
-		if b.Metadata["gc.step_ref"] == "" {
-			b.Metadata["gc.step_ref"] = step.ID
-		}
-		b.Metadata["gc.root_bead_id"] = opts.RootID
-		b.Ref = step.ID
-
-		if logicalStepID, ok := logicalRecipeStepID(step); ok {
-			if logicalBeadID, exists := idMapping[logicalStepID]; exists {
-				b.Metadata["gc.logical_bead_id"] = logicalBeadID
-			} else if logicalBeadID := existingLogicalBeadIDs[logicalStepID]; logicalBeadID != "" {
-				b.Metadata["gc.logical_bead_id"] = logicalBeadID
-			}
-		}
-
-		if b.Assignee != "" && hasFutureBlocker {
-			pendingAssignees[step.ID] = b.Assignee
-			b.Assignee = ""
-		}
-
-		// Same residual-var guard as Instantiate — see #618.
-		if strings.Contains(b.Title, "{{") {
-			if residual := formula.CheckResidualVars(b.Title); len(residual) > 0 {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", step.ID, strings.Join(residual, ", "))
-			}
-		}
-		if err := validateTimeoutMetadataVars(step.ID, b.Metadata); err != nil {
-			markFailed(store, createdIDs)
-			return nil, err
-		}
-
-		created, err := store.Create(b)
-		if err != nil {
-			markFailed(store, createdIDs)
-			return nil, fmt.Errorf("creating fragment bead for step %q: %w", step.ID, err)
-		}
-		idMapping[step.ID] = created.ID
-		createdParentByStep[step.ID] = created.ParentID
-		createdIDs = append(createdIDs, created.ID)
+	state := newFragmentState(recipe)
+	steps := fragmentInstantiation{
+		store:                  store,
+		recipe:                 recipe,
+		vars:                   vars,
+		priorityOverride:       priorityOverride,
+		rootID:                 opts.RootID,
+		externalDepsByStep:     externalDepsByStep,
+		recipeParentByStep:     recipeParentByStep,
+		existingLogicalBeadIDs: existingLogicalBeadIDs,
+		state:                  state,
+	}
+	if err := instantiateFragmentSteps(&steps); err != nil {
+		return nil, err
+	}
+	if err := wireFragmentDependencies(store, recipe, state); err != nil {
+		return nil, err
+	}
+	if err := wireExternalFragmentDependencies(store, externalDepsByStep, recipeParentByStep, state); err != nil {
+		return nil, err
+	}
+	if err := assignFragmentAssignees(store, state); err != nil {
+		return nil, err
 	}
 
+	return &FragmentResult{
+		IDMapping: state.idMapping,
+		Created:   len(state.createdIDs),
+	}, nil
+}
+
+func validateFragmentInput(recipe *formula.FragmentRecipe, rootID string) error {
+	if recipe == nil {
+		return fmt.Errorf("recipe is nil")
+	}
+	if rootID == "" {
+		return fmt.Errorf("fragment instantiation requires RootID")
+	}
+	return nil
+}
+
+func fragmentPriority(store beads.Store, opts FragmentOptions) (*int, error) {
+	priorityOverride := clonePriority(opts.PriorityOverride)
+	if priorityOverride != nil {
+		return priorityOverride, nil
+	}
+	root, err := store.Get(opts.RootID)
+	if err != nil {
+		return nil, fmt.Errorf("loading root bead %s: %w", opts.RootID, err)
+	}
+	return clonePriority(root.Priority), nil
+}
+
+func newFragmentState(recipe *formula.FragmentRecipe) *instantiateState {
+	return &instantiateState{
+		idMapping:           make(map[string]string, len(recipe.Steps)),
+		createdParentByStep: make(map[string]string, len(recipe.Steps)),
+		embeddedDeps:        make(map[string]bool),
+		pendingAssignees:    make(map[string]string),
+	}
+}
+
+type fragmentInstantiation struct {
+	store                  beads.Store
+	recipe                 *formula.FragmentRecipe
+	vars                   map[string]string
+	priorityOverride       *int
+	rootID                 string
+	externalDepsByStep     map[string][]ExternalDep
+	recipeParentByStep     map[string]string
+	existingLogicalBeadIDs map[string]string
+	state                  *instantiateState
+}
+
+func instantiateFragmentSteps(inst *fragmentInstantiation) error {
+	for _, step := range inst.recipe.Steps {
+		if err := instantiateFragmentStep(inst, step); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func instantiateFragmentStep(inst *fragmentInstantiation, step formula.RecipeStep) error {
+	b := stepToBead(step, inst.vars, inst.priorityOverride)
+	hasFutureBlocker := embedInstantiateDeps(&b, step.ID, inst.recipe.Deps, inst.state)
+	appendExternalFragmentNeeds(&b, inst.externalDepsByStep[step.ID])
+	setFragmentParent(&b, step.ID, inst.recipe.Deps, inst.externalDepsByStep[step.ID], inst.recipeParentByStep, inst.state)
+	prepareFragmentMetadata(&b, step, inst.rootID, inst.existingLogicalBeadIDs, inst.state)
+	deferFragmentAssignee(&b, step.ID, hasFutureBlocker, inst.state)
+	if err := validateInstantiateBead(step.ID, b); err != nil {
+		markFailed(inst.store, inst.state.createdIDs)
+		return err
+	}
+	created, err := inst.store.Create(b)
+	if err != nil {
+		markFailed(inst.store, inst.state.createdIDs)
+		return fmt.Errorf("creating fragment bead for step %q: %w", step.ID, err)
+	}
+	inst.state.idMapping[step.ID] = created.ID
+	inst.state.createdParentByStep[step.ID] = created.ParentID
+	inst.state.createdIDs = append(inst.state.createdIDs, created.ID)
+	return nil
+}
+
+func appendExternalFragmentNeeds(b *beads.Bead, deps []ExternalDep) {
+	for _, dep := range deps {
+		if dep.Type != "parent-child" {
+			b.Needs = appendBeadNeed(b.Needs, dep.Type, dep.DependsOnID)
+		}
+	}
+}
+
+func setFragmentParent(b *beads.Bead, stepID string, recipeDeps []formula.RecipeDep, externalDeps []ExternalDep, recipeParentByStep map[string]string, state *instantiateState) {
+	if parentStepID := instantiateParentStepID(recipeDeps, stepID); parentStepID != "" {
+		b.ParentID = state.idMapping[parentStepID]
+	}
+	if b.ParentID != "" || recipeParentByStep[stepID] != "" {
+		return
+	}
+	for _, dep := range externalDeps {
+		if dep.Type == "parent-child" && dep.DependsOnID != "" {
+			b.ParentID = dep.DependsOnID
+			return
+		}
+	}
+}
+
+func prepareFragmentMetadata(b *beads.Bead, step formula.RecipeStep, rootID string, existingLogicalBeadIDs map[string]string, state *instantiateState) {
+	ensureBeadMetadataWithCapacity(b, 2)
+	if b.Metadata["gc.step_ref"] == "" {
+		b.Metadata["gc.step_ref"] = step.ID
+	}
+	b.Metadata["gc.root_bead_id"] = rootID
+	b.Ref = step.ID
+	logicalStepID, ok := logicalRecipeStepID(step)
+	if !ok {
+		return
+	}
+	if logicalBeadID, exists := state.idMapping[logicalStepID]; exists {
+		b.Metadata["gc.logical_bead_id"] = logicalBeadID
+		return
+	}
+	if logicalBeadID := existingLogicalBeadIDs[logicalStepID]; logicalBeadID != "" {
+		b.Metadata["gc.logical_bead_id"] = logicalBeadID
+	}
+}
+
+func deferFragmentAssignee(b *beads.Bead, stepID string, hasFutureBlocker bool, state *instantiateState) {
+	if b.Assignee == "" || !hasFutureBlocker {
+		return
+	}
+	state.pendingAssignees[stepID] = b.Assignee
+	b.Assignee = ""
+}
+
+func wireFragmentDependencies(store beads.Store, recipe *formula.FragmentRecipe, state *instantiateState) error {
 	for _, dep := range recipe.Deps {
-		fromID, fromOK := idMapping[dep.StepID]
-		toID, toOK := idMapping[dep.DependsOnID]
-		if !fromOK || !toOK {
-			continue
-		}
-		if embeddedDeps[dep.StepID+"|"+dep.DependsOnID+"|"+dep.Type] {
-			continue
-		}
-		if dep.Type == "parent-child" && createdParentByStep[dep.StepID] != toID {
-			parentID := toID
-			if err := store.Update(fromID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("setting fragment parent for dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
-			}
-			createdParentByStep[dep.StepID] = toID
-		}
-		if err := store.DepAdd(fromID, toID, dep.Type); err != nil {
-			markFailed(store, createdIDs)
-			return nil, fmt.Errorf("wiring fragment dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
+		if err := wireFragmentDependency(store, dep, state); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func wireFragmentDependency(store beads.Store, dep formula.RecipeDep, state *instantiateState) error {
+	fromID, fromOK := state.idMapping[dep.StepID]
+	toID, toOK := state.idMapping[dep.DependsOnID]
+	if !fromOK || !toOK || state.embeddedDeps[dependencyKey(dep)] {
+		return nil
+	}
+	if dep.Type == "parent-child" && state.createdParentByStep[dep.StepID] != toID {
+		parentID := toID
+		if err := store.Update(fromID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
+			markFailed(store, state.createdIDs)
+			return fmt.Errorf("setting fragment parent for dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
+		}
+		state.createdParentByStep[dep.StepID] = toID
+	}
+	if err := store.DepAdd(fromID, toID, dep.Type); err != nil {
+		markFailed(store, state.createdIDs)
+		return fmt.Errorf("wiring fragment dep %s->%s: %w", dep.StepID, dep.DependsOnID, err)
+	}
+	return nil
+}
+
+func wireExternalFragmentDependencies(store beads.Store, externalDepsByStep map[string][]ExternalDep, recipeParentByStep map[string]string, state *instantiateState) error {
 	for stepID, deps := range externalDepsByStep {
 		if recipeParentByStep[stepID] != "" {
 			continue
 		}
-		fromID, fromOK := idMapping[stepID]
-		if !fromOK {
+		fromID, ok := state.idMapping[stepID]
+		if !ok {
 			continue
 		}
 		for _, dep := range deps {
@@ -732,30 +909,29 @@ func InstantiateFragment(ctx context.Context, store beads.Store, recipe *formula
 				continue
 			}
 			if err := store.DepAdd(fromID, dep.DependsOnID, dep.Type); err != nil {
-				markFailed(store, createdIDs)
-				return nil, fmt.Errorf("wiring external fragment dep %s->%s: %w", stepID, dep.DependsOnID, err)
+				markFailed(store, state.createdIDs)
+				return fmt.Errorf("wiring external fragment dep %s->%s: %w", stepID, dep.DependsOnID, err)
 			}
 		}
 	}
+	return nil
+}
 
-	for stepID, assignee := range pendingAssignees {
+func assignFragmentAssignees(store beads.Store, state *instantiateState) error {
+	for stepID, assignee := range state.pendingAssignees {
 		if assignee == "" {
 			continue
 		}
-		beadID, ok := idMapping[stepID]
+		beadID, ok := state.idMapping[stepID]
 		if !ok || beadID == "" {
 			continue
 		}
 		if err := store.Update(beadID, beads.UpdateOpts{Assignee: &assignee}); err != nil {
-			markFailed(store, createdIDs)
-			return nil, fmt.Errorf("assigning fragment step %q: %w", stepID, err)
+			markFailed(store, state.createdIDs)
+			return fmt.Errorf("assigning fragment step %q: %w", stepID, err)
 		}
 	}
-
-	return &FragmentResult{
-		IDMapping: idMapping,
-		Created:   len(createdIDs),
-	}, nil
+	return nil
 }
 
 func recipeParentDeps(deps []formula.RecipeDep) map[string]string {
@@ -958,30 +1134,38 @@ func unresolvedTitleValidationErrorsWithVars(recipe *formula.Recipe, opts Option
 		if recipe.RootOnly && i > 0 {
 			break
 		}
-		rawTitle := step.Title
-		if step.IsRoot && opts.Title != "" {
-			rawTitle = opts.Title
+		if err := unresolvedStepTitleError(step, opts.Title, vars, missingRequired); err != "" {
+			errs = append(errs, err)
 		}
-		title := formula.Substitute(rawTitle, vars)
-		if !strings.Contains(title, "{{") {
-			continue
-		}
-		residual := formula.CheckResidualVars(title)
-		unexplained := make([]string, 0, len(residual))
-		for _, name := range residual {
-			if missingRequired[name] {
-				continue
-			}
-			unexplained = append(unexplained, name)
-		}
-		if len(unexplained) == 0 {
-			continue
-		}
-		errs = append(errs,
-			fmt.Sprintf(`step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?`,
-				step.ID, strings.Join(unexplained, ", ")))
 	}
 	return errs
+}
+
+func unresolvedStepTitleError(step formula.RecipeStep, titleOverride string, vars map[string]string, missingRequired map[string]bool) string {
+	rawTitle := step.Title
+	if step.IsRoot && titleOverride != "" {
+		rawTitle = titleOverride
+	}
+	title := formula.Substitute(rawTitle, vars)
+	if !strings.Contains(title, "{{") {
+		return ""
+	}
+	unexplained := unexplainedTitleVariables(formula.CheckResidualVars(title), missingRequired)
+	if len(unexplained) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?`,
+		step.ID, strings.Join(unexplained, ", "))
+}
+
+func unexplainedTitleVariables(names []string, missingRequired map[string]bool) []string {
+	unexplained := make([]string, 0, len(names))
+	for _, name := range names {
+		if !missingRequired[name] {
+			unexplained = append(unexplained, name)
+		}
+	}
+	return unexplained
 }
 
 // markFailed sets "molecule_failed" metadata on all created beads.
@@ -996,47 +1180,61 @@ func markFailed(store beads.Store, ids []string) {
 func logicalRecipeStepID(step formula.RecipeStep) (string, bool) {
 	kind := step.Metadata["gc.kind"]
 	if attempt := step.Metadata["gc.attempt"]; attempt != "" {
-		// v1 patterns: kind-specific suffix stripping.
-		switch kind {
-		case "run", "scope":
-			if trimmed, ok := trimAttemptSuffix(step.ID, ".run."+attempt); ok {
-				return trimmed, true
-			}
-		case "check":
-			if trimmed, ok := trimAttemptSuffix(step.ID, ".check."+attempt); ok {
-				return trimmed, true
-			}
-		case "retry-run":
-			if trimmed, ok := trimAttemptSuffix(step.ID, ".run."+attempt); ok {
-				return trimmed, true
-			}
-		case "retry-eval":
-			if trimmed, ok := trimAttemptSuffix(step.ID, ".eval."+attempt); ok {
-				return trimmed, true
-			}
-		}
-
-		// v2 patterns: attempt/iteration suffix stripping.
-		// v2 beads keep their original kind but have gc.attempt set.
-		if trimmed, ok := trimAttemptSuffix(step.ID, ".attempt."+attempt); ok {
-			return trimmed, true
-		}
-		if trimmed, ok := trimAttemptSuffix(step.ID, ".iteration."+attempt); ok {
-			return trimmed, true
-		}
-	}
-	if logicalID := step.Metadata["gc.ralph_step_id"]; logicalID != "" {
-		switch kind {
-		case "run", "check", "scope":
+		if logicalID, ok := logicalAttemptStepID(step.ID, kind, attempt); ok {
 			return logicalID, true
 		}
 	}
-	if kind != "run" && kind != "check" && kind != "scope" && kind != "retry-run" && kind != "retry-eval" {
+	if logicalID := step.Metadata["gc.ralph_step_id"]; logicalID != "" && isRalphLogicalKind(kind) {
+		return logicalID, true
+	}
+	if !isLogicalRecipeKind(kind) {
 		return "", false
 	}
+	return logicalSuffixStepID(step.ID)
+}
+
+func logicalAttemptStepID(stepID, kind, attempt string) (string, bool) {
+	if suffix := logicalAttemptSuffix(kind, attempt); suffix != "" {
+		if trimmed, ok := trimAttemptSuffix(stepID, suffix); ok {
+			return trimmed, true
+		}
+	}
+	for _, suffix := range []string{".attempt." + attempt, ".iteration." + attempt} {
+		if trimmed, ok := trimAttemptSuffix(stepID, suffix); ok {
+			return trimmed, true
+		}
+	}
+	return "", false
+}
+
+func logicalAttemptSuffix(kind, attempt string) string {
+	suffix := ""
+	switch kind {
+	case "run", "scope", "retry-run":
+		suffix = ".run."
+	case "check":
+		suffix = ".check."
+	case "retry-eval":
+		suffix = ".eval."
+	}
+	if suffix == "" {
+		return ""
+	}
+	return suffix + attempt
+}
+
+func isRalphLogicalKind(kind string) bool {
+	return kind == "run" || kind == "check" || kind == "scope"
+}
+
+func isLogicalRecipeKind(kind string) bool {
+	return isRalphLogicalKind(kind) || kind == "retry-run" || kind == "retry-eval"
+}
+
+func logicalSuffixStepID(stepID string) (string, bool) {
 	for _, prefix := range []string{".run.", ".check.", ".eval."} {
-		if idx := strings.LastIndex(step.ID, prefix); idx > 0 {
-			return step.ID[:idx], true
+		if idx := strings.LastIndex(stepID, prefix); idx > 0 {
+			return stepID[:idx], true
 		}
 	}
 	return "", false

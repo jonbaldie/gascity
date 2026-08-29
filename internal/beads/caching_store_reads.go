@@ -11,76 +11,101 @@ import (
 // backing-store history when possible so callers keep the old best-effort
 // behavior from ListByLabel/ListByMetadata during transient bd failures.
 func (c *CachingStore) List(query ListQuery) ([]Bead, error) {
-	if !query.HasFilter() && !query.AllowScan {
-		return nil, fmt.Errorf("listing beads: %w", ErrQueryRequiresScan)
+	if err := validateListQuery(query); err != nil {
+		return nil, err
 	}
 	if query.Live || query.ParentID != "" {
-		c.mu.RLock()
-		startSeq := c.mutationSeq
-		c.mu.RUnlock()
-		items, err := c.backing.List(query)
-		if err == nil {
-			items = c.refreshCachedBeads(query, startSeq, items)
-		}
-		return items, err
+		return c.listFromBacking(query)
 	}
+	return c.listFromCache(query)
+}
 
+func validateListQuery(query ListQuery) error {
+	if !query.HasFilter() && !query.AllowScan {
+		return fmt.Errorf("listing beads: %w", ErrQueryRequiresScan)
+	}
+	return nil
+}
+
+func (c *CachingStore) listFromBacking(query ListQuery) ([]Bead, error) {
 	c.mu.RLock()
-	state := c.state
-	if state == cacheLive || state == cachePartial {
-		if len(c.dirty) > 0 {
-			c.mu.RUnlock()
-			return c.backing.List(query)
-		}
-		// PrimeActive loads the full active set (open + in_progress), so
-		// active-only queries are complete even before the history prime finishes.
-		cached := make([]Bead, 0, len(c.beads))
-		for _, b := range c.beads {
-			if !query.Matches(b) {
-				continue
-			}
+	startSeq := c.mutationSeq
+	c.mu.RUnlock()
+	items, err := c.backing.List(query)
+	if err == nil {
+		items = c.refreshCachedBeads(query, startSeq, items)
+	}
+	return items, err
+}
+
+func (c *CachingStore) listFromCache(query ListQuery) ([]Bead, error) {
+	c.mu.RLock()
+	if !isActiveCacheState(c.state) {
+		c.mu.RUnlock()
+		return c.backing.List(query)
+	}
+	if len(c.dirty) > 0 {
+		c.mu.RUnlock()
+		return c.backing.List(query)
+	}
+	// PrimeActive loads the full active set (open + in_progress), so
+	// active-only queries are complete even before the history prime finishes.
+	cached := cachedListItemsLocked(c, query)
+	c.mu.RUnlock()
+	return c.completeCachedList(query, cached)
+}
+
+func isActiveCacheState(state cacheState) bool {
+	return state == cacheLive || state == cachePartial
+}
+
+func cachedListItemsLocked(c *CachingStore, query ListQuery) []Bead {
+	cached := make([]Bead, 0, len(c.beads))
+	for _, b := range c.beads {
+		if query.Matches(b) {
 			cached = append(cached, cloneBead(b))
 		}
-		c.mu.RUnlock()
-
-		finish := func(items []Bead) ([]Bead, error) {
-			sortBeadsForQuery(items, query.Sort)
-			if query.Limit > 0 && len(items) > query.Limit {
-				items = items[:query.Limit]
-			}
-			return items, nil
-		}
-
-		if !query.IncludesClosed() {
-			return finish(cached)
-		}
-
-		// The cache never has a complete closed-only or parent-history view, so
-		// preserve the old backing-store behavior for those query shapes.
-		if query.Status == "closed" || query.ParentID != "" {
-			return c.backing.List(query)
-		}
-
-		all, err := c.backing.List(query)
-		if err != nil {
-			return finish(cached)
-		}
-
-		seen := make(map[string]bool, len(cached))
-		for _, b := range cached {
-			seen[b.ID] = true
-		}
-		for _, b := range all {
-			if seen[b.ID] {
-				continue
-			}
-			cached = append(cached, b)
-			seen[b.ID] = true
-		}
-		return finish(cached)
 	}
-	c.mu.RUnlock()
-	return c.backing.List(query)
+	return cached
+}
+
+func (c *CachingStore) completeCachedList(query ListQuery, cached []Bead) ([]Bead, error) {
+	if !query.IncludesClosed() {
+		return finishCachedList(cached, query.Sort, query.Limit)
+	}
+	// The cache never has a complete closed-only or parent-history view, so
+	// preserve the old backing-store behavior for those query shapes.
+	if query.Status == "closed" || query.ParentID != "" {
+		return c.backing.List(query)
+	}
+	all, err := c.backing.List(query)
+	if err != nil {
+		return finishCachedList(cached, query.Sort, query.Limit)
+	}
+	return finishCachedList(mergeCachedList(cached, all), query.Sort, query.Limit)
+}
+
+func finishCachedList(items []Bead, sort SortOrder, limit int) ([]Bead, error) {
+	sortBeadsForQuery(items, sort)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func mergeCachedList(cached, all []Bead) []Bead {
+	seen := make(map[string]bool, len(cached))
+	for _, b := range cached {
+		seen[b.ID] = true
+	}
+	for _, b := range all {
+		if seen[b.ID] {
+			continue
+		}
+		cached = append(cached, b)
+		seen[b.ID] = true
+	}
+	return cached
 }
 
 // CachedList returns query results from the in-memory cache only. The boolean
@@ -109,9 +134,27 @@ func (c *CachingStore) CachedList(query ListQuery) ([]Bead, bool) {
 }
 
 func (c *CachingStore) refreshCachedBeads(query ListQuery, startSeq uint64, items []Bead) []Bead {
+	refreshedParents, removedParents := c.refreshStaleParents(query.ParentID, items)
+	if len(items) == 0 && len(refreshedParents) == 0 && len(removedParents) == 0 {
+		return items
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !isActiveCacheState(c.state) {
+		return items
+	}
+	refreshed := c.applyRefreshedItemsLocked(query, startSeq, items)
+	c.applyRefreshedParentsLocked(startSeq, refreshedParents)
+	c.removeRefreshedParentsLocked(startSeq, removedParents)
+	c.markFreshLocked(time.Now())
+	c.updateStatsLocked()
+	return refreshed
+}
+
+func (c *CachingStore) refreshStaleParents(parentID string, items []Bead) (map[string]Bead, map[string]struct{}) {
 	refreshedParents := make(map[string]Bead)
 	removedParents := make(map[string]struct{})
-	for _, id := range c.staleParentCacheIDs(query.ParentID, items) {
+	for _, id := range c.staleParentCacheIDs(parentID, items) {
 		fresh, err := c.backing.Get(id)
 		switch {
 		case err == nil:
@@ -122,56 +165,68 @@ func (c *CachingStore) refreshCachedBeads(query ListQuery, startSeq uint64, item
 			c.recordProblem("refresh parent cache during list", fmt.Errorf("%s: %w", id, err))
 		}
 	}
-	if len(items) == 0 && len(refreshedParents) == 0 && len(removedParents) == 0 {
-		return items
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state != cacheLive && c.state != cachePartial {
-		return items
-	}
+	return refreshedParents, removedParents
+}
+
+func (c *CachingStore) applyRefreshedItemsLocked(query ListQuery, startSeq uint64, items []Bead) []Bead {
 	refreshed := make([]Bead, 0, len(items))
 	for _, item := range items {
-		switch {
-		case c.deletedSeq[item.ID] > startSeq:
-			continue
-		case c.beadSeq[item.ID] > startSeq:
-			current, ok := c.beads[item.ID]
-			if ok && query.Matches(current) {
-				refreshed = append(refreshed, cloneBead(current))
-			}
-			continue
-		}
-		c.beads[item.ID] = cloneBead(item)
-		delete(c.dirty, item.ID)
-		delete(c.deletedSeq, item.ID)
-		delete(c.beadSeq, item.ID)
-		if query.Matches(item) {
-			refreshed = append(refreshed, cloneBead(item))
+		current, ok := c.applyRefreshedItemLocked(query, startSeq, item)
+		if ok {
+			refreshed = append(refreshed, current)
 		}
 	}
-	for id, bead := range refreshedParents {
-		if c.deletedSeq[id] > startSeq || c.beadSeq[id] > startSeq {
+	return refreshed
+}
+
+func (c *CachingStore) applyRefreshedItemLocked(query ListQuery, startSeq uint64, item Bead) (Bead, bool) {
+	if c.deletedSeq[item.ID] > startSeq {
+		return Bead{}, false
+	}
+	if c.beadSeq[item.ID] > startSeq {
+		current, ok := c.beads[item.ID]
+		if !ok || !query.Matches(current) {
+			return Bead{}, false
+		}
+		return cloneBead(current), true
+	}
+	c.beads[item.ID] = cloneBead(item)
+	c.clearRefreshStateLocked(item.ID)
+	if !query.Matches(item) {
+		return Bead{}, false
+	}
+	return cloneBead(item), true
+}
+
+func (c *CachingStore) applyRefreshedParentsLocked(startSeq uint64, parents map[string]Bead) {
+	for id, bead := range parents {
+		if !c.canApplyRefreshLocked(id, startSeq) {
 			continue
 		}
 		c.beads[id] = bead
-		delete(c.dirty, id)
-		delete(c.deletedSeq, id)
-		delete(c.beadSeq, id)
+		c.clearRefreshStateLocked(id)
 	}
-	for id := range removedParents {
-		if c.deletedSeq[id] > startSeq || c.beadSeq[id] > startSeq {
+}
+
+func (c *CachingStore) removeRefreshedParentsLocked(startSeq uint64, parents map[string]struct{}) {
+	for id := range parents {
+		if !c.canApplyRefreshLocked(id, startSeq) {
 			continue
 		}
 		delete(c.beads, id)
 		delete(c.deps, id)
-		delete(c.dirty, id)
-		delete(c.deletedSeq, id)
-		delete(c.beadSeq, id)
+		c.clearRefreshStateLocked(id)
 	}
-	c.markFreshLocked(time.Now())
-	c.updateStatsLocked()
-	return refreshed
+}
+
+func (c *CachingStore) canApplyRefreshLocked(id string, startSeq uint64) bool {
+	return c.deletedSeq[id] <= startSeq && c.beadSeq[id] <= startSeq
+}
+
+func (c *CachingStore) clearRefreshStateLocked(id string) {
+	delete(c.dirty, id)
+	delete(c.deletedSeq, id)
+	delete(c.beadSeq, id)
 }
 
 func (c *CachingStore) staleParentCacheIDs(parentID string, fresh []Bead) []string {
@@ -215,100 +270,116 @@ func (c *CachingStore) ListOpen(status ...string) ([]Bead, error) {
 // Get returns a single bead by ID from the cache or backing store.
 func (c *CachingStore) Get(id string) (Bead, error) {
 	c.mu.RLock()
-	if c.state == cacheLive || c.state == cachePartial {
-		if _, ok := c.dirty[id]; ok {
-			startSeq := c.mutationSeq
-			c.mu.RUnlock()
-			fresh, err := c.backing.Get(id)
-			if err != nil {
-				return Bead{}, err
-			}
-			c.mu.Lock()
-			if c.state != cacheLive && c.state != cachePartial {
-				c.mu.Unlock()
-				return fresh, nil
-			}
-			switch {
-			case c.deletedSeq[id] > startSeq:
-				c.mu.Unlock()
-				return Bead{}, ErrNotFound
-			case c.beadSeq[id] > startSeq:
-				if _, stillDirty := c.dirty[id]; stillDirty {
-					c.mu.Unlock()
-					return c.backing.Get(id)
-				}
-				if current, ok := c.beads[id]; ok {
-					c.mu.Unlock()
-					return cloneBead(current), nil
-				}
-				c.mu.Unlock()
-				return Bead{}, ErrNotFound
-			}
-			c.beads[id] = cloneBead(fresh)
-			delete(c.dirty, id)
-			delete(c.deletedSeq, id)
-			delete(c.beadSeq, id)
-			c.markFreshLocked(time.Now())
-			c.updateStatsLocked()
-			c.mu.Unlock()
-			return fresh, nil
-		}
+	active := c.state == cacheLive || c.state == cachePartial
+	_, dirty := c.dirty[id]
+	startSeq := c.mutationSeq
+	if active && !dirty {
 		if b, ok := c.beads[id]; ok {
 			c.mu.RUnlock()
 			return cloneBead(b), nil
 		}
-		c.mu.RUnlock()
-		return c.backing.Get(id)
 	}
 	c.mu.RUnlock()
+	if active && dirty {
+		return c.refreshDirtyGet(id, startSeq)
+	}
 	return c.backing.Get(id)
+}
+
+func (c *CachingStore) refreshDirtyGet(id string, startSeq uint64) (Bead, error) {
+	fresh, err := c.backing.Get(id)
+	if err != nil {
+		return Bead{}, err
+	}
+
+	c.mu.Lock()
+	if c.state != cacheLive && c.state != cachePartial {
+		c.mu.Unlock()
+		return fresh, nil
+	}
+	if c.deletedSeq[id] > startSeq {
+		c.mu.Unlock()
+		return Bead{}, ErrNotFound
+	}
+	if c.beadSeq[id] > startSeq {
+		current, useBacking, currentErr := c.currentDirtyGetLocked(id)
+		c.mu.Unlock()
+		if useBacking {
+			return c.backing.Get(id)
+		}
+		return current, currentErr
+	}
+	c.beads[id] = cloneBead(fresh)
+	delete(c.dirty, id)
+	delete(c.deletedSeq, id)
+	delete(c.beadSeq, id)
+	c.markFreshLocked(time.Now())
+	c.updateStatsLocked()
+	c.mu.Unlock()
+	return fresh, nil
+}
+
+func (c *CachingStore) currentDirtyGetLocked(id string) (Bead, bool, error) {
+	if _, stillDirty := c.dirty[id]; stillDirty {
+		return Bead{}, true, nil
+	}
+	if current, ok := c.beads[id]; ok {
+		return cloneBead(current), false, nil
+	}
+	return Bead{}, false, ErrNotFound
 }
 
 // Ready returns open beads whose blocking deps are all closed.
 func (c *CachingStore) Ready() ([]Bead, error) {
 	c.mu.RLock()
-	if c.state == cacheLive {
-		if len(c.dirty) > 0 {
-			c.mu.RUnlock()
-			return c.backing.Ready()
-		}
-		statusByID := make(map[string]string, len(c.beads))
-		depsByID := make(map[string][]Dep, len(c.deps))
-		openBeads := make([]Bead, 0, len(c.beads))
-		for _, b := range c.beads {
-			statusByID[b.ID] = b.Status
-			if b.Status == "open" && !IsReadyExcludedType(b.Type) {
-				openBeads = append(openBeads, cloneBead(b))
-			}
-		}
-		for _, b := range openBeads {
-			deps := cloneDeps(c.deps[b.ID])
-			depsByID[b.ID] = deps
-		}
-		c.mu.RUnlock()
-
-		var result []Bead
-		for _, b := range openBeads {
-			blocked := false
-			for _, dep := range depsByID[b.ID] {
-				switch dep.Type {
-				case "blocks", "waits-for", "conditional-blocks":
-				default:
-					continue
-				}
-				if status, ok := statusByID[dep.DependsOnID]; ok && status != "closed" {
-					blocked = true
-					break
-				}
-			}
-			if !blocked {
-				result = append(result, cloneBead(b))
-			}
-		}
-		return result, nil
-	}
+	statusByID, depsByID, openBeads, cacheReady := c.readySnapshotLocked()
 	c.mu.RUnlock()
+	if cacheReady {
+		return readyCachedBeads(statusByID, depsByID, openBeads), nil
+	}
 	return c.backing.Ready()
+}
+
+func (c *CachingStore) readySnapshotLocked() (map[string]string, map[string][]Dep, []Bead, bool) {
+	if c.state != cacheLive || len(c.dirty) > 0 {
+		return nil, nil, nil, false
+	}
+	statusByID := make(map[string]string, len(c.beads))
+	depsByID := make(map[string][]Dep, len(c.deps))
+	openBeads := make([]Bead, 0, len(c.beads))
+	for _, b := range c.beads {
+		statusByID[b.ID] = b.Status
+		if b.Status == "open" && !IsReadyExcludedType(b.Type) {
+			openBeads = append(openBeads, cloneBead(b))
+		}
+	}
+	for _, b := range openBeads {
+		depsByID[b.ID] = cloneDeps(c.deps[b.ID])
+	}
+	return statusByID, depsByID, openBeads, true
+}
+
+func readyCachedBeads(statusByID map[string]string, depsByID map[string][]Dep, openBeads []Bead) []Bead {
+	result := make([]Bead, 0, len(openBeads))
+	for _, b := range openBeads {
+		if hasKnownOpenBlockingDependency(depsByID[b.ID], statusByID) {
+			continue
+		}
+		result = append(result, cloneBead(b))
+	}
+	return result
+}
+
+func hasKnownOpenBlockingDependency(deps []Dep, statusByID map[string]string) bool {
+	for _, dep := range deps {
+		if !isBlockingDependencyType(dep.Type) {
+			continue
+		}
+		if status, known := statusByID[dep.DependsOnID]; known && status != "closed" {
+			return true
+		}
+	}
+	return false
 }
 
 // Children returns beads with the given parent ID.

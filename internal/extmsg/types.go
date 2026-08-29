@@ -458,52 +458,52 @@ type AckMembershipInput struct {
 
 // BindingService manages session-to-conversation bindings.
 type BindingService interface {
-	Bind(ctx context.Context, caller Caller, input BindInput) (SessionBindingRecord, error)
-	ResolveByConversation(ctx context.Context, ref ConversationRef) (*SessionBindingRecord, error)
-	ListBySession(ctx context.Context, sessionID string) ([]SessionBindingRecord, error)
-	Touch(ctx context.Context, caller Caller, bindingID string, now time.Time) error
-	Unbind(ctx context.Context, caller Caller, input UnbindInput) ([]SessionBindingRecord, error)
+	Bind(_ context.Context, _ Caller, _ BindInput) (SessionBindingRecord, error)
+	ResolveByConversation(_ context.Context, _ ConversationRef) (*SessionBindingRecord, error)
+	ListBySession(_ context.Context, _ string) ([]SessionBindingRecord, error)
+	Touch(_ context.Context, _ Caller, _ string, _ time.Time) error
+	Unbind(_ context.Context, _ Caller, _ UnbindInput) ([]SessionBindingRecord, error)
 }
 
 // DeliveryContextService tracks outbound delivery state per session-conversation pair.
 type DeliveryContextService interface {
-	Record(ctx context.Context, caller Caller, input DeliveryContextRecord) error
-	Resolve(ctx context.Context, sessionID string, ref ConversationRef) (*DeliveryContextRecord, error)
-	ClearForConversation(ctx context.Context, sessionID string, ref ConversationRef) error
+	Record(_ context.Context, _ Caller, _ DeliveryContextRecord) error
+	Resolve(_ context.Context, _ string, _ ConversationRef) (*DeliveryContextRecord, error)
+	ClearForConversation(_ context.Context, _ string, _ ConversationRef) error
 }
 
 // GroupService manages conversation groups and participant routing.
 type GroupService interface {
-	EnsureGroup(ctx context.Context, caller Caller, input EnsureGroupInput) (ConversationGroupRecord, error)
-	FindByConversation(ctx context.Context, caller Caller, ref ConversationRef) (*ConversationGroupRecord, error)
-	UpsertParticipant(ctx context.Context, caller Caller, input UpsertParticipantInput) (ConversationGroupParticipant, error)
-	RemoveParticipant(ctx context.Context, caller Caller, input RemoveParticipantInput) error
-	ResolveInbound(ctx context.Context, event ExternalInboundMessage) (*GroupRouteDecision, error)
-	UpdateCursor(ctx context.Context, caller Caller, input UpdateCursorInput) error
+	EnsureGroup(_ context.Context, _ Caller, _ EnsureGroupInput) (ConversationGroupRecord, error)
+	FindByConversation(_ context.Context, _ Caller, _ ConversationRef) (*ConversationGroupRecord, error)
+	UpsertParticipant(_ context.Context, _ Caller, _ UpsertParticipantInput) (ConversationGroupParticipant, error)
+	RemoveParticipant(_ context.Context, _ Caller, _ RemoveParticipantInput) error
+	ResolveInbound(_ context.Context, _ ExternalInboundMessage) (*GroupRouteDecision, error)
+	UpdateCursor(_ context.Context, _ Caller, _ UpdateCursorInput) error
 }
 
 // TranscriptService manages conversation transcripts and memberships.
 type TranscriptService interface {
-	Append(ctx context.Context, input AppendTranscriptInput) (ConversationTranscriptRecord, error)
-	List(ctx context.Context, input ListTranscriptInput) ([]ConversationTranscriptRecord, error)
-	EnsureMembership(ctx context.Context, input EnsureMembershipInput) (ConversationMembershipRecord, error)
-	UpdateMembership(ctx context.Context, input UpdateMembershipInput) (ConversationMembershipRecord, error)
-	RemoveMembership(ctx context.Context, input RemoveMembershipInput) error
-	ListMemberships(ctx context.Context, caller Caller, ref ConversationRef) ([]ConversationMembershipRecord, error)
-	ListConversationsBySession(ctx context.Context, caller Caller, sessionID string) ([]ConversationMembershipRecord, error)
-	ListBackfill(ctx context.Context, input ListBackfillInput) ([]ConversationTranscriptRecord, error)
-	Ack(ctx context.Context, input AckMembershipInput) error
-	BeginHydration(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error)
-	CompleteHydration(ctx context.Context, caller Caller, ref ConversationRef) (ConversationTranscriptStateRecord, error)
-	MarkHydrationFailed(ctx context.Context, caller Caller, ref ConversationRef, metadata map[string]string) (ConversationTranscriptStateRecord, error)
-	State(ctx context.Context, caller Caller, ref ConversationRef) (*ConversationTranscriptStateRecord, error)
+	Append(_ context.Context, _ AppendTranscriptInput) (ConversationTranscriptRecord, error)
+	List(_ context.Context, _ ListTranscriptInput) ([]ConversationTranscriptRecord, error)
+	EnsureMembership(_ context.Context, _ EnsureMembershipInput) (ConversationMembershipRecord, error)
+	UpdateMembership(_ context.Context, _ UpdateMembershipInput) (ConversationMembershipRecord, error)
+	RemoveMembership(_ context.Context, _ RemoveMembershipInput) error
+	ListMemberships(_ context.Context, _ Caller, _ ConversationRef) ([]ConversationMembershipRecord, error)
+	ListConversationsBySession(_ context.Context, _ Caller, _ string) ([]ConversationMembershipRecord, error)
+	ListBackfill(_ context.Context, _ ListBackfillInput) ([]ConversationTranscriptRecord, error)
+	Ack(_ context.Context, _ AckMembershipInput) error
+	BeginHydration(_ context.Context, _ Caller, _ ConversationRef, _ map[string]string) (ConversationTranscriptStateRecord, error)
+	CompleteHydration(_ context.Context, _ Caller, _ ConversationRef) (ConversationTranscriptStateRecord, error)
+	MarkHydrationFailed(_ context.Context, _ Caller, _ ConversationRef, _ map[string]string) (ConversationTranscriptStateRecord, error)
+	State(_ context.Context, _ Caller, _ ConversationRef) (*ConversationTranscriptStateRecord, error)
 }
 
 // TransportAdapter bridges between the SDK and an external messaging platform.
 type TransportAdapter interface {
 	Name() string
 	Capabilities() AdapterCapabilities
-	VerifyAndNormalizeInbound(ctx context.Context, payload InboundPayload) (*ExternalInboundMessage, error)
-	Publish(ctx context.Context, req PublishRequest) (*PublishReceipt, error)
-	EnsureChildConversation(ctx context.Context, ref ConversationRef, label string) (*ConversationRef, error)
+	VerifyAndNormalizeInbound(_ context.Context, _ InboundPayload) (*ExternalInboundMessage, error)
+	Publish(_ context.Context, _ PublishRequest) (*PublishReceipt, error)
+	EnsureChildConversation(_ context.Context, _ ConversationRef, _ string) (*ConversationRef, error)
 }

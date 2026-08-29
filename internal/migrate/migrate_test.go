@@ -130,6 +130,27 @@ prompt_template = "prompts/worker.md"
 	}
 }
 
+func TestTOMLKey(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "letters digits dash and underscore", key: "pack-2_name", want: "pack-2_name"},
+		{name: "empty", key: "", want: `""`},
+		{name: "space", key: "pack name", want: `"pack name"`},
+		{name: "period", key: "pack.name", want: `"pack.name"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tomlKey(tt.key); got != tt.want {
+				t.Fatalf("tomlKey(%q) = %q, want %q", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMigrateDefaultRigIncludesLoadAfterMigration(t *testing.T) {
 	t.Parallel()
 

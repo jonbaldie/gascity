@@ -151,63 +151,67 @@ func (ctx *chainResolveContext) walkFromLeaf(name string, spec ProviderSpec) (Pr
 // lookupBase resolves a base reference to a ProviderSpec and confirms its
 // identity kind.
 func (ctx *chainResolveContext) lookupBase(leafName, baseValue, parentKind, parentName string) (ProviderSpec, string, error) {
-	// Self-exclusion: when resolving bare name, skip the leaf itself.
-	// Note: leafName here is the hop currently being resolved (the owner
-	// of the `base` field we're following), not the original walk leaf.
 	switch parentKind {
 	case "builtin":
-		if spec, ok := ctx.builtins[parentName]; ok {
-			return spec, "builtin", nil
-		}
-		return ProviderSpec{}, "", &ProviderChainError{
-			Kind:    "unknown_base",
-			Leaf:    ctx.chainPath[0],
-			Message: fmt.Sprintf("provider %q has unknown base %q: no built-in with that name exists", leafName, baseValue),
-		}
+		return ctx.lookupBuiltinBase(leafName, baseValue, parentName)
 	case "provider":
-		if parentName == leafName {
-			// Self-cycle via provider: prefix — distinct from unknown-base.
-			return ProviderSpec{}, "", &ProviderChainError{
-				Kind:    "cycle",
-				Leaf:    ctx.chainPath[0],
-				Message: fmt.Sprintf("provider %q has inheritance cycle: self-reference via %q", leafName, baseValue),
-			}
-		}
+		return ctx.lookupProviderBase(leafName, baseValue, parentName)
+	case "bare":
+		return ctx.lookupBareBase(leafName, baseValue, parentName)
+	}
+	return ProviderSpec{}, "", fmt.Errorf("internal: unknown parent kind %q", parentKind)
+}
+
+func (ctx *chainResolveContext) lookupBuiltinBase(leafName, baseValue, parentName string) (ProviderSpec, string, error) {
+	if spec, ok := ctx.builtins[parentName]; ok {
+		return spec, "builtin", nil
+	}
+	return ProviderSpec{}, "", ctx.unknownBaseError(leafName, baseValue, "no built-in with that name exists")
+}
+
+func (ctx *chainResolveContext) lookupProviderBase(leafName, baseValue, parentName string) (ProviderSpec, string, error) {
+	if parentName == leafName {
+		return ProviderSpec{}, "", ctx.selfReferenceError(leafName, baseValue, "", "")
+	}
+	if spec, ok := ctx.all[parentName]; ok {
+		return spec, "custom", nil
+	}
+	return ProviderSpec{}, "", ctx.unknownBaseError(leafName, baseValue, "no custom provider with that name")
+}
+
+func (ctx *chainResolveContext) lookupBareBase(leafName, baseValue, parentName string) (ProviderSpec, string, error) {
+	if parentName != leafName {
 		if spec, ok := ctx.all[parentName]; ok {
 			return spec, "custom", nil
 		}
-		return ProviderSpec{}, "", &ProviderChainError{
-			Kind:    "unknown_base",
-			Leaf:    ctx.chainPath[0],
-			Message: fmt.Sprintf("provider %q has unknown base %q: no custom provider with that name", leafName, baseValue),
-		}
-	case "bare":
-		// Bare name: custom first (self-excluded), then built-in.
-		if parentName != leafName {
-			if spec, ok := ctx.all[parentName]; ok {
-				return spec, "custom", nil
-			}
-		}
-		if spec, ok := ctx.builtins[parentName]; ok {
-			return spec, "builtin", nil
-		}
-		// If no built-in and bare name equals leaf name with no custom
-		// alternative, it's a self-cycle (user wrote base = "foo" in
-		// [providers.foo] with no built-in foo).
-		if parentName == leafName {
-			return ProviderSpec{}, "", &ProviderChainError{
-				Kind:    "cycle",
-				Leaf:    ctx.chainPath[0],
-				Message: fmt.Sprintf("provider %q has inheritance cycle: self-reference via bare name %q (no built-in of that name exists)", leafName, baseValue),
-			}
-		}
-		return ProviderSpec{}, "", &ProviderChainError{
-			Kind:    "unknown_base",
-			Leaf:    ctx.chainPath[0],
-			Message: fmt.Sprintf("provider %q has unknown base %q (no custom provider or built-in with that name)", leafName, baseValue),
-		}
 	}
-	return ProviderSpec{}, "", fmt.Errorf("internal: unknown parent kind %q", parentKind)
+	if spec, ok := ctx.builtins[parentName]; ok {
+		return spec, "builtin", nil
+	}
+	if parentName == leafName {
+		return ProviderSpec{}, "", ctx.selfReferenceError(leafName, baseValue, "bare name ", " (no built-in of that name exists)")
+	}
+	return ProviderSpec{}, "", &ProviderChainError{
+		Kind:    "unknown_base",
+		Leaf:    ctx.chainPath[0],
+		Message: fmt.Sprintf("provider %q has unknown base %q (no custom provider or built-in with that name)", leafName, baseValue),
+	}
+}
+
+func (ctx *chainResolveContext) unknownBaseError(leafName, baseValue, reason string) error {
+	return &ProviderChainError{
+		Kind:    "unknown_base",
+		Leaf:    ctx.chainPath[0],
+		Message: fmt.Sprintf("provider %q has unknown base %q: %s", leafName, baseValue, reason),
+	}
+}
+
+func (ctx *chainResolveContext) selfReferenceError(leafName, baseValue, prefix, suffix string) error {
+	return &ProviderChainError{
+		Kind:    "cycle",
+		Leaf:    ctx.chainPath[0],
+		Message: fmt.Sprintf("provider %q has inheritance cycle: self-reference via %s%q%s", leafName, prefix, baseValue, suffix),
+	}
 }
 
 // classifyBase parses a raw base string into a (kind, name) pair.

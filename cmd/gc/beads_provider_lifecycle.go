@@ -86,38 +86,53 @@ func startBeadsLifecycle(cityPath, _ string, cfg *config.City, _ io.Writer) erro
 	if err := validateCanonicalCompatDoltDrift(cityPath, cfg); err != nil {
 		return err
 	}
-	// Register per-city dolt config so env builders and isExternalDolt can
-	// read it without process-global env vars. This is the single
-	// registration point — supervisor, standalone, and reload all flow
-	// through here. Always write (or clear) to handle config reload:
-	// removing [dolt] after a reload must not leave stale entries.
-	if cfg.Dolt.Host != "" || cfg.Dolt.Port != 0 {
-		cityDoltConfigs.Store(cityPath, cfg.Dolt)
-	} else {
-		cityDoltConfigs.Delete(cityPath)
-	}
-	// Skip local Dolt startup only when canonical or compatibility topology
-	// says the city endpoint is external. Managed-local cities may not have a
-	// published runtime port yet on first startup, so this guard must not depend
-	// on runtime-state resolution.
-	skipLocalDolt := false
-	if cityUsesBdStoreContract(cityPath) {
-		_, _, ok, invalid := resolveConfiguredCityDoltTarget(cityPath)
-		if invalid {
-			return fmt.Errorf("invalid canonical city endpoint state")
-		}
-		skipLocalDolt = ok
+	registerCityDoltConfig(cityPath, cfg)
+	skipLocalDolt, err := shouldSkipLocalDolt(cityPath)
+	if err != nil {
+		return err
 	}
 	if !skipLocalDolt {
 		if err := ensureBeadsProvider(cityPath); err != nil {
 			return fmt.Errorf("bead store: %w", err)
 		}
 	}
-	beadsPrefix := config.EffectiveHQPrefix(cfg)
+	if err := initializeCityAndRigBeads(cityPath, cfg); err != nil {
+		return err
+	}
+	if err := normalizeCanonicalBdScopeFiles(cityPath, cfg); err != nil {
+		return err
+	}
+	return regenerateCityRoutes(cityPath, cfg)
+}
+
+func registerCityDoltConfig(cityPath string, cfg *config.City) {
+	// Register per-city dolt config so env builders and isExternalDolt can
+	// read it without process-global env vars. Always write (or clear) to
+	// handle config reloads that remove the [dolt] section.
+	if cfg.Dolt.Host != "" || cfg.Dolt.Port != 0 {
+		cityDoltConfigs.Store(cityPath, cfg.Dolt)
+		return
+	}
+	cityDoltConfigs.Delete(cityPath)
+}
+
+func shouldSkipLocalDolt(cityPath string) (bool, error) {
+	// Managed-local cities may not have a published runtime port yet on
+	// first startup, so this guard uses topology rather than runtime state.
+	if !cityUsesBdStoreContract(cityPath) {
+		return false, nil
+	}
+	_, _, external, invalid := resolveConfiguredCityDoltTarget(cityPath)
+	if invalid {
+		return false, fmt.Errorf("invalid canonical city endpoint state")
+	}
+	return external, nil
+}
+
+func initializeCityAndRigBeads(cityPath string, cfg *config.City) error {
 	// Leave doltDatabase empty unless the caller knows a canonical server DB
-	// identity that differs from the bead prefix. New managed bd stores still
-	// default to prefix-named databases, but older/imported metadata may carry
-	// a different dolt_database that gc-beads-bd should preserve.
+	// identity that differs from the bead prefix.
+	beadsPrefix := config.EffectiveHQPrefix(cfg)
 	if err := initAndHookDir(cityPath, cityPath, beadsPrefix); err != nil {
 		return fmt.Errorf("init city beads: %w", err)
 	}
@@ -125,20 +140,28 @@ func startBeadsLifecycle(cityPath, _ string, cfg *config.City, _ io.Writer) erro
 		if strings.TrimSpace(cfg.Rigs[i].Path) == "" {
 			continue
 		}
-		prefix := cfg.Rigs[i].EffectivePrefix()
-		if err := initAndHookDir(cityPath, cfg.Rigs[i].Path, prefix); err != nil {
-			return fmt.Errorf("init rig %q beads: %w", cfg.Rigs[i].Name, err)
+		if err := initializeRigBeads(cityPath, cfg.Rigs[i]); err != nil {
+			return err
 		}
 	}
-	if err := normalizeCanonicalBdScopeFiles(cityPath, cfg); err != nil {
-		return err
+	return nil
+}
+
+func initializeRigBeads(cityPath string, rig config.Rig) error {
+	prefix := rig.EffectivePrefix()
+	if err := initAndHookDir(cityPath, rig.Path, prefix); err != nil {
+		return fmt.Errorf("init rig %q beads: %w", rig.Name, err)
 	}
-	// Regenerate routes for cross-rig routing.
-	if len(cfg.Rigs) > 0 {
-		allRigs := collectRigRoutes(cityPath, cfg)
-		if err := writeAllRoutes(allRigs); err != nil {
-			return fmt.Errorf("writing routes: %w", err)
-		}
+	return nil
+}
+
+func regenerateCityRoutes(cityPath string, cfg *config.City) error {
+	if len(cfg.Rigs) == 0 {
+		return nil
+	}
+	allRigs := collectRigRoutes(cityPath, cfg)
+	if err := writeAllRoutes(allRigs); err != nil {
+		return fmt.Errorf("writing routes: %w", err)
 	}
 	return nil
 }
@@ -152,20 +175,29 @@ func startBeadsLifecycle(cityPath, _ string, cfg *config.City, _ io.Writer) erro
 func initDirIfReady(cityPath, dir, prefix string) (deferred bool, err error) {
 	provider := beadsProvider(cityPath)
 	if cityUsesBdStoreContract(cityPath) {
-		if os.Getenv("GC_DOLT") == "skip" {
-			// Defer to controller/startup without forcing a new dolt_database:
-			// preserve existing metadata identity when present.
-			if err := seedDeferredManagedBeadsErr(cityPath, dir, prefix, ""); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		if err := initDirIfReadyManagedDolt(cityPath, dir, prefix, provider); err != nil {
+		return initBdDirIfReady(cityPath, dir, prefix, provider)
+	}
+	return initConfiguredDirIfReady(cityPath, dir, prefix, provider)
+}
+
+// initBdDirIfReady handles a city that uses the bd store contract.
+func initBdDirIfReady(cityPath, dir, prefix, provider string) (bool, error) {
+	if os.Getenv("GC_DOLT") == "skip" {
+		// Defer to controller/startup without forcing a new dolt_database:
+		// preserve existing metadata identity when present.
+		if err := seedDeferredManagedBeadsErr(cityPath, dir, prefix, ""); err != nil {
 			return false, err
 		}
-		return false, nil
+		return true, nil
 	}
+	if err := initDirIfReadyManagedDolt(cityPath, dir, prefix, provider); err != nil {
+		return false, err
+	}
+	return false, nil
+}
 
+// initConfiguredDirIfReady initializes a directory for a configured provider.
+func initConfiguredDirIfReady(cityPath, dir, prefix, provider string) (bool, error) {
 	if provider == "" {
 		if err := seedDeferredManagedBeadsErr(cityPath, dir, prefix, ""); err != nil {
 			return false, err
@@ -218,36 +250,42 @@ func desiredScopeDoltConfigStateForInit(cityPath, dir, prefix string) (contract.
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(prefix) == "" {
 		return contract.ConfigState{}, false, nil
 	}
-	cityDolt := config.DoltConfig{}
 	if cfg, err := loadCityConfig(cityPath, io.Discard); err == nil {
-		resolveRigPaths(cityPath, cfg.Rigs)
-		cityPrefix := config.EffectiveHQPrefix(cfg)
-		cityDolt = cfg.Dolt
-		cityState, _, err := resolveDesiredCityEndpointState(cityPath, cityDolt, cityPrefix)
-		if err != nil {
-			return contract.ConfigState{}, false, err
-		}
-		if samePath(cityPath, dir) {
-			cityState.IssuePrefix = prefix
-			return cityState, true, nil
-		}
-		for i := range cfg.Rigs {
-			if samePath(cfg.Rigs[i].Path, dir) {
-				rig := cfg.Rigs[i]
-				rig.Prefix = prefix
-				rigState, err := resolveDesiredRigEndpointState(cityPath, rig, cityState)
-				if err != nil {
-					return contract.ConfigState{}, false, err
-				}
-				return rigState, true, nil
-			}
-		}
-		rigState, err := resolveDesiredRigEndpointState(cityPath, config.Rig{Name: filepath.Base(dir), Path: dir, Prefix: prefix}, cityState)
-		if err != nil {
-			return contract.ConfigState{}, false, err
-		}
-		return rigState, true, nil
+		return desiredScopeDoltConfigStateFromConfig(cityPath, dir, prefix, cfg)
 	}
+	return desiredScopeDoltConfigStateFallback(cityPath, dir, prefix)
+}
+
+func desiredScopeDoltConfigStateFromConfig(cityPath, dir, prefix string, cfg *config.City) (contract.ConfigState, bool, error) {
+	resolveRigPaths(cityPath, cfg.Rigs)
+	cityState, _, err := resolveDesiredCityEndpointState(cityPath, cfg.Dolt, config.EffectiveHQPrefix(cfg))
+	if err != nil {
+		return contract.ConfigState{}, false, err
+	}
+	if samePath(cityPath, dir) {
+		cityState.IssuePrefix = prefix
+		return cityState, true, nil
+	}
+	for i := range cfg.Rigs {
+		if samePath(cfg.Rigs[i].Path, dir) {
+			rig := cfg.Rigs[i]
+			rig.Prefix = prefix
+			rigState, err := resolveDesiredRigEndpointState(cityPath, rig, cityState)
+			if err != nil {
+				return contract.ConfigState{}, false, err
+			}
+			return rigState, true, nil
+		}
+	}
+	rigState, err := resolveDesiredRigEndpointState(cityPath, config.Rig{Name: filepath.Base(dir), Path: dir, Prefix: prefix}, cityState)
+	if err != nil {
+		return contract.ConfigState{}, false, err
+	}
+	return rigState, true, nil
+}
+
+func desiredScopeDoltConfigStateFallback(cityPath, dir, prefix string) (contract.ConfigState, bool, error) {
+	cityDolt := config.DoltConfig{}
 	if loaded, ok := cityDoltConfigs.Load(cityPath); ok {
 		if cfg, ok := loaded.(config.DoltConfig); ok {
 			cityDolt = cfg
@@ -466,98 +504,114 @@ func shutdownBeadsProvider(cityPath string) error {
 // pod) must set it in their own wrapper before invoking bd init.
 func initBeadsForDir(cityPath, dir, prefix, doltDatabase string) error {
 	if cityUsesBdStoreContract(cityPath) && os.Getenv("GC_DOLT") == "skip" {
-		if err := seedDeferredManagedBeadsErr(cityPath, dir, prefix, doltDatabase); err != nil {
-			return err
-		}
-		return nil
+		return seedDeferredManagedBeadsErr(cityPath, dir, prefix, doltDatabase)
 	}
 	provider := beadsProvider(cityPath)
 	if provider == "file" {
 		return initFileStoreForDir(cityPath, dir)
 	}
 	if strings.HasPrefix(provider, "exec:") {
-		args := []string{"init", dir, prefix}
-		if strings.TrimSpace(doltDatabase) != "" {
-			args = append(args, doltDatabase)
-		}
-		script := strings.TrimPrefix(provider, "exec:")
-		if execProviderUsesCanonicalBdScopeFiles(provider) && !execProviderNeedsScopedDoltInit(provider) {
-			baseEnv := providerLifecycleProcessEnv(cityPath, provider)
-			overrides := map[string]string{
-				"BEADS_DIR": filepath.Join(dir, ".beads"),
-			}
-			canonicalDoltDatabase := strings.TrimSpace(doltDatabase)
-			if canonicalDoltDatabase == "" {
-				canonicalDoltDatabase = canonicalScopeDoltDatabase(cityPath, dir, prefix)
-			}
-			if strings.TrimSpace(canonicalDoltDatabase) != "" {
-				args = []string{"init", dir, prefix, canonicalDoltDatabase}
-			}
-			if strings.TrimSpace(cityPath) != "" {
-				overrides["GC_PACK_STATE_DIR"] = citylayout.PackStateDir(cityPath, "dolt")
-				if err := applyCanonicalScopeInitDoltEnv(overrides, cityPath, dir); err != nil {
-					return err
-				}
-			}
-			env := overlayEnvEntries(baseEnv, overrides)
-			if err := runProviderOpWithEnv(script, env, args...); err != nil {
-				if shouldRetryExecBdInit(err) {
-					for attempt := 0; attempt < 3; attempt++ {
-						time.Sleep(time.Second)
-						retryErr := runProviderOpWithEnv(script, env, args...)
-						if retryErr == nil {
-							return finalizeCanonicalBdScopeInit(cityPath, dir, prefix, canonicalDoltDatabase)
-						}
-						if !shouldRetryExecBdInit(retryErr) {
-							return retryErr
-						}
-						err = retryErr
-					}
-				}
-				return err
-			}
-			return finalizeCanonicalBdScopeInit(cityPath, dir, prefix, canonicalDoltDatabase)
-		}
-		if !execProviderNeedsScopedDoltInit(provider) {
-			baseEnv := cityRuntimeProcessEnv(cityPath)
-			if strings.TrimSpace(cityPath) == "" {
-				baseEnv = os.Environ()
-			}
-			env := overlayEnvEntries(baseEnv, map[string]string{
-				"BEADS_DIR": filepath.Join(dir, ".beads"),
-			})
-			if err := runProviderOpWithEnv(script, env, args...); err != nil {
-				if shouldRetryExecBdInit(err) {
-					for attempt := 0; attempt < 3; attempt++ {
-						time.Sleep(time.Second)
-						retryErr := runProviderOpWithEnv(script, env, args...)
-						if retryErr == nil {
-							return nil
-						}
-						if !shouldRetryExecBdInit(retryErr) {
-							return retryErr
-						}
-						err = retryErr
-					}
-				}
-				return err
-			}
-			return nil
-		}
-		target, err := resolveConfiguredExecStoreTarget(cityPath, dir)
-		if err != nil {
-			return err
-		}
-		providerEnv, err := gcExecLifecycleInitProcessEnv(cityPath, target, provider)
-		if err != nil {
-			return err
-		}
-		return runProviderOpWithEnv(script, providerEnv, args...)
+		return initExecBeadsForDir(cityPath, dir, prefix, doltDatabase, provider)
 	}
 	return nil
 }
 
+func initExecBeadsForDir(cityPath, dir, prefix, doltDatabase, provider string) error {
+	args := []string{"init", dir, prefix}
+	if strings.TrimSpace(doltDatabase) != "" {
+		args = append(args, doltDatabase)
+	}
+	script := strings.TrimPrefix(provider, "exec:")
+	if execProviderUsesCanonicalBdScopeFiles(provider) && !execProviderNeedsScopedDoltInit(provider) {
+		return initCanonicalExecBeadsForDir(cityPath, dir, prefix, doltDatabase, provider, script, args)
+	}
+	if !execProviderNeedsScopedDoltInit(provider) {
+		return initGenericExecBeadsForDir(cityPath, dir, script, args)
+	}
+	target, err := resolveConfiguredExecStoreTarget(cityPath, dir)
+	if err != nil {
+		return err
+	}
+	providerEnv, err := gcExecLifecycleInitProcessEnv(cityPath, target, provider)
+	if err != nil {
+		return err
+	}
+	return runProviderOpWithEnv(script, providerEnv, args...)
+}
+
+func initCanonicalExecBeadsForDir(cityPath, dir, prefix, doltDatabase, provider, script string, args []string) error {
+	baseEnv := providerLifecycleProcessEnv(cityPath, provider)
+	overrides := map[string]string{"BEADS_DIR": filepath.Join(dir, ".beads")}
+	canonicalDoltDatabase := strings.TrimSpace(doltDatabase)
+	if canonicalDoltDatabase == "" {
+		canonicalDoltDatabase = canonicalScopeDoltDatabase(cityPath, dir, prefix)
+	}
+	if canonicalDoltDatabase != "" {
+		args = []string{"init", dir, prefix, canonicalDoltDatabase}
+	}
+	if strings.TrimSpace(cityPath) != "" {
+		overrides["GC_PACK_STATE_DIR"] = citylayout.PackStateDir(cityPath, "dolt")
+		if err := applyCanonicalScopeInitDoltEnv(overrides, cityPath, dir); err != nil {
+			return err
+		}
+	}
+	env := overlayEnvEntries(baseEnv, overrides)
+	if err := runExecBdInitWithRetry(script, env, args); err != nil {
+		return err
+	}
+	return finalizeCanonicalBdScopeInit(cityPath, dir, prefix, canonicalDoltDatabase)
+}
+
+func initGenericExecBeadsForDir(cityPath, dir, script string, args []string) error {
+	baseEnv := cityRuntimeProcessEnv(cityPath)
+	if strings.TrimSpace(cityPath) == "" {
+		baseEnv = os.Environ()
+	}
+	env := overlayEnvEntries(baseEnv, map[string]string{"BEADS_DIR": filepath.Join(dir, ".beads")})
+	return runExecBdInitWithRetry(script, env, args)
+}
+
+func runExecBdInitWithRetry(script string, env []string, args []string) error {
+	err := runProviderOpWithEnv(script, env, args...)
+	if err == nil || !shouldRetryExecBdInit(err) {
+		return err
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		time.Sleep(time.Second)
+		retryErr := runProviderOpWithEnv(script, env, args...)
+		if retryErr == nil {
+			return nil
+		}
+		if !shouldRetryExecBdInit(retryErr) {
+			return retryErr
+		}
+		err = retryErr
+	}
+	return err
+}
+
 func finalizeCanonicalBdScopeInit(cityPath, dir, prefix, doltDatabase string) error {
+	if err := prepareCanonicalBdScopeInit(cityPath, dir, prefix, doltDatabase); err != nil {
+		return err
+	}
+	store, err := openStoreAtForCity(dir, cityPath)
+	if err != nil {
+		return err
+	}
+	if err := verifyCanonicalBdScopeStoreReady(store); err != nil {
+		return err
+	}
+	// bd rejects `bd config set issue_prefix` (gastownhall/gascity#1436). The
+	// managed provider script seeds the DB row via SQL; fail closed when that
+	// script is the active provider so a missing row cannot look like success.
+	if shouldVerifyRuntimeIssuePrefix(cityPath) {
+		return verifyRuntimeIssuePrefix(dir, prefix)
+	}
+	return nil
+}
+
+// prepareCanonicalBdScopeInit writes the canonical configuration and metadata.
+func prepareCanonicalBdScopeInit(cityPath, dir, prefix, doltDatabase string) error {
 	if state, ok, err := forcedScopeDoltConfigStateForInit(cityPath, dir, prefix); err != nil {
 		return err
 	} else if ok {
@@ -574,19 +628,6 @@ func finalizeCanonicalBdScopeInit(cityPath, dir, prefix, doltDatabase string) er
 		}
 	} else if err := enforceCanonicalScopeMetadataForInit(fsys.OSFS{}, dir, doltDatabase); err != nil {
 		return err
-	}
-	store, err := openStoreAtForCity(dir, cityPath)
-	if err != nil {
-		return err
-	}
-	if err := verifyCanonicalBdScopeStoreReady(store); err != nil {
-		return err
-	}
-	// bd rejects `bd config set issue_prefix` (gastownhall/gascity#1436). The
-	// managed provider script seeds the DB row via SQL; fail closed when that
-	// script is the active provider so a missing row cannot look like success.
-	if shouldVerifyRuntimeIssuePrefix(cityPath) {
-		return verifyRuntimeIssuePrefix(dir, prefix)
 	}
 	return nil
 }
@@ -670,23 +711,31 @@ func forcedScopeDoltConfigStateForInit(cityPath, dir, prefix string) (contract.C
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(prefix) == "" {
 		return contract.ConfigState{}, false, nil
 	}
-	cityDolt := config.DoltConfig{}
 	if cfg, err := loadCityConfig(cityPath, io.Discard); err == nil {
-		resolveRigPaths(cityPath, cfg.Rigs)
-		cityState := desiredCityDoltConfigState(cityPath, cfg.Dolt, config.EffectiveHQPrefix(cfg))
-		if samePath(cityPath, dir) {
-			cityState.IssuePrefix = prefix
-			return cityState, true, nil
-		}
-		for i := range cfg.Rigs {
-			if samePath(cfg.Rigs[i].Path, dir) {
-				rig := cfg.Rigs[i]
-				rig.Prefix = prefix
-				return desiredRigDoltConfigState(cityPath, rig, cityState), true, nil
-			}
-		}
-		return desiredRigDoltConfigState(cityPath, config.Rig{Name: filepath.Base(dir), Path: dir, Prefix: prefix}, cityState), true, nil
+		return forcedScopeDoltConfigStateFromConfig(cityPath, dir, prefix, cfg)
 	}
+	return forcedScopeDoltConfigStateFallback(cityPath, dir, prefix)
+}
+
+func forcedScopeDoltConfigStateFromConfig(cityPath, dir, prefix string, cfg *config.City) (contract.ConfigState, bool, error) {
+	resolveRigPaths(cityPath, cfg.Rigs)
+	cityState := desiredCityDoltConfigState(cityPath, cfg.Dolt, config.EffectiveHQPrefix(cfg))
+	if samePath(cityPath, dir) {
+		cityState.IssuePrefix = prefix
+		return cityState, true, nil
+	}
+	for i := range cfg.Rigs {
+		if samePath(cfg.Rigs[i].Path, dir) {
+			rig := cfg.Rigs[i]
+			rig.Prefix = prefix
+			return desiredRigDoltConfigState(cityPath, rig, cityState), true, nil
+		}
+	}
+	return desiredRigDoltConfigState(cityPath, config.Rig{Name: filepath.Base(dir), Path: dir, Prefix: prefix}, cityState), true, nil
+}
+
+func forcedScopeDoltConfigStateFallback(cityPath, dir, prefix string) (contract.ConfigState, bool, error) {
+	cityDolt := config.DoltConfig{}
 	if loaded, ok := cityDoltConfigs.Load(cityPath); ok {
 		if cfg, ok := loaded.(config.DoltConfig); ok {
 			cityDolt = cfg
@@ -715,33 +764,48 @@ func healthBeadsProvider(cityPath string) error {
 		return nil
 	}
 	provider := beadsProvider(cityPath)
-	if strings.HasPrefix(provider, "exec:") {
-		script := strings.TrimPrefix(provider, "exec:")
-		providerEnv := providerLifecycleProcessEnv(cityPath, provider)
-		if err := runProviderOpWithEnv(script, providerEnv, "health"); err != nil {
-			if providerUsesBdStoreContract(provider) && isExternalDolt(cityPath) {
-				return err
-			}
-			if recErr := runProviderOpWithEnv(script, providerEnv, "recover"); recErr != nil {
-				return fmt.Errorf("unhealthy (%w) and recovery failed: %w", err, recErr)
-			}
-			if pubErr := publishManagedDoltRuntimeStateIfOwned(cityPath); pubErr != nil {
-				return fmt.Errorf("recovered but failed to publish managed dolt runtime state: %w", pubErr)
-			}
-			if waitErr := waitForAllBeadsScopesReadyAfterRecovery(cityPath, 10*time.Second); waitErr != nil {
-				return fmt.Errorf("recovered but store not ready: %w", waitErr)
-			}
-		} else if providerUsesBdStoreContract(provider) && !isExternalDolt(cityPath) && currentManagedDoltPort(cityPath) == "" {
-			if pubErr := publishManagedDoltRuntimeStateIfOwned(cityPath); pubErr != nil {
-				return fmt.Errorf("healthy but failed to publish managed dolt runtime state: %w", pubErr)
-			}
-			if waitErr := waitForAllBeadsScopesReadyAfterRecovery(cityPath, 10*time.Second); waitErr != nil {
-				return fmt.Errorf("healthy but store not ready after publishing managed dolt runtime state: %w", waitErr)
-			}
-		}
+	if !strings.HasPrefix(provider, "exec:") {
 		return nil
 	}
-	return nil // file: always healthy
+	return healthExecBeadsProvider(cityPath, provider)
+}
+
+func healthExecBeadsProvider(cityPath, provider string) error {
+	script := strings.TrimPrefix(provider, "exec:")
+	providerEnv := providerLifecycleProcessEnv(cityPath, provider)
+	if err := runProviderOpWithEnv(script, providerEnv, "health"); err != nil {
+		return recoverBeadsProvider(cityPath, provider, script, providerEnv, err)
+	}
+	if providerUsesBdStoreContract(provider) && !isExternalDolt(cityPath) && currentManagedDoltPort(cityPath) == "" {
+		return publishHealthyManagedDolt(cityPath)
+	}
+	return nil
+}
+
+func recoverBeadsProvider(cityPath, provider, script string, providerEnv []string, healthErr error) error {
+	if providerUsesBdStoreContract(provider) && isExternalDolt(cityPath) {
+		return healthErr
+	}
+	if recoverErr := runProviderOpWithEnv(script, providerEnv, "recover"); recoverErr != nil {
+		return fmt.Errorf("unhealthy (%w) and recovery failed: %w", healthErr, recoverErr)
+	}
+	if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
+		return fmt.Errorf("recovered but failed to publish managed dolt runtime state: %w", err)
+	}
+	if err := waitForAllBeadsScopesReadyAfterRecovery(cityPath, 10*time.Second); err != nil {
+		return fmt.Errorf("recovered but store not ready: %w", err)
+	}
+	return nil
+}
+
+func publishHealthyManagedDolt(cityPath string) error {
+	if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
+		return fmt.Errorf("healthy but failed to publish managed dolt runtime state: %w", err)
+	}
+	if err := waitForAllBeadsScopesReadyAfterRecovery(cityPath, 10*time.Second); err != nil {
+		return fmt.Errorf("healthy but store not ready after publishing managed dolt runtime state: %w", err)
+	}
+	return nil
 }
 
 func waitForAllBeadsScopesReadyAfterRecovery(cityPath string, timeout time.Duration) error {
@@ -839,12 +903,19 @@ func configuredCityDoltTarget(cityPath string) (string, string, bool) {
 func resolveConfiguredCityDoltTarget(cityPath string) (string, string, bool, bool) {
 	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, cityPath, "")
 	if err != nil {
-		var invalid *contract.InvalidCanonicalConfigError
-		if errors.As(err, &invalid) {
-			return "", "", false, true
-		}
-		return "", "", false, false
+		return invalidConfiguredCityDoltTarget(err)
 	}
+	return configuredCityDoltTargetFromResolution(cityPath, resolved)
+}
+
+// invalidConfiguredCityDoltTarget reports whether an invalid canonical file blocked fallback.
+func invalidConfiguredCityDoltTarget(err error) (string, string, bool, bool) {
+	var invalid *contract.InvalidCanonicalConfigError
+	return "", "", false, errors.As(err, &invalid)
+}
+
+// configuredCityDoltTargetFromResolution resolves canonical and compatibility targets.
+func configuredCityDoltTargetFromResolution(cityPath string, resolved contract.ScopeConfigResolution) (string, string, bool, bool) {
 	if resolved.Kind == contract.ScopeConfigAuthoritative {
 		if resolved.State.EndpointOrigin == contract.EndpointOriginCityCanonical {
 			return canonicalExternalHost(resolved.State.DoltHost, resolved.State.DoltPort), strings.TrimSpace(resolved.State.DoltPort), true, false
@@ -852,19 +923,27 @@ func resolveConfiguredCityDoltTarget(cityPath string) (string, string, bool, boo
 		return "", "", false, false
 	}
 	if resolved.Kind == contract.ScopeConfigMissing || resolved.Kind == contract.ScopeConfigLegacyMinimal {
-		if v, ok := cityDoltConfigs.Load(cityPath); ok {
-			dc := v.(config.DoltConfig)
-			port := ""
-			if dc.Port != 0 {
-				port = strconv.Itoa(dc.Port)
-			}
-			host := canonicalExternalHost(dc.Host, port)
-			if host != "" || port != "" {
-				return host, port, true, false
-			}
-		}
+		return configuredCityDoltCompatTarget(cityPath)
 	}
 	return "", "", false, false
+}
+
+// configuredCityDoltCompatTarget resolves the deprecated city registration.
+func configuredCityDoltCompatTarget(cityPath string) (string, string, bool, bool) {
+	v, ok := cityDoltConfigs.Load(cityPath)
+	if !ok {
+		return "", "", false, false
+	}
+	dc := v.(config.DoltConfig)
+	port := ""
+	if dc.Port != 0 {
+		port = strconv.Itoa(dc.Port)
+	}
+	host := canonicalExternalHost(dc.Host, port)
+	if host == "" && port == "" {
+		return "", "", false, false
+	}
+	return host, port, true, false
 }
 
 type doltRuntimeState struct {
@@ -908,6 +987,17 @@ func currentManagedDoltPort(cityPath string) string {
 }
 
 func validDoltRuntimeState(state doltRuntimeState, cityPath string) bool {
+	if !validDoltRuntimeStateBasics(state, cityPath) {
+		return false
+	}
+	holderPID := findPortHolderPID(strconv.Itoa(state.Port))
+	if holderPID > 0 && holderPID != state.PID {
+		return false
+	}
+	return validDoltRuntimeOwnership(state, cityPath, holderPID)
+}
+
+func validDoltRuntimeStateBasics(state doltRuntimeState, cityPath string) bool {
 	if !state.Running || state.Port <= 0 || state.PID <= 0 {
 		return false
 	}
@@ -915,16 +1005,10 @@ func validDoltRuntimeState(state doltRuntimeState, cityPath string) bool {
 	if !samePath(strings.TrimSpace(state.DataDir), expectedDataDir) {
 		return false
 	}
-	if !pidAlive(state.PID) {
-		return false
-	}
-	if !doltPortReachable(strconv.Itoa(state.Port)) {
-		return false
-	}
-	holderPID := findPortHolderPID(strconv.Itoa(state.Port))
-	if holderPID > 0 && holderPID != state.PID {
-		return false
-	}
+	return pidAlive(state.PID) && doltPortReachable(strconv.Itoa(state.Port))
+}
+
+func validDoltRuntimeOwnership(state doltRuntimeState, cityPath string, holderPID int) bool {
 	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
 	if err != nil {
 		return false
@@ -1079,43 +1163,55 @@ func normalizeCanonicalBdScopeFiles(cityPath string, cfg *config.City) error {
 func syncConfiguredDoltPortFiles(cityPath string, cityDolt config.DoltConfig, cityPrefix string, rigs []config.Rig) error {
 	resolveRigPaths(cityPath, rigs)
 	cityUsesBd := scopeUsesManagedBdStoreContract(cityPath, cityPath)
-	anyRigUsesBd := false
-	for _, rig := range rigs {
-		if rigUsesManagedBdStoreContract(cityPath, rig) {
-			anyRigUsesBd = true
-			break
-		}
-	}
-	if !cityUsesBd && !anyRigUsesBd {
+	if !cityUsesBd && !anyManagedRigUsesBd(cityPath, rigs) {
 		return nil
 	}
+	cityState, err := syncDesiredCityDoltConfigState(cityPath, cityDolt, cityPrefix)
+	if err != nil {
+		return err
+	}
+	managedPort := managedDoltPortForState(cityPath, cityState)
+	if err := syncConfiguredCityDoltPort(cityPath, cityUsesBd, cityState, managedPort); err != nil {
+		return err
+	}
+	return syncConfiguredRigDoltPorts(cityPath, rigs, cityState, managedPort)
+}
+
+func anyManagedRigUsesBd(cityPath string, rigs []config.Rig) bool {
+	for _, rig := range rigs {
+		if rigUsesManagedBdStoreContract(cityPath, rig) {
+			return true
+		}
+	}
+	return false
+}
+
+func managedDoltPortForState(cityPath string, cityState contract.ConfigState) string {
+	if cityState.EndpointOrigin != contract.EndpointOriginManagedCity {
+		return ""
+	}
+	return currentDoltPort(cityPath)
+}
+
+func syncConfiguredCityDoltPort(cityPath string, cityUsesBd bool, cityState contract.ConfigState, managedPort string) error {
 	// .beads/config.yaml is a bd compatibility mirror, not the canonical
 	// source of routing identity. GC owns reconciliation of the mirrored
 	// prefix and endpoint shape from city.toml plus runtime publication.
 	// .beads/dolt-server.port remains a managed-local compatibility artifact
 	// only. External scopes must resolve from canonical config, not a loopback
 	// port file that older callers may misinterpret as local ownership.
-	cityState, err := syncDesiredCityDoltConfigState(cityPath, cityDolt, cityPrefix)
-	if err != nil {
+	if !cityUsesBd {
+		removeDoltPortFile(cityPath)
+		return nil
+	}
+	if err := normalizeScopeDoltConfig(cityPath, cityState); err != nil {
 		return err
 	}
-	managedPort := ""
-	if cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
-		managedPort = currentDoltPort(cityPath)
-	}
-	if cityUsesBd {
-		if err := normalizeScopeDoltConfig(cityPath, cityState); err != nil {
-			return err
-		}
-		if managedPort != "" {
-			writeDoltPortFile(cityPath, managedPort)
-		} else {
-			removeDoltPortFile(cityPath)
-		}
-	} else {
-		removeDoltPortFile(cityPath)
-	}
+	writeOrRemoveDoltPortFile(cityPath, managedPort)
+	return nil
+}
 
+func syncConfiguredRigDoltPorts(cityPath string, rigs []config.Rig, cityState contract.ConfigState, managedPort string) error {
 	for i := range rigs {
 		rig := normalizedRigConfig(cityPath, rigs[i])
 		if strings.TrimSpace(rig.Path) == "" {
@@ -1136,13 +1232,17 @@ func syncConfiguredDoltPortFiles(cityPath string, cityDolt config.DoltConfig, ci
 		if err := normalizeScopeDoltConfig(rig.Path, rigState); err != nil {
 			return err
 		}
-		if rigManagedPort != "" {
-			writeDoltPortFile(rig.Path, rigManagedPort)
-		} else {
-			removeDoltPortFile(rig.Path)
-		}
+		writeOrRemoveDoltPortFile(rig.Path, rigManagedPort)
 	}
 	return nil
+}
+
+func writeOrRemoveDoltPortFile(dir, port string) {
+	if port != "" {
+		writeDoltPortFile(dir, port)
+		return
+	}
+	removeDoltPortFile(dir)
 }
 
 func syncDesiredCityDoltConfigState(cityPath string, cityDolt config.DoltConfig, cityPrefix string) (contract.ConfigState, error) {
@@ -1245,48 +1345,70 @@ func validateCanonicalCompatDoltDrift(cityPath string, cfg *config.City) error {
 		return wrapInvalidEndpointStateError("city", err)
 	}
 	cityState := cityResolved.State
-	cityCanonical := cityResolved.Kind == contract.ScopeConfigAuthoritative
-	compatCityHost, compatCityPort := configuredExternalDoltTargetForCity(cfg.Dolt)
-	if cityCanonical {
-		switch cityState.EndpointOrigin {
-		case contract.EndpointOriginManagedCity:
-			if compatCityHost != "" || compatCityPort != "" {
-				return fmt.Errorf("deprecated city.toml [dolt] endpoint conflicts with canonical managed city config")
-			}
-		case contract.EndpointOriginCityCanonical:
-			if (compatCityHost != "" || compatCityPort != "") && !sameConfiguredExternalTarget(cityState.DoltHost, cityState.DoltPort, compatCityHost, compatCityPort) {
-				return fmt.Errorf("deprecated city.toml [dolt] endpoint drifts from canonical city endpoint")
-			}
-		}
+	if err := validateCanonicalCityCompatDoltDrift(cfg, cityResolved); err != nil {
+		return err
 	}
 	for i := range cfg.Rigs {
-		rig := normalizedRigConfig(cityPath, cfg.Rigs[i])
-		rigResolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, rig.Path, rig.EffectivePrefix())
-		if err != nil {
-			return wrapInvalidEndpointStateError("rig", err)
+		if err := validateCanonicalRigCompatDoltDrift(cityPath, cfg.Rigs[i], cityState); err != nil {
+			return err
 		}
-		rigState := rigResolved.State
-		rigCanonical := rigResolved.Kind == contract.ScopeConfigAuthoritative
-		if !rigCanonical {
-			continue
+	}
+	return nil
+}
+
+func validateCanonicalCityCompatDoltDrift(cfg *config.City, resolved contract.ScopeConfigResolution) error {
+	if resolved.Kind != contract.ScopeConfigAuthoritative {
+		return nil
+	}
+	compatHost, compatPort := configuredExternalDoltTargetForCity(cfg.Dolt)
+	switch resolved.State.EndpointOrigin {
+	case contract.EndpointOriginManagedCity:
+		if compatHost != "" || compatPort != "" {
+			return fmt.Errorf("deprecated city.toml [dolt] endpoint conflicts with canonical managed city config")
 		}
-		compatRigHost, compatRigPort := configuredExternalDoltTargetForRig(cfg.Rigs[i])
-		switch rigState.EndpointOrigin {
-		case contract.EndpointOriginInheritedCity:
-			if cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
-				if compatRigHost != "" || compatRigPort != "" {
-					return fmt.Errorf("deprecated rig dolt_host/dolt_port conflict with inherited canonical endpoint for rig %q", cfg.Rigs[i].Name)
-				}
-				break
-			}
-			if (compatRigHost != "" || compatRigPort != "") && !sameConfiguredExternalTarget(rigState.DoltHost, rigState.DoltPort, compatRigHost, compatRigPort) {
-				return fmt.Errorf("deprecated rig dolt_host/dolt_port drift from inherited canonical endpoint for rig %q", cfg.Rigs[i].Name)
-			}
-		case contract.EndpointOriginExplicit:
-			if (compatRigHost != "" || compatRigPort != "") && !sameConfiguredExternalTarget(rigState.DoltHost, rigState.DoltPort, compatRigHost, compatRigPort) {
-				return fmt.Errorf("deprecated rig dolt_host/dolt_port drift from canonical endpoint for rig %q", cfg.Rigs[i].Name)
-			}
+	case contract.EndpointOriginCityCanonical:
+		if (compatHost != "" || compatPort != "") && !sameConfiguredExternalTarget(resolved.State.DoltHost, resolved.State.DoltPort, compatHost, compatPort) {
+			return fmt.Errorf("deprecated city.toml [dolt] endpoint drifts from canonical city endpoint")
 		}
+	}
+	return nil
+}
+
+func validateCanonicalRigCompatDoltDrift(cityPath string, rig config.Rig, cityState contract.ConfigState) error {
+	normalizedRig := normalizedRigConfig(cityPath, rig)
+	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, normalizedRig.Path, normalizedRig.EffectivePrefix())
+	if err != nil {
+		return wrapInvalidEndpointStateError("rig", err)
+	}
+	if resolved.Kind != contract.ScopeConfigAuthoritative {
+		return nil
+	}
+	compatHost, compatPort := configuredExternalDoltTargetForRig(rig)
+	switch resolved.State.EndpointOrigin {
+	case contract.EndpointOriginInheritedCity:
+		return validateInheritedRigCompatDoltDrift(rig, cityState, resolved.State, compatHost, compatPort)
+	case contract.EndpointOriginExplicit:
+		return validateExplicitRigCompatDoltDrift(rig, resolved.State, compatHost, compatPort)
+	}
+	return nil
+}
+
+func validateInheritedRigCompatDoltDrift(rig config.Rig, cityState, rigState contract.ConfigState, compatHost, compatPort string) error {
+	if cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
+		if compatHost != "" || compatPort != "" {
+			return fmt.Errorf("deprecated rig dolt_host/dolt_port conflict with inherited canonical endpoint for rig %q", rig.Name)
+		}
+		return nil
+	}
+	if (compatHost != "" || compatPort != "") && !sameConfiguredExternalTarget(rigState.DoltHost, rigState.DoltPort, compatHost, compatPort) {
+		return fmt.Errorf("deprecated rig dolt_host/dolt_port drift from inherited canonical endpoint for rig %q", rig.Name)
+	}
+	return nil
+}
+
+func validateExplicitRigCompatDoltDrift(rig config.Rig, rigState contract.ConfigState, compatHost, compatPort string) error {
+	if (compatHost != "" || compatPort != "") && !sameConfiguredExternalTarget(rigState.DoltHost, rigState.DoltPort, compatHost, compatPort) {
+		return fmt.Errorf("deprecated rig dolt_host/dolt_port drift from canonical endpoint for rig %q", rig.Name)
 	}
 	return nil
 }

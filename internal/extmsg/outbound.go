@@ -44,33 +44,46 @@ type OutboundDeps struct {
 //  6. Append outbound entry to transcript.
 //  7. Emit event for the caller to fan out peer notifications.
 func HandleOutbound(ctx context.Context, deps OutboundDeps, caller Caller, req OutboundRequest) (*OutboundResult, error) {
-	if deps.Registry == nil {
-		return nil, errors.New("adapter registry is nil")
+	binding, adapter, err := resolveOutboundTarget(ctx, deps, req)
+	if err != nil {
+		return nil, err
 	}
+	receipt, err := publishOutbound(ctx, adapter, req)
+	if err != nil {
+		return nil, err
+	}
+	result := &OutboundResult{Receipt: *receipt}
+	if !receipt.Delivered {
+		return result, nil
+	}
+	finalizeOutbound(ctx, deps, caller, req, binding, receipt, result)
+	return result, nil
+}
 
-	// Step 1: Resolve binding.
+func resolveOutboundTarget(ctx context.Context, deps OutboundDeps, req OutboundRequest) (*SessionBindingRecord, TransportAdapter, error) {
+	if deps.Registry == nil {
+		return nil, nil, errors.New("adapter registry is nil")
+	}
 	binding, err := deps.Services.Bindings.ResolveByConversation(ctx, req.Conversation)
 	if err != nil {
-		return nil, fmt.Errorf("resolving binding: %w", err)
+		return nil, nil, fmt.Errorf("resolving binding: %w", err)
 	}
 	if binding == nil {
-		return nil, fmt.Errorf("no active binding for conversation %s/%s",
+		return nil, nil, fmt.Errorf("no active binding for conversation %s/%s",
 			req.Conversation.Provider, req.Conversation.ConversationID)
 	}
-
-	// Step 2: Verify the caller session owns the binding.
 	if req.SessionID != "" && binding.SessionID != req.SessionID {
-		return nil, fmt.Errorf("session %q does not own binding for conversation %s/%s (bound to %s)",
+		return nil, nil, fmt.Errorf("session %q does not own binding for conversation %s/%s (bound to %s)",
 			req.SessionID, req.Conversation.Provider, req.Conversation.ConversationID, binding.SessionID)
 	}
-
-	// Step 3: Look up adapter.
 	adapter := deps.Registry.LookupByConversation(req.Conversation)
 	if adapter == nil {
-		return nil, fmt.Errorf("no adapter for %s/%s", req.Conversation.Provider, req.Conversation.AccountID)
+		return nil, nil, fmt.Errorf("no adapter for %s/%s", req.Conversation.Provider, req.Conversation.AccountID)
 	}
+	return binding, adapter, nil
+}
 
-	// Step 4: Publish.
+func publishOutbound(ctx context.Context, adapter TransportAdapter, req OutboundRequest) (*PublishReceipt, error) {
 	receipt, err := adapter.Publish(ctx, PublishRequest{
 		Conversation:     req.Conversation,
 		Text:             req.Text,
@@ -81,15 +94,10 @@ func HandleOutbound(ctx context.Context, deps OutboundDeps, caller Caller, req O
 	if err != nil {
 		return nil, fmt.Errorf("adapter publish: %w", err)
 	}
+	return receipt, nil
+}
 
-	result := &OutboundResult{Receipt: *receipt}
-
-	// If the publish was not delivered, return the receipt without recording.
-	if !receipt.Delivered {
-		return result, nil
-	}
-
-	// Step 5: Record delivery context.
+func finalizeOutbound(ctx context.Context, deps OutboundDeps, caller Caller, req OutboundRequest, binding *SessionBindingRecord, receipt *PublishReceipt, result *OutboundResult) {
 	now := time.Now()
 	dc := DeliveryContextRecord{
 		SessionID:         binding.SessionID,
@@ -136,6 +144,4 @@ func HandleOutbound(ctx context.Context, deps OutboundDeps, caller Caller, req O
 			MessageID:      receipt.MessageID,
 		})
 	}
-
-	return result, nil
 }

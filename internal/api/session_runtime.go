@@ -502,27 +502,7 @@ func resolvedSessionTransport(info session.Info, resolved *config.ResolvedProvid
 func (s *Server) resolveSessionRuntimeWithMetadata(info session.Info, metadata map[string]string) (*config.ResolvedProvider, string, string, bool) {
 	kind := s.sessionKind(info.ID)
 	cfg := s.state.Config()
-	var (
-		resolved            *config.ResolvedProvider
-		workDir             string
-		configuredTransport string
-	)
-	if kind != "provider" && cfg != nil {
-		if agentCfg, ok := resolveSessionTemplateAgent(cfg, info.Template); ok {
-			candidate, err := config.ResolveProvider(&agentCfg, &cfg.Workspace, cfg.Providers, exec.LookPath)
-			if err == nil {
-				candidateWorkDir, workDirErr := s.resolveSessionWorkDir(agentCfg, agentCfg.QualifiedName())
-				if workDirErr == nil {
-					resolved = candidate
-					workDir = candidateWorkDir
-					if info.WorkDir != "" {
-						workDir = info.WorkDir
-					}
-					configuredTransport = config.ResolveSessionCreateTransport(agentCfg.Session, resolved)
-				}
-			}
-		}
-	}
+	resolved, workDir, configuredTransport := s.resolveConfiguredTemplateRuntime(info, kind, cfg)
 	if resolved == nil {
 		candidate, err := s.resolveBareProvider(info.Template)
 		if err != nil {
@@ -540,6 +520,28 @@ func (s *Server) resolveSessionRuntimeWithMetadata(info session.Info, metadata m
 		transport = "acp"
 	}
 	return resolved, workDir, transport, transport == "" && legacyACPTransportAmbiguous(resolved, configuredTransport, info.Command, metadata)
+}
+
+func (s *Server) resolveConfiguredTemplateRuntime(info session.Info, kind string, cfg *config.City) (*config.ResolvedProvider, string, string) {
+	if kind == "provider" || cfg == nil {
+		return nil, "", ""
+	}
+	agentCfg, ok := resolveSessionTemplateAgent(cfg, info.Template)
+	if !ok {
+		return nil, "", ""
+	}
+	resolved, err := config.ResolveProvider(&agentCfg, &cfg.Workspace, cfg.Providers, exec.LookPath)
+	if err != nil {
+		return nil, "", ""
+	}
+	workDir, err := s.resolveSessionWorkDir(agentCfg, agentCfg.QualifiedName())
+	if err != nil {
+		return nil, "", ""
+	}
+	if info.WorkDir != "" {
+		workDir = info.WorkDir
+	}
+	return resolved, workDir, config.ResolveSessionCreateTransport(agentCfg.Session, resolved)
 }
 
 // sessionKind reads the persisted mc_session_kind from bead metadata.

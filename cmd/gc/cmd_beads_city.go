@@ -29,6 +29,18 @@ type cityRigEndpointPlan struct {
 	Update  bool
 }
 
+type cityEndpointPlan struct {
+	tomlCfg      config.City
+	currentState contract.ConfigState
+	targetState  contract.ConfigState
+	rigs         []cityRigEndpointPlan
+}
+
+type managedCityEndpointStop struct {
+	script string
+	env    []string
+}
+
 var verifyCityExternalEndpoint = verifyExternalDoltEndpoint
 
 func newBeadsCityCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -116,127 +128,166 @@ func cmdBeadsCityUseExternal(opts cityEndpointOptions, stdout, stderr io.Writer)
 //nolint:unparam // FS seam is intentional for command tests
 func doBeadsCityEndpoint(fs fsys.FS, cityPath string, opts cityEndpointOptions, stdout, stderr io.Writer) int {
 	name := cityEndpointCommandName(opts)
-	if err := validateCityEndpointOptions(opts); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err) //nolint:errcheck
-		return 1
-	}
-	if !cityUsesBdStoreContract(cityPath) {
-		fmt.Fprintf(stderr, "%s: only supported for bd-backed beads providers\n", name) //nolint:errcheck
-		return 1
-	}
-
-	rawCfg, err := loadCityConfigForEditFS(fs, filepath.Join(cityPath, "city.toml"))
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: loading config: %v\n", name, err) //nolint:errcheck
-		return 1
-	}
-	cfg, err := loadCityConfigFS(fs, filepath.Join(cityPath, "city.toml"), stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: loading expanded config: %v\n", name, err) //nolint:errcheck
-		return 1
-	}
-	tomlCfg := *rawCfg
-	tomlCfg.Rigs = append([]config.Rig(nil), rawCfg.Rigs...)
-	resolveRigPaths(cityPath, cfg.Rigs)
-
-	currentState, err := resolveOwnerCityConfigState(cityPath, cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err) //nolint:errcheck
-		return 1
-	}
-	targetState := requestedCityEndpointState(cfg, currentState, opts)
-	plans, err := planCityRigEndpointUpdates(cityPath, cfg.Rigs, currentState, targetState)
+	plan, err := loadCityEndpointRequest(fs, cityPath, opts, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err) //nolint:errcheck
 		return 1
 	}
 
 	if opts.DryRun {
-		printCityEndpointDryRun(stdout, currentState, targetState, plans)
+		printCityEndpointDryRun(stdout, plan.currentState, plan.targetState, plan.rigs)
 		return 0
 	}
 
-	if opts.External && !opts.AdoptUnverified {
-		if err := validateCityExternalEndpointChange(cityPath, targetState, plans); err != nil {
-			fmt.Fprintf(stderr, "%s: validate external endpoint: %v\n", name, err)                                      //nolint:errcheck
-			fmt.Fprintf(stderr, "%s: rerun with --adopt-unverified to record this endpoint without validation\n", name) //nolint:errcheck
-			return 1
-		}
-		targetState.EndpointStatus = contract.EndpointStatusVerified
-		for i := range plans {
-			if plans[i].Update {
-				plans[i].Target.EndpointStatus = contract.EndpointStatusVerified
-			}
-		}
+	if err := validateCityEndpointPlan(cityPath, opts, &plan); err != nil {
+		fmt.Fprintf(stderr, "%s: validate external endpoint: %v\n", name, err)                                      //nolint:errcheck
+		fmt.Fprintf(stderr, "%s: rerun with --adopt-unverified to record this endpoint without validation\n", name) //nolint:errcheck
+		return 1
 	}
 
-	managedStopScript := ""
-	var managedStopEnv []string
-	if currentState.EndpointOrigin == contract.EndpointOriginManagedCity && targetState.EndpointOrigin == contract.EndpointOriginCityCanonical {
-
-		provider := beadsProvider(cityPath)
-		if strings.HasPrefix(provider, "exec:") && providerUsesBdStoreContract(provider) {
-			managedStopScript = strings.TrimPrefix(provider, "exec:")
-			configuredProvider := configuredBeadsProviderValue(cityPath)
-			if (configuredProvider == "" || configuredProvider == "bd") && execProviderBase(provider) == "gc-beads-bd" {
-				if err := MaterializeBuiltinPacks(cityPath); err != nil {
-					fmt.Fprintf(stderr, "%s: materialize managed provider: %v\n", name, err) //nolint:errcheck
-					return 1
-				}
-				managedStopScript = gcBeadsBdScriptPath(cityPath)
-			}
-			managedStopEnv = append([]string(nil), providerLifecycleProcessEnv(cityPath, provider)...)
-		}
+	managedStop, err := prepareManagedCityEndpointStop(cityPath, plan.currentState, plan.targetState)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: materialize managed provider: %v\n", name, err) //nolint:errcheck
+		return 1
 	}
 
-	snapshots, err := snapshotCityTopologyFiles(fs, cityPath, plans)
+	snapshots, err := snapshotCityTopologyFiles(fs, cityPath, plan.rigs)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: snapshot canonical files: %v\n", name, err) //nolint:errcheck
 		return 1
 	}
+	if action, err := applyCityEndpointFiles(fs, cityPath, plan); err != nil {
+		writeCityEndpointRollbackError(fs, stderr, snapshots, name, action, err)
+		return 1
+	}
+
+	if err := stopManagedCityEndpoint(cityPath, managedStop); err != nil {
+		action := "stopping managed local provider"
+		if managedStop.script == "" {
+			action = "clearing managed runtime state"
+		}
+		writeCityEndpointRollbackError(fs, stderr, snapshots, name, action, err)
+		return 1
+	}
+
+	printCityEndpointResult(stdout, plan.targetState, plan.rigs)
+	return 0
+}
+
+func loadCityEndpointRequest(fs fsys.FS, cityPath string, opts cityEndpointOptions, stderr io.Writer) (cityEndpointPlan, error) {
+	if err := validateCityEndpointRequest(cityPath, opts); err != nil {
+		return cityEndpointPlan{}, err
+	}
+	return loadCityEndpointPlan(fs, cityPath, opts, stderr)
+}
+
+func validateCityEndpointRequest(cityPath string, opts cityEndpointOptions) error {
+	if err := validateCityEndpointOptions(opts); err != nil {
+		return err
+	}
+	if !cityUsesBdStoreContract(cityPath) {
+		return fmt.Errorf("only supported for bd-backed beads providers")
+	}
+	return nil
+}
+
+func loadCityEndpointPlan(fs fsys.FS, cityPath string, opts cityEndpointOptions, stderr io.Writer) (cityEndpointPlan, error) {
+	rawCfg, err := loadCityConfigForEditFS(fs, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		return cityEndpointPlan{}, fmt.Errorf("loading config: %w", err)
+	}
+	cfg, err := loadCityConfigFS(fs, filepath.Join(cityPath, "city.toml"), stderr)
+	if err != nil {
+		return cityEndpointPlan{}, fmt.Errorf("loading expanded config: %w", err)
+	}
+	tomlCfg := *rawCfg
+	tomlCfg.Rigs = append([]config.Rig(nil), rawCfg.Rigs...)
+	resolveRigPaths(cityPath, cfg.Rigs)
+	currentState, err := resolveOwnerCityConfigState(cityPath, cfg)
+	if err != nil {
+		return cityEndpointPlan{}, err
+	}
+	targetState := requestedCityEndpointState(cfg, currentState, opts)
+	rigs, err := planCityRigEndpointUpdates(cityPath, cfg.Rigs, currentState, targetState)
+	if err != nil {
+		return cityEndpointPlan{}, err
+	}
+	return cityEndpointPlan{tomlCfg: tomlCfg, currentState: currentState, targetState: targetState, rigs: rigs}, nil
+}
+
+func validateCityEndpointPlan(cityPath string, opts cityEndpointOptions, plan *cityEndpointPlan) error {
+	if !opts.External || opts.AdoptUnverified {
+		return nil
+	}
+	if err := validateCityExternalEndpointChange(cityPath, plan.targetState, plan.rigs); err != nil {
+		return err
+	}
+	plan.targetState.EndpointStatus = contract.EndpointStatusVerified
+	for i := range plan.rigs {
+		if plan.rigs[i].Update {
+			plan.rigs[i].Target.EndpointStatus = contract.EndpointStatusVerified
+		}
+	}
+	return nil
+}
+
+func prepareManagedCityEndpointStop(cityPath string, currentState, targetState contract.ConfigState) (managedCityEndpointStop, error) {
+	if currentState.EndpointOrigin != contract.EndpointOriginManagedCity || targetState.EndpointOrigin != contract.EndpointOriginCityCanonical {
+		return managedCityEndpointStop{}, nil
+	}
+	provider := beadsProvider(cityPath)
+	if !strings.HasPrefix(provider, "exec:") || !providerUsesBdStoreContract(provider) {
+		return managedCityEndpointStop{}, nil
+	}
+	stop := managedCityEndpointStop{script: strings.TrimPrefix(provider, "exec:")}
+	configuredProvider := configuredBeadsProviderValue(cityPath)
+	if (configuredProvider == "" || configuredProvider == "bd") && execProviderBase(provider) == "gc-beads-bd" {
+		if err := MaterializeBuiltinPacks(cityPath); err != nil {
+			return managedCityEndpointStop{}, err
+		}
+		stop.script = gcBeadsBdScriptPath(cityPath)
+	}
+	stop.env = append([]string(nil), providerLifecycleProcessEnv(cityPath, provider)...)
+	return stop, nil
+}
+
+func applyCityEndpointFiles(fs fsys.FS, cityPath string, plan cityEndpointPlan) (string, error) {
 	if err := ensureCanonicalScopeMetadataIfPresent(fs, cityPath); err != nil {
-		writeCityEndpointRollbackError(fs, stderr, snapshots, name, "canonicalizing metadata", err)
-		return 1
+		return "canonicalizing metadata", err
 	}
-	if err := ensureCanonicalScopeConfig(fs, cityPath, targetState); err != nil {
-		writeCityEndpointRollbackError(fs, stderr, snapshots, name, "writing canonical config", err)
-		return 1
+	if err := ensureCanonicalScopeConfig(fs, cityPath, plan.targetState); err != nil {
+		return "writing canonical config", err
 	}
-	for _, plan := range plans {
-		if !plan.Update {
+	for _, rig := range plan.rigs {
+		if !rig.Update {
 			continue
 		}
-		if err := ensureCanonicalScopeMetadataIfPresent(fs, plan.Rig.Path); err != nil {
-			writeCityEndpointRollbackError(fs, stderr, snapshots, name, "canonicalizing inherited rig metadata", err)
-			return 1
+		if err := ensureCanonicalScopeMetadataIfPresent(fs, rig.Rig.Path); err != nil {
+			return "canonicalizing inherited rig metadata", err
 		}
-		if err := ensureCanonicalScopeConfig(fs, plan.Rig.Path, plan.Target); err != nil {
-			writeCityEndpointRollbackError(fs, stderr, snapshots, name, "writing inherited rig config", err)
-			return 1
+		if err := ensureCanonicalScopeConfig(fs, rig.Rig.Path, rig.Target); err != nil {
+			return "writing inherited rig config", err
 		}
 	}
-	if err := syncCityEndpointCompatConfig(fs, cityPath, filepath.Join(cityPath, "city.toml"), &tomlCfg, targetState, plans); err != nil {
-		writeCityEndpointRollbackError(fs, stderr, snapshots, name, "writing legacy city.toml endpoint config", err)
-		return 1
+	if err := syncCityEndpointCompatConfig(fs, cityPath, filepath.Join(cityPath, "city.toml"), &plan.tomlCfg, plan.targetState, plan.rigs); err != nil {
+		return "writing legacy city.toml endpoint config", err
 	}
-	if err := syncCityManagedPortArtifacts(fs, cityPath, targetState, plans); err != nil {
-		writeCityEndpointRollbackError(fs, stderr, snapshots, name, "syncing managed port artifacts", err)
-		return 1
+	if err := syncCityManagedPortArtifacts(fs, cityPath, plan.targetState, plan.rigs); err != nil {
+		return "syncing managed port artifacts", err
 	}
+	return "", nil
+}
 
-	if managedStopScript != "" {
-		if err := runProviderOpWithEnv(managedStopScript, managedStopEnv, "stop"); err != nil {
-			writeCityEndpointRollbackError(fs, stderr, snapshots, name, "stopping managed local provider", err)
-			return 1
-		}
-		if err := clearManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-			writeCityEndpointRollbackError(fs, stderr, snapshots, name, "clearing managed runtime state", err)
-			return 1
+func stopManagedCityEndpoint(cityPath string, stop managedCityEndpointStop) error {
+	if stop.script != "" {
+		if err := runProviderOpWithEnv(stop.script, stop.env, "stop"); err != nil {
+			return err
 		}
 	}
-
-	printCityEndpointResult(stdout, targetState, plans)
-	return 0
+	if stop.script == "" {
+		return nil
+	}
+	return clearManagedDoltRuntimeStateIfOwned(cityPath)
 }
 
 func cityEndpointCommandName(opts cityEndpointOptions) string {
@@ -258,14 +309,24 @@ func validateExplicitExternalHost(host string) error {
 
 func validateCityEndpointOptions(opts cityEndpointOptions) error {
 	if !opts.External {
-		if strings.TrimSpace(opts.Host) != "" || strings.TrimSpace(opts.Port) != "" || strings.TrimSpace(opts.User) != "" {
-			return fmt.Errorf("use-managed does not accept --host, --port, or --user")
-		}
-		if opts.AdoptUnverified {
-			return fmt.Errorf("--adopt-unverified is only valid with use-external")
-		}
-		return nil
+		return validateManagedCityEndpointOptions(opts)
 	}
+	return validateExternalCityEndpointOptions(opts)
+}
+
+// validateManagedCityEndpointOptions validates use-managed flags.
+func validateManagedCityEndpointOptions(opts cityEndpointOptions) error {
+	if strings.TrimSpace(opts.Host) != "" || strings.TrimSpace(opts.Port) != "" || strings.TrimSpace(opts.User) != "" {
+		return fmt.Errorf("use-managed does not accept --host, --port, or --user")
+	}
+	if opts.AdoptUnverified {
+		return fmt.Errorf("--adopt-unverified is only valid with use-external")
+	}
+	return nil
+}
+
+// validateExternalCityEndpointOptions validates use-external flags.
+func validateExternalCityEndpointOptions(opts cityEndpointOptions) error {
 	host := strings.TrimSpace(opts.Host)
 	if host == "" {
 		return fmt.Errorf("use-external requires --host")
@@ -404,47 +465,12 @@ func snapshotCityManagedPortFiles(fs fsys.FS, cityPath string, plans []cityRigEn
 }
 
 func syncCityEndpointCompatConfig(fs fsys.FS, cityPath, tomlPath string, cfg *config.City, targetState contract.ConfigState, plans []cityRigEndpointPlan) error {
-	changed := false
-	if targetState.EndpointOrigin == contract.EndpointOriginCityCanonical {
-		host := strings.TrimSpace(targetState.DoltHost)
-		port, err := strconv.Atoi(strings.TrimSpace(targetState.DoltPort))
-		if err != nil {
-			return fmt.Errorf("invalid canonical city endpoint port %q: %w", targetState.DoltPort, err)
-		}
-		if cfg.Dolt.Host != host {
-			cfg.Dolt.Host = host
-			changed = true
-		}
-		if cfg.Dolt.Port != port {
-			cfg.Dolt.Port = port
-			changed = true
-		}
-	} else if cfg.Dolt.Host != "" || cfg.Dolt.Port != 0 {
-		cfg.Dolt = config.DoltConfig{}
-		changed = true
+	changed, err := syncCityDoltCompat(cfg, targetState)
+	if err != nil {
+		return err
 	}
-
-	for i := range cfg.Rigs {
-		rigPath := cfg.Rigs[i].Path
-		if !filepath.IsAbs(rigPath) {
-			rigPath = filepath.Join(cityPath, rigPath)
-		}
-		for _, plan := range plans {
-			if !plan.Update || !samePath(rigPath, plan.Rig.Path) {
-				continue
-			}
-			host := strings.TrimSpace(plan.Target.DoltHost)
-			port := strings.TrimSpace(plan.Target.DoltPort)
-			if cfg.Rigs[i].DoltHost != host {
-				cfg.Rigs[i].DoltHost = host
-				changed = true
-			}
-			if cfg.Rigs[i].DoltPort != port {
-				cfg.Rigs[i].DoltPort = port
-				changed = true
-			}
-			break
-		}
+	if syncCityRigCompat(cityPath, cfg, plans) {
+		changed = true
 	}
 	if !changed {
 		return nil
@@ -452,14 +478,62 @@ func syncCityEndpointCompatConfig(fs fsys.FS, cityPath, tomlPath string, cfg *co
 	return writeCityConfigForEditFS(fs, tomlPath, cfg)
 }
 
-func syncCityManagedPortArtifacts(fs fsys.FS, cityPath string, cityState contract.ConfigState, plans []cityRigEndpointPlan) error {
-	managedPort := ""
-	if cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
-		port, err := readManagedRuntimePublishedPort(cityPath)
-		if err == nil {
-			managedPort = port
+func syncCityDoltCompat(cfg *config.City, targetState contract.ConfigState) (bool, error) {
+	if targetState.EndpointOrigin != contract.EndpointOriginCityCanonical {
+		if cfg.Dolt.Host == "" && cfg.Dolt.Port == 0 {
+			return false, nil
+		}
+		cfg.Dolt = config.DoltConfig{}
+		return true, nil
+	}
+	host := strings.TrimSpace(targetState.DoltHost)
+	port, err := strconv.Atoi(strings.TrimSpace(targetState.DoltPort))
+	if err != nil {
+		return false, fmt.Errorf("invalid canonical city endpoint port %q: %w", targetState.DoltPort, err)
+	}
+	changed := false
+	if cfg.Dolt.Host != host {
+		cfg.Dolt.Host = host
+		changed = true
+	}
+	if cfg.Dolt.Port != port {
+		cfg.Dolt.Port = port
+		changed = true
+	}
+	return changed, nil
+}
+
+func syncCityRigCompat(cityPath string, cfg *config.City, plans []cityRigEndpointPlan) bool {
+	changed := false
+	for i := range cfg.Rigs {
+		rigPath := cfg.Rigs[i].Path
+		if !filepath.IsAbs(rigPath) {
+			rigPath = filepath.Join(cityPath, rigPath)
+		}
+		if syncCityRigCompatEntry(&cfg.Rigs[i], rigPath, plans) {
+			changed = true
 		}
 	}
+	return changed
+}
+
+func syncCityRigCompatEntry(rig *config.Rig, rigPath string, plans []cityRigEndpointPlan) bool {
+	for _, plan := range plans {
+		if !plan.Update || !samePath(rigPath, plan.Rig.Path) {
+			continue
+		}
+		host := strings.TrimSpace(plan.Target.DoltHost)
+		port := strings.TrimSpace(plan.Target.DoltPort)
+		changed := rig.DoltHost != host || rig.DoltPort != port
+		rig.DoltHost = host
+		rig.DoltPort = port
+		return changed
+	}
+	return false
+}
+
+func syncCityManagedPortArtifacts(fs fsys.FS, cityPath string, cityState contract.ConfigState, plans []cityRigEndpointPlan) error {
+	managedPort := managedCityEndpointPort(cityPath, cityState)
 	if managedPort != "" {
 		if err := writeDoltPortFileStrict(fs, cityPath, managedPort); err != nil {
 			return err
@@ -468,17 +542,29 @@ func syncCityManagedPortArtifacts(fs fsys.FS, cityPath string, cityState contrac
 		return err
 	}
 	for _, plan := range plans {
-		if managedPort != "" && plan.Update && plan.Target.EndpointOrigin == contract.EndpointOriginInheritedCity {
-			if err := writeDoltPortFileStrict(fs, plan.Rig.Path, managedPort); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := removeDoltPortFileStrict(plan.Rig.Path); err != nil {
+		if err := syncCityRigPortArtifact(fs, plan, managedPort); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func managedCityEndpointPort(cityPath string, cityState contract.ConfigState) string {
+	if cityState.EndpointOrigin != contract.EndpointOriginManagedCity {
+		return ""
+	}
+	port, err := readManagedRuntimePublishedPort(cityPath)
+	if err != nil {
+		return ""
+	}
+	return port
+}
+
+func syncCityRigPortArtifact(fs fsys.FS, plan cityRigEndpointPlan, managedPort string) error {
+	if managedPort != "" && plan.Update && plan.Target.EndpointOrigin == contract.EndpointOriginInheritedCity {
+		return writeDoltPortFileStrict(fs, plan.Rig.Path, managedPort)
+	}
+	return removeDoltPortFileStrict(plan.Rig.Path)
 }
 
 func printCityEndpointDryRun(stdout io.Writer, current, target contract.ConfigState, plans []cityRigEndpointPlan) {

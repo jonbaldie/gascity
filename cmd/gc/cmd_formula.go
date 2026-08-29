@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/formula"
 	"github.com/gastownhall/gascity/internal/molecule"
@@ -40,37 +42,11 @@ configured via packs and formulas_dir settings.`,
 				return nil
 			}
 
-			// Scan search paths for canonical and legacy formula TOML files,
-			// deduplicating by name (last path wins, matching formula layer
-			// resolution order).
-			winners := make(map[string]bool)
-			for _, dir := range paths {
-				entries, err := os.ReadDir(dir)
-				if err != nil {
-					continue
-				}
-				for _, e := range entries {
-					if e.IsDir() {
-						continue
-					}
-					name, ok := formula.TrimTOMLFilename(e.Name())
-					if !ok {
-						continue
-					}
-					winners[name] = true
-				}
-			}
-
-			if len(winners) == 0 {
+			names := formulaNamesFromPaths(paths)
+			if len(names) == 0 {
 				_, _ = fmt.Fprintln(stdout, "No formulas found.")
 				return nil
 			}
-
-			names := make([]string, 0, len(winners))
-			for name := range winners {
-				names = append(names, name)
-			}
-			slices.Sort(names)
 
 			for _, name := range names {
 				_, _ = fmt.Fprintln(stdout, name)
@@ -78,6 +54,33 @@ configured via packs and formulas_dir settings.`,
 			return nil
 		},
 	}
+}
+
+func formulaNamesFromPaths(paths []string) []string {
+	winners := make(map[string]bool)
+	for _, dir := range paths {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name, ok := formula.TrimTOMLFilename(entry.Name())
+			if !ok {
+				continue
+			}
+			winners[name] = true
+		}
+	}
+
+	names := make([]string, 0, len(winners))
+	for name := range winners {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func newFormulaShowCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -131,105 +134,7 @@ Examples:
 				)
 			}
 
-			_, _ = fmt.Fprintf(stdout, "Formula: %s\n", recipe.Name)
-			if recipe.Description != "" {
-				desc := recipe.Description
-				if len(displayVars) > 0 {
-					desc = formula.Substitute(desc, displayVars)
-				}
-				_, _ = fmt.Fprintf(stdout, "Description: %s\n", desc)
-			}
-			if recipe.Phase != "" {
-				_, _ = fmt.Fprintf(stdout, "Phase: %s\n", recipe.Phase)
-			}
-			if recipe.RootOnly {
-				_, _ = fmt.Fprintln(stdout, "Root only: true")
-			}
-			if len(recipe.Vars) > 0 {
-				names := make([]string, 0, len(recipe.Vars))
-				for name := range recipe.Vars {
-					names = append(names, name)
-				}
-				slices.Sort(names)
-
-				requiredNames := make([]string, 0, len(names))
-				optionalNames := make([]string, 0, len(names))
-				for _, name := range names {
-					def := recipe.Vars[name]
-					if def != nil && def.Required {
-						requiredNames = append(requiredNames, name)
-						continue
-					}
-					optionalNames = append(optionalNames, name)
-				}
-
-				if len(requiredNames) > 0 {
-					_, _ = fmt.Fprintln(stdout, "\nRequired vars:")
-					for _, name := range requiredNames {
-						def := recipe.Vars[name]
-						_, _ = fmt.Fprintf(stdout, "  {{%s}}: %s\n", name, def.Description)
-					}
-				}
-				if len(optionalNames) > 0 {
-					header := "\nVariables:"
-					if len(requiredNames) > 0 {
-						header = "\nOptional vars:"
-					}
-					_, _ = fmt.Fprintln(stdout, header)
-					for _, name := range optionalNames {
-						def := recipe.Vars[name]
-						var attrs []string
-						if def != nil && def.Default != nil {
-							attrs = append(attrs, "default="+*def.Default)
-						}
-						attrStr := ""
-						if len(attrs) > 0 {
-							attrStr = " (" + strings.Join(attrs, ", ") + ")"
-						}
-						_, _ = fmt.Fprintf(stdout, "  {{%s}}: %s%s\n", name, def.Description, attrStr)
-					}
-				}
-			}
-
-			displayCount := len(recipe.Steps)
-			for _, s := range recipe.Steps {
-				if s.IsRoot {
-					displayCount--
-				}
-			}
-			_, _ = fmt.Fprintf(stdout, "\nSteps (%d):\n", displayCount)
-			for i, step := range recipe.Steps {
-				if step.IsRoot {
-					continue
-				}
-				title := step.Title
-				if len(displayVars) > 0 {
-					title = formula.Substitute(title, displayVars)
-				}
-
-				typeStr := ""
-				if step.Type != "" && step.Type != "task" {
-					typeStr = fmt.Sprintf(" (%s)", step.Type)
-				}
-
-				var blockDeps []string
-				for _, dep := range recipe.Deps {
-					if dep.StepID == step.ID && dep.Type == "blocks" {
-						blockDeps = append(blockDeps, dep.DependsOnID)
-					}
-				}
-				depStr := ""
-				if len(blockDeps) > 0 {
-					depStr = fmt.Sprintf(" [needs: %s]", strings.Join(blockDeps, ", "))
-				}
-
-				connector := "├──"
-				if i == len(recipe.Steps)-1 {
-					connector = "└──"
-				}
-
-				_, _ = fmt.Fprintf(stdout, "  %s %s: %s%s%s\n", connector, step.ID, title, typeStr, depStr)
-			}
+			renderFormulaRecipe(stdout, recipe, displayVars)
 
 			return nil
 		},
@@ -237,6 +142,125 @@ Examples:
 
 	cmd.Flags().StringArray("var", nil, "variable substitution for preview (key=value)")
 	return cmd
+}
+
+func renderFormulaRecipe(stdout io.Writer, recipe *formula.Recipe, displayVars map[string]string) {
+	_, _ = fmt.Fprintf(stdout, "Formula: %s\n", recipe.Name)
+	if recipe.Description != "" {
+		description := recipe.Description
+		if len(displayVars) > 0 {
+			description = formula.Substitute(description, displayVars)
+		}
+		_, _ = fmt.Fprintf(stdout, "Description: %s\n", description)
+	}
+	if recipe.Phase != "" {
+		_, _ = fmt.Fprintf(stdout, "Phase: %s\n", recipe.Phase)
+	}
+	if recipe.RootOnly {
+		_, _ = fmt.Fprintln(stdout, "Root only: true")
+	}
+	renderFormulaVariables(stdout, recipe)
+	renderFormulaSteps(stdout, recipe, displayVars)
+}
+
+func renderFormulaVariables(stdout io.Writer, recipe *formula.Recipe) {
+	if len(recipe.Vars) == 0 {
+		return
+	}
+	names := make([]string, 0, len(recipe.Vars))
+	for name := range recipe.Vars {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	requiredNames, optionalNames := splitFormulaVariableNames(names, recipe.Vars)
+	writeRequiredFormulaVariables(stdout, recipe, requiredNames)
+	writeOptionalFormulaVariables(stdout, recipe, requiredNames, optionalNames)
+}
+
+func splitFormulaVariableNames(names []string, vars map[string]*formula.VarDef) ([]string, []string) {
+	requiredNames := make([]string, 0, len(names))
+	optionalNames := make([]string, 0, len(names))
+	for _, name := range names {
+		def := vars[name]
+		if def != nil && def.Required {
+			requiredNames = append(requiredNames, name)
+			continue
+		}
+		optionalNames = append(optionalNames, name)
+	}
+	return requiredNames, optionalNames
+}
+
+func writeRequiredFormulaVariables(stdout io.Writer, recipe *formula.Recipe, names []string) {
+	if len(names) > 0 {
+		_, _ = fmt.Fprintln(stdout, "\nRequired vars:")
+		for _, name := range names {
+			def := recipe.Vars[name]
+			_, _ = fmt.Fprintf(stdout, "  {{%s}}: %s\n", name, def.Description)
+		}
+	}
+}
+
+func writeOptionalFormulaVariables(stdout io.Writer, recipe *formula.Recipe, requiredNames, optionalNames []string) {
+	if len(optionalNames) == 0 {
+		return
+	}
+	header := "\nVariables:"
+	if len(requiredNames) > 0 {
+		header = "\nOptional vars:"
+	}
+	_, _ = fmt.Fprintln(stdout, header)
+	for _, name := range optionalNames {
+		def := recipe.Vars[name]
+		attrStr := ""
+		if def != nil && def.Default != nil {
+			attrStr = " (default=" + *def.Default + ")"
+		}
+		_, _ = fmt.Fprintf(stdout, "  {{%s}}: %s%s\n", name, def.Description, attrStr)
+	}
+}
+
+func renderFormulaSteps(stdout io.Writer, recipe *formula.Recipe, displayVars map[string]string) {
+	displayCount := len(recipe.Steps)
+	for _, step := range recipe.Steps {
+		if step.IsRoot {
+			displayCount--
+		}
+	}
+	_, _ = fmt.Fprintf(stdout, "\nSteps (%d):\n", displayCount)
+	for i, step := range recipe.Steps {
+		if step.IsRoot {
+			continue
+		}
+		title := step.Title
+		if len(displayVars) > 0 {
+			title = formula.Substitute(title, displayVars)
+		}
+		typeStr := ""
+		if step.Type != "" && step.Type != "task" {
+			typeStr = fmt.Sprintf(" (%s)", step.Type)
+		}
+		depStr := formulaStepDependencyText(recipe, step.ID)
+		connector := "├──"
+		if i == len(recipe.Steps)-1 {
+			connector = "└──"
+		}
+		_, _ = fmt.Fprintf(stdout, "  %s %s: %s%s%s\n", connector, step.ID, title, typeStr, depStr)
+	}
+}
+
+func formulaStepDependencyText(recipe *formula.Recipe, stepID string) string {
+	var blockDeps []string
+	for _, dep := range recipe.Deps {
+		if dep.StepID == stepID && dep.Type == "blocks" {
+			blockDeps = append(blockDeps, dep.DependsOnID)
+		}
+	}
+	if len(blockDeps) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" [needs: %s]", strings.Join(blockDeps, ", "))
 }
 
 func newFormulaCookCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -259,77 +283,12 @@ DAG expansion — any agent, script, or workflow step can call it to expand a
 bead into a sub-workflow at runtime.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cityPath, err := resolveCity()
-			if err != nil {
-				return err
-			}
-			cfg, err := loadCityConfig(cityPath, stderr)
-			if err != nil {
-				return err
-			}
-			scope, err := resolveFormulaScope(cfg, cityPath)
-			if err != nil {
-				return err
-			}
-			store, err := openStoreAtForCity(scope.storeRoot, cityPath)
-			if err != nil {
-				return err
-			}
-
-			cookVars := parseFormulaVars(vars)
-
-			if attach != "" {
-				recipe, err := formula.CompileWithoutRuntimeVarValidation(cmd.Context(), args[0], scope.searchPaths, cookVars)
-				if err != nil {
-					return fmt.Errorf("compile: %w", err)
-				}
-
-				result, err := molecule.Attach(cmd.Context(), store, recipe, attach, molecule.AttachOptions{
-					Title: title,
-					Vars:  cookVars,
-				})
-				if err != nil {
-					return err
-				}
-
-				_, _ = fmt.Fprintf(stdout, "Attached: %s -> %s (root: %s)\n", attach, result.RootID, result.WorkflowRootID)
-				_, _ = fmt.Fprintf(stdout, "Root: %s\n", result.RootID)
-				_, _ = fmt.Fprintf(stdout, "Created: %d\n", result.Created)
-
-				// Poke control dispatcher to pick up new beads
-				_ = pokeControlDispatch(cityPath)
-				return nil
-			}
-
-			result, err := molecule.Cook(cmd.Context(), store, args[0], scope.searchPaths, molecule.Options{
-				Title: title,
-				Vars:  cookVars,
+			return runFormulaCook(cmd.Context(), args[0], stdout, stderr, formulaCookOptions{
+				Title:    title,
+				Vars:     vars,
+				Metadata: metadata,
+				Attach:   attach,
 			})
-			if err != nil {
-				return err
-			}
-
-			rootMeta, err := parseMetadataArgs(metadata)
-			if err != nil {
-				return err
-			}
-			if len(rootMeta) > 0 {
-				if err := store.SetMetadataBatch(result.RootID, rootMeta); err != nil {
-					return fmt.Errorf("setting root metadata on %s: %w", result.RootID, err)
-				}
-			}
-
-			_, _ = fmt.Fprintf(stdout, "Root: %s\n", result.RootID)
-			_, _ = fmt.Fprintf(stdout, "Created: %d\n", result.Created)
-			keys := make([]string, 0, len(result.IDMapping))
-			for stepID := range result.IDMapping {
-				keys = append(keys, stepID)
-			}
-			slices.Sort(keys)
-			for _, stepID := range keys {
-				_, _ = fmt.Fprintf(stdout, "%s -> %s\n", stepID, result.IDMapping[stepID])
-			}
-			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&title, "title", "t", "", "override root bead title")
@@ -337,6 +296,88 @@ bead into a sub-workflow at runtime.`,
 	cmd.Flags().StringArrayVar(&metadata, "meta", nil, "set root bead metadata after cook (key=value, repeatable)")
 	cmd.Flags().StringVar(&attach, "attach", "", "attach sub-DAG to existing bead (bead gains blocking dep on sub-DAG root)")
 	return cmd
+}
+
+type formulaCookOptions struct {
+	Title    string
+	Vars     []string
+	Metadata []string
+	Attach   string
+}
+
+func runFormulaCook(ctx context.Context, name string, stdout, stderr io.Writer, opts formulaCookOptions) error {
+	cityPath, scope, store, err := resolveFormulaCookStore(stderr)
+	if err != nil {
+		return err
+	}
+	cookVars := parseFormulaVars(opts.Vars)
+	if opts.Attach != "" {
+		return attachFormula(ctx, cityPath, name, scope, store, stdout, opts.Title, opts.Attach, cookVars)
+	}
+	return cookFormula(ctx, name, scope, store, stdout, opts.Title, opts.Metadata, cookVars)
+}
+
+func resolveFormulaCookStore(stderr io.Writer) (string, formulaScope, beads.Store, error) {
+	cityPath, err := resolveCity()
+	if err != nil {
+		return "", formulaScope{}, nil, err
+	}
+	cfg, err := loadCityConfig(cityPath, stderr)
+	if err != nil {
+		return "", formulaScope{}, nil, err
+	}
+	scope, err := resolveFormulaScope(cfg, cityPath)
+	if err != nil {
+		return "", formulaScope{}, nil, err
+	}
+	store, err := openStoreAtForCity(scope.storeRoot, cityPath)
+	if err != nil {
+		return "", formulaScope{}, nil, err
+	}
+	return cityPath, scope, store, nil
+}
+
+func attachFormula(ctx context.Context, cityPath, name string, scope formulaScope, store beads.Store, stdout io.Writer, title, attach string, vars map[string]string) error {
+	recipe, err := formula.CompileWithoutRuntimeVarValidation(ctx, name, scope.searchPaths, vars)
+	if err != nil {
+		return fmt.Errorf("compile: %w", err)
+	}
+	result, err := molecule.Attach(ctx, store, recipe, attach, molecule.AttachOptions{Title: title, Vars: vars})
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "Attached: %s -> %s (root: %s)\n", attach, result.RootID, result.WorkflowRootID)
+	_, _ = fmt.Fprintf(stdout, "Root: %s\n", result.RootID)
+	_, _ = fmt.Fprintf(stdout, "Created: %d\n", result.Created)
+	_ = pokeControlDispatch(cityPath)
+	return nil
+}
+
+func cookFormula(ctx context.Context, name string, scope formulaScope, store beads.Store, stdout io.Writer, title string, metadata []string, vars map[string]string) error {
+	result, err := molecule.Cook(ctx, store, name, scope.searchPaths, molecule.Options{Title: title, Vars: vars})
+	if err != nil {
+		return err
+	}
+	rootMeta, err := parseMetadataArgs(metadata)
+	if err != nil {
+		return err
+	}
+	if len(rootMeta) > 0 {
+		if err := store.SetMetadataBatch(result.RootID, rootMeta); err != nil {
+			return fmt.Errorf("setting root metadata on %s: %w", result.RootID, err)
+		}
+	}
+	_, _ = fmt.Fprintf(stdout, "Root: %s\n", result.RootID)
+	_, _ = fmt.Fprintf(stdout, "Created: %d\n", result.Created)
+	keys := make([]string, 0, len(result.IDMapping))
+	for stepID := range result.IDMapping {
+		keys = append(keys, stepID)
+	}
+	slices.Sort(keys)
+	for _, stepID := range keys {
+		_, _ = fmt.Fprintf(stdout, "%s -> %s\n", stepID, result.IDMapping[stepID])
+	}
+	return nil
 }
 
 func parseFormulaVars(varFlags []string) map[string]string {
@@ -383,7 +424,7 @@ type formulaScope struct {
 // invocation should run. Priority: --rig flag > enclosing rig from cwd >
 // city.
 func resolveFormulaScope(cfg *config.City, cityPath string) (formulaScope, error) {
-	if name := strings.TrimSpace(rigFlag); name != "" {
+	if name := strings.TrimSpace(rigFlag.String()); name != "" {
 		rig, ok := rigByName(cfg, name)
 		if !ok {
 			return formulaScope{}, fmt.Errorf("rig %q not found", name)

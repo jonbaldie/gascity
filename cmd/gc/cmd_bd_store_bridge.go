@@ -57,6 +57,13 @@ type bdStoreBridgeBead struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+type bdStoreBridgeFlags struct {
+	dir  string
+	host string
+	port string
+	user string
+}
+
 func newBdStoreBridgeCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                "bd-store-bridge <op> [args...]",
@@ -80,9 +87,10 @@ func newBdStoreBridgeCmd(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func parseBdStoreBridgeCommandArgs(args []string) (op string, opArgs []string, dir, host, port, user string, err error) {
-	user = "root"
+	flags := bdStoreBridgeFlags{user: "root"}
 	i := 0
-	for i < len(args) {
+	argCount := len(args)
+	for i < argCount {
 		arg := args[i]
 		if arg == "--" {
 			i++
@@ -91,32 +99,48 @@ func parseBdStoreBridgeCommandArgs(args []string) (op string, opArgs []string, d
 		if !strings.HasPrefix(arg, "-") {
 			break
 		}
-		name, value, hasValue := strings.Cut(arg, "=")
-		if !hasValue {
-			if i+1 >= len(args) {
-				return "", nil, "", "", "", "", fmt.Errorf("flag %s requires a value", name)
-			}
-			value = args[i+1]
-			i++
+		name, value, next, flagErr := parseBdStoreBridgeFlag(args, i)
+		if flagErr != nil {
+			return "", nil, "", "", "", "", flagErr
 		}
-		switch name {
-		case "--dir":
-			dir = value
-		case "--host":
-			host = value
-		case "--port":
-			port = value
-		case "--user":
-			user = value
-		default:
-			return "", nil, "", "", "", "", fmt.Errorf("unknown bridge flag %s", name)
+		if err := applyBdStoreBridgeFlag(&flags, name, value); err != nil {
+			return "", nil, "", "", "", "", err
 		}
-		i++
+		i = next
 	}
 	if i >= len(args) {
 		return "", nil, "", "", "", "", fmt.Errorf("usage: bd-store-bridge --dir <dir> --host <host> --port <port> <op> [args...]")
 	}
-	return args[i], args[i+1:], dir, host, port, user, nil
+	return args[i], args[i+1:], flags.dir, flags.host, flags.port, flags.user, nil
+}
+
+// parseBdStoreBridgeFlag reads one bridge flag and its required value.
+func parseBdStoreBridgeFlag(args []string, index int) (string, string, int, error) {
+	name, value, hasValue := strings.Cut(args[index], "=")
+	if hasValue {
+		return name, value, index + 1, nil
+	}
+	if index+1 >= len(args) {
+		return "", "", 0, fmt.Errorf("flag %s requires a value", name)
+	}
+	return name, args[index+1], index + 2, nil
+}
+
+// applyBdStoreBridgeFlag stores one supported bridge flag value.
+func applyBdStoreBridgeFlag(flags *bdStoreBridgeFlags, name, value string) error {
+	switch name {
+	case "--dir":
+		flags.dir = value
+	case "--host":
+		flags.host = value
+	case "--port":
+		flags.port = value
+	case "--user":
+		flags.user = value
+	default:
+		return fmt.Errorf("unknown bridge flag %s", name)
+	}
+	return nil
 }
 
 func bdStoreBridgePassword() string {
@@ -139,158 +163,225 @@ func runBdStoreBridge(op string, args []string, dir, host, port, user string, st
 	}
 	password := bdStoreBridgePassword()
 	store := beads.NewBdStore(dir, beads.ExecCommandRunnerWithEnv(bdStoreBridgeEnv(dir, host, port, user, password)))
-	switch op {
-	case "create":
-		var req bdStoreBridgeCreateRequest
-		if err := decodeJSON(stdin, &req); err != nil {
-			return err
-		}
-		created, err := store.Create(beads.Bead{
-			Title:       req.Title,
-			Type:        req.Type,
-			Priority:    req.Priority,
-			Labels:      req.Labels,
-			ParentID:    req.ParentID,
-			Ref:         req.Ref,
-			Needs:       req.Needs,
-			Description: req.Description,
-			Assignee:    req.Assignee,
-			From:        req.From,
-			Metadata:    req.Metadata,
-		})
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBead(created))
-	case "get":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: get <id>")
-		}
-		bead, err := store.Get(args[0])
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBead(bead))
-	case "update":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: update <id>")
-		}
-		var req bdStoreBridgeUpdateRequest
-		if err := decodeJSON(stdin, &req); err != nil {
-			return err
-		}
-		return store.Update(args[0], beads.UpdateOpts{
-			Title:        req.Title,
-			Status:       req.Status,
-			Type:         req.Type,
-			Priority:     req.Priority,
-			Description:  req.Description,
-			ParentID:     req.ParentID,
-			Assignee:     req.Assignee,
-			Labels:       req.Labels,
-			RemoveLabels: req.RemoveLabels,
-			Metadata:     req.Metadata,
-		})
-	case "close":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: close <id>")
-		}
-		return store.Close(args[0])
-	case "list":
-		query := beads.ListQuery{AllowScan: true}
-		for _, arg := range args {
-			switch {
-			case strings.HasPrefix(arg, "--status="):
-				query.Status = strings.TrimPrefix(arg, "--status=")
-			case strings.HasPrefix(arg, "--assignee="):
-				query.Assignee = strings.TrimPrefix(arg, "--assignee=")
-			case strings.HasPrefix(arg, "--type="):
-				query.Type = strings.TrimPrefix(arg, "--type=")
-			case strings.HasPrefix(arg, "--limit="):
-				parsed, err := strconv.Atoi(strings.TrimPrefix(arg, "--limit="))
-				if err != nil {
-					return fmt.Errorf("parse limit %q: %w", arg, err)
-				}
-				query.Limit = parsed
-			}
-		}
-		items, err := store.List(query)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBeads(items))
-	case "ready":
-		items, err := beads.ReadyLive(store)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBeads(items))
-	case "children":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: children <parent-id>")
-		}
-		items, err := store.Children(args[0], beads.IncludeClosed)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBeads(items))
-	case "list-by-label":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: list-by-label <label> [limit]")
-		}
-		limit := 0
-		if len(args) > 1 && strings.TrimSpace(args[1]) != "" {
-			parsed, err := strconv.Atoi(args[1])
-			if err != nil {
-				return fmt.Errorf("parse limit %q: %w", args[1], err)
-			}
-			limit = parsed
-		}
-		items, err := store.ListByLabel(args[0], limit, beads.IncludeClosed)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, bridgeBeads(items))
-	case "set-metadata":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: set-metadata <id> <key>")
-		}
-		value, err := io.ReadAll(stdin)
-		if err != nil {
-			return fmt.Errorf("read stdin: %w", err)
-		}
-		return store.SetMetadata(args[0], args[1], string(value))
-	case "delete":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: delete <id>")
-		}
-		return store.Delete(args[len(args)-1])
-	case "dep-add":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: dep-add <issue-id> <depends-on-id> <type>")
-		}
-		return store.DepAdd(args[0], args[1], args[2])
-	case "dep-remove":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: dep-remove <issue-id> <depends-on-id>")
-		}
-		return store.DepRemove(args[0], args[1])
-	case "dep-list":
-		if len(args) < 1 {
-			return fmt.Errorf("usage: dep-list <id> [direction]")
-		}
-		direction := ""
-		if len(args) > 1 {
-			direction = args[1]
-		}
-		deps, err := store.DepList(args[0], direction)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, deps)
-	default:
-		return fmt.Errorf("unsupported operation %q", op)
+	return runBdStoreBridgeOperation(op, store, args, stdin, stdout)
+}
+
+type bdStoreBridgeOperation func(beads.Store, []string, io.Reader, io.Writer) error
+
+func runBdStoreBridgeOperation(op string, store beads.Store, args []string, stdin io.Reader, stdout io.Writer) error {
+	operations := []struct {
+		name string
+		run  bdStoreBridgeOperation
+	}{
+		{name: "create", run: runBdStoreBridgeCreate},
+		{name: "get", run: runBdStoreBridgeGet},
+		{name: "update", run: runBdStoreBridgeUpdate},
+		{name: "close", run: runBdStoreBridgeClose},
+		{name: "list", run: runBdStoreBridgeList},
+		{name: "ready", run: runBdStoreBridgeReady},
+		{name: "children", run: runBdStoreBridgeChildren},
+		{name: "list-by-label", run: runBdStoreBridgeListByLabel},
+		{name: "set-metadata", run: runBdStoreBridgeSetMetadata},
+		{name: "delete", run: runBdStoreBridgeDelete},
+		{name: "dep-add", run: runBdStoreBridgeDepAdd},
+		{name: "dep-remove", run: runBdStoreBridgeDepRemove},
+		{name: "dep-list", run: runBdStoreBridgeDepList},
 	}
+	for _, operation := range operations {
+		if operation.name == op {
+			return operation.run(store, args, stdin, stdout)
+		}
+	}
+	return fmt.Errorf("unsupported operation %q", op)
+}
+
+func runBdStoreBridgeCreate(store beads.Store, _ []string, stdin io.Reader, stdout io.Writer) error {
+	var req bdStoreBridgeCreateRequest
+	if err := decodeJSON(stdin, &req); err != nil {
+		return err
+	}
+	created, err := store.Create(beads.Bead{
+		Title:       req.Title,
+		Type:        req.Type,
+		Priority:    req.Priority,
+		Labels:      req.Labels,
+		ParentID:    req.ParentID,
+		Ref:         req.Ref,
+		Needs:       req.Needs,
+		Description: req.Description,
+		Assignee:    req.Assignee,
+		From:        req.From,
+		Metadata:    req.Metadata,
+	})
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBead(created))
+}
+
+func runBdStoreBridgeGet(store beads.Store, args []string, _ io.Reader, stdout io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: get <id>")
+	}
+	bead, err := store.Get(args[0])
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBead(bead))
+}
+
+func runBdStoreBridgeUpdate(store beads.Store, args []string, stdin io.Reader, _ io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: update <id>")
+	}
+	var req bdStoreBridgeUpdateRequest
+	if err := decodeJSON(stdin, &req); err != nil {
+		return err
+	}
+	return store.Update(args[0], beads.UpdateOpts{
+		Title:        req.Title,
+		Status:       req.Status,
+		Type:         req.Type,
+		Priority:     req.Priority,
+		Description:  req.Description,
+		ParentID:     req.ParentID,
+		Assignee:     req.Assignee,
+		Labels:       req.Labels,
+		RemoveLabels: req.RemoveLabels,
+		Metadata:     req.Metadata,
+	})
+}
+
+func runBdStoreBridgeClose(store beads.Store, args []string, _ io.Reader, _ io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: close <id>")
+	}
+	return store.Close(args[0])
+}
+
+func runBdStoreBridgeList(store beads.Store, args []string, _ io.Reader, stdout io.Writer) error {
+	query, err := parseBdStoreBridgeListQuery(args)
+	if err != nil {
+		return err
+	}
+	items, err := store.List(query)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBeads(items))
+}
+
+func parseBdStoreBridgeListQuery(args []string) (beads.ListQuery, error) {
+	query := beads.ListQuery{AllowScan: true}
+	for _, arg := range args {
+		switch {
+		case strings.HasPrefix(arg, "--status="):
+			query.Status = strings.TrimPrefix(arg, "--status=")
+		case strings.HasPrefix(arg, "--assignee="):
+			query.Assignee = strings.TrimPrefix(arg, "--assignee=")
+		case strings.HasPrefix(arg, "--type="):
+			query.Type = strings.TrimPrefix(arg, "--type=")
+		case strings.HasPrefix(arg, "--limit="):
+			parsed, err := strconv.Atoi(strings.TrimPrefix(arg, "--limit="))
+			if err != nil {
+				return beads.ListQuery{}, fmt.Errorf("parse limit %q: %w", arg, err)
+			}
+			query.Limit = parsed
+		}
+	}
+	return query, nil
+}
+
+func runBdStoreBridgeReady(store beads.Store, _ []string, _ io.Reader, stdout io.Writer) error {
+	items, err := beads.ReadyLive(store)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBeads(items))
+}
+
+func runBdStoreBridgeChildren(store beads.Store, args []string, _ io.Reader, stdout io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: children <parent-id>")
+	}
+	items, err := store.Children(args[0], beads.IncludeClosed)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBeads(items))
+}
+
+func runBdStoreBridgeListByLabel(store beads.Store, args []string, _ io.Reader, stdout io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: list-by-label <label> [limit]")
+	}
+	limit, err := parseBdStoreBridgeLimit(args)
+	if err != nil {
+		return err
+	}
+	items, err := store.ListByLabel(args[0], limit, beads.IncludeClosed)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, bridgeBeads(items))
+}
+
+func parseBdStoreBridgeLimit(args []string) (int, error) {
+	if len(args) <= 1 || strings.TrimSpace(args[1]) == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(args[1])
+	if err != nil {
+		return 0, fmt.Errorf("parse limit %q: %w", args[1], err)
+	}
+	return limit, nil
+}
+
+func runBdStoreBridgeSetMetadata(store beads.Store, args []string, stdin io.Reader, _ io.Writer) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: set-metadata <id> <key>")
+	}
+	value, err := io.ReadAll(stdin)
+	if err != nil {
+		return fmt.Errorf("read stdin: %w", err)
+	}
+	return store.SetMetadata(args[0], args[1], string(value))
+}
+
+func runBdStoreBridgeDelete(store beads.Store, args []string, _ io.Reader, _ io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: delete <id>")
+	}
+	return store.Delete(args[len(args)-1])
+}
+
+func runBdStoreBridgeDepAdd(store beads.Store, args []string, _ io.Reader, _ io.Writer) error {
+	if len(args) < 3 {
+		return fmt.Errorf("usage: dep-add <issue-id> <depends-on-id> <type>")
+	}
+	return store.DepAdd(args[0], args[1], args[2])
+}
+
+func runBdStoreBridgeDepRemove(store beads.Store, args []string, _ io.Reader, _ io.Writer) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: dep-remove <issue-id> <depends-on-id>")
+	}
+	return store.DepRemove(args[0], args[1])
+}
+
+func runBdStoreBridgeDepList(store beads.Store, args []string, _ io.Reader, stdout io.Writer) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: dep-list <id> [direction]")
+	}
+	direction := ""
+	if len(args) > 1 {
+		direction = args[1]
+	}
+	deps, err := store.DepList(args[0], direction)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, deps)
 }
 
 func bdStoreBridgeEnv(dir, host, port, user, password string) map[string]string {

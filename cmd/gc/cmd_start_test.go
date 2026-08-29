@@ -561,14 +561,16 @@ func TestResolveTemplateFPExtra_StableAcrossBaseAndInstance(t *testing.T) {
 			providers: map[string]config.ProviderSpec{
 				"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
 			},
-			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-			fs:              fsys.OSFS{},
-			rigs:            []config.Rig{},
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			skillCatalog:    &sharedCat,
-			sessionProvider: "tmux",
+			agentBuildState: agentBuildState{
+				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				skillCatalog:    &sharedCat,
+				sessionProvider: "tmux",
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 
@@ -1008,14 +1010,16 @@ func TestResolveTemplateFPExtra_NotEmptyForPoolAgent(t *testing.T) {
 			providers: map[string]config.ProviderSpec{
 				"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
 			},
-			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-			fs:              fsys.OSFS{},
-			rigs:            []config.Rig{},
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			skillCatalog:    skills,
-			sessionProvider: sessionProvider,
+			agentBuildState: agentBuildState{
+				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				skillCatalog:    skills,
+				sessionProvider: sessionProvider,
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 

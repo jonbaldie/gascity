@@ -126,17 +126,44 @@ func doDoctor(fix, verbose bool, stdout, stderr io.Writer) int {
 
 	d := &doctor.Doctor{}
 	ctx := &doctor.CheckContext{CityPath: cityPath, Verbose: verbose}
+	registerDoctorCoreChecks(d)
 
+	cfg, cfgErr := loadCityConfig(cityPath, stderr)
+	registerDoctorConfigChecks(d, cityPath, cfg, cfgErr)
+	registerDoctorPackCacheCheck(d, cityPath, cfg, cfgErr)
+	registerDoctorInfrastructureChecks(d, cityPath)
+
+	controllerRunning := doctor.IsControllerRunning(cityPath)
+	d.Register(doctor.NewControllerCheck(cityPath, controllerRunning))
+	registerDoctorSessionChecks(d, cityPath, cfg, cfgErr, controllerRunning)
+
+	storeFactory := openStoreForCity(cityPath)
+	registerDoctorDataChecks(d, cityPath, cfg, cfgErr, storeFactory)
+	registerDoctorDoltChecks(d, cityPath, cfg, cfgErr)
+	registerDoctorRigChecks(d, cityPath, cfg, cfgErr, storeFactory)
+	d.Register(&doctor.WorktreeCheck{})
+	registerDoctorPackChecks(d, cfg, cfgErr)
+
+	report := d.Run(ctx, stdout, fix)
+	doctor.PrintSummary(stdout, report)
+	if report.Failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func registerDoctorCoreChecks(d *doctor.Doctor) {
 	// Core checks — always run.
 	d.Register(&doctor.CityStructureCheck{})
 	d.Register(&doctor.CityConfigCheck{})
 	registerV2DeprecationChecks(d)
 	d.Register(&doctor.ImplicitImportCacheCheck{})
 	d.Register(&doctor.DeprecatedAttachmentFieldsCheck{})
+}
 
-	// Load config for deeper checks. If it fails, we still run the core
-	// checks above (which will report the parse error).
-	cfg, cfgErr := loadCityConfig(cityPath, stderr)
+func registerDoctorConfigChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error) {
+	// Load config for deeper checks. If it fails, core checks still report the
+	// parse error.
 	if cfgErr == nil {
 		resolveRigPaths(cityPath, cfg.Rigs)
 		if workspaceUsesManagedBdStoreContract(cityPath, cfg.Rigs) {
@@ -155,117 +182,92 @@ func doDoctor(fix, verbose bool, stdout, stderr io.Writer) int {
 	if _, rawCfgErr := loadCityConfigForEditFS(fsys.OSFS{}, filepath.Join(cityPath, "city.toml")); rawCfgErr == nil {
 		d.Register(newImportStateDoctorCheck(cityPath))
 	}
+}
 
-	// System formulas/orders now ship via the core bootstrap pack; pack
-	// materialization and the bootstrap collision checks cover what the
-	// legacy SystemFormulasCheck used to verify.
-
-	// Pack cache check (if config has remote packs).
+func registerDoctorPackCacheCheck(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error) {
 	if cfgErr == nil && len(cfg.Packs) > 0 {
 		d.Register(doctor.NewPackCacheCheck(cfg.Packs, cityPath))
 	}
+}
 
-	// Infrastructure checks — universal dependencies.
-	// dolt/bd/flock are checked by pack doctor scripts (check-bd.sh,
-	// check-dolt.sh) which also verify versions and service health.
+func registerDoctorInfrastructureChecks(d *doctor.Doctor, cityPath string) {
+	// Infrastructure checks — universal dependencies. dolt/bd/flock are
+	// checked by pack doctor scripts, which also verify versions and health.
 	d.Register(doctor.NewBinaryCheck("tmux", "", exec.LookPath))
 	d.Register(doctor.NewBinaryCheck("git", "", exec.LookPath))
 	d.Register(doctor.NewBinaryCheck("jq", "", exec.LookPath))
 	d.Register(doctor.NewBinaryCheck("pgrep", "", exec.LookPath))
 	d.Register(doctor.NewBinaryCheck("lsof", "", exec.LookPath))
-	// beads.role must be set before any bd command runs; check it here so
-	// the missing-role error appears before the downstream data/Dolt checks
-	// that will all fail for the same root cause.
 	if initNeedsBdTooling(cityPath) {
 		d.Register(&doctor.BeadsRoleCheck{})
 	}
+}
 
-	// Controller check + session checks (gated by controller state).
-	controllerRunning := doctor.IsControllerRunning(cityPath)
-	d.Register(doctor.NewControllerCheck(cityPath, controllerRunning))
-
-	if cfgErr == nil && !controllerRunning {
-		cityName := loadedCityName(cfg, cityPath)
-		st := cfg.Workspace.SessionTemplate
-		sp := newSessionProvider()
-
-		d.Register(doctor.NewAgentSessionsCheck(cfg, cityName, st, sp))
-		d.Register(doctor.NewZombieSessionsCheck(cfg, cityName, st, sp))
-		d.Register(doctor.NewOrphanSessionsCheck(cfg, cityName, st, sp))
+func registerDoctorSessionChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error, controllerRunning bool) {
+	if cfgErr != nil || controllerRunning {
+		return
 	}
+	cityName := loadedCityName(cfg, cityPath)
+	st := cfg.Workspace.SessionTemplate
+	sp := newSessionProvider()
+	d.Register(doctor.NewAgentSessionsCheck(cfg, cityName, st, sp))
+	d.Register(doctor.NewZombieSessionsCheck(cfg, cityName, st, sp))
+	d.Register(doctor.NewOrphanSessionsCheck(cfg, cityName, st, sp))
+}
 
-	storeFactory := openStoreForCity(cityPath)
-
-	// Data checks.
-	if cfgErr == nil {
-		d.Register(doctor.NewBDSplitStoreCheck(cityPath))
-		d.Register(doctor.NewBeadsStoreCheck(cityPath, storeFactory))
-		d.Register(&sessionModelDoctorCheck{cfg: cfg, cityPath: cityPath, newStore: storeFactory})
+func registerDoctorDataChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error, storeFactory func(string) (beads.Store, error)) {
+	if cfgErr != nil {
+		return
 	}
+	d.Register(doctor.NewBDSplitStoreCheck(cityPath))
+	d.Register(doctor.NewBeadsStoreCheck(cityPath, storeFactory))
+	d.Register(&sessionModelDoctorCheck{cfg: cfg, cityPath: cityPath, newStore: storeFactory})
+}
+
+func registerDoctorDoltChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error) {
 	skipCityDoltCheck := os.Getenv("GC_DOLT") == "skip" || (!scopeUsesManagedBdStoreContract(cityPath, cityPath) && !workspaceNeedsCityDoltCheck(cityPath, cfg))
 	d.Register(newDoctorDoltServerCheck(cityPath, skipCityDoltCheck))
-	// Managed Dolt ops checks (PR 3). Size + config drift are only
-	// meaningful when the workspace uses the managed bd/Dolt backend; rigs
-	// can inherit the city-managed server even when the city itself is not a
-	// managed bd scope. The version check follows the same gate so file-backed
-	// and external Dolt workspaces do not get irrelevant local-binary warnings.
 	skipManagedDoltCheck := managedDoltOpsCheckSkip(cityPath, cfg, cfgErr)
 	d.Register(doctor.NewDoltNomsSizeCheckForConfig(cityPath, skipManagedDoltCheck, cfg, cfgErr))
 	d.Register(doctor.NewDoltConfigCheckForConfig(cityPath, skipManagedDoltCheck, cfg, cfgErr))
 	d.Register(doctor.NewScopedDoltVersionCheckForConfig(cityPath, skipManagedDoltCheck, cfg, cfgErr))
 	d.Register(&doctor.EventsLogCheck{})
 	d.Register(doctor.NewEventLogSizeCheck())
-
-	// Custom types check — city store.
 	d.Register(doctor.NewCustomTypesCheck(cityPath, "city"))
-	// Runtime issue_prefix must be present in the Dolt config table; YAML alone
-	// is not enough (gastownhall/gascity#1436).
 	d.Register(doctor.NewIssuePrefixCheck(cityPath, "city"))
+}
 
-	// Per-rig checks. Skip suspended rigs — opening their bead store
-	// triggers bd auto-start of orphan Dolt servers (ga-wzk).
-	if cfgErr == nil {
-		for _, rig := range cfg.Rigs {
-			if rig.Suspended {
-				continue
-			}
-			if strings.TrimSpace(rig.Path) == "" {
-				continue
-			}
-			d.Register(doctor.NewRigPathCheck(rig))
-			d.Register(doctor.NewRigGitCheck(rig))
-			d.Register(doctor.NewRigBDSplitStoreCheck(cityPath, rig))
-			d.Register(doctor.NewRigBeadsCheck(cityPath, rig, storeFactory))
-			d.Register(newDoctorRigDoltServerCheck(cityPath, rig, !rigUsesManagedBdStoreContract(cityPath, rig) || os.Getenv("GC_DOLT") == "skip"))
-			// Custom types check — rig store.
-			d.Register(doctor.NewCustomTypesCheck(rig.Path, rig.Name))
-			d.Register(doctor.NewIssuePrefixCheck(rig.Path, rig.Name))
+func registerDoctorRigChecks(d *doctor.Doctor, cityPath string, cfg *config.City, cfgErr error, storeFactory func(string) (beads.Store, error)) {
+	if cfgErr != nil {
+		return
+	}
+	for _, rig := range cfg.Rigs {
+		if rig.Suspended || strings.TrimSpace(rig.Path) == "" {
+			continue
 		}
+		d.Register(doctor.NewRigPathCheck(rig))
+		d.Register(doctor.NewRigGitCheck(rig))
+		d.Register(doctor.NewRigBDSplitStoreCheck(cityPath, rig))
+		d.Register(doctor.NewRigBeadsCheck(cityPath, rig, storeFactory))
+		d.Register(newDoctorRigDoltServerCheck(cityPath, rig, !rigUsesManagedBdStoreContract(cityPath, rig) || os.Getenv("GC_DOLT") == "skip"))
+		d.Register(doctor.NewCustomTypesCheck(rig.Path, rig.Name))
+		d.Register(doctor.NewIssuePrefixCheck(rig.Path, rig.Name))
 	}
+}
 
-	// Worktree integrity check.
-	d.Register(&doctor.WorktreeCheck{})
-
-	// Pack doctor checks — scripts shipped with packs.
-	if cfgErr == nil {
-		for _, entry := range cfg.PackDoctors {
-			d.Register(&doctor.PackScriptCheck{
-				CheckName: entry.PackName + ":" + entry.Name,
-				Script:    entry.RunScript,
-				FixScript: entry.FixScript,
-				PackDir:   entry.PackDir,
-				PackName:  entry.PackName,
-			})
-		}
+func registerDoctorPackChecks(d *doctor.Doctor, cfg *config.City, cfgErr error) {
+	if cfgErr != nil {
+		return
 	}
-
-	report := d.Run(ctx, stdout, fix)
-	doctor.PrintSummary(stdout, report)
-
-	if report.Failed > 0 {
-		return 1
+	for _, entry := range cfg.PackDoctors {
+		d.Register(&doctor.PackScriptCheck{
+			CheckName: entry.PackName + ":" + entry.Name,
+			Script:    entry.RunScript,
+			FixScript: entry.FixScript,
+			PackDir:   entry.PackDir,
+			PackName:  entry.PackName,
+		})
 	}
-	return 0
 }
 
 // collectPackDirs returns all unique pack directories from the city

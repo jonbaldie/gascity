@@ -127,108 +127,92 @@ func ParseCondition(expr string) (*Condition, error) {
 	if expr == "" {
 		return nil, fmt.Errorf("empty condition")
 	}
-
-	// Try file.exists pattern
-	if m := fileExistsPattern.FindStringSubmatch(expr); m != nil {
-		return &Condition{
-			Raw:          expr,
-			Type:         ConditionTypeExternal,
-			ExternalType: "file.exists",
-			ExternalArg:  m[1],
-		}, nil
-	}
-
-	// Try env pattern
-	if m := envPattern.FindStringSubmatch(expr); m != nil {
-		return &Condition{
-			Raw:          expr,
-			Type:         ConditionTypeExternal,
-			ExternalType: "env",
-			ExternalArg:  m[1],
-			Operator:     Operator(m[2]),
-			Value:        unquote(m[3]),
-		}, nil
-	}
-
-	// Try aggregate pattern: children(step).all(status == 'complete')
-	if m := aggregatePattern.FindStringSubmatch(expr); m != nil {
-		innerCond, err := ParseCondition(m[4])
+	for _, parse := range []func(string) (*Condition, bool, error){
+		parseFileExistsCondition,
+		parseEnvironmentCondition,
+		parseAggregateCondition,
+		parseStepsStatisticCondition,
+		parseFieldCondition,
+	} {
+		condition, matched, err := parse(expr)
 		if err != nil {
-			return nil, fmt.Errorf("parsing aggregate inner condition: %w", err)
+			return nil, err
 		}
-		cond := &Condition{
-			Raw:           expr,
-			Type:          ConditionTypeAggregate,
-			AggregateOver: m[1], // children, descendants, steps
-			StepRef:       m[2], // step reference
-			AggregateFunc: m[3], // all, any, count
-			Field:         innerCond.Field,
-			Operator:      innerCond.Operator,
-			Value:         innerCond.Value,
+		if matched {
+			return condition, nil
 		}
-		// Handle count comparison: children(x).count(...) >= 3
-		if m[5] != "" {
-			if countMatch := countComparePattern.FindStringSubmatch(m[5]); countMatch != nil {
-				cond.AggregateFunc = "count"
-				cond.Operator = Operator(countMatch[1])
-				cond.Value = countMatch[2]
-			}
-		}
-		return cond, nil
 	}
-
-	// Try steps.stat pattern: steps.complete >= 3
-	if m := stepsStatPattern.FindStringSubmatch(expr); m != nil {
-		return &Condition{
-			Raw:           expr,
-			Type:          ConditionTypeAggregate,
-			AggregateOver: "steps",
-			AggregateFunc: "count",
-			Field:         m[1], // complete, failed, etc.
-			Operator:      Operator(m[2]),
-			Value:         m[3],
-		}, nil
-	}
-
-	// Try field pattern: step.status == 'complete' or step.output.approved == true
-	if m := fieldPattern.FindStringSubmatch(expr); m != nil {
-		fieldPath := m[1]
-		parts := strings.SplitN(fieldPath, ".", 2)
-
-		stepRef := "step" // default to current step
-		field := fieldPath
-
-		if len(parts) >= 2 {
-			// Could be:
-			// - step.status (keyword "step" + field)
-			// - output.field (keyword "output" + path, relative to current step)
-			// - review.status (step name + field)
-			// - review.output.approved (step name + output.path)
-			switch parts[0] {
-			case "step":
-				// step.status or step.output.approved
-				field = parts[1]
-			case "output":
-				// output.field (relative to current step)
-				field = fieldPath // keep as output.field
-			default:
-				// step_name.field or step_name.output.path
-				stepRef = parts[0]
-				field = parts[1]
-			}
-		}
-
-		return &Condition{
-			Raw:      expr,
-			Type:     ConditionTypeField,
-			StepRef:  stepRef,
-			Field:    field,
-			Operator: Operator(m[2]),
-			Value:    unquote(m[3]),
-		}, nil
-	}
-
 	return nil, fmt.Errorf("unrecognized condition format: %s", expr)
+}
+
+func parseFileExistsCondition(expr string) (*Condition, bool, error) {
+	m := fileExistsPattern.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, false, nil
+	}
+	return &Condition{Raw: expr, Type: ConditionTypeExternal, ExternalType: "file.exists", ExternalArg: m[1]}, true, nil
+}
+
+func parseEnvironmentCondition(expr string) (*Condition, bool, error) {
+	m := envPattern.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, false, nil
+	}
+	return &Condition{Raw: expr, Type: ConditionTypeExternal, ExternalType: "env", ExternalArg: m[1], Operator: Operator(m[2]), Value: unquote(m[3])}, true, nil
+}
+
+func parseAggregateCondition(expr string) (*Condition, bool, error) {
+	m := aggregatePattern.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, false, nil
+	}
+	inner, err := ParseCondition(m[4])
+	if err != nil {
+		return nil, true, fmt.Errorf("parsing aggregate inner condition: %w", err)
+	}
+	condition := &Condition{Raw: expr, Type: ConditionTypeAggregate, AggregateOver: m[1], StepRef: m[2], AggregateFunc: m[3], Field: inner.Field, Operator: inner.Operator, Value: inner.Value}
+	applyCountComparison(condition, m[5])
+	return condition, true, nil
+}
+
+func applyCountComparison(condition *Condition, trailing string) {
+	if countMatch := countComparePattern.FindStringSubmatch(trailing); countMatch != nil {
+		condition.AggregateFunc = "count"
+		condition.Operator = Operator(countMatch[1])
+		condition.Value = countMatch[2]
+	}
+}
+
+func parseStepsStatisticCondition(expr string) (*Condition, bool, error) {
+	m := stepsStatPattern.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, false, nil
+	}
+	return &Condition{Raw: expr, Type: ConditionTypeAggregate, AggregateOver: "steps", AggregateFunc: "count", Field: m[1], Operator: Operator(m[2]), Value: m[3]}, true, nil
+}
+
+func parseFieldCondition(expr string) (*Condition, bool, error) {
+	m := fieldPattern.FindStringSubmatch(expr)
+	if m == nil {
+		return nil, false, nil
+	}
+	stepRef, field := conditionFieldReference(m[1])
+	return &Condition{Raw: expr, Type: ConditionTypeField, StepRef: stepRef, Field: field, Operator: Operator(m[2]), Value: unquote(m[3])}, true, nil
+}
+
+func conditionFieldReference(fieldPath string) (string, string) {
+	parts := strings.SplitN(fieldPath, ".", 2)
+	if len(parts) < 2 {
+		return "step", fieldPath
+	}
+	switch parts[0] {
+	case "step":
+		return "step", parts[1]
+	case "output":
+		return "step", fieldPath
+	default:
+		return parts[0], parts[1]
+	}
 }
 
 // Evaluate evaluates the condition against the given context.
@@ -281,112 +265,129 @@ func (c *Condition) evaluateField(ctx *ConditionContext) (*ConditionResult, erro
 }
 
 func (c *Condition) evaluateAggregate(ctx *ConditionContext) (*ConditionResult, error) {
-	// Get the set of steps to aggregate over
-	var steps []*StepState
-
-	switch c.AggregateOver {
-	case "children":
-		stepID := c.StepRef
-		if stepID == "step" {
-			stepID = ctx.CurrentStep
-		}
-		parent, ok := ctx.Steps[stepID]
-		if !ok {
-			return &ConditionResult{
-				Satisfied: false,
-				Reason:    fmt.Sprintf("step %q not found", stepID),
-			}, nil
-		}
-		steps = parent.Children
-
-	case "steps":
-		// All steps in context
-		for _, s := range ctx.Steps {
-			steps = append(steps, s)
-		}
-
-	case "descendants":
-		stepID := c.StepRef
-		if stepID == "step" {
-			stepID = ctx.CurrentStep
-		}
-		parent, ok := ctx.Steps[stepID]
-		if !ok {
-			return &ConditionResult{
-				Satisfied: false,
-				Reason:    fmt.Sprintf("step %q not found", stepID),
-			}, nil
-		}
-		steps = collectDescendants(parent)
+	steps, missing := c.aggregateSteps(ctx)
+	if missing != nil {
+		return missing, nil
 	}
-
-	// Apply the aggregate function
 	switch c.AggregateFunc {
 	case "all":
-		// Empty set: "all children complete" with no children is false
-		// (avoids gates passing prematurely before children are created)
-		if len(steps) == 0 {
-			return &ConditionResult{
-				Satisfied: false,
-				Reason:    fmt.Sprintf("no %s to evaluate", c.AggregateOver),
-			}, nil
-		}
-		for _, s := range steps {
-			satisfied, _ := matchStep(s, c.Field, c.Operator, c.Value)
-			if !satisfied {
-				return &ConditionResult{
-					Satisfied: false,
-					Reason:    fmt.Sprintf("step %q does not match: %s %s %s", s.ID, c.Field, c.Operator, c.Value),
-				}, nil
-			}
-		}
-		return &ConditionResult{
-			Satisfied: true,
-			Reason:    fmt.Sprintf("all %d %s match", len(steps), c.AggregateOver),
-		}, nil
-
+		return c.evaluateAggregateAll(steps), nil
 	case "any":
-		for _, s := range steps {
-			satisfied, _ := matchStep(s, c.Field, c.Operator, c.Value)
-			if satisfied {
-				return &ConditionResult{
-					Satisfied: true,
-					Reason:    fmt.Sprintf("step %q matches: %s %s %s", s.ID, c.Field, c.Operator, c.Value),
-				}, nil
-			}
-		}
-		return &ConditionResult{
-			Satisfied: false,
-			Reason:    fmt.Sprintf("no steps match: %s %s %s", c.Field, c.Operator, c.Value),
-		}, nil
-
+		return c.evaluateAggregateAny(steps), nil
 	case "count":
-		count := 0
-		for _, s := range steps {
-			// For steps.complete pattern, field is the status to count
-			if c.AggregateOver == "steps" && (c.Field == "complete" || c.Field == "failed" || c.Field == "pending" || c.Field == "in_progress") {
-				if s.Status == c.Field {
-					count++
-				}
-			} else {
-				satisfied, _ := matchStep(s, c.Field, OpEqual, c.Value)
-				if satisfied {
-					count++
-				}
-			}
-		}
-		expected, err := strconv.Atoi(c.Value)
-		if err != nil {
-			return nil, fmt.Errorf("count comparison requires integer value, got %q: %w", c.Value, err)
-		}
-		satisfied, reason := compareInt(count, c.Operator, expected)
-		return &ConditionResult{
-			Satisfied: satisfied,
-			Reason:    reason,
-		}, nil
+		return c.evaluateAggregateCount(steps)
 	}
-
 	return nil, fmt.Errorf("unknown aggregate function: %s", c.AggregateFunc)
+}
+
+func (c *Condition) aggregateSteps(ctx *ConditionContext) ([]*StepState, *ConditionResult) {
+	switch c.AggregateOver {
+	case "children":
+		return aggregateChildren(ctx, c.StepRef)
+	case "steps":
+		steps := make([]*StepState, 0, len(ctx.Steps))
+		for _, step := range ctx.Steps {
+			steps = append(steps, step)
+		}
+		return steps, nil
+	case "descendants":
+		return aggregateDescendants(ctx, c.StepRef)
+	default:
+		return nil, nil
+	}
+}
+
+func aggregateChildren(ctx *ConditionContext, stepRef string) ([]*StepState, *ConditionResult) {
+	parent, ok := aggregateParent(ctx, stepRef)
+	if !ok {
+		stepID := stepRef
+		if stepID == "step" {
+			stepID = ctx.CurrentStep
+		}
+		return nil, &ConditionResult{Satisfied: false, Reason: fmt.Sprintf("step %q not found", stepID)}
+	}
+	return parent.Children, nil
+}
+
+func aggregateDescendants(ctx *ConditionContext, stepRef string) ([]*StepState, *ConditionResult) {
+	parent, ok := aggregateParent(ctx, stepRef)
+	if !ok {
+		stepID := stepRef
+		if stepID == "step" {
+			stepID = ctx.CurrentStep
+		}
+		return nil, &ConditionResult{Satisfied: false, Reason: fmt.Sprintf("step %q not found", stepID)}
+	}
+	return collectDescendants(parent), nil
+}
+
+func aggregateParent(ctx *ConditionContext, stepRef string) (*StepState, bool) {
+	stepID := stepRef
+	if stepID == "step" {
+		stepID = ctx.CurrentStep
+	}
+	parent, ok := ctx.Steps[stepID]
+	return parent, ok
+}
+
+func (c *Condition) evaluateAggregateAll(steps []*StepState) *ConditionResult {
+	if len(steps) == 0 {
+		return &ConditionResult{Satisfied: false, Reason: fmt.Sprintf("no %s to evaluate", c.AggregateOver)}
+	}
+	for _, step := range steps {
+		satisfied, _ := matchStep(step, c.Field, c.Operator, c.Value)
+		if !satisfied {
+			return &ConditionResult{Satisfied: false, Reason: fmt.Sprintf("step %q does not match: %s %s %s", step.ID, c.Field, c.Operator, c.Value)}
+		}
+	}
+	return &ConditionResult{Satisfied: true, Reason: fmt.Sprintf("all %d %s match", len(steps), c.AggregateOver)}
+}
+
+func (c *Condition) evaluateAggregateAny(steps []*StepState) *ConditionResult {
+	for _, step := range steps {
+		satisfied, _ := matchStep(step, c.Field, c.Operator, c.Value)
+		if satisfied {
+			return &ConditionResult{Satisfied: true, Reason: fmt.Sprintf("step %q matches: %s %s %s", step.ID, c.Field, c.Operator, c.Value)}
+		}
+	}
+	return &ConditionResult{Satisfied: false, Reason: fmt.Sprintf("no steps match: %s %s %s", c.Field, c.Operator, c.Value)}
+}
+
+func (c *Condition) evaluateAggregateCount(steps []*StepState) (*ConditionResult, error) {
+	count := countAggregateMatches(steps, c)
+	expected, err := strconv.Atoi(c.Value)
+	if err != nil {
+		return nil, fmt.Errorf("count comparison requires integer value, got %q: %w", c.Value, err)
+	}
+	satisfied, reason := compareInt(count, c.Operator, expected)
+	return &ConditionResult{Satisfied: satisfied, Reason: reason}, nil
+}
+
+func countAggregateMatches(steps []*StepState, condition *Condition) int {
+	count := 0
+	for _, step := range steps {
+		if aggregateStatusMatch(step, condition) {
+			count++
+		}
+	}
+	return count
+}
+
+func aggregateStatusMatch(step *StepState, condition *Condition) bool {
+	if condition.AggregateOver == "steps" && isStepStatusField(condition.Field) {
+		return step.Status == condition.Field
+	}
+	satisfied, _ := matchStep(step, condition.Field, OpEqual, condition.Value)
+	return satisfied
+}
+
+func isStepStatusField(field string) bool {
+	switch field {
+	case "complete", "failed", "pending", "in_progress":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Condition) evaluateExternal(ctx *ConditionContext) (*ConditionResult, error) {
@@ -445,49 +446,52 @@ func getNestedValue(m map[string]interface{}, path string) interface{} {
 }
 
 func compare(actual interface{}, op Operator, expected string) (bool, string) {
-	// Handle nil values explicitly
 	if actual == nil {
-		switch op {
-		case OpEqual:
-			// nil == "" or nil == "nil" are both false unless expected is literally empty
-			satisfied := expected == ""
-			return satisfied, fmt.Sprintf("nil %s %q: %v", op, expected, satisfied)
-		case OpNotEqual:
-			satisfied := expected != ""
-			return satisfied, fmt.Sprintf("nil %s %q: %v", op, expected, satisfied)
-		default:
-			return false, fmt.Sprintf("nil cannot be compared with %s", op)
-		}
+		return compareNil(op, expected)
 	}
-
-	// Handle bool values (from JSON unmarshaling)
 	if b, ok := actual.(bool); ok {
-		actualStr := strconv.FormatBool(b)
-		satisfied := actualStr == expected
-		if op == OpNotEqual {
-			satisfied = actualStr != expected
-		}
-		return satisfied, fmt.Sprintf("%v %s %q: %v", b, op, expected, satisfied)
+		return compareBool(b, op, expected)
 	}
+	return compareStringValue(fmt.Sprintf("%v", actual), op, expected)
+}
 
-	actualStr := fmt.Sprintf("%v", actual)
-
+func compareNil(op Operator, expected string) (bool, string) {
 	switch op {
 	case OpEqual:
-		satisfied := actualStr == expected
-		return satisfied, fmt.Sprintf("%q %s %q: %v", actualStr, op, expected, satisfied)
+		satisfied := expected == ""
+		return satisfied, fmt.Sprintf("nil %s %q: %v", op, expected, satisfied)
 	case OpNotEqual:
-		satisfied := actualStr != expected
-		return satisfied, fmt.Sprintf("%q %s %q: %v", actualStr, op, expected, satisfied)
+		satisfied := expected != ""
+		return satisfied, fmt.Sprintf("nil %s %q: %v", op, expected, satisfied)
+	default:
+		return false, fmt.Sprintf("nil cannot be compared with %s", op)
+	}
+}
+
+func compareBool(actual bool, op Operator, expected string) (bool, string) {
+	actualString := strconv.FormatBool(actual)
+	satisfied := actualString == expected
+	if op == OpNotEqual {
+		satisfied = actualString != expected
+	}
+	return satisfied, fmt.Sprintf("%v %s %q: %v", actual, op, expected, satisfied)
+}
+
+func compareStringValue(actual string, op Operator, expected string) (bool, string) {
+	switch op {
+	case OpEqual:
+		satisfied := actual == expected
+		return satisfied, fmt.Sprintf("%q %s %q: %v", actual, op, expected, satisfied)
+	case OpNotEqual:
+		satisfied := actual != expected
+		return satisfied, fmt.Sprintf("%q %s %q: %v", actual, op, expected, satisfied)
 	case OpGreater, OpGreaterEqual, OpLess, OpLessEqual:
-		// Try numeric comparison
-		actualNum, err1 := strconv.ParseFloat(actualStr, 64)
+		actualNum, err1 := strconv.ParseFloat(actual, 64)
 		expectedNum, err2 := strconv.ParseFloat(expected, 64)
 		if err1 == nil && err2 == nil {
 			return compareFloat(actualNum, op, expectedNum)
 		}
-		// Fall back to string comparison
-		return compareString(actualStr, op, expected)
+		return compareString(actual, op, expected)
 	}
 	return false, fmt.Sprintf("unknown operator: %s", op)
 }

@@ -37,12 +37,28 @@ import (
 )
 
 func main() {
+	processExit := os.Exit
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		processExit(1)
+	}
+}
+
+func run() error {
 	var outFlag string
 	var stdoutFlag bool
 	flag.StringVar(&outFlag, "out", "", "Write the spec to this single path instead of the default two locations.")
 	flag.BoolVar(&stdoutFlag, "stdout", false, "Write the spec to stdout instead of disk.")
 	flag.Parse()
 
+	spec, err := fetchOpenAPISpec()
+	if err != nil {
+		return err
+	}
+	return writeOpenAPIOutputs(spec, outFlag, stdoutFlag)
+}
+
+func fetchOpenAPISpec() ([]byte, error) {
 	// Spec generation does not exercise city creation; nil Initializer
 	// leaves POST /v0/city returning 501 in the live spec, which is
 	// not observable at spec generation time.
@@ -51,44 +67,54 @@ func main() {
 	rec := httptest.NewRecorder()
 	sm.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "GET /openapi.json returned %d: %s\n", rec.Code, rec.Body.String())
-		os.Exit(1)
+		return nil, fmt.Errorf("GET /openapi.json returned %d: %s", rec.Code, rec.Body.String())
 	}
 
 	var raw any
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-		fmt.Fprintf(os.Stderr, "parse spec: %v\n", err)
-		os.Exit(1)
+		return nil, fmt.Errorf("parse spec: %w", err)
 	}
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(raw); err != nil {
-		fmt.Fprintf(os.Stderr, "encode spec: %v\n", err)
-		os.Exit(1)
+		return nil, fmt.Errorf("encode spec: %w", err)
 	}
+	return out.Bytes(), nil
+}
 
+func writeOpenAPIOutputs(spec []byte, outFlag string, stdoutFlag bool) error {
 	switch {
 	case stdoutFlag:
-		if _, err := os.Stdout.Write(out.Bytes()); err != nil {
-			fmt.Fprintf(os.Stderr, "write stdout: %v\n", err)
-			os.Exit(1)
+		if _, err := os.Stdout.Write(spec); err != nil {
+			return fmt.Errorf("write stdout: %w", err)
 		}
+		return nil
 	case outFlag != "":
-		writeSpec(outFlag, out.Bytes())
+		return writeSpec(outFlag, spec)
 	default:
-		writeSpec(filepath.Join("internal", "api", "openapi.json"), out.Bytes())
-		writeSpec(filepath.Join("docs", "schema", "openapi.json"), out.Bytes())
-		writeSpec(filepath.Join("docs", "schema", "openapi.txt"), out.Bytes())
-
-		events, err := eventsSpec()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "generate events schema: %v\n", err)
-			os.Exit(1)
-		}
-		writeSpec(filepath.Join("docs", "schema", "events.json"), events)
-		writeSpec(filepath.Join("docs", "schema", "events.txt"), events)
+		return writeDefaultSpecs(spec)
 	}
+}
+
+func writeDefaultSpecs(spec []byte) error {
+	if err := writeSpec(filepath.Join("internal", "api", "openapi.json"), spec); err != nil {
+		return err
+	}
+	if err := writeSpec(filepath.Join("docs", "schema", "openapi.json"), spec); err != nil {
+		return err
+	}
+	if err := writeSpec(filepath.Join("docs", "schema", "openapi.txt"), spec); err != nil {
+		return err
+	}
+	events, err := eventsSpec()
+	if err != nil {
+		return fmt.Errorf("generate events schema: %w", err)
+	}
+	if err := writeSpec(filepath.Join("docs", "schema", "events.json"), events); err != nil {
+		return err
+	}
+	return writeSpec(filepath.Join("docs", "schema", "events.txt"), events)
 }
 
 func eventsSpec() ([]byte, error) {
@@ -142,15 +168,14 @@ func eventsSpec() ([]byte, error) {
 }
 
 // writeSpec writes data to path, creating parent directories if needed.
-func writeSpec(path string, data []byte) {
+func writeSpec(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", filepath.Dir(path), err)
-		os.Exit(1)
+		return fmt.Errorf("mkdir %s: %w", filepath.Dir(path), err)
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "write %s: %v\n", path, err)
-		os.Exit(1)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
+	return nil
 }
 
 // emptyResolver implements api.CityResolver with no cities. Schema

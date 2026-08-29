@@ -16,7 +16,33 @@ import (
 // The newStore function must return a fresh, empty store for each call.
 func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 	t.Helper()
+	runStoreCreateIdentityTests(t, newStore)
+	runStoreCreateTypeTests(t, newStore)
+	runStoreCreateTimestampTests(t, newStore)
+	runStoreCreateFieldTests(t, newStore)
+	runStoreGetExistingTests(t, newStore)
+	runStoreGetNotFoundTests(t, newStore)
+	runStoreCloseTests(t, newStore)
+	runStoreCloseIdempotentTests(t, newStore)
+	runStoreCloseReadyTests(t, newStore)
+	runStoreListAllTests(t, newStore)
+	runStoreListEmptyCountTests(t, newStore)
+	runStoreListQueryTests(t, newStore)
+	runStoreListFilterTests(t, newStore)
+	runStoreReadyOpenTests(t, newStore)
+	runStoreUpdateDescriptionTests(t, newStore)
+	runStoreUpdateNilTests(t, newStore)
+	runStoreChildrenEmptyTests(t, newStore)
+	runStoreChildrenMatchingTests(t, newStore)
+	runStoreChildrenWrongParentTests(t, newStore)
+	runStoreReadyEmptyCountTests(t, newStore)
+	runStoreReadyInfraTests(t, newStore)
+	runStoreLabelMatchTests(t, newStore)
+	runStoreLabelLimitTests(t, newStore)
+}
 
+func runStoreCreateIdentityTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CreateAssignsUniqueNonEmptyID", func(t *testing.T) {
 		s := newStore()
 		b1, err := s.Create(beads.Bead{Title: "first"})
@@ -48,7 +74,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Status = %q, want %q", b.Status, "open")
 		}
 	})
+}
 
+func runStoreCreateTypeTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CreateDefaultsTypeToTask", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "test"})
@@ -70,7 +99,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Type = %q, want %q", b.Type, "bug")
 		}
 	})
+}
 
+func runStoreCreateTimestampTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CreateSetsCreatedAt", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "test"})
@@ -84,6 +116,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("CreatedAt = %v, want within 1 hour of now (%v)", b.CreatedAt, time.Now())
 		}
 	})
+}
+
+func runStoreCreateFieldTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 
 	t.Run("CreatePreservesTitle", func(t *testing.T) {
 		s := newStore()
@@ -125,7 +161,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("From = %q after Get, want %q from Create", got.From, "priya")
 		}
 	})
+}
 
+func runStoreGetExistingTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("GetExistingBead", func(t *testing.T) {
 		s := newStore()
 		created, err := s.Create(beads.Bead{Title: "round trip", Type: "bug"})
@@ -157,7 +196,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Assignee = %q, want %q", got.Assignee, created.Assignee)
 		}
 	})
+}
 
+func runStoreGetNotFoundTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("GetNotFound", func(t *testing.T) {
 		s := newStore()
 		// Create one bead so the store isn't empty, then look up a wrong ID.
@@ -183,7 +225,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("error = %v, want ErrNotFound", err)
 		}
 	})
+}
 
+func runStoreCloseTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CloseSuccess", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "closeable"})
@@ -212,7 +257,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("error = %v, want ErrNotFound", err)
 		}
 	})
+}
 
+func runStoreCloseIdempotentTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CloseIdempotent", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "close twice"})
@@ -234,7 +282,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Status = %q, want %q", got.Status, "closed")
 		}
 	})
+}
 
+func runStoreCloseReadyTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("CloseRemovesFromReady", func(t *testing.T) {
 		s := newStore()
 		b1, err := s.Create(beads.Bead{Title: "first"})
@@ -258,7 +309,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("ready[0].Title = %q, want %q", ready[0].Title, "second")
 		}
 	})
+}
 
+func runStoreListAllTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListReturnsAllBeads", func(t *testing.T) {
 		s := newStore()
 		_, err := s.Create(beads.Bead{Title: "first"})
@@ -281,7 +335,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("List() titles = %v, want [first second]", titles)
 		}
 	})
+}
 
+func runStoreListEmptyCountTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListEmptyStore", func(t *testing.T) {
 		s := newStore()
 		got, err := s.ListOpen()
@@ -312,7 +369,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("List() titles = %v, want [alpha beta gamma]", titles)
 		}
 	})
+}
 
+func runStoreListQueryTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListRejectsUnboundedQueryWithoutAllowScan", func(t *testing.T) {
 		s := newStore()
 		if _, err := s.Create(beads.Bead{Title: "first"}); err != nil {
@@ -340,7 +400,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Fatalf("List(AllowScan) returned %d beads, want 2", len(got))
 		}
 	})
+}
 
+func runStoreListFilterTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListFiltersByQueryFields", func(t *testing.T) {
 		s := newStore()
 		parent, err := s.Create(beads.Bead{
@@ -395,7 +458,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Fatalf("List(query) returned %q, want %q", got[0].ID, match.ID)
 		}
 	})
+}
 
+func runStoreReadyOpenTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ReadyReturnsOpenBeads", func(t *testing.T) {
 		s := newStore()
 		_, err := s.Create(beads.Bead{Title: "first"})
@@ -418,7 +484,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Ready() titles = %v, want [first second]", titles)
 		}
 	})
+}
 
+func runStoreUpdateDescriptionTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("UpdateDescription", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "updatable", Description: "original"})
@@ -449,7 +518,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("error = %v, want ErrNotFound", err)
 		}
 	})
+}
 
+func runStoreUpdateNilTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("UpdateNilField", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "keep desc", Description: "original"})
@@ -468,7 +540,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Description = %q, want %q (unchanged)", got.Description, "original")
 		}
 	})
+}
 
+func runStoreChildrenEmptyTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ChildrenEmpty", func(t *testing.T) {
 		s := newStore()
 		children, err := s.Children("nonexistent")
@@ -479,7 +554,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Children(nonexistent) returned %d beads, want 0", len(children))
 		}
 	})
+}
 
+func runStoreChildrenMatchingTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ChildrenReturnsMatching", func(t *testing.T) {
 		s := newStore()
 		parent, err := s.Create(beads.Bead{Title: "parent", Type: "molecule"})
@@ -513,7 +591,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("children[1].ID = %q, want %q", children[1].ID, c2.ID)
 		}
 	})
+}
 
+func runStoreChildrenWrongParentTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ChildrenWrongParent", func(t *testing.T) {
 		s := newStore()
 		p1, err := s.Create(beads.Bead{Title: "parent-1"})
@@ -536,7 +617,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Children(p2) returned %d beads, want 0", len(children))
 		}
 	})
+}
 
+func runStoreReadyEmptyCountTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ReadyEmptyStore", func(t *testing.T) {
 		s := newStore()
 		got, err := s.Ready()
@@ -567,7 +651,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Ready() titles = %v, want [alpha beta gamma]", titles)
 		}
 	})
+}
 
+func runStoreReadyInfraTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ReadyExcludesInfraTypes", func(t *testing.T) {
 		s := newStore()
 		// Create a regular task bead — should appear in Ready().
@@ -591,7 +678,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("Ready()[0].Title = %q, want %q", got[0].Title, "task")
 		}
 	})
+}
 
+func runStoreLabelMatchTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListByLabelMatch", func(t *testing.T) {
 		s := newStore()
 		if _, err := s.Create(beads.Bead{Title: "no-label"}); err != nil {
@@ -626,7 +716,10 @@ func RunStoreTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("ListByLabel returned %d beads, want 0", len(got))
 		}
 	})
+}
 
+func runStoreLabelLimitTests(t *testing.T, newStore func() beads.Store) {
+	t.Helper()
 	t.Run("ListByLabelLimit", func(t *testing.T) {
 		s := newStore()
 		for _, title := range []string{"a", "b", "c"} {
@@ -721,7 +814,11 @@ func RunSequentialIDTests(t *testing.T, newStore func() beads.Store) {
 // where creation order can be tracked with sub-second precision.
 func RunCreationOrderTests(t *testing.T, newStore func() beads.Store) {
 	t.Helper()
+	runListOrderTest(t, newStore)
+	runReadyOrderTest(t, newStore)
+}
 
+func runListOrderTest(t *testing.T, newStore func() beads.Store) {
 	t.Run("ListOrder", func(t *testing.T) {
 		s := newStore()
 		for _, title := range []string{"alpha", "beta", "gamma"} {
@@ -743,7 +840,9 @@ func RunCreationOrderTests(t *testing.T, newStore func() beads.Store) {
 			}
 		}
 	})
+}
 
+func runReadyOrderTest(t *testing.T, newStore func() beads.Store) {
 	t.Run("ReadyOrder", func(t *testing.T) {
 		s := newStore()
 		for _, title := range []string{"alpha", "beta", "gamma"} {
@@ -770,7 +869,20 @@ func RunCreationOrderTests(t *testing.T, newStore func() beads.Store) {
 // RunDepTests runs conformance tests for dependency operations.
 func RunDepTests(t *testing.T, newStore func() beads.Store) {
 	t.Helper()
+	runDepAddAndListDown(t, newStore)
+	runDepAddIdempotent(t, newStore)
+	runDepAddUpdatesType(t, newStore)
+	runDepListUp(t, newStore)
+	runDepRemove(t, newStore)
+	runDepRemoveNonexistent(t, newStore)
+	runDepListEmpty(t, newStore)
+	runSetMetadataBatch(t, newStore)
+	runSetMetadataBatchNotFound(t, newStore)
+	runSetMetadataBatchEmpty(t, newStore)
+	runPing(t, newStore)
+}
 
+func runDepAddAndListDown(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepAddAndListDown", func(t *testing.T) {
 		s := newStore()
 		if err := s.DepAdd("a", "b", "blocks"); err != nil {
@@ -787,7 +899,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("dep.DependsOnID = %q, want %q", deps[0].DependsOnID, "b")
 		}
 	})
+}
 
+func runDepAddIdempotent(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepAddIdempotent", func(t *testing.T) {
 		s := newStore()
 		if err := s.DepAdd("a", "b", "blocks"); err != nil {
@@ -801,7 +915,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("DepList after duplicate DepAdd = %d deps, want 1", len(deps))
 		}
 	})
+}
 
+func runDepAddUpdatesType(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepAddUpdatesType", func(t *testing.T) {
 		s := newStore()
 		if err := s.DepAdd("a", "b", "blocks"); err != nil {
@@ -818,7 +934,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("dep.Type = %q, want %q", deps[0].Type, "tracks")
 		}
 	})
+}
 
+func runDepListUp(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepListUp", func(t *testing.T) {
 		s := newStore()
 		if err := s.DepAdd("a", "b", "blocks"); err != nil {
@@ -835,7 +953,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("dep.IssueID = %q, want %q", deps[0].IssueID, "a")
 		}
 	})
+}
 
+func runDepRemove(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepRemove", func(t *testing.T) {
 		s := newStore()
 		_ = s.DepAdd("a", "b", "blocks")
@@ -851,14 +971,18 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("remaining dep = %q, want %q", deps[0].DependsOnID, "c")
 		}
 	})
+}
 
+func runDepRemoveNonexistent(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepRemoveNonexistent", func(t *testing.T) {
 		s := newStore()
 		if err := s.DepRemove("x", "y"); err != nil {
 			t.Errorf("DepRemove nonexistent should not error: %v", err)
 		}
 	})
+}
 
+func runDepListEmpty(t *testing.T, newStore func() beads.Store) {
 	t.Run("DepListEmpty", func(t *testing.T) {
 		s := newStore()
 		deps, err := s.DepList("nonexistent", "down")
@@ -869,7 +993,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("DepList on empty store = %d deps, want 0", len(deps))
 		}
 	})
+}
 
+func runSetMetadataBatch(t *testing.T, newStore func() beads.Store) {
 	t.Run("SetMetadataBatch", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "batch-test"})
@@ -894,7 +1020,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			}
 		}
 	})
+}
 
+func runSetMetadataBatchNotFound(t *testing.T, newStore func() beads.Store) {
 	t.Run("SetMetadataBatchNotFound", func(t *testing.T) {
 		s := newStore()
 		err := s.SetMetadataBatch("nonexistent-999", map[string]string{"k": "v"})
@@ -905,7 +1033,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Errorf("error = %v, want wrapped ErrNotFound", err)
 		}
 	})
+}
 
+func runSetMetadataBatchEmpty(t *testing.T, newStore func() beads.Store) {
 	t.Run("SetMetadataBatchEmpty", func(t *testing.T) {
 		s := newStore()
 		b, err := s.Create(beads.Bead{Title: "empty-batch"})
@@ -917,7 +1047,9 @@ func RunDepTests(t *testing.T, newStore func() beads.Store) {
 			t.Fatalf("SetMetadataBatch with empty map: %v", err)
 		}
 	})
+}
 
+func runPing(t *testing.T, newStore func() beads.Store) {
 	t.Run("Ping", func(t *testing.T) {
 		s := newStore()
 		if err := s.Ping(); err != nil {

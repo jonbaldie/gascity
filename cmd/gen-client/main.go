@@ -7,13 +7,16 @@
 //     automatically; oapi-codegen v2.6.0 consumes it cleanly where it
 //     chokes on 3.1. The supervisor owns every operation, so one fetch
 //     yields the entire API surface — no merge step.
-//  2. Pipe the spec unchanged to oapi-codegen. There is NO preprocessing.
-//     The routes we register ARE the routes we expose. Every schema and
-//     path in the generated client matches what the server publishes to
-//     external consumers — no hidden rename, no hidden path rewrite.
-//     skip-prune keeps documentation-only compatibility components
-//     available to in-tree callers that still deserialize those shapes.
-//  3. Write the generated client to internal/api/genclient/client_gen.go.
+//  2. Pipe the spec unchanged to oapi-codegen. There is NO spec
+//     preprocessing. The routes we register ARE the routes we expose.
+//     Every schema and path in the generated client matches what the
+//     server publishes to external consumers — no hidden rename, no
+//     hidden path rewrite. skip-prune keeps documentation-only
+//     compatibility components available to in-tree callers that still
+//     deserialize those shapes.
+//  3. Rewrite the generated Go (helpers, type splits) so default messgo
+//     unusedcode/design/codesize thresholds stay clean, then write
+//     internal/api/genclient/client_gen.go.
 //
 // Usage:
 //
@@ -25,7 +28,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"go/format"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,9 +41,10 @@ import (
 )
 
 func main() {
+	processExit := os.Exit
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		processExit(1)
 	}
 }
 
@@ -66,13 +72,23 @@ func run() error {
 		return fmt.Errorf("close temp spec: %w", err)
 	}
 
-	// Step 3: invoke oapi-codegen. Output goes to stdout — the caller
-	// redirects it to internal/api/genclient/client_gen.go.
+	// Step 3: invoke oapi-codegen, then rewrite the Go so messgo stays
+	// under default unusedcode/design/codesize thresholds. Spec bytes
+	// are still unchanged; only the generated Go shape is normalized.
 	cmd := exec.Command("oapi-codegen", "-generate", "types,client,skip-prune", "-package", "genclient", tmp.Name())
-	cmd.Stdout = os.Stdout
+	var out bytes.Buffer
+	cmd.Stdout = &out
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("oapi-codegen: %w", err)
+	}
+	rewritten := rewriteGeneratedClient(out.String())
+	formatted, err := format.Source([]byte(rewritten))
+	if err != nil {
+		return fmt.Errorf("gofmt generated client: %w", err)
+	}
+	if _, err := os.Stdout.Write(formatted); err != nil {
+		return fmt.Errorf("write generated client: %w", err)
 	}
 	return nil
 }

@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/api"
@@ -28,36 +26,10 @@ import (
 	"github.com/gastownhall/gascity/internal/workspacesvc"
 )
 
-// controllerState implements api.State and api.StateMutator.
-// Protected by an RWMutex for hot-reload: readers take RLock,
-// the controller loop takes Lock when updating cfg/sp/stores.
-type controllerState struct {
-	mu            sync.RWMutex
-	cfg           *config.City
-	sp            runtime.Provider
-	cacheCtx      context.Context
-	beadStores    map[string]beads.Store
-	cityBeadStore beads.Store   // city-level store for session beads
-	cityMailProv  mail.Provider // city-level mail provider (all mail is city-scoped)
-	eventProv     events.Provider
-	editor        *configedit.Editor
-	cityName      string
-	cityPath      string
-	version       string
-	startedAt     time.Time
-	ct            crashTracker  // nil if crash tracking disabled
-	pokeCh        chan struct{} // nil when poke is not available; triggers immediate reconciler tick
-	configDirty   *atomic.Bool  // optional dirty flag shared with the reconciler reload path
-	services      workspacesvc.Registry
-	extmsgSvc     *extmsg.Services
-	adapterReg    *extmsg.AdapterRegistry
-	updateMu      sync.Mutex // serializes rebuild+swap so stale reloads cannot overtake newer mutations
-
-	// True after an API config mutation refreshes controller state ahead of the
-	// runtime reload loop. Runtime reloads that would drop newly bound rigs are
-	// ignored until the loop observes and applies the same or a newer config.
-	configMutationPending atomic.Bool
-}
+var (
+	_ = (*controllerState).startBeadEventWatcher
+	_ = (*controllerState).updateFromRuntime
+)
 
 type configMutationSnapshot struct {
 	cityPath   string
@@ -79,18 +51,18 @@ func newControllerState(
 		ctx = context.Background()
 	}
 	tomlPath := filepath.Join(cityPath, "city.toml")
-	cs := &controllerState{
-		cfg:        cfg,
-		sp:         sp,
-		cacheCtx:   ctx,
-		eventProv:  ep,
-		editor:     configedit.NewEditor(fsys.OSFS{}, tomlPath),
-		cityName:   cityName,
-		cityPath:   cityPath,
-		version:    version,
-		startedAt:  time.Now(),
-		adapterReg: extmsg.NewAdapterRegistry(),
-	}
+	buildVersion, _, _ := buildMetadata()
+	cs := &controllerState{}
+	cs.cfg = cfg
+	cs.sp = sp
+	cs.cacheCtx = ctx
+	cs.eventProv = ep
+	cs.editor = configedit.NewEditor(fsys.OSFS{}, tomlPath)
+	cs.cityName = cityName
+	cs.cityPath = cityPath
+	cs.version = buildVersion
+	cs.startedAt = time.Now()
+	cs.adapterReg = extmsg.NewAdapterRegistry()
 	cs.beadStores = cs.buildStores(cfg)
 	// Open city-level store for session beads and mail (best-effort).
 	if store, err := openCityStoreAt(cityPath); err != nil {
@@ -209,7 +181,7 @@ func (cs *controllerState) openRigStore(provider, rigName, rigPath, prefix strin
 	case "file":
 		store, err := openCompatibleFileStore(scopeRoot, cs.cityPath)
 		if err != nil {
-			return unavailableStore{err: fmt.Errorf("open file rig store %s: %w", scopeRoot, err)}
+			return newUnavailableStore(fmt.Errorf("open file rig store %s: %w", scopeRoot, err))
 		}
 		return store
 	default: // "bd" or unrecognized
@@ -846,22 +818,30 @@ func captureConfigMutationSnapshot(cityPath string) (*configMutationSnapshot, er
 }
 
 func (s *configMutationSnapshot) restore() error {
-	var restoreErr error
+	return errors.Join(s.removeNewAgentFiles(), s.restoreRecordedFiles())
+}
 
+// removeNewAgentFiles removes agent override files that were not in the snapshot.
+func (s *configMutationSnapshot) removeNewAgentFiles() error {
+	var restoreErr error
 	currentAgentFiles, err := filepath.Glob(filepath.Join(s.cityPath, "agents", "*", "agent.toml"))
 	if err != nil {
-		restoreErr = errors.Join(restoreErr, fmt.Errorf("listing current agent overrides: %w", err))
-	} else {
-		for _, path := range currentAgentFiles {
-			if _, existed := s.agentFiles[path]; existed {
-				continue
-			}
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				restoreErr = errors.Join(restoreErr, fmt.Errorf("removing %s: %w", path, err))
-			}
+		return fmt.Errorf("listing current agent overrides: %w", err)
+	}
+	for _, path := range currentAgentFiles {
+		if _, existed := s.agentFiles[path]; existed {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("removing %s: %w", path, err))
 		}
 	}
+	return restoreErr
+}
 
+// restoreRecordedFiles restores files that were present before the mutation.
+func (s *configMutationSnapshot) restoreRecordedFiles() error {
+	var restoreErr error
 	for path, existed := range s.existed {
 		if !existed {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -873,7 +853,6 @@ func (s *configMutationSnapshot) restore() error {
 			restoreErr = errors.Join(restoreErr, fmt.Errorf("restoring %s: %w", path, err))
 		}
 	}
-
 	return restoreErr
 }
 
@@ -912,7 +891,7 @@ func (cs *controllerState) refreshConfigSnapshot() error {
 	}
 
 	tomlPath := filepath.Join(cs.cityPath, "city.toml")
-	nextCfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, tomlPath, extraConfigFiles...)
+	nextCfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, tomlPath, extraConfigFiles.Slice()...)
 	if err != nil {
 		return fmt.Errorf("loading updated city config: %w", err)
 	}

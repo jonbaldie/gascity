@@ -16,7 +16,7 @@ import (
 
 type serviceStatusReader interface {
 	ListServices() ([]workspacesvc.Status, error)
-	GetService(name string) (workspacesvc.Status, error)
+	GetService(_ string) (workspacesvc.Status, error)
 }
 
 func newServiceCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -212,7 +212,7 @@ func doServiceDoctor(cfg *config.City, reader serviceStatusReader, name string, 
 
 	fmt.Fprintf(stdout, "Name:              %s\n", status.ServiceName) //nolint:errcheck
 	fmt.Fprintf(stdout, "Kind:              %s\n", status.Kind)        //nolint:errcheck
-	if svc.KindOrDefault() == "workflow" {
+	if config.KindOrDefault(svc) == "workflow" {
 		fmt.Fprintf(stdout, "Contract:          %s\n", svc.Workflow.Contract) //nolint:errcheck
 	} else {
 		fmt.Fprintf(stdout, "Command:           %s\n", strings.Join(svc.Process.Command, " ")) //nolint:errcheck
@@ -251,13 +251,13 @@ func serviceStatuses(cfg *config.City, reader serviceStatusReader, stderr io.Wri
 func configServiceStatus(svc config.Service) workspacesvc.Status {
 	return workspacesvc.Status{
 		ServiceName:      svc.Name,
-		Kind:             svc.KindOrDefault(),
+		Kind:             config.KindOrDefault(svc),
 		WorkflowContract: svc.Workflow.Contract,
-		MountPath:        svc.MountPathOrDefault(),
-		PublishMode:      svc.PublishModeOrDefault(),
-		Visibility:       svc.PublicationVisibilityOrDefault(),
-		Hostname:         svc.PublicationHostnameOrDefault(),
-		StateRoot:        svc.StateRootOrDefault(),
+		MountPath:        config.MountPathOrDefault(svc),
+		PublishMode:      config.PublishModeOrDefault(svc),
+		Visibility:       config.PublicationVisibilityOrDefault(svc),
+		Hostname:         config.PublicationHostnameOrDefault(svc),
+		StateRoot:        config.StateRootOrDefault(svc),
 		State:            "config",
 		LocalState:       "config",
 		PublicationState: "config",

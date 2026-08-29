@@ -112,6 +112,52 @@ func isBlockingDep(depType string) bool {
 	}
 }
 
+func buildGraphNodes(store beads.Store, resolved []beads.Bead, inSet map[string]bool) ([]graphNode, error) {
+	nodes := make([]graphNode, 0, len(resolved))
+	for _, b := range resolved {
+		deps, err := store.DepList(b.ID, "down")
+		if err != nil {
+			return nil, fmt.Errorf("listing deps for %s: %w", b.ID, err)
+		}
+		var blockedBy []string
+		for _, d := range deps {
+			if inSet[d.DependsOnID] && isBlockingDep(d.Type) {
+				blockedBy = append(blockedBy, d.DependsOnID)
+			}
+		}
+		sort.Strings(blockedBy)
+		nodes = append(nodes, graphNode{bead: b, blockedBy: blockedBy})
+	}
+	return nodes, nil
+}
+
+func addGraphOpenBlockers(nodes []graphNode) {
+	closedIDs := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if n.bead.Status == "closed" {
+			closedIDs[n.bead.ID] = true
+		}
+	}
+	for i := range nodes {
+		for _, dep := range nodes[i].blockedBy {
+			if !closedIDs[dep] {
+				nodes[i].openBlocker = append(nodes[i].openBlocker, dep)
+			}
+		}
+	}
+}
+
+func renderGraph(nodes []graphNode, opts graphOpts, stdout io.Writer) {
+	switch {
+	case opts.Mermaid:
+		printMermaid(nodes, stdout)
+	case opts.Tree:
+		printTree(nodes, stdout)
+	default:
+		printTable(nodes, stdout)
+	}
+}
+
 // doGraph resolves beads and their dependencies, then prints the graph.
 func doGraph(store beads.Store, args []string, opts graphOpts, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
@@ -136,47 +182,13 @@ func doGraph(store beads.Store, args []string, opts graphOpts, stdout, stderr io
 		inSet[b.ID] = true
 	}
 
-	// Fetch dependencies for each bead.
-	nodes := make([]graphNode, 0, len(resolved))
-	for _, b := range resolved {
-		deps, err := store.DepList(b.ID, "down")
-		if err != nil {
-			fmt.Fprintf(stderr, "gc graph: listing deps for %s: %v\n", b.ID, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		var blockedBy []string
-		for _, d := range deps {
-			if inSet[d.DependsOnID] && isBlockingDep(d.Type) {
-				blockedBy = append(blockedBy, d.DependsOnID)
-			}
-		}
-		sort.Strings(blockedBy)
-		nodes = append(nodes, graphNode{bead: b, blockedBy: blockedBy})
+	nodes, err := buildGraphNodes(store, resolved, inSet)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc graph: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
-
-	// Second pass: compute open blockers by cross-referencing status.
-	closedIDs := make(map[string]bool, len(nodes))
-	for _, n := range nodes {
-		if n.bead.Status == "closed" {
-			closedIDs[n.bead.ID] = true
-		}
-	}
-	for i, n := range nodes {
-		for _, dep := range n.blockedBy {
-			if !closedIDs[dep] {
-				nodes[i].openBlocker = append(nodes[i].openBlocker, dep)
-			}
-		}
-	}
-
-	switch {
-	case opts.Mermaid:
-		printMermaid(nodes, stdout)
-	case opts.Tree:
-		printTree(nodes, stdout)
-	default:
-		printTable(nodes, stdout)
-	}
+	addGraphOpenBlockers(nodes)
+	renderGraph(nodes, opts, stdout)
 	return 0
 }
 
@@ -303,19 +315,11 @@ func isBeadReady(n graphNode) bool {
 	return n.bead.Status != "closed" && len(n.openBlocker) == 0
 }
 
-// printTree renders the dependency graph as a Unicode tree.
-//
-// Root nodes (no blockers in the set) are top-level entries. Each node's
-// dependents (nodes that it blocks) are rendered as children, producing a
-// tree that reads top-down in execution order.
-func printTree(nodes []graphNode, stdout io.Writer) {
-	// Index nodes by ID for fast lookup.
+func treeGraphData(nodes []graphNode) (map[string]graphNode, map[string][]string, []string) {
 	byID := make(map[string]graphNode, len(nodes))
 	for _, n := range nodes {
 		byID[n.bead.ID] = n
 	}
-
-	// Build forward edges: blocker → dependents (nodes it unblocks).
 	dependents := make(map[string][]string)
 	hasBlocker := make(map[string]bool)
 	for _, n := range nodes {
@@ -324,73 +328,62 @@ func printTree(nodes []graphNode, stdout io.Writer) {
 			hasBlocker[n.bead.ID] = true
 		}
 	}
-	// Sort dependents for deterministic output.
 	for k := range dependents {
 		sort.Strings(dependents[k])
 	}
-
-	// Roots: nodes with no blockers in the set.
 	var roots []string
 	for _, n := range nodes {
 		if !hasBlocker[n.bead.ID] {
 			roots = append(roots, n.bead.ID)
 		}
 	}
+	return byID, dependents, roots
+}
 
-	// Track visited nodes to avoid printing duplicates in diamond deps.
-	visited := make(map[string]bool)
-
-	var walk func(id, prefix string, isLast bool)
-	walk = func(id, prefix string, isLast bool) {
-		n, ok := byID[id]
-		if !ok {
-			return
-		}
-
-		// Connector and continuation prefix.
-		connector := "├── "
-		childPrefix := prefix + "│   "
-		if isLast {
-			connector = "└── "
-			childPrefix = prefix + "    "
-		}
-
-		icon := treeStatusIcon(n)
-		dup := ""
-		if visited[id] {
-			dup = " (see above)"
-		}
-		fmt.Fprintf(stdout, "%s%s%s %s: %s%s\n", prefix, connector, icon, n.bead.ID, n.bead.Title, dup) //nolint:errcheck // best-effort stdout
-
-		if visited[id] {
-			return
-		}
-		visited[id] = true
-
-		children := dependents[id]
-		for i, childID := range children {
-			walk(childID, childPrefix, i == len(children)-1)
-		}
+func walkTreeNode(id, prefix string, isLast bool, byID map[string]graphNode, dependents map[string][]string, visited map[string]bool, stdout io.Writer) {
+	n, ok := byID[id]
+	if !ok {
+		return
 	}
+	connector := "├── "
+	childPrefix := prefix + "│   "
+	if isLast {
+		connector = "└── "
+		childPrefix = prefix + "    "
+	}
+	icon := treeStatusIcon(n)
+	dup := ""
+	if visited[id] {
+		dup = " (see above)"
+	}
+	fmt.Fprintf(stdout, "%s%s%s %s: %s%s\n", prefix, connector, icon, n.bead.ID, n.bead.Title, dup) //nolint:errcheck // best-effort stdout
+	if visited[id] {
+		return
+	}
+	visited[id] = true
+	children := dependents[id]
+	for i, childID := range children {
+		walkTreeNode(childID, childPrefix, i == len(children)-1, byID, dependents, visited, stdout)
+	}
+}
 
-	// Print each root as a top-level tree.
+func writeTreeRoots(roots []string, byID map[string]graphNode, dependents map[string][]string, visited map[string]bool, stdout io.Writer) {
 	for i, rootID := range roots {
 		n := byID[rootID]
 		icon := treeStatusIcon(n)
 		fmt.Fprintf(stdout, "%s %s: %s\n", icon, n.bead.ID, n.bead.Title) //nolint:errcheck // best-effort stdout
 		visited[rootID] = true
-
 		children := dependents[rootID]
 		for j, childID := range children {
-			walk(childID, "", j == len(children)-1)
+			walkTreeNode(childID, "", j == len(children)-1, byID, dependents, visited, stdout)
 		}
-
 		if i < len(roots)-1 {
 			fmt.Fprintln(stdout) //nolint:errcheck // best-effort stdout
 		}
 	}
+}
 
-	// Summary line.
+func writeGraphSummary(nodes []graphNode, stdout io.Writer) {
 	total := len(nodes)
 	closed, ready := 0, 0
 	for _, n := range nodes {
@@ -403,6 +396,18 @@ func printTree(nodes []graphNode, stdout io.Writer) {
 	}
 	fmt.Fprintf(stdout, "\n%d bead(s): %d closed, %d ready, %d blocked\n", //nolint:errcheck // best-effort stdout
 		total, closed, ready, total-closed-ready)
+}
+
+// printTree renders the dependency graph as a Unicode tree.
+//
+// Root nodes (no blockers in the set) are top-level entries. Each node's
+// dependents (nodes that it blocks) are rendered as children, producing a
+// tree that reads top-down in execution order.
+func printTree(nodes []graphNode, stdout io.Writer) {
+	byID, dependents, roots := treeGraphData(nodes)
+	visited := make(map[string]bool)
+	writeTreeRoots(roots, byID, dependents, visited, stdout)
+	writeGraphSummary(nodes, stdout)
 }
 
 // treeStatusIcon returns a Unicode status icon for a graph node.

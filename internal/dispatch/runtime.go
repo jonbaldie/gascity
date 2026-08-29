@@ -63,6 +63,10 @@ func ProcessControl(store beads.Store, bead beads.Bead, opts ProcessOptions) (Co
 		return ControlResult{}, nil
 	}
 
+	return processControlKind(store, bead, opts)
+}
+
+func processControlKind(store beads.Store, bead beads.Bead, opts ProcessOptions) (ControlResult, error) {
 	switch bead.Metadata["gc.kind"] {
 	case "retry":
 		return processRetryControl(store, bead, opts)
@@ -110,7 +114,33 @@ func tracePhaseErr(opts ProcessOptions, beadID, phase string, fn func() error) e
 	return err
 }
 
+type scopeCheckContext struct {
+	rootID   string
+	scopeRef string
+	subject  beads.Bead
+	snapshot scopeSnapshot
+}
+
 func processScopeCheck(store beads.Store, bead beads.Bead, opts ProcessOptions) (ControlResult, error) {
+	context, err := loadScopeCheckContext(store, bead, opts)
+	if err != nil {
+		return ControlResult{}, err
+	}
+	logScopeCheckSnapshot(opts, bead, context)
+	if isRetryAttemptSubject(context.subject) {
+		return processRetryScopeCheck(store, bead, context, opts)
+	}
+	if context.subject.Status != "closed" {
+		opts.tracef("scope-check bead=%s subject=%s pending status=%s", bead.ID, context.subject.ID, context.subject.Status)
+		return ControlResult{}, ErrControlPending
+	}
+	if context.subject.Metadata["gc.outcome"] == "fail" {
+		return processFailedScopeCheck(store, bead, context, opts)
+	}
+	return processSuccessfulScopeCheck(store, bead, context, opts)
+}
+
+func loadScopeCheckContext(store beads.Store, bead beads.Bead, opts ProcessOptions) (scopeCheckContext, error) {
 	rootID := bead.Metadata["gc.root_bead_id"]
 	scopeRef := bead.Metadata["gc.scope_ref"]
 	opts.tracef("scope-check bead=%s begin root=%s scope=%s", bead.ID, rootID, scopeRef)
@@ -119,152 +149,139 @@ func processScopeCheck(store beads.Store, bead beads.Bead, opts ProcessOptions) 
 		return resolveBlockingSubjectID(store, bead.ID)
 	})
 	if err != nil {
-		return ControlResult{}, fmt.Errorf("%s: resolving subject: %w", bead.ID, err)
+		return scopeCheckContext{}, fmt.Errorf("%s: resolving subject: %w", bead.ID, err)
 	}
 	subject, err := tracePhase(opts, bead.ID, "load-subject", func() (beads.Bead, error) {
 		return store.Get(subjectID)
 	})
 	if err != nil {
-		return ControlResult{}, fmt.Errorf("%s: loading subject %s: %w", bead.ID, subjectID, err)
+		return scopeCheckContext{}, fmt.Errorf("%s: loading subject %s: %w", bead.ID, subjectID, err)
 	}
 	if rootID == "" {
-		return ControlResult{}, fmt.Errorf("%s: missing gc.root_bead_id", bead.ID)
+		return scopeCheckContext{}, fmt.Errorf("%s: missing gc.root_bead_id", bead.ID)
 	}
 	if scopeRef == "" {
-		return ControlResult{}, fmt.Errorf("%s: missing gc.scope_ref", bead.ID)
+		return scopeCheckContext{}, fmt.Errorf("%s: missing gc.scope_ref", bead.ID)
 	}
-
 	snapshot, err := tracePhase(opts, bead.ID, "load-snapshot", func() (scopeSnapshot, error) {
 		return loadScopeSnapshot(store, rootID, scopeRef)
 	})
 	if err != nil {
 		if errors.Is(err, errScopeBodyMissing) {
-			return ControlResult{}, ErrControlPending
+			return scopeCheckContext{}, ErrControlPending
 		}
-		return ControlResult{}, fmt.Errorf("%s: loading scope snapshot for %s: %w", bead.ID, scopeRef, err)
+		return scopeCheckContext{}, fmt.Errorf("%s: loading scope snapshot for %s: %w", bead.ID, scopeRef, err)
 	}
-	opts.tracef("scope-check bead=%s snapshot root=%s scope=%s all=%d members=%d body=%s subject=%s outcome=%s",
-		bead.ID, rootID, scopeRef, len(snapshot.all), len(snapshot.members), snapshot.body.ID, subject.ID, subject.Metadata["gc.outcome"])
-	body := snapshot.body
+	return scopeCheckContext{rootID: rootID, scopeRef: scopeRef, subject: subject, snapshot: snapshot}, nil
+}
 
-	if isRetryAttemptSubject(subject) {
-		if err := tracePhaseErr(opts, bead.ID, "close-control", func() error {
-			return setOutcomeAndClose(store, bead.ID, "pass")
-		}); err != nil {
-			return ControlResult{}, fmt.Errorf("%s: completing retry-attempt control bead: %w", bead.ID, err)
-		}
-		remainingOpen := snapshot.hasOpenScopeMembers(bead.ID)
-		opts.tracef("scope-check bead=%s phase=check-remaining-open remaining_open=%t ignore=%s", bead.ID, remainingOpen, bead.ID)
-		if !remainingOpen {
-			outputJSON, err := tracePhase(opts, bead.ID, "resolve-output", func() (string, error) {
-				return snapshot.resolveScopeOutputJSON(subject)
-			})
-			if err != nil {
-				return ControlResult{}, fmt.Errorf("%s: resolving scope output: %w", bead.ID, err)
-			}
-			if outputJSON != "" {
-				if err := tracePhaseErr(opts, bead.ID, "write-output", func() error {
-					return store.SetMetadata(body.ID, "gc.output_json", outputJSON)
-				}); err != nil {
-					return ControlResult{}, fmt.Errorf("%s: propagating scope output: %w", body.ID, err)
-				}
-			}
-			bodyAfter, getErr := tracePhase(opts, bead.ID, "reload-body", func() (beads.Bead, error) {
-				return store.Get(body.ID)
-			})
-			if getErr != nil {
-				return ControlResult{}, fmt.Errorf("%s: reloading scope body: %w", body.ID, getErr)
-			}
-			if bodyAfter.Status != "closed" {
-				if err := tracePhaseErr(opts, bead.ID, "close-body", func() error {
-					return setOutcomeAndClose(store, body.ID, "pass")
-				}); err != nil {
-					return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
-				}
-			}
-			return ControlResult{Processed: true, Action: "scope-pass"}, nil
-		}
+func logScopeCheckSnapshot(opts ProcessOptions, bead beads.Bead, context scopeCheckContext) {
+	snapshot := context.snapshot
+	opts.tracef("scope-check bead=%s snapshot root=%s scope=%s all=%d members=%d body=%s subject=%s outcome=%s",
+		bead.ID, context.rootID, context.scopeRef, len(snapshot.all), len(snapshot.members), snapshot.body.ID,
+		context.subject.ID, context.subject.Metadata["gc.outcome"])
+}
+
+func processRetryScopeCheck(store beads.Store, bead beads.Bead, context scopeCheckContext, opts ProcessOptions) (ControlResult, error) {
+	if err := closeScopeCheckControl(store, bead.ID, opts, "completing retry-attempt control bead"); err != nil {
+		return ControlResult{}, err
+	}
+	if scopeCheckHasOpenMembers(bead, context.snapshot, opts) {
 		return ControlResult{Processed: true, Action: "continue"}, nil
 	}
-
-	// Subject must be closed before scope-check can pass. If the subject
-	// is still open (e.g., a retry control waiting for its attempt), the
-	// scope-check is pending. This prevents passing when the attempt bead
-	// is missing or hasn't completed yet.
-	if subject.Status != "closed" {
-		opts.tracef("scope-check bead=%s subject=%s pending status=%s", bead.ID, subject.ID, subject.Status)
-		return ControlResult{}, ErrControlPending
+	if err := completeScopeBodyPass(store, bead.ID, context.snapshot, context.subject, opts); err != nil {
+		return ControlResult{}, err
 	}
+	return ControlResult{Processed: true, Action: "scope-pass"}, nil
+}
 
-	if subject.Metadata["gc.outcome"] == "fail" {
-		skipped, err := tracePhase(opts, bead.ID, "skip-open-members", func() (int, error) {
-			return snapshot.skipOpenScopeMembers(store, bead.ID)
-		})
-		if err != nil {
-			return ControlResult{}, fmt.Errorf("%s: aborting scope: %w", bead.ID, err)
-		}
-		if err := tracePhaseErr(opts, bead.ID, "close-control", func() error {
-			return setOutcomeAndClose(store, bead.ID, "pass")
+func processFailedScopeCheck(store beads.Store, bead beads.Bead, context scopeCheckContext, opts ProcessOptions) (ControlResult, error) {
+	skipped, err := tracePhase(opts, bead.ID, "skip-open-members", func() (int, error) {
+		return context.snapshot.skipOpenScopeMembers(store, bead.ID)
+	})
+	if err != nil {
+		return ControlResult{}, fmt.Errorf("%s: aborting scope: %w", bead.ID, err)
+	}
+	if err := closeScopeCheckControl(store, bead.ID, opts, "completing control bead"); err != nil {
+		return ControlResult{}, err
+	}
+	if context.snapshot.body.Status != "closed" {
+		if err := tracePhaseErr(opts, bead.ID, "close-body-fail", func() error {
+			return setOutcomeAndClose(store, context.snapshot.body.ID, "fail")
 		}); err != nil {
-			return ControlResult{}, fmt.Errorf("%s: completing control bead: %w", bead.ID, err)
+			return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", context.snapshot.body.ID, err)
 		}
-		if body.Status != "closed" {
-			if err := tracePhaseErr(opts, bead.ID, "close-body-fail", func() error {
-				return setOutcomeAndClose(store, body.ID, "fail")
-			}); err != nil {
-				return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
-			}
-		}
-		return ControlResult{Processed: true, Action: "scope-fail", Skipped: skipped}, nil
 	}
+	return ControlResult{Processed: true, Action: "scope-fail", Skipped: skipped}, nil
+}
 
-	if err := tracePhaseErr(opts, bead.ID, "close-control", func() error {
-		return setOutcomeAndClose(store, bead.ID, "pass")
+func processSuccessfulScopeCheck(store beads.Store, bead beads.Bead, context scopeCheckContext, opts ProcessOptions) (ControlResult, error) {
+	if err := closeScopeCheckControl(store, bead.ID, opts, "completing control bead"); err != nil {
+		return ControlResult{}, err
+	}
+	if scopeCheckHasOpenMembers(bead, context.snapshot, opts) {
+		return ControlResult{Processed: true, Action: "continue"}, nil
+	}
+	if err := propagateAndCompleteScopeBody(store, bead.ID, context.snapshot, context.subject, opts); err != nil {
+		return ControlResult{}, err
+	}
+	return ControlResult{Processed: true, Action: "scope-pass"}, nil
+}
+
+func closeScopeCheckControl(store beads.Store, beadID string, opts ProcessOptions, context string) error {
+	if err := tracePhaseErr(opts, beadID, "close-control", func() error {
+		return setOutcomeAndClose(store, beadID, "pass")
 	}); err != nil {
-		return ControlResult{}, fmt.Errorf("%s: completing control bead: %w", bead.ID, err)
+		return fmt.Errorf("%s: %s: %w", beadID, context, err)
 	}
+	return nil
+}
 
+func scopeCheckHasOpenMembers(bead beads.Bead, snapshot scopeSnapshot, opts ProcessOptions) bool {
 	remainingOpen := snapshot.hasOpenScopeMembers(bead.ID)
 	opts.tracef("scope-check bead=%s phase=check-remaining-open remaining_open=%t ignore=%s", bead.ID, remainingOpen, bead.ID)
-	if !remainingOpen {
-		// Propagate non-gc metadata from scope members to the scope body.
-		// This enables compositional metadata bubbling: attempt → retry →
-		// scope → ralph → parent scope, etc.
-		if err := tracePhaseErr(opts, bead.ID, "propagate-metadata", func() error {
-			return snapshot.propagateScopeMemberMetadata(store, body.ID)
-		}); err != nil {
-			return ControlResult{}, fmt.Errorf("%s: propagating scope metadata: %w", bead.ID, err)
-		}
-		outputJSON, err := tracePhase(opts, bead.ID, "resolve-output", func() (string, error) {
-			return snapshot.resolveScopeOutputJSON(subject)
-		})
-		if err != nil {
-			return ControlResult{}, fmt.Errorf("%s: resolving scope output: %w", bead.ID, err)
-		}
-		if outputJSON != "" {
-			if err := tracePhaseErr(opts, bead.ID, "write-output", func() error {
-				return store.SetMetadata(body.ID, "gc.output_json", outputJSON)
-			}); err != nil {
-				return ControlResult{}, fmt.Errorf("%s: propagating scope output: %w", body.ID, err)
-			}
-		}
-		bodyAfter, getErr := tracePhase(opts, bead.ID, "reload-body", func() (beads.Bead, error) {
-			return store.Get(body.ID)
-		})
-		if getErr != nil {
-			return ControlResult{}, fmt.Errorf("%s: reloading scope body: %w", body.ID, getErr)
-		}
-		if bodyAfter.Status != "closed" {
-			if err := tracePhaseErr(opts, bead.ID, "close-body", func() error {
-				return setOutcomeAndClose(store, body.ID, "pass")
-			}); err != nil {
-				return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
-			}
-		}
-		return ControlResult{Processed: true, Action: "scope-pass"}, nil
-	}
+	return remainingOpen
+}
 
-	return ControlResult{Processed: true, Action: "continue"}, nil
+func completeScopeBodyPass(store beads.Store, beadID string, snapshot scopeSnapshot, subject beads.Bead, opts ProcessOptions) error {
+	outputJSON, err := tracePhase(opts, beadID, "resolve-output", func() (string, error) {
+		return snapshot.resolveScopeOutputJSON(subject)
+	})
+	if err != nil {
+		return fmt.Errorf("%s: resolving scope output: %w", beadID, err)
+	}
+	bodyID := snapshot.body.ID
+	if outputJSON != "" {
+		if err := tracePhaseErr(opts, beadID, "write-output", func() error {
+			return store.SetMetadata(bodyID, "gc.output_json", outputJSON)
+		}); err != nil {
+			return fmt.Errorf("%s: propagating scope output: %w", bodyID, err)
+		}
+	}
+	bodyAfter, err := tracePhase(opts, beadID, "reload-body", func() (beads.Bead, error) {
+		return store.Get(bodyID)
+	})
+	if err != nil {
+		return fmt.Errorf("%s: reloading scope body: %w", bodyID, err)
+	}
+	if bodyAfter.Status == "closed" {
+		return nil
+	}
+	if err := tracePhaseErr(opts, beadID, "close-body", func() error {
+		return setOutcomeAndClose(store, bodyID, "pass")
+	}); err != nil {
+		return fmt.Errorf("%s: completing scope body: %w", bodyID, err)
+	}
+	return nil
+}
+
+func propagateAndCompleteScopeBody(store beads.Store, beadID string, snapshot scopeSnapshot, subject beads.Bead, opts ProcessOptions) error {
+	if err := tracePhaseErr(opts, beadID, "propagate-metadata", func() error {
+		return snapshot.propagateScopeMemberMetadata(store, snapshot.body.ID)
+	}); err != nil {
+		return fmt.Errorf("%s: propagating scope metadata: %w", beadID, err)
+	}
+	return completeScopeBodyPass(store, beadID, snapshot, subject, opts)
 }
 
 type scopeSnapshot struct {
@@ -381,6 +398,12 @@ func (s scopeSnapshot) resolveScopeOutputJSON(subject beads.Bead) (string, error
 }
 
 func (s scopeSnapshot) skipOpenScopeMembers(store beads.Store, skipControlID string) (int, error) {
+	pending := s.openScopeMembersToSkip(skipControlID)
+	s.addLogicalDescendantsToSkip(pending)
+	return skipPendingScopeMembers(store, pending)
+}
+
+func (s scopeSnapshot) openScopeMembersToSkip(skipControlID string) map[string]beads.Bead {
 	pending := make(map[string]beads.Bead)
 	for _, member := range s.members {
 		if member.ID == skipControlID || member.Status != "open" {
@@ -392,51 +415,74 @@ func (s scopeSnapshot) skipOpenScopeMembers(store beads.Store, skipControlID str
 		}
 		pending[member.ID] = member
 	}
+	return pending
+}
+
+func (s scopeSnapshot) addLogicalDescendantsToSkip(pending map[string]beads.Bead) {
 	for _, member := range s.members {
-		switch strings.TrimSpace(member.Metadata["gc.kind"]) {
-		case "retry", "ralph":
-		default:
-			continue
-		}
-		switch member.Metadata["gc.scope_role"] {
-		case "body", "teardown":
+		if !isLogicalScopeMember(member) {
 			continue
 		}
 		for _, candidate := range s.all {
-			if candidate.Status != "open" {
-				continue
+			if shouldSkipLogicalDescendant(member, candidate) {
+				pending[candidate.ID] = candidate
 			}
-			if !isLogicalDescendant(member, candidate) {
-				continue
-			}
-			pending[candidate.ID] = candidate
 		}
 	}
+}
 
+func isLogicalScopeMember(member beads.Bead) bool {
+	if member.Metadata["gc.scope_role"] == "body" || member.Metadata["gc.scope_role"] == "teardown" {
+		return false
+	}
+	switch strings.TrimSpace(member.Metadata["gc.kind"]) {
+	case "retry", "ralph":
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldSkipLogicalDescendant(logical, candidate beads.Bead) bool {
+	if candidate.Status != "open" {
+		return false
+	}
+	return isLogicalDescendant(logical, candidate)
+}
+
+func skipPendingScopeMembers(store beads.Store, pending map[string]beads.Bead) (int, error) {
 	skipped := 0
-	for len(pending) > 0 {
-		progress := false
-		for _, id := range sortedPendingIDs(pending) {
-			if !canSkipScopeMember(store, id, pending) {
-				continue
-			}
-			status := "closed"
-			if err := store.Update(id, beads.UpdateOpts{
-				Status:   &status,
-				Metadata: map[string]string{"gc.outcome": "skipped"},
-			}); err != nil {
-				return skipped, fmt.Errorf("closing bead %q: %w", id, err)
-			}
-			delete(pending, id)
-			skipped++
-			progress = true
+	pendingCount := len(pending)
+	for pendingCount > 0 {
+		progress, err := skipReadyScopeMembers(store, pending)
+		if err != nil {
+			return skipped, err
 		}
-		if progress {
+		if progress == 0 {
+			return skipped, fmt.Errorf("unable to skip remaining scope members: %v", sortedPendingIDs(pending))
+		}
+		skipped += progress
+		pendingCount -= progress
+	}
+	return skipped, nil
+}
+
+func skipReadyScopeMembers(store beads.Store, pending map[string]beads.Bead) (int, error) {
+	skipped := 0
+	for _, id := range sortedPendingIDs(pending) {
+		if !canSkipScopeMember(store, id, pending) {
 			continue
 		}
-		return skipped, fmt.Errorf("unable to skip remaining scope members: %v", sortedPendingIDs(pending))
+		status := "closed"
+		if err := store.Update(id, beads.UpdateOpts{
+			Status:   &status,
+			Metadata: map[string]string{"gc.outcome": "skipped"},
+		}); err != nil {
+			return skipped, fmt.Errorf("closing bead %q: %w", id, err)
+		}
+		delete(pending, id)
+		skipped++
 	}
-
 	return skipped, nil
 }
 
@@ -511,25 +557,32 @@ func reconcileTerminalScopedMember(store beads.Store, bead beads.Bead) (ControlR
 		}
 		return ControlResult{}, fmt.Errorf("%s: loading scope body for %s: %w", bead.ID, scopeRef, err)
 	}
-
 	if bead.Metadata["gc.outcome"] == "fail" {
-		skipped, err := skipOpenScopeMembers(store, rootID, scopeRef, bead.ID)
-		if err != nil {
-			return ControlResult{}, fmt.Errorf("%s: aborting scope: %w", bead.ID, err)
-		}
-		if body.Status != "closed" {
-			// Propagate non-gc.* member metadata (e.g., review.verdict) onto the
-			// scope body before closing, so diagnostics survive failure auto-close.
-			if err := propagateScopeMemberMetadata(store, rootID, scopeRef, body.ID); err != nil {
-				return ControlResult{}, fmt.Errorf("%s: propagating scope metadata: %w", bead.ID, err)
-			}
-			if err := setOutcomeAndClose(store, body.ID, "fail"); err != nil {
-				return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
-			}
-		}
+		return reconcileFailedScopedMember(store, bead, rootID, scopeRef, body)
+	}
+	return reconcilePassedScopedMember(store, bead, rootID, scopeRef, body)
+}
+
+func reconcileFailedScopedMember(store beads.Store, bead beads.Bead, rootID, scopeRef string, body beads.Bead) (ControlResult, error) {
+	skipped, err := skipOpenScopeMembers(store, rootID, scopeRef, bead.ID)
+	if err != nil {
+		return ControlResult{}, fmt.Errorf("%s: aborting scope: %w", bead.ID, err)
+	}
+	if body.Status == "closed" {
 		return ControlResult{Processed: true, Action: "scope-fail", Skipped: skipped}, nil
 	}
+	// Propagate non-gc.* member metadata (e.g., review.verdict) onto the
+	// scope body before closing, so diagnostics survive failure auto-close.
+	if err := propagateScopeMemberMetadata(store, rootID, scopeRef, body.ID); err != nil {
+		return ControlResult{}, fmt.Errorf("%s: propagating scope metadata: %w", bead.ID, err)
+	}
+	if err := setOutcomeAndClose(store, body.ID, "fail"); err != nil {
+		return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
+	}
+	return ControlResult{Processed: true, Action: "scope-fail", Skipped: skipped}, nil
+}
 
+func reconcilePassedScopedMember(store beads.Store, bead beads.Bead, rootID, scopeRef string, body beads.Bead) (ControlResult, error) {
 	remainingOpen, err := hasOpenScopeMembers(store, rootID, scopeRef)
 	if err != nil {
 		return ControlResult{}, fmt.Errorf("%s: checking scope completion: %w", bead.ID, err)
@@ -545,22 +598,29 @@ func reconcileTerminalScopedMember(store beads.Store, bead beads.Bead) (ControlR
 	if bodyAfter.Status == "closed" {
 		return ControlResult{}, nil
 	}
-	if err := propagateScopeMemberMetadata(store, rootID, scopeRef, body.ID); err != nil {
-		return ControlResult{}, fmt.Errorf("%s: propagating scope metadata: %w", bead.ID, err)
+	if err := completePassedScopedMember(store, bead, rootID, scopeRef, body.ID); err != nil {
+		return ControlResult{}, err
+	}
+	return ControlResult{Processed: true, Action: "scope-pass"}, nil
+}
+
+func completePassedScopedMember(store beads.Store, bead beads.Bead, rootID, scopeRef, bodyID string) error {
+	if err := propagateScopeMemberMetadata(store, rootID, scopeRef, bodyID); err != nil {
+		return fmt.Errorf("%s: propagating scope metadata: %w", bead.ID, err)
 	}
 	outputJSON, err := resolveScopeOutputJSON(store, rootID, scopeRef, bead)
 	if err != nil {
-		return ControlResult{}, fmt.Errorf("%s: resolving scope output: %w", bead.ID, err)
+		return fmt.Errorf("%s: resolving scope output: %w", bead.ID, err)
 	}
 	if outputJSON != "" {
-		if err := store.SetMetadata(body.ID, "gc.output_json", outputJSON); err != nil {
-			return ControlResult{}, fmt.Errorf("%s: propagating scope output: %w", body.ID, err)
+		if err := store.SetMetadata(bodyID, "gc.output_json", outputJSON); err != nil {
+			return fmt.Errorf("%s: propagating scope output: %w", bodyID, err)
 		}
 	}
-	if err := setOutcomeAndClose(store, body.ID, "pass"); err != nil {
-		return ControlResult{}, fmt.Errorf("%s: completing scope body: %w", body.ID, err)
+	if err := setOutcomeAndClose(store, bodyID, "pass"); err != nil {
+		return fmt.Errorf("%s: completing scope body: %w", bodyID, err)
 	}
-	return ControlResult{Processed: true, Action: "scope-pass"}, nil
+	return nil
 }
 
 func resolveBlockingSubjectID(store beads.Store, beadID string) (string, error) {
@@ -662,33 +722,43 @@ func isLogicalDescendant(logical, candidate beads.Bead) bool {
 	if candidate.Metadata["gc.logical_bead_id"] == logical.ID {
 		return true
 	}
-	for _, prefix := range []string{".run.", ".eval.", ".check.", ".iteration.", ".attempt."} {
-		if strings.HasPrefix(candidate.ID, logical.ID+prefix) {
-			return true
-		}
+	if hasLogicalDescendantPrefix(logical.ID, candidate.ID) {
+		return true
 	}
-	logicalRef := strings.TrimSpace(logical.Metadata["gc.step_ref"])
-	if logicalRef == "" {
-		logicalRef = strings.TrimSpace(logical.Ref)
-	}
+	logicalRef := logicalReference(logical)
 	if logicalRef == "" {
 		return false
 	}
-	candidateRef := strings.TrimSpace(candidate.Metadata["gc.step_ref"])
-	if candidateRef == "" {
-		candidateRef = strings.TrimSpace(candidate.Ref)
+	if hasLogicalDescendantPrefix(logicalRef, logicalReference(candidate)) {
+		return true
 	}
-	for _, prefix := range []string{".run.", ".eval.", ".check.", ".iteration.", ".attempt."} {
-		if strings.HasPrefix(candidateRef, logicalRef+prefix) {
-			return true
-		}
+	return logicalStepIDMatches(logical, candidate)
+}
+
+var logicalDescendantPrefixes = [...]string{".run.", ".eval.", ".check.", ".iteration.", ".attempt."}
+
+func hasLogicalDescendantPrefix(parent, candidate string) bool {
+	if parent == "" || candidate == "" {
+		return false
 	}
-	if logicalStepID := strings.TrimSpace(logical.Metadata["gc.step_id"]); logicalStepID != "" {
-		if strings.TrimSpace(candidate.Metadata["gc.ralph_step_id"]) == logicalStepID {
+	for _, prefix := range logicalDescendantPrefixes {
+		if strings.HasPrefix(candidate, parent+prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func logicalReference(bead beads.Bead) string {
+	if stepRef := strings.TrimSpace(bead.Metadata["gc.step_ref"]); stepRef != "" {
+		return stepRef
+	}
+	return strings.TrimSpace(bead.Ref)
+}
+
+func logicalStepIDMatches(logical, candidate beads.Bead) bool {
+	stepID := strings.TrimSpace(logical.Metadata["gc.step_id"])
+	return stepID != "" && strings.TrimSpace(candidate.Metadata["gc.ralph_step_id"]) == stepID
 }
 
 func findScopeBody(all []beads.Bead, rootID, scopeRef string) (beads.Bead, bool) {

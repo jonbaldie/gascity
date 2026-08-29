@@ -24,20 +24,41 @@ const (
 	toDisplayMetadataKey     = mail.ToDisplayMetadataKey
 )
 
+type messageWriteOps struct {
+	owner *Provider
+}
+
+type messageReadOps struct {
+	owner *Provider
+}
+
+type routingOps struct {
+	owner *Provider
+}
+
 // Provider implements [mail.Provider] using [beads.Store] as the backend.
 type Provider struct {
+	messageWriteOps
+	messageReadOps
+	routingOps
+
 	store beads.Store
 }
 
 // New returns a beadmail provider backed by the given store.
 func New(store beads.Store) *Provider {
-	return &Provider{store: store}
+	p := &Provider{store: store}
+	p.messageWriteOps.owner = p
+	p.messageReadOps.owner = p
+	p.routingOps.owner = p
+	return p
 }
 
 // Send creates a message bead with subject in Title and body in Description.
 // Returns an error if to is empty: blank recipients produce messages that never
 // appear in any inbox but still inflate global counts.
-func (p *Provider) Send(from, to, subject, body string) (mail.Message, error) {
+func (o *messageWriteOps) Send(from, to, subject, body string) (mail.Message, error) {
+	p := o.owner
 	if to == "" {
 		return mail.Message{}, fmt.Errorf("beadmail send: recipient is required")
 	}
@@ -71,7 +92,8 @@ func (p *Provider) Send(from, to, subject, body string) (mail.Message, error) {
 	return beadToMessage(b), nil
 }
 
-func (p *Provider) resolveSenderRoute(from string) (string, map[string]string, error) {
+func (o *routingOps) resolveSenderRoute(from string) (string, map[string]string, error) {
+	p := o.owner
 	from = strings.TrimSpace(from)
 	if from == "" || from == "human" || p.store == nil {
 		return from, nil, nil
@@ -113,13 +135,15 @@ func senderDisplayAddress(b beads.Bead, fallback string) string {
 }
 
 // Inbox returns all unread messages for the recipient.
-func (p *Provider) Inbox(recipient string) ([]mail.Message, error) {
+func (o *messageReadOps) Inbox(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	return p.filterMessages(recipient, false)
 }
 
 // Get retrieves a message by ID without marking it read.
 // Returns an error if the bead is not a message type.
-func (p *Provider) Get(id string) (mail.Message, error) {
+func (o *messageReadOps) Get(id string) (mail.Message, error) {
+	p := o.owner
 	b, err := p.store.Get(id)
 	if err != nil {
 		return mail.Message{}, fmt.Errorf("beadmail get: %w", err)
@@ -132,7 +156,8 @@ func (p *Provider) Get(id string) (mail.Message, error) {
 
 // Read retrieves a message by ID and marks it as read (adds "read" label).
 // The message remains in the store (not closed).
-func (p *Provider) Read(id string) (mail.Message, error) {
+func (o *messageReadOps) Read(id string) (mail.Message, error) {
+	p := o.owner
 	b, err := p.store.Get(id)
 	if err != nil {
 		return mail.Message{}, fmt.Errorf("beadmail read: %w", err)
@@ -148,7 +173,8 @@ func (p *Provider) Read(id string) (mail.Message, error) {
 }
 
 // MarkRead marks a message as read (adds "read" label).
-func (p *Provider) MarkRead(id string) error {
+func (o *messageWriteOps) MarkRead(id string) error {
+	p := o.owner
 	if _, err := p.store.Get(id); err != nil {
 		return fmt.Errorf("beadmail mark-read: %w", err)
 	}
@@ -156,7 +182,8 @@ func (p *Provider) MarkRead(id string) error {
 }
 
 // MarkUnread marks a message as unread (removes "read" label).
-func (p *Provider) MarkUnread(id string) error {
+func (o *messageWriteOps) MarkUnread(id string) error {
+	p := o.owner
 	if _, err := p.store.Get(id); err != nil {
 		return fmt.Errorf("beadmail mark-unread: %w", err)
 	}
@@ -164,7 +191,8 @@ func (p *Provider) MarkUnread(id string) error {
 }
 
 // Archive closes a message bead without reading it.
-func (p *Provider) Archive(id string) error {
+func (o *messageWriteOps) Archive(id string) error {
+	p := o.owner
 	b, err := p.store.Get(id)
 	if err != nil {
 		return fmt.Errorf("beadmail archive: %w", err)
@@ -182,53 +210,40 @@ func (p *Provider) Archive(id string) error {
 }
 
 // Delete is an alias for Archive (closes the bead).
-func (p *Provider) Delete(id string) error {
-	return p.Archive(id)
+func (o *messageWriteOps) Delete(id string) error {
+	return o.Archive(id)
 }
 
 // All returns all open messages (read and unread) for the recipient.
-func (p *Provider) All(recipient string) ([]mail.Message, error) {
+func (o *messageReadOps) All(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	return p.filterMessages(recipient, true)
 }
 
 // Check returns unread messages for the recipient without marking them read.
-func (p *Provider) Check(recipient string) ([]mail.Message, error) {
+func (o *messageReadOps) Check(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	return p.filterMessages(recipient, false)
 }
 
 // Reply creates a reply to an existing message. Inherits ThreadID from the
 // original, sets ReplyTo to the original's ID. Reply is addressed to the
 // original sender.
-func (p *Provider) Reply(id, from, subject, body string) (mail.Message, error) {
+func (o *messageWriteOps) Reply(id, from, subject, body string) (mail.Message, error) {
+	p := o.owner
 	original, err := p.store.Get(id)
 	if err != nil {
 		return mail.Message{}, fmt.Errorf("beadmail reply: %w", err)
 	}
-	toSessionID := strings.TrimSpace(original.Metadata[fromSessionIDMetadataKey])
-	to := toSessionID
-	if to == "" {
-		to = strings.TrimSpace(original.From)
-	}
-	if to == "" {
-		return mail.Message{}, fmt.Errorf("beadmail reply: original message %s has no sender to reply to", id)
-	}
-	toDisplay := strings.TrimSpace(original.Metadata[fromDisplayMetadataKey])
-	if toDisplay == "" {
-		toDisplay = strings.TrimSpace(original.From)
+	to, toSessionID, toDisplay, err := replyRecipient(original)
+	if err != nil {
+		return mail.Message{}, fmt.Errorf("beadmail reply: original message %s %w", id, err)
 	}
 	from, metadata, err := p.resolveSenderRoute(from)
 	if err != nil {
 		return mail.Message{}, fmt.Errorf("beadmail reply: %w", err)
 	}
-	if metadata == nil {
-		metadata = make(map[string]string)
-	}
-	if toSessionID != "" {
-		metadata[toSessionIDMetadataKey] = toSessionID
-	}
-	if toDisplay != "" {
-		metadata[toDisplayMetadataKey] = toDisplay
-	}
+	metadata = replyRecipientMetadata(metadata, toSessionID, toDisplay)
 
 	threadID := extractLabel(original.Labels, "thread:")
 	if threadID == "" {
@@ -250,6 +265,35 @@ func (p *Provider) Reply(id, from, subject, body string) (mail.Message, error) {
 		return mail.Message{}, fmt.Errorf("beadmail reply: %w", err)
 	}
 	return beadToMessage(b), nil
+}
+
+func replyRecipient(original beads.Bead) (string, string, string, error) {
+	sessionID := strings.TrimSpace(original.Metadata[fromSessionIDMetadataKey])
+	display := strings.TrimSpace(original.Metadata[fromDisplayMetadataKey])
+	if display == "" {
+		display = strings.TrimSpace(original.From)
+	}
+	recipient := sessionID
+	if recipient == "" {
+		recipient = strings.TrimSpace(original.From)
+	}
+	if recipient == "" {
+		return "", "", "", fmt.Errorf("has no sender to reply to")
+	}
+	return recipient, sessionID, display, nil
+}
+
+func replyRecipientMetadata(metadata map[string]string, sessionID, display string) map[string]string {
+	if metadata == nil {
+		metadata = make(map[string]string)
+	}
+	if sessionID != "" {
+		metadata[toSessionIDMetadataKey] = sessionID
+	}
+	if display != "" {
+		metadata[toDisplayMetadataKey] = display
+	}
+	return metadata
 }
 
 // deriveReplyTitle returns a non-empty title for a reply message. Callers
@@ -279,7 +323,8 @@ func deriveReplyTitle(subject, originalTitle, body string) string {
 }
 
 // Thread returns all messages sharing a thread ID, ordered by creation time.
-func (p *Provider) Thread(threadID string) ([]mail.Message, error) {
+func (o *messageReadOps) Thread(threadID string) ([]mail.Message, error) {
+	p := o.owner
 	bs, err := p.store.List(beads.ListQuery{
 		Label: "thread:" + threadID,
 		Type:  "message",
@@ -300,7 +345,8 @@ func (p *Provider) Thread(threadID string) ([]mail.Message, error) {
 }
 
 // Count returns (total, unread) message counts for a recipient.
-func (p *Provider) Count(recipient string) (int, int, error) {
+func (o *messageReadOps) Count(recipient string) (int, int, error) {
+	p := o.owner
 	total, unread, err := p.CountRecipients([]string{recipient})
 	if err != nil {
 		return 0, 0, fmt.Errorf("beadmail count: %w", err)
@@ -310,7 +356,8 @@ func (p *Provider) Count(recipient string) (int, int, error) {
 
 // CountRecipients returns deduplicated total and unread counts for all recipient
 // routes represented by recipients.
-func (p *Provider) CountRecipients(recipients []string) (int, int, error) {
+func (o *messageReadOps) CountRecipients(recipients []string) (int, int, error) {
+	p := o.owner
 	if len(recipients) == 0 {
 		return 0, 0, nil
 	}
@@ -337,7 +384,8 @@ func (p *Provider) CountRecipients(recipients []string) (int, int, error) {
 
 // filterMessages returns open message beads assigned to the recipient.
 // When includeRead is false, messages with the "read" label are excluded.
-func (p *Provider) filterMessages(recipient string, includeRead bool) ([]mail.Message, error) {
+func (o *routingOps) filterMessages(recipient string, includeRead bool) ([]mail.Message, error) {
+	p := o.owner
 	routes := p.recipientRoutes(recipient)
 	candidates, err := p.messageCandidatesForRoutes(routes)
 	if err != nil {
@@ -369,7 +417,8 @@ func (p *Provider) filterMessages(recipient string, includeRead bool) ([]mail.Me
 //
 // Type="message" is the authoritative discriminator; the legacy gc:message
 // label supplement was removed in #862 along with writes to that label.
-func (p *Provider) recipientRoutes(recipient string) []string {
+func (o *routingOps) recipientRoutes(recipient string) []string {
+	p := o.owner
 	recipient = strings.TrimSpace(recipient)
 	if recipient == "" {
 		return nil
@@ -379,10 +428,23 @@ func (p *Provider) recipientRoutes(recipient string) []string {
 	if recipient == "human" || p.store == nil {
 		return routes
 	}
-	sessions, err := p.store.List(beads.ListQuery{Label: session.LabelSession, IncludeClosed: true})
+	matches, err := p.sessionRecipientMatches(recipient)
 	if err != nil {
 		log.Printf("beadmail: listing sessions for recipient route %q: %v", recipient, err)
 		return routes
+	}
+	if len(matches) > 1 {
+		return []string{recipient}
+	}
+	routes = appendSessionRecipientRoutes(routes, matches)
+	return routes
+}
+
+func (o *routingOps) sessionRecipientMatches(recipient string) ([]beads.Bead, error) {
+	p := o.owner
+	sessions, err := p.store.List(beads.ListQuery{Label: session.LabelSession, IncludeClosed: true})
+	if err != nil {
+		return nil, err
 	}
 	var liveMatches []beads.Bead
 	var closedMatches []beads.Bead
@@ -390,8 +452,7 @@ func (p *Provider) recipientRoutes(recipient string) []string {
 		if !session.IsSessionBeadOrRepairable(b) {
 			continue
 		}
-		addresses := sessionAddressesForRecipientRouting(b)
-		if !containsRecipientRoute(addresses, recipient) {
+		if !containsRecipientRoute(sessionAddressesForRecipientRouting(b), recipient) {
 			continue
 		}
 		if b.Status == "closed" {
@@ -400,13 +461,13 @@ func (p *Provider) recipientRoutes(recipient string) []string {
 		}
 		liveMatches = append(liveMatches, b)
 	}
-	matches := liveMatches
-	if len(matches) == 0 {
-		matches = closedMatches
+	if len(liveMatches) > 0 {
+		return liveMatches, nil
 	}
-	if len(matches) > 1 {
-		return []string{recipient}
-	}
+	return closedMatches, nil
+}
+
+func appendSessionRecipientRoutes(routes []string, matches []beads.Bead) []string {
 	for _, b := range matches {
 		for _, address := range sessionAddressesForRecipientRouting(b) {
 			routes = appendRecipientRoute(routes, address)
@@ -415,7 +476,8 @@ func (p *Provider) recipientRoutes(recipient string) []string {
 	return routes
 }
 
-func (p *Provider) recipientRoutesForAll(recipients []string) []string {
+func (o *routingOps) recipientRoutesForAll(recipients []string) []string {
+	p := o.owner
 	var routes []string
 	for _, recipient := range recipients {
 		recipientRoutes := p.recipientRoutes(recipient)
@@ -464,7 +526,8 @@ func matchesRecipientRoute(routes []string, assignee string) bool {
 	return false
 }
 
-func (p *Provider) messageCandidatesForRoutes(routes []string) ([]beads.Bead, error) {
+func (o *routingOps) messageCandidatesForRoutes(routes []string) ([]beads.Bead, error) {
+	p := o.owner
 	seen := make(map[string]beads.Bead)
 	order := make([]string, 0)
 	add := func(bs []beads.Bead) {

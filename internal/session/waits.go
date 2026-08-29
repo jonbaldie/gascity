@@ -95,16 +95,7 @@ func WaitNudgeIDs(store beads.Store, sessionID string) ([]string, error) {
 	ids := make([]string, 0, len(waits))
 	seen := make(map[string]bool, len(waits))
 	for _, wait := range waits {
-		if wait.Status == "closed" {
-			continue
-		}
-		if !IsWaitBead(wait) {
-			continue
-		}
-		if wait.Metadata["session_id"] != sessionID {
-			continue
-		}
-		nudgeID := wait.Metadata["nudge_id"]
+		nudgeID := waitNudgeID(wait, sessionID)
 		if nudgeID == "" || seen[nudgeID] {
 			continue
 		}
@@ -112,6 +103,13 @@ func WaitNudgeIDs(store beads.Store, sessionID string) ([]string, error) {
 		ids = append(ids, nudgeID)
 	}
 	return ids, nil
+}
+
+func waitNudgeID(wait beads.Bead, sessionID string) string {
+	if wait.Status == "closed" || !IsWaitBead(wait) || wait.Metadata["session_id"] != sessionID {
+		return ""
+	}
+	return wait.Metadata["nudge_id"]
 }
 
 // ReassignWaits moves open non-terminal waits from one session bead ID to
@@ -125,38 +123,40 @@ func ReassignWaits(store beads.Store, oldSessionID, newSessionID string) error {
 	if oldSessionID == "" || newSessionID == "" || oldSessionID == newSessionID {
 		return nil
 	}
-	oldLabel := "session:" + oldSessionID
-	newLabel := "session:" + newSessionID
-	waits, err := store.List(beads.ListQuery{Label: oldLabel})
+	waits, err := store.List(beads.ListQuery{Label: "session:" + oldSessionID})
 	if err != nil {
 		return err
 	}
 	for _, wait := range waits {
-		if wait.Status == "closed" {
+		if !reassignableSessionWait(wait, oldSessionID) {
 			continue
 		}
-		if !IsWaitBead(wait) {
-			continue
-		}
-		if wait.Metadata["session_id"] != oldSessionID {
-			continue
-		}
-		if IsWaitTerminalState(wait.Metadata["state"]) {
-			continue
-		}
-		labels := []string(nil)
-		if !beadHasLabel(wait, newLabel) {
-			labels = []string{newLabel}
-		}
-		if err := store.Update(wait.ID, beads.UpdateOpts{
-			Labels:       labels,
-			RemoveLabels: []string{oldLabel},
-			Metadata:     map[string]string{"session_id": newSessionID},
-		}); err != nil {
+		if err := reassignSessionWait(store, wait, oldSessionID, newSessionID); err != nil {
 			return fmt.Errorf("reassign wait %s from session %s to %s: %w", wait.ID, oldSessionID, newSessionID, err)
 		}
 	}
 	return nil
+}
+
+func reassignableSessionWait(wait beads.Bead, sessionID string) bool {
+	return wait.Status != "closed" &&
+		IsWaitBead(wait) &&
+		wait.Metadata["session_id"] == sessionID &&
+		!IsWaitTerminalState(wait.Metadata["state"])
+}
+
+func reassignSessionWait(store beads.Store, wait beads.Bead, oldSessionID, newSessionID string) error {
+	oldLabel := "session:" + oldSessionID
+	newLabel := "session:" + newSessionID
+	labels := []string(nil)
+	if !beadHasLabel(wait, newLabel) {
+		labels = []string{newLabel}
+	}
+	return store.Update(wait.ID, beads.UpdateOpts{
+		Labels:       labels,
+		RemoveLabels: []string{oldLabel},
+		Metadata:     map[string]string{"session_id": newSessionID},
+	})
 }
 
 // WakeSession clears hold/quarantine state and cancels open waits, returning
@@ -206,29 +206,31 @@ func CancelWaits(store beads.Store, sessionID string, now time.Time) error {
 	}
 	canceledAt := now.UTC().Format(time.RFC3339)
 	for _, wait := range waits {
-		if wait.Status == "closed" {
+		if !cancellableSessionWait(wait, sessionID) {
 			continue
 		}
-		if !IsWaitBead(wait) {
-			continue
-		}
-		if wait.Metadata["session_id"] != sessionID {
-			continue
-		}
-		if IsWaitTerminalState(wait.Metadata["state"]) {
-			continue
-		}
-		if err := store.SetMetadataBatch(wait.ID, map[string]string{
-			"state":       waitStateCanceled,
-			"canceled_at": canceledAt,
-		}); err != nil {
-			return err
-		}
-		if err := store.Close(wait.ID); err != nil {
+		if err := cancelSessionWait(store, wait, canceledAt); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func cancellableSessionWait(wait beads.Bead, sessionID string) bool {
+	return wait.Status != "closed" &&
+		IsWaitBead(wait) &&
+		wait.Metadata["session_id"] == sessionID &&
+		!IsWaitTerminalState(wait.Metadata["state"])
+}
+
+func cancelSessionWait(store beads.Store, wait beads.Bead, canceledAt string) error {
+	if err := store.SetMetadataBatch(wait.ID, map[string]string{
+		"state":       waitStateCanceled,
+		"canceled_at": canceledAt,
+	}); err != nil {
+		return err
+	}
+	return store.Close(wait.ID)
 }
 
 func beadHasLabel(b beads.Bead, want string) bool {

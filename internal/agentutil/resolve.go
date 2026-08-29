@@ -4,6 +4,8 @@
 package agentutil
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,46 +43,51 @@ func ResolveAgent(cfg *config.City, input string, opts ResolveOpts) (config.Agen
 	if opts.TemplateOnly {
 		return resolveTemplate(cfg, input)
 	}
-
-	// Step 1: contextual rig match (bare name + rig context).
-	if opts.UseAmbientRig && !strings.Contains(input, "/") && opts.RigContext != "" {
-		if a, ok := findAgentByQualified(cfg, opts.RigContext+"/"+input); ok {
-			return a, true
-		}
+	if a, ok := resolveContextualAgent(cfg, input, opts); ok {
+		return a, true
 	}
-
-	// Step 2: literal match (qualified or city-scoped).
 	if a, ok := findAgentByQualified(cfg, input); ok {
 		return a, true
 	}
+	if a, ok := resolveQualifiedPoolAgent(cfg, input, opts); ok {
+		return a, true
+	}
+	return resolveBareAgent(cfg, input, opts)
+}
 
-	// Step 2b: qualified pool instance — "rig/polecat-2" matches pool "rig/polecat".
-	if opts.AllowPoolMembers && strings.Contains(input, "/") {
-		if a, ok := resolvePoolInstanceQualified(cfg, input); ok {
-			return a, true
+func resolveContextualAgent(cfg *config.City, input string, opts ResolveOpts) (config.Agent, bool) {
+	if !opts.UseAmbientRig || strings.Contains(input, "/") || opts.RigContext == "" {
+		return config.Agent{}, false
+	}
+	return findAgentByQualified(cfg, opts.RigContext+"/"+input)
+}
+
+func resolveQualifiedPoolAgent(cfg *config.City, input string, opts ResolveOpts) (config.Agent, bool) {
+	if !opts.AllowPoolMembers || !strings.Contains(input, "/") {
+		return config.Agent{}, false
+	}
+	return resolvePoolInstanceQualified(cfg, input)
+}
+
+func resolveBareAgent(cfg *config.City, input string, opts ResolveOpts) (config.Agent, bool) {
+	if strings.Contains(input, "/") {
+		return config.Agent{}, false
+	}
+	var matches []config.Agent
+	for _, a := range cfg.Agents {
+		if a.Name == input {
+			matches = append(matches, a)
+			continue
+		}
+		if opts.AllowPoolMembers {
+			if inst, ok := matchPoolInstanceBare(a, input); ok {
+				matches = append(matches, inst)
+			}
 		}
 	}
-
-	// Step 3: unambiguous bare name — scan all agents by Name (ignoring Dir).
-	if !strings.Contains(input, "/") {
-		var matches []config.Agent
-		for _, a := range cfg.Agents {
-			if a.Name == input {
-				matches = append(matches, a)
-				continue
-			}
-			// Pool instance: "polecat-2" matches pool "polecat".
-			if opts.AllowPoolMembers {
-				if inst, ok := matchPoolInstanceBare(a, input); ok {
-					matches = append(matches, inst)
-				}
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0], true
-		}
+	if len(matches) == 1 {
+		return matches[0], true
 	}
-
 	return config.Agent{}, false
 }
 
@@ -178,36 +185,13 @@ func DeepCopyAgent(src *config.Agent, name, dir string) config.Agent {
 	dst := *src
 	dst.Name = name
 	dst.Dir = dir
-	// Deep-copy slices and maps to prevent aliasing.
-	if src.PreStart != nil {
-		dst.PreStart = append([]string(nil), src.PreStart...)
-	}
-	if src.Args != nil {
-		dst.Args = append([]string(nil), src.Args...)
-	}
-	if src.ProcessNames != nil {
-		dst.ProcessNames = append([]string(nil), src.ProcessNames...)
-	}
-	if src.Env != nil {
-		dst.Env = make(map[string]string, len(src.Env))
-		for k, v := range src.Env {
-			dst.Env[k] = v
-		}
-	}
-	if src.OptionDefaults != nil {
-		dst.OptionDefaults = make(map[string]string, len(src.OptionDefaults))
-		for k, v := range src.OptionDefaults {
-			dst.OptionDefaults[k] = v
-		}
-	}
-	if src.SessionSetup != nil {
-		dst.SessionSetup = append([]string(nil), src.SessionSetup...)
-	}
-	if src.SessionLive != nil {
-		dst.SessionLive = append([]string(nil), src.SessionLive...)
-	}
-	if src.NamepoolNames != nil {
-		dst.NamepoolNames = append([]string(nil), src.NamepoolNames...)
-	}
+	dst.PreStart = slices.Clone(src.PreStart)
+	dst.Args = slices.Clone(src.Args)
+	dst.ProcessNames = slices.Clone(src.ProcessNames)
+	dst.Env = maps.Clone(src.Env)
+	dst.OptionDefaults = maps.Clone(src.OptionDefaults)
+	dst.SessionSetup = slices.Clone(src.SessionSetup)
+	dst.SessionLive = slices.Clone(src.SessionLive)
+	dst.NamepoolNames = slices.Clone(src.NamepoolNames)
 	return dst
 }

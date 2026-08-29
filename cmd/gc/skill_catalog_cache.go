@@ -20,13 +20,48 @@ import (
 // degraded fingerprint. Bootstrap-backed successful-empty loads get a
 // single grace tick before the empty catalog propagates, which avoids
 // transient drain storms without pinning stale skill sources forever.
-var skillCatalogCache = struct {
-	sync.Mutex
+type skillCatalogCacheStore struct {
+	mu   sync.Mutex
 	city map[string]cachedSkillCatalog // input key -> cached catalog metadata
 	rig  map[string]cachedSkillCatalog // input key -> cached catalog metadata
-}{
+}
+
+var skillCatalogCache = &skillCatalogCacheStore{
 	city: map[string]cachedSkillCatalog{},
 	rig:  map[string]cachedSkillCatalog{},
+}
+
+func (c *skillCatalogCacheStore) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.city = map[string]cachedSkillCatalog{}
+	c.rig = map[string]cachedSkillCatalog{}
+}
+
+func (c *skillCatalogCacheStore) cityCatalog(key string) (cachedSkillCatalog, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.city[key]
+	return cloneCachedSkillCatalog(v), ok
+}
+
+func (c *skillCatalogCacheStore) setCityCatalog(key string, cat cachedSkillCatalog) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.city[key] = cloneCachedSkillCatalog(cat)
+}
+
+func (c *skillCatalogCacheStore) rigCatalog(key string) (cachedSkillCatalog, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.rig[key]
+	return cloneCachedSkillCatalog(v), ok
+}
+
+func (c *skillCatalogCacheStore) setRigCatalog(key string, cat cachedSkillCatalog) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rig[key] = cloneCachedSkillCatalog(cat)
 }
 
 type cachedSkillCatalog struct {
@@ -59,33 +94,23 @@ type sharedCatalogLoadResult struct {
 // cachedCityCatalog returns the last successfully loaded city catalog entry
 // for key, or (zero, false) if none has been cached yet.
 func cachedCityCatalog(key string) (cachedSkillCatalog, bool) {
-	skillCatalogCache.Lock()
-	defer skillCatalogCache.Unlock()
-	c, ok := skillCatalogCache.city[key]
-	return cloneCachedSkillCatalog(c), ok
+	return skillCatalogCache.cityCatalog(key)
 }
 
 // setCachedCityCatalog stores the cached city catalog entry for key.
 func setCachedCityCatalog(key string, cat cachedSkillCatalog) {
-	skillCatalogCache.Lock()
-	defer skillCatalogCache.Unlock()
-	skillCatalogCache.city[key] = cloneCachedSkillCatalog(cat)
+	skillCatalogCache.setCityCatalog(key, cat)
 }
 
 // cachedRigCatalog returns the last successfully loaded rig catalog entry,
 // or (zero, false) if none has been cached yet for key.
 func cachedRigCatalog(key string) (cachedSkillCatalog, bool) {
-	skillCatalogCache.Lock()
-	defer skillCatalogCache.Unlock()
-	c, ok := skillCatalogCache.rig[key]
-	return cloneCachedSkillCatalog(c), ok
+	return skillCatalogCache.rigCatalog(key)
 }
 
 // setCachedRigCatalog stores the cached rig catalog entry for key.
 func setCachedRigCatalog(key string, cat cachedSkillCatalog) {
-	skillCatalogCache.Lock()
-	defer skillCatalogCache.Unlock()
-	skillCatalogCache.rig[key] = cloneCachedSkillCatalog(cat)
+	skillCatalogCache.setRigCatalog(key, cat)
 }
 
 func citySkillCatalogCacheKey(cityPath string, cfg *config.City) string {
@@ -132,6 +157,15 @@ func currentBootstrapCatalogState() bootstrapCatalogState {
 	if gcHome == "" || len(imports) == 0 {
 		return bootstrapCatalogState{Known: true}
 	}
+	inputs, anyUnavailable := bootstrapCatalogInputs(imports, gcHome)
+	return bootstrapCatalogState{
+		Known:          true,
+		Inputs:         inputs,
+		AnyUnavailable: anyUnavailable,
+	}
+}
+
+func bootstrapCatalogInputs(imports map[string]config.ImplicitImport, gcHome string) ([]bootstrapSkillCacheInput, bool) {
 	bootstrapNames := make(map[string]struct{}, len(bootstrap.PackNames()))
 	for _, name := range bootstrap.PackNames() {
 		bootstrapNames[name] = struct{}{}
@@ -156,11 +190,7 @@ func currentBootstrapCatalogState() bootstrapCatalogState {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return bootstrapCatalogState{
-		Known:          true,
-		Inputs:         out,
-		AnyUnavailable: anyUnavailable,
-	}
+	return out, anyUnavailable
 }
 
 func newCachedSkillCatalog(cat materialize.CityCatalog, state bootstrapCatalogState) cachedSkillCatalog {

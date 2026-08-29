@@ -42,24 +42,24 @@ type RuntimeContext interface {
 	Config() *config.City
 	PublicationConfig() supervisor.PublicationConfig
 	SessionProvider() runtime.Provider
-	BeadStore(rig string) beads.Store
+	BeadStore(_ string) beads.Store
 	Poke()
 }
 
 // Instance is one runtime service implementation.
 type Instance interface {
 	Status() Status
-	HandleHTTP(w http.ResponseWriter, r *http.Request, subpath string) bool
-	Tick(ctx context.Context, now time.Time)
+	HandleHTTP(_ http.ResponseWriter, _ *http.Request, _ string) bool
+	Tick(_ context.Context, _ time.Time)
 	Close() error
 }
 
 // Registry is the controller-owned workspace service registry.
 type Registry interface {
 	List() []Status
-	Get(name string) (Status, bool)
-	AuthorizeAndServeHTTP(name string, w http.ResponseWriter, r *http.Request, authorize func(Status) bool) bool
-	Restart(name string) error
+	Get(_ string) (Status, bool)
+	AuthorizeAndServeHTTP(_ string, _ http.ResponseWriter, _ *http.Request, _ func(Status) bool) bool
+	Restart(_ string) error
 }
 
 // WorkflowFactory constructs a workflow service for a known contract.

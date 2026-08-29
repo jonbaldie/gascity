@@ -24,6 +24,12 @@ type ReconcileReport struct {
 	Details   []ReconcileDetail
 }
 
+type reconcileDispatchOps struct{ *Reconciler }
+type reconcileTerminalOps struct{ *Reconciler }
+type reconcileWaitingOps struct{ *Reconciler }
+type reconcileActiveOps struct{ *Reconciler }
+type reconcileStateOps struct{ *Reconciler }
+
 // Reconciler performs startup reconciliation for convergence beads that
 // were in-progress when the controller crashed.  It inspects each bead's
 // metadata, determines which step of the convergence algorithm was
@@ -31,6 +37,22 @@ type ReconcileReport struct {
 // can resume.
 type Reconciler struct {
 	Handler *Handler // reuse the handler's Store and Emitter
+	reconcileDispatchOps
+	reconcileTerminalOps
+	reconcileWaitingOps
+	reconcileActiveOps
+	reconcileStateOps
+}
+
+func (r *Reconciler) ensureOps() {
+	if r.reconcileDispatchOps.Reconciler != nil {
+		return
+	}
+	r.reconcileDispatchOps.Reconciler = r
+	r.reconcileTerminalOps.Reconciler = r
+	r.reconcileWaitingOps.Reconciler = r
+	r.reconcileActiveOps.Reconciler = r
+	r.reconcileStateOps.Reconciler = r
 }
 
 // ReconcileBeads reconciles a set of convergence beads identified by ID.
@@ -41,6 +63,7 @@ type Reconciler struct {
 // Errors on individual beads are captured in the report; the scan
 // continues through the full list.
 func (r *Reconciler) ReconcileBeads(ctx context.Context, beadIDs []string) (ReconcileReport, error) {
+	r.ensureOps()
 	report := ReconcileReport{
 		Scanned: len(beadIDs),
 	}
@@ -61,7 +84,7 @@ func (r *Reconciler) ReconcileBeads(ctx context.Context, beadIDs []string) (Reco
 // reconcileBead inspects a single convergence bead and performs whatever
 // recovery action is needed.  It never returns an error directly —
 // errors are captured in the returned ReconcileDetail.
-func (r *Reconciler) reconcileBead(ctx context.Context, beadID string) ReconcileDetail {
+func (r *reconcileDispatchOps) reconcileBead(ctx context.Context, beadID string) ReconcileDetail {
 	meta, err := r.Handler.Store.GetMetadata(beadID)
 	if err != nil {
 		return ReconcileDetail{BeadID: beadID, Action: "no_action", Error: fmt.Errorf("reading metadata: %w", err)}
@@ -102,7 +125,7 @@ func (r *Reconciler) reconcileBead(ctx context.Context, beadID string) Reconcile
 
 // --- Path 1: Missing/empty state ---
 
-func (r *Reconciler) reconcileMissingState(ctx context.Context, beadID string, meta map[string]string) ReconcileDetail {
+func (r *reconcileDispatchOps) reconcileMissingState(ctx context.Context, beadID string, meta map[string]string) ReconcileDetail {
 	// Check if there is already a wisp for iteration 1 (idempotency key
 	// lookup).
 	key1 := IdempotencyKey(beadID, 1)
@@ -115,61 +138,63 @@ func (r *Reconciler) reconcileMissingState(ctx context.Context, beadID string, m
 	}
 
 	if found {
-		// Wisp exists — adopt it, but check if it's already closed.
-		wispInfo, err := r.Handler.Store.GetBead(existingID)
-		if err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "adopted_wisp",
-				Error: fmt.Errorf("reading wisp %q info: %w", existingID, err),
-			}
-		}
-
-		if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, existingID); err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "adopted_wisp",
-				Error: fmt.Errorf("setting active_wisp: %w", err),
-			}
-		}
-		// Set iteration to match the adopted wisp: 1 if closed (we know
-		// iteration 1 exists), 0 if still open (HandleWispClosed will
-		// derive the correct count when it fires).
-		adoptedIteration := 0
-		if wispInfo.Status == "closed" {
-			adoptedIteration = 1
-		}
-		if err := r.Handler.Store.SetMetadata(beadID, FieldIteration, EncodeInt(adoptedIteration)); err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "adopted_wisp",
-				Error: fmt.Errorf("setting iteration: %w", err),
-			}
-		}
-		if err := r.Handler.Store.SetMetadata(beadID, FieldState, StateActive); err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "adopted_wisp",
-				Error: fmt.Errorf("setting state: %w", err),
-			}
-		}
-
-		// If the adopted wisp is already closed, replay the transition
-		// so the convergence loop doesn't stall in active with a dead wisp.
-		if wispInfo.Status == "closed" {
-			if _, err := r.Handler.HandleWispClosed(ctx, beadID, existingID); err != nil {
-				return ReconcileDetail{
-					BeadID: beadID, Action: "adopted_wisp",
-					Error: fmt.Errorf("replaying wisp_closed for adopted wisp %q: %w", existingID, err),
-				}
-			}
-		}
-
-		return ReconcileDetail{BeadID: beadID, Action: "adopted_wisp"}
+		return r.adoptMissingStateWisp(ctx, beadID, existingID)
 	}
 
-	// No wisp exists — pour the first one.
-	formula := meta[FieldFormula]
-	vars := ExtractVars(meta)
-	evaluatePrompt := meta[FieldEvaluatePrompt]
+	return r.pourMissingStateWisp(beadID, meta, key1)
+}
 
-	wispID, err := r.Handler.Store.PourWisp(beadID, formula, key1, vars, evaluatePrompt)
+func (r *reconcileDispatchOps) adoptMissingStateWisp(ctx context.Context, beadID, wispID string) ReconcileDetail {
+	wispInfo, err := r.Handler.Store.GetBead(wispID)
+	if err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: "adopted_wisp",
+			Error: fmt.Errorf("reading wisp %q info: %w", wispID, err),
+		}
+	}
+
+	if detail, ok := r.writeAdoptedWispState(beadID, wispID, wispInfo.Status == "closed"); !ok {
+		return detail
+	}
+	if wispInfo.Status == "closed" {
+		if _, err := r.Handler.HandleWispClosed(ctx, beadID, wispID); err != nil {
+			return ReconcileDetail{
+				BeadID: beadID, Action: "adopted_wisp",
+				Error: fmt.Errorf("replaying wisp_closed for adopted wisp %q: %w", wispID, err),
+			}
+		}
+	}
+	return ReconcileDetail{BeadID: beadID, Action: "adopted_wisp"}
+}
+
+func (r *reconcileDispatchOps) writeAdoptedWispState(beadID, wispID string, closed bool) (ReconcileDetail, bool) {
+	if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, wispID); err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: "adopted_wisp",
+			Error: fmt.Errorf("setting active_wisp: %w", err),
+		}, false
+	}
+	iteration := 0
+	if closed {
+		iteration = 1
+	}
+	if err := r.Handler.Store.SetMetadata(beadID, FieldIteration, EncodeInt(iteration)); err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: "adopted_wisp",
+			Error: fmt.Errorf("setting iteration: %w", err),
+		}, false
+	}
+	if err := r.Handler.Store.SetMetadata(beadID, FieldState, StateActive); err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: "adopted_wisp",
+			Error: fmt.Errorf("setting state: %w", err),
+		}, false
+	}
+	return ReconcileDetail{}, true
+}
+
+func (r *reconcileDispatchOps) pourMissingStateWisp(beadID string, meta map[string]string, key string) ReconcileDetail {
+	wispID, err := r.Handler.Store.PourWisp(beadID, meta[FieldFormula], key, ExtractVars(meta), meta[FieldEvaluatePrompt])
 	if err != nil {
 		return ReconcileDetail{
 			BeadID: beadID, Action: "poured_wisp",
@@ -177,31 +202,29 @@ func (r *Reconciler) reconcileMissingState(ctx context.Context, beadID string, m
 		}
 	}
 
-	if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, wispID); err != nil {
-		return ReconcileDetail{
-			BeadID: beadID, Action: "poured_wisp",
-			Error: fmt.Errorf("setting active_wisp: %w", err),
-		}
-	}
-	if err := r.Handler.Store.SetMetadata(beadID, FieldIteration, EncodeInt(0)); err != nil {
-		return ReconcileDetail{
-			BeadID: beadID, Action: "poured_wisp",
-			Error: fmt.Errorf("setting iteration: %w", err),
-		}
-	}
-	if err := r.Handler.Store.SetMetadata(beadID, FieldState, StateActive); err != nil {
-		return ReconcileDetail{
-			BeadID: beadID, Action: "poured_wisp",
-			Error: fmt.Errorf("setting state: %w", err),
-		}
+	if err := r.writePouredWispState(beadID, wispID); err != nil {
+		return ReconcileDetail{BeadID: beadID, Action: "poured_wisp", Error: err}
 	}
 
 	return ReconcileDetail{BeadID: beadID, Action: "poured_wisp"}
 }
 
+func (r *reconcileDispatchOps) writePouredWispState(beadID, wispID string) error {
+	if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, wispID); err != nil {
+		return fmt.Errorf("setting active_wisp: %w", err)
+	}
+	if err := r.Handler.Store.SetMetadata(beadID, FieldIteration, EncodeInt(0)); err != nil {
+		return fmt.Errorf("setting iteration: %w", err)
+	}
+	if err := r.Handler.Store.SetMetadata(beadID, FieldState, StateActive); err != nil {
+		return fmt.Errorf("setting state: %w", err)
+	}
+	return nil
+}
+
 // --- Path 1b: state=creating (partial creation) ---
 
-func (r *Reconciler) reconcileCreating(beadID string) ReconcileDetail {
+func (r *reconcileTerminalOps) reconcileCreating(beadID string) ReconcileDetail {
 	if err := r.Handler.Store.SetMetadata(beadID, FieldTerminalReason, TerminalPartialCreation); err != nil {
 		return ReconcileDetail{
 			BeadID: beadID, Action: "completed_terminal",
@@ -231,7 +254,7 @@ func (r *Reconciler) reconcileCreating(beadID string) ReconcileDetail {
 
 // --- Path 2: state=terminated but bead not closed ---
 
-func (r *Reconciler) reconcileTerminatedNotClosed(beadID string, meta map[string]string) ReconcileDetail {
+func (r *reconcileTerminalOps) reconcileTerminatedNotClosed(beadID string, meta map[string]string) ReconcileDetail {
 	// Check if the bead is actually already closed.
 	beadInfo, err := r.Handler.Store.GetBead(beadID)
 	if err != nil {
@@ -291,7 +314,7 @@ func (r *Reconciler) reconcileTerminatedNotClosed(beadID string, meta map[string
 
 // --- Path 3: state=waiting_manual ---
 
-func (r *Reconciler) reconcileWaitingManual(beadID string, meta map[string]string) ReconcileDetail {
+func (r *reconcileWaitingOps) reconcileWaitingManual(beadID string, meta map[string]string) ReconcileDetail {
 	terminalReason := meta[FieldTerminalReason]
 	waitingReason := meta[FieldWaitingReason]
 
@@ -303,44 +326,41 @@ func (r *Reconciler) reconcileWaitingManual(beadID string, meta map[string]strin
 
 	// Sub-path B: waiting_reason set, no terminal_reason — genuine hold.
 	if waitingReason != "" {
-		// Re-emit ConvergenceWaitingManual (TierRecoverable) so that
-		// event consumers learn the bead is waiting even if the original
-		// event was lost in a crash.
-		iteration, _ := DecodeInt(meta[FieldIteration])
-		wispID := meta[FieldLastProcessedWisp]
-		cumDur := r.cumulativeDuration(beadID)
-		wmPayload := WaitingManualPayload{
-			Iteration:            iteration,
-			WispID:               wispID,
-			GateMode:             meta[FieldGateMode],
-			Reason:               waitingReason,
-			CumulativeDurationMs: cumDur,
-		}
-		r.emitRecoveryEvent(EventWaitingManual, EventIDWaitingManual(beadID, iteration), beadID, wmPayload)
-
-		// Repair last_processed_wisp if needed: find the highest-iteration
-		// closed wisp and ensure last_processed_wisp points to it.
-		children, err := r.Handler.Store.Children(beadID)
-		if err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "no_action",
-				Error: fmt.Errorf("listing children: %w", err),
-			}
-		}
-		highestWisp, _, found := highestClosedWisp(children, beadID)
-		if found && meta[FieldLastProcessedWisp] != highestWisp.ID {
-			if err := r.Handler.Store.SetMetadata(beadID, FieldLastProcessedWisp, highestWisp.ID); err != nil {
-				return ReconcileDetail{
-					BeadID: beadID, Action: "repaired_state",
-					Error: fmt.Errorf("repairing last_processed_wisp: %w", err),
-				}
-			}
-			return ReconcileDetail{BeadID: beadID, Action: "repaired_state"}
-		}
-		return ReconcileDetail{BeadID: beadID, Action: "no_action"}
+		return r.reconcileWaitingManualHold(beadID, meta, waitingReason)
 	}
 
 	// Sub-path C: no waiting_reason, no terminal_reason — orphaned state.
+	return r.reconcileOrphanedWaitingManual(beadID)
+}
+
+func (r *reconcileWaitingOps) reconcileWaitingManualHold(beadID string, meta map[string]string, waitingReason string) ReconcileDetail {
+	// Re-emit ConvergenceWaitingManual (TierRecoverable) so that event
+	// consumers learn the bead is waiting even if the original event was lost.
+	iteration, _ := DecodeInt(meta[FieldIteration])
+	wmPayload := WaitingManualPayload{
+		Iteration:            iteration,
+		WispID:               meta[FieldLastProcessedWisp],
+		GateMode:             meta[FieldGateMode],
+		Reason:               waitingReason,
+		CumulativeDurationMs: r.cumulativeDuration(beadID),
+	}
+	r.emitRecoveryEvent(EventWaitingManual, EventIDWaitingManual(beadID, iteration), beadID, wmPayload)
+
+	children, err := r.Handler.Store.Children(beadID)
+	if err != nil {
+		return ReconcileDetail{BeadID: beadID, Action: "no_action", Error: fmt.Errorf("listing children: %w", err)}
+	}
+	highestWisp, _, found := highestClosedWisp(children, beadID)
+	if !found || meta[FieldLastProcessedWisp] == highestWisp.ID {
+		return ReconcileDetail{BeadID: beadID, Action: "no_action"}
+	}
+	if err := r.Handler.Store.SetMetadata(beadID, FieldLastProcessedWisp, highestWisp.ID); err != nil {
+		return ReconcileDetail{BeadID: beadID, Action: "repaired_state", Error: fmt.Errorf("repairing last_processed_wisp: %w", err)}
+	}
+	return ReconcileDetail{BeadID: beadID, Action: "repaired_state"}
+}
+
+func (r *reconcileWaitingOps) reconcileOrphanedWaitingManual(beadID string) ReconcileDetail {
 	// Check for any orphaned closed wisps that need processing. For now
 	// just repair the waiting_reason so the loop is in a known state.
 	children, err := r.Handler.Store.Children(beadID)
@@ -367,94 +387,104 @@ func (r *Reconciler) reconcileWaitingManual(beadID string, meta map[string]strin
 
 // --- Path 4: state=active ---
 
-func (r *Reconciler) reconcileActive(ctx context.Context, beadID string, meta map[string]string) ReconcileDetail {
-	// Sub-path A: terminal_reason set — a stop was requested while active
-	// but the transition crashed before completing.
+func (r *reconcileActiveOps) reconcileActive(ctx context.Context, beadID string, meta map[string]string) ReconcileDetail {
 	if meta[FieldTerminalReason] != "" {
 		return r.completeTerminalTransition(beadID, meta)
 	}
+	if detail, handled := reconcileActiveWisp(r.Reconciler, ctx, beadID, meta); handled {
+		return detail
+	}
+	return reconcileNextWisp(r.Reconciler, beadID, meta)
+}
 
-	// Sub-path B: Check active_wisp status.
+type activeWispResolution struct {
+	id        string
+	info      BeadInfo
+	recovered bool
+}
+
+func reconcileActiveWisp(r *Reconciler, ctx context.Context, beadID string, meta map[string]string) (ReconcileDetail, bool) {
 	activeWispID := meta[FieldActiveWisp]
-	recoveredActiveWisp := false
-
-	if activeWispID != "" {
-		wispInfo, err := r.Handler.Store.GetBead(activeWispID)
-		if err != nil {
-			if !errors.Is(err, beads.ErrNotFound) {
-				return ReconcileDetail{
-					BeadID: beadID, Action: "no_action",
-					Error: fmt.Errorf("reading active wisp %q: %w", activeWispID, err),
-				}
-			}
-			recoveredWisp, found, recoverErr := r.Handler.recoverCurrentActiveWisp(beadID, meta[FieldLastProcessedWisp])
-			if recoverErr != nil {
-				return ReconcileDetail{
-					BeadID: beadID, Action: "no_action",
-					Error: recoverErr,
-				}
-			}
-			if !found {
-				// A crashed loop can leave active_wisp pointing at a bead that
-				// was later cleaned up. Treat that as stale recovery state and
-				// rebuild the chain from surviving children below.
-				activeWispID = ""
-			} else {
-				activeWispID = recoveredWisp.ID
-				wispInfo = recoveredWisp
-				recoveredActiveWisp = true
-			}
-		}
-		if activeWispID != "" {
-			if recoveredActiveWisp {
-				if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, activeWispID); err != nil {
-					return ReconcileDetail{
-						BeadID: beadID, Action: "repaired_state",
-						Error: fmt.Errorf("setting recovered active wisp %q: %w", activeWispID, err),
-					}
-				}
-			}
-			switch wispInfo.Status {
-			case "open", "in_progress":
-				// Wisp still running — nothing to do.
-				action := "no_action"
-				if recoveredActiveWisp {
-					action = "repaired_state"
-				}
-				return ReconcileDetail{BeadID: beadID, Action: action}
-
-			case "closed":
-				// Wisp is closed. Check if it was already processed.
-				lastProcessed := meta[FieldLastProcessedWisp]
-				if lastProcessed == activeWispID {
-					// Already processed — check if the commit completed.
-					// The commit was done because last_processed_wisp is
-					// set (it is always the last write). Nothing to do.
-					return ReconcileDetail{BeadID: beadID, Action: "no_action"}
-				}
-
-				// Closed but not processed — replay the wisp_closed event.
-				result, err := r.Handler.HandleWispClosed(ctx, beadID, activeWispID)
-				if err != nil {
-					return ReconcileDetail{
-						BeadID: beadID, Action: "repaired_state",
-						Error: fmt.Errorf("replaying wisp_closed for %q: %w", activeWispID, err),
-					}
-				}
-				_ = result
-				return ReconcileDetail{BeadID: beadID, Action: "repaired_state"}
-
-			default:
-				return ReconcileDetail{
-					BeadID: beadID, Action: "no_action",
-					Error: fmt.Errorf("active wisp %q has unexpected status %q", activeWispID, wispInfo.Status),
-				}
-			}
-		}
+	if activeWispID == "" {
+		return ReconcileDetail{}, false
 	}
 
-	// active_wisp is empty — derive iteration from children and pour or
-	// adopt the next wisp.
+	resolution, detail, err := loadActiveWisp(r, beadID, activeWispID, meta[FieldLastProcessedWisp])
+	if err != nil {
+		return detail, true
+	}
+	if resolution.id == "" {
+		return ReconcileDetail{}, false
+	}
+	if resolution.recovered {
+		if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, resolution.id); err != nil {
+			return ReconcileDetail{
+				BeadID: beadID, Action: "repaired_state",
+				Error: fmt.Errorf("setting recovered active wisp %q: %w", resolution.id, err),
+			}, true
+		}
+	}
+	return reconcileKnownActiveWisp(r, ctx, beadID, meta, resolution), true
+}
+
+func loadActiveWisp(r *Reconciler, beadID, activeWispID, lastProcessed string) (activeWispResolution, ReconcileDetail, error) {
+	wispInfo, err := r.Handler.Store.GetBead(activeWispID)
+	if err == nil {
+		return activeWispResolution{id: activeWispID, info: wispInfo}, ReconcileDetail{}, nil
+	}
+	if !errors.Is(err, beads.ErrNotFound) {
+		return activeWispResolution{}, ReconcileDetail{
+			BeadID: beadID, Action: "no_action",
+			Error: fmt.Errorf("reading active wisp %q: %w", activeWispID, err),
+		}, err
+	}
+	recoveredWisp, found, recoverErr := r.Handler.recoverCurrentActiveWisp(beadID, lastProcessed)
+	if recoverErr != nil {
+		return activeWispResolution{}, ReconcileDetail{BeadID: beadID, Action: "no_action", Error: recoverErr}, recoverErr
+	}
+	if !found {
+		return activeWispResolution{}, ReconcileDetail{}, nil
+	}
+	return activeWispResolution{id: recoveredWisp.ID, info: recoveredWisp, recovered: true}, ReconcileDetail{}, nil
+}
+
+func reconcileKnownActiveWisp(r *Reconciler, ctx context.Context, beadID string, meta map[string]string, resolution activeWispResolution) ReconcileDetail {
+	switch resolution.info.Status {
+	case "open", "in_progress":
+		action := "no_action"
+		if resolution.recovered {
+			action = "repaired_state"
+		}
+		return ReconcileDetail{BeadID: beadID, Action: action}
+	case "closed":
+		return reconcileClosedActiveWisp(r, ctx, beadID, meta[FieldLastProcessedWisp], resolution.id)
+	default:
+		return ReconcileDetail{
+			BeadID: beadID, Action: "no_action",
+			Error: fmt.Errorf("active wisp %q has unexpected status %q", resolution.id, resolution.info.Status),
+		}
+	}
+}
+
+func reconcileClosedActiveWisp(r *Reconciler, ctx context.Context, beadID, lastProcessed, activeWispID string) ReconcileDetail {
+	if lastProcessed == activeWispID {
+		return ReconcileDetail{BeadID: beadID, Action: "no_action"}
+	}
+	if _, err := r.Handler.HandleWispClosed(ctx, beadID, activeWispID); err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: "repaired_state",
+			Error: fmt.Errorf("replaying wisp_closed for %q: %w", activeWispID, err),
+		}
+	}
+	return ReconcileDetail{BeadID: beadID, Action: "repaired_state"}
+}
+
+type nextWispResolution struct {
+	id     string
+	action string
+}
+
+func reconcileNextWisp(r *Reconciler, beadID string, meta map[string]string) ReconcileDetail {
 	children, err := r.Handler.Store.Children(beadID)
 	if err != nil {
 		return ReconcileDetail{
@@ -462,68 +492,51 @@ func (r *Reconciler) reconcileActive(ctx context.Context, beadID string, meta ma
 			Error: fmt.Errorf("listing children: %w", err),
 		}
 	}
-
-	closedIter := deriveIterationFromChildren(children, beadID)
-	nextIter := closedIter + 1
+	nextIter := deriveIterationFromChildren(children, beadID) + 1
 	nextKey := IdempotencyKey(beadID, nextIter)
-
-	var wispID string
-	action := "adopted_wisp"
-
-	if pendingID := r.Handler.validPendingNextWisp(beadID, nextKey, meta[FieldPendingNextWisp]); pendingID != "" {
-		wispID = pendingID
-	} else {
-		// Check if a wisp for the next iteration already exists.
-		existingID, found, err := r.Handler.Store.FindByIdempotencyKey(nextKey)
-		if err != nil {
-			return ReconcileDetail{
-				BeadID: beadID, Action: "no_action",
-				Error: fmt.Errorf("looking up next wisp: %w", err),
-			}
-		}
-
-		if found {
-			wispID = existingID
-		} else {
-			// Pour the next wisp.
-			formula := meta[FieldFormula]
-			vars := ExtractVars(meta)
-			evaluatePrompt := meta[FieldEvaluatePrompt]
-
-			wispID, err = r.Handler.Store.PourWisp(beadID, formula, nextKey, vars, evaluatePrompt)
-			if err != nil {
-				return ReconcileDetail{
-					BeadID: beadID, Action: "poured_wisp",
-					Error: fmt.Errorf("pouring wisp for iter %d: %w", nextIter, err),
-				}
-			}
-			action = "poured_wisp"
+	resolution, err := resolveNextWisp(r, beadID, meta, nextIter, nextKey)
+	if err != nil {
+		return ReconcileDetail{BeadID: beadID, Action: resolution.action, Error: err}
+	}
+	if err := r.Handler.Store.ActivateWisp(resolution.id); err != nil {
+		return ReconcileDetail{
+			BeadID: beadID, Action: resolution.action,
+			Error: fmt.Errorf("activating wisp %q: %w", resolution.id, err),
 		}
 	}
-
-	if err := r.Handler.Store.ActivateWisp(wispID); err != nil {
+	if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, resolution.id); err != nil {
 		return ReconcileDetail{
-			BeadID: beadID, Action: action,
-			Error: fmt.Errorf("activating wisp %q: %w", wispID, err),
-		}
-	}
-
-	if err := r.Handler.Store.SetMetadata(beadID, FieldActiveWisp, wispID); err != nil {
-		return ReconcileDetail{
-			BeadID: beadID, Action: action,
+			BeadID: beadID, Action: resolution.action,
 			Error: fmt.Errorf("setting active_wisp: %w", err),
 		}
 	}
 	_ = r.Handler.Store.SetMetadata(beadID, FieldPendingNextWisp, "")
+	return ReconcileDetail{BeadID: beadID, Action: resolution.action}
+}
 
-	return ReconcileDetail{BeadID: beadID, Action: action}
+func resolveNextWisp(r *Reconciler, beadID string, meta map[string]string, nextIter int, nextKey string) (nextWispResolution, error) {
+	if pendingID := r.Handler.validPendingNextWisp(beadID, nextKey, meta[FieldPendingNextWisp]); pendingID != "" {
+		return nextWispResolution{id: pendingID, action: "adopted_wisp"}, nil
+	}
+	existingID, found, err := r.Handler.Store.FindByIdempotencyKey(nextKey)
+	if err != nil {
+		return nextWispResolution{action: "no_action"}, fmt.Errorf("looking up next wisp: %w", err)
+	}
+	if found {
+		return nextWispResolution{id: existingID, action: "adopted_wisp"}, nil
+	}
+	wispID, err := r.Handler.Store.PourWisp(beadID, meta[FieldFormula], nextKey, ExtractVars(meta), meta[FieldEvaluatePrompt])
+	if err != nil {
+		return nextWispResolution{action: "poured_wisp"}, fmt.Errorf("pouring wisp for iter %d: %w", nextIter, err)
+	}
+	return nextWispResolution{id: wispID, action: "poured_wisp"}, nil
 }
 
 // --- Shared helpers ---
 
 // completeTerminalTransition finishes a terminal transition that was
 // interrupted.  Used by both Path 3A and Path 4A.
-func (r *Reconciler) completeTerminalTransition(beadID string, meta map[string]string) ReconcileDetail {
+func (r *reconcileTerminalOps) completeTerminalTransition(beadID string, meta map[string]string) ReconcileDetail {
 	// Backfill terminal_actor if missing.
 	if err := r.backfillTerminalActor(beadID, meta); err != nil {
 		return ReconcileDetail{
@@ -582,7 +595,7 @@ func (r *Reconciler) completeTerminalTransition(beadID string, meta map[string]s
 
 // backfillTerminalActor sets terminal_actor to "recovery" if it is
 // missing from the metadata.
-func (r *Reconciler) backfillTerminalActor(beadID string, meta map[string]string) error {
+func (r *reconcileStateOps) backfillTerminalActor(beadID string, meta map[string]string) error {
 	if meta[FieldTerminalActor] != "" {
 		return nil
 	}
@@ -634,7 +647,7 @@ func highestClosedWisp(children []BeadInfo, beadID string) (BeadInfo, int, bool)
 
 // deriveIterationFromChildrenViaStore fetches children from the store
 // and delegates to deriveIterationFromChildren.
-func (r *Reconciler) deriveIterationFromChildrenViaStore(beadID string) (int, error) {
+func (r *reconcileStateOps) deriveIterationFromChildrenViaStore(beadID string) (int, error) {
 	children, err := r.Handler.Store.Children(beadID)
 	if err != nil {
 		return 0, err
@@ -644,7 +657,7 @@ func (r *Reconciler) deriveIterationFromChildrenViaStore(beadID string) (int, er
 
 // cumulativeDuration computes the cumulative duration across all closed
 // convergence wisps (best-effort, returns 0 on error).
-func (r *Reconciler) cumulativeDuration(beadID string) int64 {
+func (r *reconcileStateOps) cumulativeDuration(beadID string) int64 {
 	children, err := r.Handler.Store.Children(beadID)
 	if err != nil {
 		return 0
@@ -663,7 +676,7 @@ func (r *Reconciler) cumulativeDuration(beadID string) int64 {
 // emitRecoveryEvent emits a convergence event with the recovery flag
 // set to true, signaling to downstream consumers that this event was
 // generated during startup reconciliation rather than normal operation.
-func (r *Reconciler) emitRecoveryEvent(eventType, eventID, beadID string, payload any) {
+func (r *reconcileStateOps) emitRecoveryEvent(eventType, eventID, beadID string, payload any) {
 	if r.Handler.Emitter == nil {
 		return
 	}

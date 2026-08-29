@@ -31,18 +31,20 @@ args = ["notes-mcp"]
 
 	buildParams := func(sessionProvider string) *agentBuildParams {
 		return &agentBuildParams{
-			city:            cityCfg,
-			cityName:        "city",
-			cityPath:        cityPath,
-			workspace:       &cityCfg.Workspace,
-			providers:       cityCfg.Providers,
-			lookPath:        stubLookPath,
-			fs:              fsys.OSFS{},
-			rigs:            nil,
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			sessionProvider: sessionProvider,
+			city:      cityCfg,
+			cityName:  "city",
+			cityPath:  cityPath,
+			workspace: &cityCfg.Workspace,
+			providers: cityCfg.Providers,
+			agentBuildState: agentBuildState{
+				lookPath:        stubLookPath,
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				sessionProvider: sessionProvider,
+			},
+			fs:     fsys.OSFS{},
+			rigs:   nil,
+			stderr: io.Discard,
 		}
 	}
 

@@ -276,16 +276,8 @@ func reconcilerDrainAckMatchesSession(session beads.Bead, sp runtime.Provider, n
 	if sp == nil || name == "" {
 		return "", false
 	}
-	source, err := sp.GetMeta(name, reconcilerDrainAckSourceKey)
-	if err != nil || source != reconcilerDrainAckSourceValue {
-		return "", false
-	}
-	reason, err := sp.GetMeta(name, reconcilerDrainAckReasonKey)
-	if err != nil || reason == "" {
-		return "", false
-	}
-	expectedGeneration, err := sp.GetMeta(name, reconcilerDrainAckGenerationKey)
-	if err != nil || expectedGeneration == "" {
+	reason, expectedGeneration, ok := readReconcilerDrainAck(sp, name)
+	if !ok {
 		return "", false
 	}
 	currentGeneration := strings.TrimSpace(session.Metadata["generation"])
@@ -293,6 +285,22 @@ func reconcilerDrainAckMatchesSession(session beads.Bead, sp runtime.Provider, n
 		return "", false
 	}
 	return reason, true
+}
+
+func readReconcilerDrainAck(sp runtime.Provider, name string) (string, string, bool) {
+	source, err := sp.GetMeta(name, reconcilerDrainAckSourceKey)
+	if err != nil || source != reconcilerDrainAckSourceValue {
+		return "", "", false
+	}
+	reason, err := sp.GetMeta(name, reconcilerDrainAckReasonKey)
+	if err != nil || reason == "" {
+		return "", "", false
+	}
+	expectedGeneration, err := sp.GetMeta(name, reconcilerDrainAckGenerationKey)
+	if err != nil || expectedGeneration == "" {
+		return "", "", false
+	}
+	return reason, expectedGeneration, true
 }
 
 func staleReconcilerDrainAck(session beads.Bead, sp runtime.Provider, name string) bool {
@@ -356,189 +364,233 @@ func advanceSessionDrains(
 			sessions = append(sessions, *session)
 		}
 	}
-	advanceSessionDrainsWithSessions(dt, sp, store, sessionLookup, sessions, nil, cfg, poolDesired, workSet, readyWaitSet, clk)
+	advanceSessionDrainsWithSessions(dt, sessionDrainAdvanceRequest{
+		sp:            sp,
+		store:         store,
+		sessionLookup: sessionLookup,
+		sessions:      sessions,
+		cfg:           cfg,
+		poolDesired:   poolDesired,
+		workSet:       workSet,
+		readyWaitSet:  readyWaitSet,
+		clk:           clk,
+	})
 }
 
 func advanceSessionDrainsWithSessions(
 	dt *drainTracker,
-	sp runtime.Provider,
-	store beads.Store,
-	sessionLookup func(id string) *beads.Bead,
-	sessions []beads.Bead,
-	wakeEvals map[string]wakeEvaluation,
-	cfg *config.City,
-	poolDesired map[string]int,
-	workSet map[string]bool,
-	readyWaitSet map[string]bool,
-	clk clock.Clock,
+	request sessionDrainAdvanceRequest,
 ) {
-	advanceSessionDrainsWithSessionsTraced(dt, sp, store, sessionLookup, sessions, wakeEvals, cfg, poolDesired, workSet, readyWaitSet, clk, nil)
+	request.trace = nil
+	advanceSessionDrainsWithSessionsTraced(dt, request)
 }
 
 func advanceSessionDrainsWithSessionsTraced(
 	dt *drainTracker,
-	sp runtime.Provider,
-	store beads.Store,
-	sessionLookup func(id string) *beads.Bead,
-	sessions []beads.Bead,
-	wakeEvals map[string]wakeEvaluation,
-	cfg *config.City,
-	poolDesired map[string]int,
-	workSet map[string]bool,
-	readyWaitSet map[string]bool,
-	clk clock.Clock,
-	trace *sessionReconcilerTraceCycle,
+	request sessionDrainAdvanceRequest,
 ) {
-	if wakeEvals == nil {
-		wakeEvals = computeWakeEvaluations(sessions, cfg, sp, poolDesired, workSet, readyWaitSet, clk)
+	if request.wakeEvals == nil {
+		request.wakeEvals = computeWakeEvaluations(request.sessions, request.cfg, request.sp, request.poolDesired, request.workSet, request.readyWaitSet, request.clk)
 	}
-	for id, ds := range dt.all() {
-		session := sessionLookup(id)
-		if session == nil {
-			dt.clearIdleProbe(id)
-			dt.remove(id)
-			continue
-		}
-		name := session.Metadata["session_name"]
+	state := sessionDrainAdvanceState{
+		dt:            dt,
+		sp:            request.sp,
+		store:         request.store,
+		sessionLookup: request.sessionLookup,
+		cfg:           request.cfg,
+		wakeEvals:     request.wakeEvals,
+		clk:           request.clk,
+		trace:         request.trace,
+	}
+	for id := range dt.all() {
+		advanceSessionDrain(state, id)
+	}
+}
 
-		// Stale check: if session was re-woken (generation changed), cancel drain.
-		gen, _ := strconv.Atoi(session.Metadata["generation"])
-		if gen != ds.generation {
-			dt.clearIdleProbe(id)
-			if ds.ackSet {
-				clearReconcilerDrainAckMetadata(sp, name)
-			}
-			dt.remove(id)
-			if trace != nil {
-				trace.recordDecision("reconciler.drain.stale", normalizedSessionTemplate(*session, cfg), name, "stale_generation", "cancel", traceRecordPayload{
-					"drain_reason":       ds.reason,
-					"drain_generation":   ds.generation,
-					"session_generation": gen,
-				}, nil, "")
-			}
-			continue
-		}
+type sessionDrainAdvanceRequest struct {
+	sp            runtime.Provider
+	store         beads.Store
+	sessionLookup func(id string) *beads.Bead
+	sessions      []beads.Bead
+	wakeEvals     map[string]wakeEvaluation
+	cfg           *config.City
+	poolDesired   map[string]int
+	workSet       map[string]bool
+	readyWaitSet  map[string]bool
+	clk           clock.Clock
+	trace         *sessionReconcilerTraceCycle
+}
 
-		// Check if process exited.
-		running, err := workerSessionTargetRunningWithConfig("", store, sp, cfg, session.ID)
-		if err != nil {
-			running = false
-		}
-		if !running {
-			// Process exited — drain complete.
-			completeDrain(session, store, ds, clk)
-			dt.clearIdleProbe(id)
-			dt.remove(id)
-			telemetry.RecordDrainTransition(context.Background(), name, ds.reason, "complete")
-			if trace != nil {
-				trace.recordDecision("reconciler.drain.complete", normalizedSessionTemplate(*session, cfg), name, ds.reason, "complete", traceRecordPayload{
-					"drain_started_at": ds.startedAt,
-				}, nil, "")
-			}
-			continue
-		}
+type sessionDrainAdvanceState struct {
+	dt            *drainTracker
+	sp            runtime.Provider
+	store         beads.Store
+	sessionLookup func(id string) *beads.Bead
+	cfg           *config.City
+	wakeEvals     map[string]wakeEvaluation
+	clk           clock.Clock
+	trace         *sessionReconcilerTraceCycle
+}
 
-		if eval, ok := wakeEvals[session.ID]; ok &&
-			containsWakeReason(eval.Reasons, WakePending) &&
-			pendingDrainReasonCancelable(ds.reason) {
-			if cancelSessionDrainForPending(*session, sp, dt) {
-				if trace != nil {
-					trace.recordDecision("reconciler.drain.cancel", normalizedSessionTemplate(*session, cfg), name, ds.reason, "cancel_pending", nil, nil, "")
-				}
-				continue
-			}
-		}
+func advanceSessionDrain(state sessionDrainAdvanceState, id string) {
+	ds := state.dt.get(id)
+	if ds == nil {
+		return
+	}
+	session := state.sessionLookup(id)
+	if session == nil {
+		state.dt.clearIdleProbe(id)
+		state.dt.remove(id)
+		return
+	}
+	name := session.Metadata["session_name"]
+	if cancelStaleSessionDrain(state, id, session, ds, name) {
+		return
+	}
+	if completeExitedSessionDrain(state, id, session, ds, name) {
+		return
+	}
+	if cancelPendingSessionDrain(state, session, ds, name) || cancelWakeSessionDrain(state, id, session, ds, name) {
+		return
+	}
+	setDeferredSessionDrainAck(state, session, ds, name)
+	if state.clk.Now().After(ds.deadline) {
+		expireSessionDrain(state, id, session, ds, name)
+	}
+}
 
-		// Cancelation check: if wake reasons reappeared, cancel the in-memory
-		// drain. Orphaned, suspended, and ordinary config-drift drains are not
-		// canceled here.
-		if drainReasonCancelable(ds.reason) {
-			if eval, ok := wakeEvals[session.ID]; ok && len(eval.Reasons) > 0 {
-				dt.clearIdleProbe(id)
-				// Clear GC_DRAIN_ACK if it was set — prevents stale ack
-				// from killing the session on the next Phase 1 check.
-				if ds.ackSet {
-					clearReconcilerDrainAckMetadata(sp, name)
-				}
-				dt.remove(id)
-				if trace != nil {
-					trace.recordDecision("reconciler.drain.cancel", normalizedSessionTemplate(*session, cfg), name, ds.reason, "cancel", nil, nil, "")
-				}
-				continue
-			}
-		}
+func cancelStaleSessionDrain(state sessionDrainAdvanceState, id string, session *beads.Bead, ds *drainState, name string) bool {
+	gen, _ := strconv.Atoi(session.Metadata["generation"])
+	if gen == ds.generation {
+		return false
+	}
+	state.dt.clearIdleProbe(id)
+	if ds.ackSet {
+		clearReconcilerDrainAckMetadata(state.sp, name)
+	}
+	state.dt.remove(id)
+	if state.trace != nil {
+		state.trace.recordDecision("reconciler.drain.stale", normalizedSessionTemplate(*session, state.cfg), name, "stale_generation", "cancel", traceRecordPayload{
+			"drain_reason":       ds.reason,
+			"drain_generation":   ds.generation,
+			"session_generation": gen,
+		}, nil, "")
+	}
+	return true
+}
 
-		// Deferred drain signal: set GC_DRAIN_ACK after the drain has survived
-		// at least one full tick without being canceled. This prevents a
-		// single transient store failure from interrupting a working agent
-		// — the false-orphan drain is canceled on the next tick when the
-		// store recovers, before any signal is set.
-		//
-		// Uses the same GC_DRAIN_ACK env var that agents set via
-		// `gc runtime drain-ack`. The reconciler's Phase 1 drain-ack check
-		// sees it on the next tick and calls sp.Stop() for a clean
-		// SIGTERM/SIGKILL — no Ctrl-C keystroke injection into the pane.
-		if !ds.ackSet {
-			if os.Getenv("GC_TMUX_TRACE") == "1" {
-				log.Printf("[DRAIN-TRACE] advanceSessionDrains: setting GC_DRAIN_ACK session=%s reason=%s", name, ds.reason)
-			}
-			err := setReconcilerDrainAckMetadata(sp, name, ds)
-			if err == nil {
-				ds.ackSet = true
-				ds.followUp = true
-			}
-			if trace != nil {
-				outcome := "success"
-				fields := traceRecordPayload{
-					"reason":          ds.reason,
-					"deferred_signal": true,
-				}
-				if err != nil {
-					outcome = "failed"
-					fields["error"] = err.Error()
-				}
-				trace.recordMutation("runtime_meta", normalizedSessionTemplate(*session, cfg), name, "provider_meta", name, "GC_DRAIN_ACK", "", "1", outcome, fields, "")
-			}
-		}
+func completeExitedSessionDrain(state sessionDrainAdvanceState, id string, session *beads.Bead, ds *drainState, name string) bool {
+	running, err := workerSessionTargetRunningWithConfig("", state.store, state.sp, state.cfg, session.ID)
+	if err != nil {
+		running = false
+	}
+	if running {
+		return false
+	}
+	completeDrain(session, state.store, ds, state.clk)
+	state.dt.clearIdleProbe(id)
+	state.dt.remove(id)
+	telemetry.RecordDrainTransition(context.Background(), name, ds.reason, "complete")
+	if state.trace != nil {
+		state.trace.recordDecision("reconciler.drain.complete", normalizedSessionTemplate(*session, state.cfg), name, ds.reason, "complete", traceRecordPayload{
+			"drain_started_at": ds.startedAt,
+		}, nil, "")
+	}
+	return true
+}
 
-		// Pending-interaction guards and wake-based cancelation run before this
-		// timeout path. Preserve that ordering if this block is refactored.
-		if clk.Now().After(ds.deadline) {
-			// Drain timed out — force stop.
-			if err := verifiedStop(*session, store, sp, cfg); err != nil {
-				if errors.Is(err, errTokenMismatch) {
-					// Session was re-woken by a different incarnation.
-					// This drain is stale — cancel it.
-					dt.clearIdleProbe(id)
-					dt.remove(id)
-				}
-				// Other errors (transient stop failure): keep drain
-				// active for retry on next tick.
-				if trace != nil {
-					trace.recordDecision("reconciler.drain.timeout", normalizedSessionTemplate(*session, cfg), name, ds.reason, "retry", traceRecordPayload{
-						"error": err.Error(),
-					}, nil, "")
-				}
-				continue
-			}
-			// Re-probe after stop to confirm process actually exited
-			// before marking metadata as asleep.
-			running, err := workerSessionTargetRunningWithConfig("", store, sp, cfg, session.ID)
-			if err != nil {
-				running = false
-			}
-			if !running {
-				completeDrain(session, store, ds, clk)
-				dt.clearIdleProbe(id)
-				dt.remove(id)
-				telemetry.RecordDrainTransition(context.Background(), name, ds.reason, "timeout")
-				if trace != nil {
-					trace.recordDecision("reconciler.drain.timeout", normalizedSessionTemplate(*session, cfg), name, ds.reason, "complete", nil, nil, "")
-				}
-			}
-			// If still running after stop, keep drain for next tick.
+func cancelPendingSessionDrain(state sessionDrainAdvanceState, session *beads.Bead, ds *drainState, name string) bool {
+	eval, ok := state.wakeEvals[session.ID]
+	if !ok || !containsWakeReason(eval.Reasons, WakePending) || !pendingDrainReasonCancelable(ds.reason) {
+		return false
+	}
+	if !cancelSessionDrainForPending(*session, state.sp, state.dt) {
+		return false
+	}
+	if state.trace != nil {
+		state.trace.recordDecision("reconciler.drain.cancel", normalizedSessionTemplate(*session, state.cfg), name, ds.reason, "cancel_pending", nil, nil, "")
+	}
+	return true
+}
+
+func cancelWakeSessionDrain(state sessionDrainAdvanceState, id string, session *beads.Bead, ds *drainState, name string) bool {
+	if !drainReasonCancelable(ds.reason) {
+		return false
+	}
+	eval, ok := state.wakeEvals[session.ID]
+	if !ok || len(eval.Reasons) == 0 {
+		return false
+	}
+	state.dt.clearIdleProbe(id)
+	if ds.ackSet {
+		clearReconcilerDrainAckMetadata(state.sp, name)
+	}
+	state.dt.remove(id)
+	if state.trace != nil {
+		state.trace.recordDecision("reconciler.drain.cancel", normalizedSessionTemplate(*session, state.cfg), name, ds.reason, "cancel", nil, nil, "")
+	}
+	return true
+}
+
+func setDeferredSessionDrainAck(state sessionDrainAdvanceState, session *beads.Bead, ds *drainState, name string) {
+	if ds.ackSet {
+		return
+	}
+	if os.Getenv("GC_TMUX_TRACE") == "1" {
+		log.Printf("[DRAIN-TRACE] advanceSessionDrains: setting GC_DRAIN_ACK session=%s reason=%s", name, ds.reason)
+	}
+	err := setReconcilerDrainAckMetadata(state.sp, name, ds)
+	if err == nil {
+		ds.ackSet = true
+		ds.followUp = true
+	}
+	if state.trace == nil {
+		return
+	}
+	outcome := "success"
+	fields := traceRecordPayload{"reason": ds.reason, "deferred_signal": true}
+	if err != nil {
+		outcome = "failed"
+		fields["error"] = err.Error()
+	}
+	state.trace.recordMutation(traceMutationRecord{
+		siteCode:    "runtime_meta",
+		template:    normalizedSessionTemplate(*session, state.cfg),
+		targetKind:  "provider_meta",
+		targetID:    name,
+		writeMethod: "GC_DRAIN_ACK",
+		before:      "",
+		after:       "1",
+		outcome:     outcome,
+		data:        fields,
+	})
+}
+
+func expireSessionDrain(state sessionDrainAdvanceState, id string, session *beads.Bead, ds *drainState, name string) {
+	err := verifiedStop(*session, state.store, state.sp, state.cfg)
+	if err != nil {
+		if errors.Is(err, errTokenMismatch) {
+			state.dt.clearIdleProbe(id)
+			state.dt.remove(id)
 		}
-		// Else: still draining, check again next tick.
+		if state.trace != nil {
+			state.trace.recordDecision("reconciler.drain.timeout", normalizedSessionTemplate(*session, state.cfg), name, ds.reason, "retry", traceRecordPayload{"error": err.Error()}, nil, "")
+		}
+		return
+	}
+	running, err := workerSessionTargetRunningWithConfig("", state.store, state.sp, state.cfg, session.ID)
+	if err != nil {
+		running = false
+	}
+	if running {
+		return
+	}
+	completeDrain(session, state.store, ds, state.clk)
+	state.dt.clearIdleProbe(id)
+	state.dt.remove(id)
+	telemetry.RecordDrainTransition(context.Background(), name, ds.reason, "timeout")
+	if state.trace != nil {
+		state.trace.recordDecision("reconciler.drain.timeout", normalizedSessionTemplate(*session, state.cfg), name, ds.reason, "complete", nil, nil, "")
 	}
 }
 

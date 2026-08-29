@@ -33,6 +33,19 @@ type rigEndpointOptions struct {
 	DryRun          bool
 }
 
+type rigEndpointEdit struct {
+	fs           fsys.FS
+	cityPath     string
+	rigName      string
+	opts         rigEndpointOptions
+	stderr       io.Writer
+	cfg          *config.City
+	persistCfg   config.City
+	rig          config.Rig
+	cityState    contract.ConfigState
+	currentState contract.ConfigState
+}
+
 var verifyRigExternalEndpoint = verifyExternalDoltEndpoint
 
 func newRigSetEndpointCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -84,11 +97,34 @@ func doRigSetEndpoint(fs fsys.FS, cityPath, rigName string, opts rigEndpointOpti
 		return 1
 	}
 
+	edit, ok := prepareRigEndpointEdit(fs, cityPath, rigName, opts, stderr)
+	if !ok {
+		return 1
+	}
+	targetState := requestedRigEndpointState(edit.rig, edit.currentState, edit.cityState, opts)
+
+	if opts.DryRun {
+		printRigEndpointDryRun(stdout, edit.rig, edit.currentState, targetState)
+		return 0
+	}
+	if !validateRigEndpointWrite(edit, targetState) {
+		return 1
+	}
+	if !persistRigEndpointEdit(edit, targetState) {
+		return 1
+	}
+
+	printRigEndpointResult(stdout, edit.rig, targetState)
+	return 0
+}
+
+func prepareRigEndpointEdit(fs fsys.FS, cityPath, rigName string, opts rigEndpointOptions, stderr io.Writer) (rigEndpointEdit, bool) {
+
 	tomlPath := filepath.Join(cityPath, "city.toml")
 	cfg, err := loadCityConfigForEditFS(fs, tomlPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc rig set-endpoint: loading config: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
 	persistCfg := *cfg
 	persistCfg.Rigs = append([]config.Rig(nil), cfg.Rigs...)
@@ -97,7 +133,7 @@ func doRigSetEndpoint(fs fsys.FS, cityPath, rigName string, opts rigEndpointOpti
 	rig, ok := rigByName(cfg, rigName)
 	if !ok {
 		fmt.Fprintln(stderr, rigNotFoundMsg("gc rig set-endpoint", rigName, cfg)) //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
 	if strings.TrimSpace(rig.Path) == "" {
 		// Unbound rig: the downstream helpers join paths against rig.Path
@@ -106,71 +142,77 @@ func doRigSetEndpoint(fs fsys.FS, cityPath, rigName string, opts rigEndpointOpti
 		// relative `.beads/...` writes under the current working directory
 		// instead of erroring cleanly.
 		fmt.Fprintf(stderr, "gc rig set-endpoint: rig %q is declared but has no path binding — run `gc rig add <dir> --name %s` to bind it before setting its endpoint\n", rig.Name, rig.Name) //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
 	if !scopeUsesManagedBdStoreContract(cityPath, rig.Path) {
 		fmt.Fprintln(stderr, "gc rig set-endpoint: only supported for bd-backed beads providers") //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
 
 	cityState, err := resolveOwnerCityConfigState(cityPath, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc rig set-endpoint: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
 	currentState, err := resolveOwnerRigConfigState(cityPath, rig, cityState)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc rig set-endpoint: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return rigEndpointEdit{}, false
 	}
+	return rigEndpointEdit{
+		fs:           fs,
+		cityPath:     cityPath,
+		rigName:      rigName,
+		opts:         opts,
+		stderr:       stderr,
+		cfg:          cfg,
+		persistCfg:   persistCfg,
+		rig:          rig,
+		cityState:    cityState,
+		currentState: currentState,
+	}, true
+}
 
-	targetState := requestedRigEndpointState(rig, currentState, cityState, opts)
-
-	if opts.DryRun {
-		printRigEndpointDryRun(stdout, rig, currentState, targetState)
-		return 0
-	}
-
-	if opts.Inherit && cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
-		if _, err := readManagedRuntimePublishedPort(cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc rig set-endpoint: managed city endpoint unavailable: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
+func validateRigEndpointWrite(edit rigEndpointEdit, targetState contract.ConfigState) bool {
+	if edit.opts.Inherit && edit.cityState.EndpointOrigin == contract.EndpointOriginManagedCity {
+		if _, err := readManagedRuntimePublishedPort(edit.cityPath); err != nil {
+			fmt.Fprintf(edit.stderr, "gc rig set-endpoint: managed city endpoint unavailable: %v\n", err) //nolint:errcheck // best-effort stderr
+			return false
 		}
 	}
-
-	if opts.External && !opts.AdoptUnverified {
-		if err := verifyRigExternalEndpoint(targetState, rig.Path, rig.Path); err != nil {
-			fmt.Fprintf(stderr, "gc rig set-endpoint: validate external endpoint: %v\n", err)                                      //nolint:errcheck // best-effort stderr
-			fmt.Fprintf(stderr, "gc rig set-endpoint: rerun with --adopt-unverified to record this endpoint without validation\n") //nolint:errcheck // best-effort stderr
-			return 1
+	if edit.opts.External && !edit.opts.AdoptUnverified {
+		if err := verifyRigExternalEndpoint(targetState, edit.rig.Path, edit.rig.Path); err != nil {
+			fmt.Fprintf(edit.stderr, "gc rig set-endpoint: validate external endpoint: %v\n", err)                                      //nolint:errcheck // best-effort stderr
+			fmt.Fprintf(edit.stderr, "gc rig set-endpoint: rerun with --adopt-unverified to record this endpoint without validation\n") //nolint:errcheck // best-effort stderr
+			return false
 		}
-		targetState.EndpointStatus = contract.EndpointStatusVerified
 	}
+	return true
+}
 
-	snapshots, err := snapshotRigEndpointFiles(fs, cityPath, rig.Path)
+func persistRigEndpointEdit(edit rigEndpointEdit, targetState contract.ConfigState) bool {
+	snapshots, err := snapshotRigEndpointFiles(edit.fs, edit.cityPath, edit.rig.Path)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc rig set-endpoint: snapshot canonical files: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		fmt.Fprintf(edit.stderr, "gc rig set-endpoint: snapshot canonical files: %v\n", err) //nolint:errcheck // best-effort stderr
+		return false
 	}
-	if err := ensureCanonicalScopeMetadataIfPresent(fs, rig.Path); err != nil {
-		writeRigEndpointRollbackError(fs, stderr, snapshots, "canonicalizing metadata", err)
-		return 1
+	if err := ensureCanonicalScopeMetadataIfPresent(edit.fs, edit.rig.Path); err != nil {
+		writeRigEndpointRollbackError(edit.fs, edit.stderr, snapshots, "canonicalizing metadata", err)
+		return false
 	}
-	if err := ensureCanonicalScopeConfig(fs, rig.Path, targetState); err != nil {
-		writeRigEndpointRollbackError(fs, stderr, snapshots, "writing canonical config", err)
-		return 1
+	if err := ensureCanonicalScopeConfig(edit.fs, edit.rig.Path, targetState); err != nil {
+		writeRigEndpointRollbackError(edit.fs, edit.stderr, snapshots, "writing canonical config", err)
+		return false
 	}
-	if err := syncRigEndpointCompatConfig(fs, cityPath, &persistCfg, rigName, targetState); err != nil {
-		writeRigEndpointRollbackError(fs, stderr, snapshots, "syncing compat city config", err)
-		return 1
+	if err := syncRigEndpointCompatConfig(edit.fs, edit.cityPath, &edit.persistCfg, edit.rigName, targetState); err != nil {
+		writeRigEndpointRollbackError(edit.fs, edit.stderr, snapshots, "syncing compat city config", err)
+		return false
 	}
-	if err := syncRigManagedPortArtifact(cityPath, rig.Path, cityState, targetState); err != nil {
-		writeRigEndpointRollbackError(fs, stderr, snapshots, "syncing managed port artifact", err)
-		return 1
+	if err := syncRigManagedPortArtifact(edit.cityPath, edit.rig.Path, edit.cityState, targetState); err != nil {
+		writeRigEndpointRollbackError(edit.fs, edit.stderr, snapshots, "syncing managed port artifact", err)
+		return false
 	}
-
-	printRigEndpointResult(stdout, rig, targetState)
-	return 0
+	return true
 }
 
 func validateRigEndpointOptions(opts rigEndpointOptions) error {
@@ -178,15 +220,22 @@ func validateRigEndpointOptions(opts rigEndpointOptions) error {
 		return fmt.Errorf("choose exactly one of --inherit or --external")
 	}
 	if opts.Inherit {
-		if strings.TrimSpace(opts.Host) != "" || strings.TrimSpace(opts.Port) != "" || strings.TrimSpace(opts.User) != "" {
-			return fmt.Errorf("--inherit does not accept --host, --port, or --user")
-		}
-		if opts.AdoptUnverified {
-			return fmt.Errorf("--adopt-unverified is only valid with --external")
-		}
-		return nil
+		return validateInheritedRigEndpointOptions(opts)
 	}
+	return validateExternalRigEndpointOptions(opts)
+}
 
+func validateInheritedRigEndpointOptions(opts rigEndpointOptions) error {
+	if strings.TrimSpace(opts.Host) != "" || strings.TrimSpace(opts.Port) != "" || strings.TrimSpace(opts.User) != "" {
+		return fmt.Errorf("--inherit does not accept --host, --port, or --user")
+	}
+	if opts.AdoptUnverified {
+		return fmt.Errorf("--adopt-unverified is only valid with --external")
+	}
+	return nil
+}
+
+func validateExternalRigEndpointOptions(opts rigEndpointOptions) error {
 	host := strings.TrimSpace(opts.Host)
 	port := strings.TrimSpace(opts.Port)
 	if host == "" {
@@ -433,44 +482,21 @@ func canonicalValidationPassword(host, port, authScopeRoot string) string {
 	return doltauth.ReadCredentialsPassword(path, host, portValue)
 }
 
+type externalDoltValidation struct {
+	host           string
+	port           string
+	user           string
+	password       string
+	database       string
+	localProjectID string
+}
+
 func verifyExternalDoltEndpoint(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) error {
-	host := defaultHost(state.DoltHost, state.DoltPort)
-	port := strings.TrimSpace(state.DoltPort)
-	if host == "" || port == "" {
-		return fmt.Errorf("missing external endpoint")
-	}
-
-	databasePath := filepath.Join(databaseScopeRoot, ".beads", "metadata.json")
-	database, ok, err := contract.ReadDoltDatabase(fsys.OSFS{}, databasePath)
+	endpoint, err := prepareExternalDoltValidation(state, databaseScopeRoot, authScopeRoot)
 	if err != nil {
 		return err
 	}
-	if !ok || strings.TrimSpace(database) == "" {
-		return fmt.Errorf("missing pinned dolt_database in %s", databasePath)
-	}
-	localProjectID, err := readCanonicalProjectID(databasePath)
-	if err != nil {
-		return err
-	}
-
-	user := strings.TrimSpace(state.DoltUser)
-	if user == "" {
-		user = "root"
-	}
-	password := canonicalValidationPassword(host, port, authScopeRoot)
-
-	cfg := mysql.NewConfig()
-	cfg.User = user
-	cfg.Passwd = password
-	cfg.Net = "tcp"
-	cfg.Addr = net.JoinHostPort(host, port)
-	cfg.DBName = strings.TrimSpace(database)
-	cfg.Timeout = 5 * time.Second
-	cfg.ReadTimeout = 5 * time.Second
-	cfg.WriteTimeout = 5 * time.Second
-	cfg.AllowNativePasswords = true
-
-	db, err := sql.Open("mysql", cfg.FormatDSN())
+	db, err := openExternalDoltDatabase(endpoint)
 	if err != nil {
 		return err
 	}
@@ -478,22 +504,90 @@ func verifyExternalDoltEndpoint(state contract.ConfigState, databaseScopeRoot, a
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	return verifyExternalDoltDatabase(ctx, db, endpoint)
+}
+
+func prepareExternalDoltValidation(state contract.ConfigState, databaseScopeRoot, authScopeRoot string) (externalDoltValidation, error) {
+	host := defaultHost(state.DoltHost, state.DoltPort)
+	port := strings.TrimSpace(state.DoltPort)
+	if host == "" || port == "" {
+		return externalDoltValidation{}, fmt.Errorf("missing external endpoint")
+	}
+
+	databasePath := filepath.Join(databaseScopeRoot, ".beads", "metadata.json")
+	database, ok, err := contract.ReadDoltDatabase(fsys.OSFS{}, databasePath)
+	if err != nil {
+		return externalDoltValidation{}, err
+	}
+	if !ok || strings.TrimSpace(database) == "" {
+		return externalDoltValidation{}, fmt.Errorf("missing pinned dolt_database in %s", databasePath)
+	}
+	localProjectID, err := readCanonicalProjectID(databasePath)
+	if err != nil {
+		return externalDoltValidation{}, err
+	}
+
+	user := strings.TrimSpace(state.DoltUser)
+	if user == "" {
+		user = "root"
+	}
+	return externalDoltValidation{
+		host:           host,
+		port:           port,
+		user:           user,
+		password:       canonicalValidationPassword(host, port, authScopeRoot),
+		database:       strings.TrimSpace(database),
+		localProjectID: localProjectID,
+	}, nil
+}
+
+func openExternalDoltDatabase(endpoint externalDoltValidation) (*sql.DB, error) {
+	cfg := mysql.NewConfig()
+	cfg.User = endpoint.user
+	cfg.Passwd = endpoint.password
+	cfg.Net = "tcp"
+	cfg.Addr = net.JoinHostPort(endpoint.host, endpoint.port)
+	cfg.DBName = endpoint.database
+	cfg.Timeout = 5 * time.Second
+	cfg.ReadTimeout = 5 * time.Second
+	cfg.WriteTimeout = 5 * time.Second
+	cfg.AllowNativePasswords = true
+	return sql.Open("mysql", cfg.FormatDSN())
+}
+
+func verifyExternalDoltDatabase(ctx context.Context, db *sql.DB, endpoint externalDoltValidation) error {
 	if err := db.PingContext(ctx); err != nil {
 		return err
 	}
+	if err := verifyDoltDatabaseBranch(ctx, db, endpoint.database); err != nil {
+		return err
+	}
+	if err := verifyExternalDoltIssuesTable(ctx, db, endpoint.database); err != nil {
+		return err
+	}
+	return verifyExternalDoltProjectIdentity(ctx, db, endpoint.database, endpoint.localProjectID)
+}
+
+func verifyDoltDatabaseBranch(ctx context.Context, db *sql.DB, database string) error {
 	var branch string
 	if err := db.QueryRowContext(ctx, "SELECT active_branch()").Scan(&branch); err != nil {
-		return fmt.Errorf("database %q is not a Dolt database", strings.TrimSpace(database))
+		return fmt.Errorf("database %q is not a Dolt database", database)
 	}
+	return nil
+}
 
+func verifyExternalDoltIssuesTable(ctx context.Context, db *sql.DB, database string) error {
 	var issuesTable string
 	if err := db.QueryRowContext(ctx, "SHOW TABLES LIKE 'issues'").Scan(&issuesTable); err != nil {
 		if err == sql.ErrNoRows {
-			return fmt.Errorf("beads store not usable on external endpoint: database %q is missing the issues table", strings.TrimSpace(database))
+			return fmt.Errorf("beads store not usable on external endpoint: database %q is missing the issues table", database)
 		}
 		return fmt.Errorf("beads store not usable on external endpoint: %w", err)
 	}
+	return nil
+}
 
+func verifyExternalDoltProjectIdentity(ctx context.Context, db *sql.DB, database, localProjectID string) error {
 	databaseProjectID, ok, err := readDatabaseProjectID(ctx, db)
 	if err != nil {
 		return fmt.Errorf("beads store not usable on external endpoint: %w", err)
@@ -502,7 +596,7 @@ func verifyExternalDoltEndpoint(state contract.ConfigState, databaseScopeRoot, a
 		return fmt.Errorf("external endpoint identity unverifiable: local metadata.json is missing project_id; rerun with --adopt-unverified or repair the canonical metadata first")
 	}
 	if !ok {
-		return fmt.Errorf("external endpoint identity unverifiable: database %q is missing metadata _project_id; rerun with --adopt-unverified", strings.TrimSpace(database))
+		return fmt.Errorf("external endpoint identity unverifiable: database %q is missing metadata _project_id; rerun with --adopt-unverified", database)
 	}
 	if localProjectID != databaseProjectID {
 		return fmt.Errorf("PROJECT IDENTITY MISMATCH — refusing to connect: local metadata.json project_id %q does not match database _project_id %q", localProjectID, databaseProjectID)

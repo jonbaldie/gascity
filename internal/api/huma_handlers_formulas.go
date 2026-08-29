@@ -138,15 +138,9 @@ func (s *Server) formulaDetail(ctx context.Context, rawName, rawScopeKind, rawSc
 		return nil, huma.Error400BadRequest("target is required")
 	}
 
-	paths, status, msg := s.formulaSearchPaths(scopeKind, scopeRef)
-	if status != 200 {
-		if status == 404 {
-			return nil, huma.Error404NotFound(msg)
-		}
-		if status == 503 {
-			return nil, huma.Error503ServiceUnavailable(msg)
-		}
-		return nil, huma.Error400BadRequest(msg)
+	paths, err := s.formulaDetailSearchPaths(scopeKind, scopeRef)
+	if err != nil {
+		return nil, err
 	}
 
 	detail, err := buildFormulaDetail(ctx, name, paths, target, vars, validateRuntimeVars)
@@ -162,6 +156,20 @@ func (s *Server) formulaDetail(ctx context.Context, rawName, rawScopeKind, rawSc
 	}{Body: *detail}, nil
 }
 
+func (s *Server) formulaDetailSearchPaths(scopeKind, scopeRef string) ([]string, error) {
+	paths, status, msg := s.formulaSearchPaths(scopeKind, scopeRef)
+	switch status {
+	case http.StatusOK:
+		return paths, nil
+	case http.StatusNotFound:
+		return nil, huma.Error404NotFound(msg)
+	case http.StatusServiceUnavailable:
+		return nil, huma.Error503ServiceUnavailable(msg)
+	default:
+		return nil, huma.Error400BadRequest(msg)
+	}
+}
+
 // formulaFeedBody is the response body for GET /v0/formulas/feed.
 type formulaFeedBody struct {
 	Items         []monitorFeedItemResponse `json:"items"`
@@ -174,18 +182,9 @@ func (s *Server) humaHandleFormulaFeed(_ context.Context, input *FormulaFeedInpu
 	Body formulaFeedBody
 }, error,
 ) {
-	scopeKind, scopeRef, scopeErr := parseWorkflowRequestScope(input.ScopeKind, input.ScopeRef)
-	if scopeErr != "" {
-		return nil, huma.Error400BadRequest(scopeErr)
-	}
-	if _, status, msg := s.formulaSearchPaths(scopeKind, scopeRef); status != http.StatusOK {
-		if status == http.StatusNotFound {
-			return nil, huma.Error404NotFound(msg)
-		}
-		if status == http.StatusServiceUnavailable {
-			return nil, huma.Error503ServiceUnavailable(msg)
-		}
-		return nil, huma.Error400BadRequest(msg)
+	scopeKind, scopeRef, err := s.resolveFormulaFeedScope(input)
+	if err != nil {
+		return nil, err
 	}
 
 	limit := normalizeFeedLimit(input.Limit)
@@ -198,11 +197,47 @@ func (s *Server) humaHandleFormulaFeed(_ context.Context, input *FormulaFeedInpu
 		}{Body: body}, nil
 	}
 
-	projections, err := buildWorkflowRunProjectionsRootOnly(s.state, scopeKind, scopeRef)
+	body, err := s.buildFormulaFeedBody(scopeKind, scopeRef, limit)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("formula feed failed")
 	}
+	s.storeResponse(cacheKey, index, body)
 
+	return &struct {
+		Body formulaFeedBody
+	}{Body: body}, nil
+}
+
+func (s *Server) resolveFormulaFeedScope(input *FormulaFeedInput) (string, string, error) {
+	scopeKind, scopeRef, scopeErr := parseWorkflowRequestScope(input.ScopeKind, input.ScopeRef)
+	if scopeErr != "" {
+		return "", "", huma.Error400BadRequest(scopeErr)
+	}
+	if err := s.validateFormulaFeedScope(scopeKind, scopeRef); err != nil {
+		return "", "", err
+	}
+	return scopeKind, scopeRef, nil
+}
+
+func (s *Server) validateFormulaFeedScope(scopeKind, scopeRef string) error {
+	_, status, msg := s.formulaSearchPaths(scopeKind, scopeRef)
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return huma.Error404NotFound(msg)
+	case http.StatusServiceUnavailable:
+		return huma.Error503ServiceUnavailable(msg)
+	default:
+		return huma.Error400BadRequest(msg)
+	}
+}
+
+func (s *Server) buildFormulaFeedBody(scopeKind, scopeRef string, limit int) (formulaFeedBody, error) {
+	projections, err := buildWorkflowRunProjectionsRootOnly(s.state, scopeKind, scopeRef)
+	if err != nil {
+		return formulaFeedBody{}, err
+	}
 	items := make([]monitorFeedItemResponse, 0, len(projections.Items))
 	for _, run := range projections.Items {
 		items = append(items, workflowRunProjectionFeedItem(run))
@@ -218,10 +253,5 @@ func (s *Server) humaHandleFormulaFeed(_ context.Context, input *FormulaFeedInpu
 	if len(projections.PartialErrors) > 0 {
 		body.PartialErrors = projections.PartialErrors
 	}
-
-	s.storeResponse(cacheKey, index, body)
-
-	return &struct {
-		Body formulaFeedBody
-	}{Body: body}, nil
+	return body, nil
 }

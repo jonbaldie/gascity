@@ -56,21 +56,25 @@ func (f *Fake) List(filter Filter) ([]Event, error) {
 	}
 	var result []Event
 	for _, e := range f.Events {
-		if filter.AfterSeq > 0 && e.Seq <= filter.AfterSeq {
-			continue
-		}
-		if filter.Type != "" && e.Type != filter.Type {
-			continue
-		}
-		if filter.Actor != "" && e.Actor != filter.Actor {
-			continue
-		}
-		if !filter.Since.IsZero() && e.Ts.Before(filter.Since) {
+		if !eventMatchesFilter(e, filter) {
 			continue
 		}
 		result = append(result, e)
 	}
 	return result, nil
+}
+
+func eventMatchesFilter(event Event, filter Filter) bool {
+	if filter.AfterSeq > 0 && event.Seq <= filter.AfterSeq {
+		return false
+	}
+	if filter.Type != "" && event.Type != filter.Type {
+		return false
+	}
+	if filter.Actor != "" && event.Actor != filter.Actor {
+		return false
+	}
+	return filter.Since.IsZero() || !event.Ts.Before(filter.Since)
 }
 
 // LatestSeq returns the highest sequence number, or 0 if empty.

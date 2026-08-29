@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -82,16 +83,31 @@ func (v2RigPathSiteBindingCheck) Fix(ctx *doctor.CheckContext) error {
 	if err != nil {
 		return err
 	}
-	legacyByName := make(map[string]string, len(cfg.Rigs))
-	for _, rig := range cfg.Rigs {
-		legacyByName[rig.Name] = strings.TrimSpace(rig.Path)
-	}
+	legacyByName := legacyRigPathsByName(cfg.Rigs)
 	existing, err := config.LoadSiteBinding(fsys.OSFS{}, ctx.CityPath)
 	if err != nil {
 		return err
 	}
-	existingByName := make(map[string]string, len(existing.Rigs))
-	for _, rig := range existing.Rigs {
+	conflicts := rigPathConflicts(ctx.CityPath, legacyByName, existing.Rigs)
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return fmt.Errorf("refusing to migrate rig paths — city.toml and .gc/site.toml disagree; resolve manually and re-run `gc doctor --fix`:\n  %s",
+			strings.Join(conflicts, "\n  "))
+	}
+	return persistMigratedRigPaths(ctx.CityPath, cfg)
+}
+
+func legacyRigPathsByName(rigs []config.Rig) map[string]string {
+	paths := make(map[string]string, len(rigs))
+	for _, rig := range rigs {
+		paths[rig.Name] = strings.TrimSpace(rig.Path)
+	}
+	return paths
+}
+
+func rigPathConflicts(cityPath string, legacyByName map[string]string, existing []config.RigSiteBinding) []string {
+	existingByName := make(map[string]string, len(existing))
+	for _, rig := range existing {
 		name := strings.TrimSpace(rig.Name)
 		if name == "" {
 			continue
@@ -101,31 +117,27 @@ func (v2RigPathSiteBindingCheck) Fix(ctx *doctor.CheckContext) error {
 	var conflicts []string
 	for name, legacy := range legacyByName {
 		site, ok := existingByName[name]
-		if !ok || legacy == "" || site == "" {
-			continue
-		}
-		if sameRigPath(ctx.CityPath, legacy, site) {
+		if !ok || legacy == "" || site == "" || sameRigPath(cityPath, legacy, site) {
 			continue
 		}
 		conflicts = append(conflicts, fmt.Sprintf("rig %q: city.toml=%q .gc/site.toml=%q", name, legacy, site))
 	}
-	if len(conflicts) > 0 {
-		sort.Strings(conflicts)
-		return fmt.Errorf("refusing to migrate rig paths — city.toml and .gc/site.toml disagree; resolve manually and re-run `gc doctor --fix`:\n  %s",
-			strings.Join(conflicts, "\n  "))
-	}
-	if _, err := config.ApplySiteBindingsForEdit(fsys.OSFS{}, ctx.CityPath, cfg); err != nil {
+	return conflicts
+}
+
+func persistMigratedRigPaths(cityPath string, cfg *config.City) error {
+	if _, err := config.ApplySiteBindingsForEdit(fsys.OSFS{}, cityPath, cfg); err != nil {
 		return err
 	}
 	content, err := cfg.MarshalForWrite()
 	if err != nil {
 		return err
 	}
-	cityTomlPath := filepath.Join(ctx.CityPath, "city.toml")
+	cityTomlPath := filepath.Join(cityPath, "city.toml")
 	if err := fsys.WriteFileIfChangedAtomic(fsys.OSFS{}, cityTomlPath, content, 0o644); err != nil {
 		return err
 	}
-	if err := config.PersistRigSiteBindings(fsys.OSFS{}, ctx.CityPath, cfg.Rigs); err != nil {
+	if err := config.PersistRigSiteBindings(fsys.OSFS{}, cityPath, cfg.Rigs); err != nil {
 		return fmt.Errorf("writing .gc/site.toml failed after city.toml was rewritten — rigs are now unbound; re-run `gc doctor --fix` to retry: %w", err)
 	}
 	return nil
@@ -161,13 +173,7 @@ func (v2RigPathSiteBindingCheck) Run(ctx *doctor.CheckContext) *doctor.CheckResu
 	if !ok {
 		return okCheck("v2-rig-path-site-binding", "rig path migration skipped until city.toml parses")
 	}
-
-	var legacy []string
-	for _, rig := range cfg.Rigs {
-		if strings.TrimSpace(rig.Path) != "" {
-			legacy = append(legacy, rig.Name)
-		}
-	}
+	legacy := legacyRigNames(cfg.Rigs)
 
 	binding, err := config.LoadSiteBinding(fsys.OSFS{}, ctx.CityPath)
 	if err != nil {
@@ -176,13 +182,32 @@ func (v2RigPathSiteBindingCheck) Run(ctx *doctor.CheckContext) *doctor.CheckResu
 			"repair or remove the malformed .gc/site.toml file, then rerun gc doctor",
 			nil)
 	}
-	declared := make(map[string]struct{}, len(cfg.Rigs))
-	for _, rig := range cfg.Rigs {
+	boundBySite, orphan := boundRigNames(cfg.Rigs, binding.Rigs)
+	unbound := unboundRigNames(cfg.Rigs, boundBySite)
+	sort.Strings(legacy)
+	sort.Strings(orphan)
+	sort.Strings(unbound)
+	return rigPathMigrationResult(legacy, orphan, unbound)
+}
+
+func legacyRigNames(rigs []config.Rig) []string {
+	var names []string
+	for _, rig := range rigs {
+		if strings.TrimSpace(rig.Path) != "" {
+			names = append(names, rig.Name)
+		}
+	}
+	return names
+}
+
+func boundRigNames(rigs []config.Rig, bindings []config.RigSiteBinding) (map[string]struct{}, []string) {
+	declared := make(map[string]struct{}, len(rigs))
+	for _, rig := range rigs {
 		declared[rig.Name] = struct{}{}
 	}
-	boundBySite := make(map[string]struct{}, len(binding.Rigs))
+	boundBySite := make(map[string]struct{}, len(bindings))
 	var orphan []string
-	for _, rig := range binding.Rigs {
+	for _, rig := range bindings {
 		name := strings.TrimSpace(rig.Name)
 		if name == "" {
 			continue
@@ -195,8 +220,12 @@ func (v2RigPathSiteBindingCheck) Run(ctx *doctor.CheckContext) *doctor.CheckResu
 		}
 		orphan = append(orphan, name)
 	}
+	return boundBySite, orphan
+}
+
+func unboundRigNames(rigs []config.Rig, boundBySite map[string]struct{}) []string {
 	var unbound []string
-	for _, rig := range cfg.Rigs {
+	for _, rig := range rigs {
 		if strings.TrimSpace(rig.Path) != "" {
 			continue
 		}
@@ -205,9 +234,10 @@ func (v2RigPathSiteBindingCheck) Run(ctx *doctor.CheckContext) *doctor.CheckResu
 		}
 		unbound = append(unbound, rig.Name)
 	}
-	sort.Strings(legacy)
-	sort.Strings(orphan)
-	sort.Strings(unbound)
+	return unbound
+}
+
+func rigPathMigrationResult(legacy, orphan, unbound []string) *doctor.CheckResult {
 
 	var messages []string
 	var hints []string
@@ -333,11 +363,7 @@ type v2WorkspaceNameCheck struct{}
 func (v2WorkspaceNameCheck) Name() string { return "v2-workspace-name" }
 func (v2WorkspaceNameCheck) CanFix() bool { return true }
 func (v2WorkspaceNameCheck) Fix(ctx *doctor.CheckContext) error {
-	cfg, err := config.Load(fsys.OSFS{}, filepath.Join(ctx.CityPath, "city.toml"))
-	if err != nil {
-		return err
-	}
-	binding, err := config.LoadSiteBinding(fsys.OSFS{}, ctx.CityPath)
+	cfg, binding, err := loadWorkspaceMigration(ctx.CityPath)
 	if err != nil {
 		return err
 	}
@@ -346,7 +372,28 @@ func (v2WorkspaceNameCheck) Fix(ctx *doctor.CheckContext) error {
 	rawPrefix := strings.TrimSpace(cfg.Workspace.Prefix)
 	siteName := strings.TrimSpace(binding.WorkspaceName)
 	sitePrefix := strings.TrimSpace(binding.WorkspacePrefix)
+	conflicts := workspaceIdentityConflicts(rawName, rawPrefix, siteName, sitePrefix)
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return fmt.Errorf("refusing to migrate workspace identity — city.toml and .gc/site.toml disagree; resolve manually and re-run `gc doctor --fix`:\n  %s",
+			strings.Join(conflicts, "\n  "))
+	}
+	return persistWorkspaceMigration(ctx.CityPath, cfg, siteName, sitePrefix, rawName, rawPrefix)
+}
 
+func loadWorkspaceMigration(cityPath string) (*config.City, *config.SiteBinding, error) {
+	cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		return nil, nil, err
+	}
+	binding, err := config.LoadSiteBinding(fsys.OSFS{}, cityPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, binding, nil
+}
+
+func workspaceIdentityConflicts(rawName, rawPrefix, siteName, sitePrefix string) []string {
 	var conflicts []string
 	if rawName != "" && siteName != "" && rawName != siteName {
 		conflicts = append(conflicts, fmt.Sprintf("workspace.name=%q .gc/site.toml workspace_name=%q", rawName, siteName))
@@ -354,12 +401,10 @@ func (v2WorkspaceNameCheck) Fix(ctx *doctor.CheckContext) error {
 	if rawPrefix != "" && sitePrefix != "" && rawPrefix != sitePrefix {
 		conflicts = append(conflicts, fmt.Sprintf("workspace.prefix=%q .gc/site.toml workspace_prefix=%q", rawPrefix, sitePrefix))
 	}
-	if len(conflicts) > 0 {
-		sort.Strings(conflicts)
-		return fmt.Errorf("refusing to migrate workspace identity — city.toml and .gc/site.toml disagree; resolve manually and re-run `gc doctor --fix`:\n  %s",
-			strings.Join(conflicts, "\n  "))
-	}
+	return conflicts
+}
 
+func persistWorkspaceMigration(cityPath string, cfg *config.City, siteName, sitePrefix, rawName, rawPrefix string) error {
 	name := siteName
 	if name == "" {
 		name = rawName
@@ -368,12 +413,7 @@ func (v2WorkspaceNameCheck) Fix(ctx *doctor.CheckContext) error {
 	if prefix == "" {
 		prefix = rawPrefix
 	}
-
-	// Write the site binding first. If the city.toml rewrite fails
-	// afterwards, runtime identity remains stable and `gc doctor` will
-	// continue warning about the still-present legacy fields rather than
-	// silently losing the chosen name/prefix.
-	if err := config.PersistWorkspaceSiteBinding(fsys.OSFS{}, ctx.CityPath, name, prefix); err != nil {
+	if err := config.PersistWorkspaceSiteBinding(fsys.OSFS{}, cityPath, name, prefix); err != nil {
 		return err
 	}
 	cfg.Workspace.Name = ""
@@ -382,7 +422,7 @@ func (v2WorkspaceNameCheck) Fix(ctx *doctor.CheckContext) error {
 	if err != nil {
 		return err
 	}
-	return fsys.WriteFileIfChangedAtomic(fsys.OSFS{}, filepath.Join(ctx.CityPath, "city.toml"), content, 0o644)
+	return fsys.WriteFileIfChangedAtomic(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"), content, 0o644)
 }
 
 func (v2WorkspaceNameCheck) Run(ctx *doctor.CheckContext) *doctor.CheckResult {
@@ -473,59 +513,86 @@ func legacyAgentFiles(cityPath string) []string {
 }
 
 func templatedMarkdownPrompts(cityPath string) []string {
+	candidates := promptTemplateCandidates(cityPath)
+	return readTemplatedMarkdownPrompts(cityPath, candidates)
+}
+
+func promptTemplateCandidates(cityPath string) map[string]bool {
 	candidates := make(map[string]bool)
+	addConfiguredPromptTemplates(cityPath, candidates)
+	addPackPromptTemplates(cityPath, candidates)
+	addPromptDirectoryCandidates(cityPath, candidates)
+	return candidates
+}
 
-	addPath := func(path string) {
-		switch {
-		case isCanonicalPromptTemplatePath(path):
-			return
-		case isLegacyPromptTemplatePath(path):
-			candidates[path] = true
-		case strings.HasSuffix(path, ".md"):
-			candidates[path] = true
+func addPromptTemplateCandidate(candidates map[string]bool, path string) {
+	switch {
+	case isCanonicalPromptTemplatePath(path):
+		return
+	case isLegacyPromptTemplatePath(path):
+		candidates[path] = true
+	case strings.HasSuffix(path, ".md"):
+		candidates[path] = true
+	}
+}
+
+func addConfiguredPromptTemplates(cityPath string, candidates map[string]bool) {
+	cfg, ok := parseCityConfig(filepath.Join(cityPath, "city.toml"))
+	if !ok {
+		return
+	}
+	for _, agent := range cfg.Agents {
+		if agent.PromptTemplate != "" {
+			addPromptTemplateCandidate(candidates, resolvePromptPath(cityPath, agent.PromptTemplate))
 		}
 	}
+}
 
-	if cfg, ok := parseCityConfig(filepath.Join(cityPath, "city.toml")); ok {
-		for _, agent := range cfg.Agents {
-			if agent.PromptTemplate != "" {
-				addPath(resolvePromptPath(cityPath, agent.PromptTemplate))
-			}
-		}
-	}
-
+func addPackPromptTemplates(cityPath string, candidates map[string]bool) {
 	type rawPack struct {
 		Agents []config.Agent `toml:"agent"`
 	}
-	packPath := filepath.Join(cityPath, "pack.toml")
-	if data, err := os.ReadFile(packPath); err == nil {
-		var pack rawPack
-		if _, err := toml.Decode(string(data), &pack); err == nil {
-			for _, agent := range pack.Agents {
-				if agent.PromptTemplate != "" {
-					addPath(resolvePromptPath(cityPath, agent.PromptTemplate))
-				}
-			}
+	data, err := os.ReadFile(filepath.Join(cityPath, "pack.toml"))
+	if err != nil {
+		return
+	}
+	var pack rawPack
+	if _, err := toml.Decode(string(data), &pack); err != nil {
+		return
+	}
+	for _, agent := range pack.Agents {
+		if agent.PromptTemplate != "" {
+			addPromptTemplateCandidate(candidates, resolvePromptPath(cityPath, agent.PromptTemplate))
 		}
 	}
+}
 
-	for _, dir := range []string{filepath.Join(cityPath, "prompts"), filepath.Join(cityPath, "agents")} {
-		if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			if filepath.Base(path) == "prompt.md" ||
-				filepath.Base(path) == "prompt.template.md" ||
-				filepath.Base(path) == "prompt.md.tmpl" ||
-				strings.HasPrefix(path, filepath.Join(cityPath, "prompts")+string(filepath.Separator)) {
-				addPath(path)
-			}
-			return nil
-		}); err != nil && !os.IsNotExist(err) {
+func addPromptDirectoryCandidates(cityPath string, candidates map[string]bool) {
+	promptsDir := filepath.Join(cityPath, "prompts")
+	for _, dir := range []string{promptsDir, filepath.Join(cityPath, "agents")} {
+		if err := filepath.WalkDir(dir, promptDirectoryWalker(promptsDir, candidates)); err != nil && !os.IsNotExist(err) {
 			continue
 		}
 	}
+}
 
+func promptDirectoryWalker(promptsDir string, candidates map[string]bool) fs.WalkDirFunc {
+	return func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		base := filepath.Base(path)
+		if base == "prompt.md" ||
+			base == "prompt.template.md" ||
+			base == "prompt.md.tmpl" ||
+			strings.HasPrefix(path, promptsDir+string(filepath.Separator)) {
+			addPromptTemplateCandidate(candidates, path)
+		}
+		return nil
+	}
+}
+
+func readTemplatedMarkdownPrompts(cityPath string, candidates map[string]bool) []string {
 	var files []string
 	for path := range candidates {
 		data, err := os.ReadFile(path)

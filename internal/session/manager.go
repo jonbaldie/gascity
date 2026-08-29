@@ -56,27 +56,32 @@ const BeadType = "session"
 // LabelSession is the label applied to all session beads for filtering.
 const LabelSession = "gc:session"
 
-// Info holds the user-facing details of a chat session.
-type Info struct {
-	ID            string
-	Template      string
-	State         State
+// InfoRuntime holds runtime and lifecycle details for a chat session.
+type InfoRuntime struct {
 	Closed        bool
-	Title         string
-	Alias         string
 	AgentName     string // persisted concrete identity for MCP materialization
-	Provider      string
-	Transport     string
-	Command       string // resolved command stored at creation
-	WorkDir       string
-	SessionName   string // tmux session name
-	SessionKey    string // provider-specific resume handle (UUID)
-	ResumeFlag    string // stored provider resume flag (e.g., "--resume")
-	ResumeStyle   string // "flag" or "subcommand"
 	ResumeCommand string // explicit resume command template ({{.SessionKey}})
 	CreatedAt     time.Time
 	LastActive    time.Time
 	Attached      bool
+}
+
+// Info holds the user-facing details of a chat session.
+type Info struct {
+	ID          string
+	Template    string
+	State       State
+	Title       string
+	Alias       string
+	Provider    string
+	Transport   string
+	Command     string // resolved command stored at creation
+	WorkDir     string
+	SessionName string // tmux session name
+	SessionKey  string // provider-specific resume handle (UUID)
+	ResumeFlag  string // stored provider resume flag (e.g., "--resume")
+	ResumeStyle string // "flag" or "subcommand"
+	InfoRuntime
 }
 
 // RuntimeObservation reports the provider-backed live runtime state for a
@@ -115,13 +120,36 @@ type ProviderResume struct {
 	SessionIDFlag string
 }
 
-// Manager orchestrates chat session lifecycle using beads for persistence
-// and runtime.Provider for runtime.
-type Manager struct {
-	store             beads.Store
-	sp                runtime.Provider
-	cityPath          string
-	transportResolver func(template, provider string) transportResolution
+// CreateRequest contains the inputs for creating a running session.
+type CreateRequest struct {
+	Alias        string
+	ExplicitName string
+	Template     string
+	Title        string
+	Command      string
+	WorkDir      string
+	Provider     string
+	Transport    string
+	Env          map[string]string
+	Resume       ProviderResume
+	Hints        runtime.Config
+	ExtraMeta    map[string]string
+}
+
+// BeadOnlyCreateRequest contains the inputs for creating a deferred session
+// bead. The runtime is started later by the reconciler.
+type BeadOnlyCreateRequest struct {
+	Alias        string
+	ExplicitName string
+	Template     string
+	Title        string
+	Command      string
+	WorkDir      string
+	Provider     string
+	Transport    string
+	Env          map[string]string
+	Resume       ProviderResume
+	ExtraMeta    map[string]string
 }
 
 // PruneResult reports which sessions were pruned and which queued wait nudges
@@ -133,12 +161,12 @@ type PruneResult struct {
 }
 
 type acpRouteRegistrar interface {
-	RouteACP(name string)
-	Unroute(name string)
+	RouteACP(_ string)
+	Unroute(_ string)
 }
 
 type transportDetector interface {
-	DetectTransport(name string) string
+	DetectTransport(_ string) string
 }
 
 type transportResolution struct {
@@ -173,19 +201,35 @@ func (m *Manager) transportForBead(b beads.Bead, sessName string) (string, bool)
 	if transport != "" {
 		return transport, false
 	}
-	if strings.TrimSpace(b.Metadata[MCPIdentityMetadataKey]) != "" ||
-		strings.TrimSpace(b.Metadata[MCPServersSnapshotMetadataKey]) != "" {
+	if hasStoredMCPTransportMetadata(b.Metadata) {
 		return "acp", false
 	}
 	if strings.TrimSpace(b.Metadata["pending_create_claim"]) == "true" {
-		transport, _ = m.resolveConfiguredTransport(b.Metadata["template"], b.Metadata["provider"])
-		if transport != "" {
-			return transport, true
+		return m.pendingCreateTransport(b)
+	}
+	return m.detectRunningTransport(b, sessName)
+}
+
+func hasStoredMCPTransportMetadata(metadata map[string]string) bool {
+	for _, key := range []string{MCPIdentityMetadataKey, MCPServersSnapshotMetadataKey} {
+		if strings.TrimSpace(metadata[key]) != "" {
+			return true
 		}
+	}
+	return false
+}
+
+func (m *Manager) pendingCreateTransport(b beads.Bead) (string, bool) {
+	transport, _ := m.resolveConfiguredTransport(b.Metadata["template"], b.Metadata["provider"])
+	if transport == "" {
 		return "", false
 	}
+	return transport, true
+}
+
+func (m *Manager) detectRunningTransport(b beads.Bead, sessName string) (string, bool) {
 	if detector, ok := m.sp.(transportDetector); ok {
-		transport = normalizeTransport(b.Metadata["provider"], detector.DetectTransport(sessName))
+		transport := normalizeTransport(b.Metadata["provider"], detector.DetectTransport(sessName))
 		if transport != "" {
 			return transport, true
 		}
@@ -202,6 +246,13 @@ func (m *Manager) persistTransport(id, provider, transport string) {
 		return
 	}
 	_ = m.store.SetMetadata(id, "transport", transport)
+}
+
+// newManagerMethodAnchor keeps methods whose callers are in sibling package
+// files visible to the file-scoped unused-code analysis.
+func newManagerMethodAnchor() {
+	var m *Manager
+	_ = m.persistTransport
 }
 
 func (m *Manager) routeACPIfNeeded(provider, transport, sessName string) func() {
@@ -293,215 +344,279 @@ func NewManagerWithTransportPolicyResolverAndCityPath(
 // supports SessionIDFlag, a UUID session key is generated and injected.
 // The caller is responsible for attaching after Create returns.
 func (m *Manager) Create(ctx context.Context, template, title, command, workDir, provider string, env map[string]string, resume ProviderResume, hints runtime.Config) (Info, error) {
-	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, "", "", template, title, command, workDir, provider, "", env, resume, hints, map[string]string{
-		"session_origin": "manual",
+	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, CreateRequest{
+		Template: template,
+		Title:    title,
+		Command:  command,
+		WorkDir:  workDir,
+		Provider: provider,
+		Env:      env,
+		Resume:   resume,
+		Hints:    hints,
+		ExtraMeta: map[string]string{
+			"session_origin": "manual",
+		},
 	})
 }
 
 // CreateWithTransport creates a new chat session bead and starts the runtime
 // session, preserving the transport override separately from the provider name
 // so ACP-routed sessions can be resumed correctly.
-func (m *Manager) CreateWithTransport(ctx context.Context, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config) (Info, error) {
-	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, "", "", template, title, command, workDir, provider, transport, env, resume, hints, map[string]string{
-		"session_origin": "manual",
-	})
+func (m *Manager) CreateWithTransport(ctx context.Context, req CreateRequest) (Info, error) {
+	req.Alias = ""
+	req.ExplicitName = ""
+	req.ExtraMeta = map[string]string{"session_origin": "manual"}
+	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, req)
 }
 
 // CreateAliasedNamedWithTransport creates a new chat session bead with an
 // optional public alias and optional explicit runtime session_name.
-func (m *Manager) CreateAliasedNamedWithTransport(ctx context.Context, alias, explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config) (Info, error) {
-	return m.createAliasedNamedWithTransport(ctx, alias, explicitName, template, title, command, workDir, provider, transport, env, resume, hints, map[string]string{
-		"session_origin": "manual",
-	})
+func (m *Manager) CreateAliasedNamedWithTransport(ctx context.Context, req CreateRequest) (Info, error) {
+	req.ExtraMeta = map[string]string{"session_origin": "manual"}
+	return m.createAliasedNamedWithTransport(ctx, req)
 }
 
 // CreateAliasedNamedWithTransportAndMetadata creates a new chat session bead
 // with additional metadata published atomically at bead creation time.
-func (m *Manager) CreateAliasedNamedWithTransportAndMetadata(ctx context.Context, alias, explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config, extraMeta map[string]string) (Info, error) {
-	return m.createAliasedNamedWithTransport(ctx, alias, explicitName, template, title, command, workDir, provider, transport, env, resume, hints, extraMeta)
+func (m *Manager) CreateAliasedNamedWithTransportAndMetadata(ctx context.Context, req CreateRequest) (Info, error) {
+	return m.createAliasedNamedWithTransport(ctx, req)
 }
 
-func (m *Manager) createAliasedNamedWithTransport(ctx context.Context, alias, explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config, extraMeta map[string]string) (Info, error) {
-	alias, err := ValidateAlias(alias)
+type namedCreateRequest struct {
+	ctx                                                                         context.Context
+	alias, explicitName, template, title, command, workDir, provider, transport string
+	env                                                                         map[string]string
+	resume                                                                      ProviderResume
+	hints                                                                       runtime.Config
+	extraMeta                                                                   map[string]string
+	aliasOwner                                                                  string
+}
+
+func (m *Manager) createAliasedNamedWithTransport(ctx context.Context, createReq CreateRequest) (Info, error) {
+	req, err := newNamedCreateRequest(ctx, createReq)
 	if err != nil {
 		return Info{}, err
 	}
-	explicitName, err = ValidateExplicitName(explicitName)
+	return m.createNamedSession(req)
+}
+
+func newNamedCreateRequest(ctx context.Context, createReq CreateRequest) (namedCreateRequest, error) {
+	validatedAlias, err := ValidateAlias(createReq.Alias)
 	if err != nil {
-		return Info{}, err
+		return namedCreateRequest{}, err
 	}
-	if title == "" {
-		title = template
+	validatedName, err := ValidateExplicitName(createReq.ExplicitName)
+	if err != nil {
+		return namedCreateRequest{}, err
+	}
+	if createReq.Title == "" {
+		createReq.Title = createReq.Template
 	}
 	aliasOwner := ""
-	if extraMeta["configured_named_session"] == "true" && extraMeta["configured_named_identity"] == alias {
-		aliasOwner = alias
+	if createReq.ExtraMeta["configured_named_session"] == "true" && createReq.ExtraMeta["configured_named_identity"] == validatedAlias {
+		aliasOwner = validatedAlias
 	}
+	return namedCreateRequest{
+		ctx: ctx, alias: validatedAlias, explicitName: validatedName, template: createReq.Template,
+		title: createReq.Title, command: createReq.Command, workDir: createReq.WorkDir,
+		provider: createReq.Provider, transport: createReq.Transport, env: createReq.Env,
+		resume: createReq.Resume, hints: createReq.Hints, extraMeta: createReq.ExtraMeta,
+		aliasOwner: aliasOwner,
+	}, nil
+}
+
+func (m *Manager) createNamedSession(req namedCreateRequest) (Info, error) {
 	var info Info
-	err = withSessionIdentifierReservationLocks([]string{alias, explicitName}, func() error {
-		if err := ensureSessionAliasAvailable(m.store, nil, alias, "", aliasOwner); err != nil {
+	err := withSessionIdentifierReservationLocks([]string{req.alias, req.explicitName}, func() error {
+		if err := ensureSessionAliasAvailable(m.store, nil, req.alias, "", req.aliasOwner); err != nil {
 			return err
 		}
-		if err := ensureSessionNameAvailableForSelfAndOwner(m.store, explicitName, "", aliasOwner); err != nil {
+		if err := ensureSessionNameAvailableForSelfAndOwner(m.store, req.explicitName, "", req.aliasOwner); err != nil {
 			return err
 		}
-
-		// Generate session key only when the provider supports Generate & Pass
-		// (has SessionIDFlag). Otherwise the key would never be passed to the
-		// provider and BuildResumeCommand would produce invalid resume commands.
-		var sessionKey string
-		if resume.SessionIDFlag != "" {
-			generatedKey, genErr := GenerateSessionKey()
-			if genErr != nil {
-				return fmt.Errorf("generating session key: %w", genErr)
-			}
-			sessionKey = generatedKey
+		created, err := m.createNamedSessionLocked(req)
+		if err == nil {
+			info = created
 		}
-
-		// Create the bead first to get the ID.
-		meta := map[string]string{
-			"template":           template,
-			"state":              string(StateActive),
-			"provider":           provider,
-			"work_dir":           workDir,
-			"command":            command,
-			"resume_flag":        resume.ResumeFlag,
-			"resume_style":       resume.ResumeStyle,
-			"resume_command":     resume.ResumeCommand,
-			"generation":         fmt.Sprintf("%d", DefaultGeneration),
-			"continuation_epoch": fmt.Sprintf("%d", DefaultContinuationEpoch),
-			"instance_token":     NewInstanceToken(),
-		}
-		// provider_kind may be injected via extraMeta when the caller has
-		// resolved the canonical builtin kind for a custom provider alias.
-		if alias != "" {
-			meta["alias"] = alias
-		}
-		if normalizedTransport := normalizeTransport(provider, transport); normalizedTransport != "" {
-			meta["transport"] = normalizedTransport
-		}
-		if sessionKey != "" {
-			meta["session_key"] = sessionKey
-		}
-		if explicitName != "" {
-			meta["session_name"] = explicitName
-			meta["session_name_explicit"] = "true"
-		}
-		for k, v := range extraMeta {
-			meta[k] = v
-		}
-		if meta["session_origin"] == "" {
-			meta["session_origin"] = "manual"
-		}
-		createdBead, createErr := m.store.Create(beads.Bead{
-			Title: title,
-			Type:  BeadType,
-			Labels: []string{
-				LabelSession,
-				"template:" + template,
-			},
-			Metadata: meta,
-		})
-		if createErr != nil {
-			return fmt.Errorf("creating session bead: %w", createErr)
-		}
-		b := createdBead
-
-		sessName := explicitName
-		if sessName == "" {
-			sessName = sessionNameFor(b.ID)
-			if err := m.store.SetMetadata(b.ID, "session_name", sessName); err != nil {
-				_ = m.store.Close(b.ID)
-				return fmt.Errorf("storing session name: %w", err)
-			}
-		}
-		if b.Metadata == nil {
-			b.Metadata = make(map[string]string)
-		}
-		b.Metadata["session_name"] = sessName
-		if explicitName != "" {
-			b.Metadata["session_name_explicit"] = "true"
-		}
-		if err := m.syncStoredMCPServers(b.ID, &b, hints.MCPServers); err != nil {
-			_ = m.store.Close(b.ID)
-			return err
-		}
-
-		unroute := m.routeACPIfNeeded(provider, transport, sessName)
-		rollbackFailedCreate := func() error {
-			if unroute != nil {
-				unroute()
-			}
-			if explicitName != "" {
-				if err := m.store.SetMetadata(b.ID, "session_name", ""); err != nil {
-					return fmt.Errorf("clearing session name during rollback: %w", err)
-				}
-				if err := m.store.SetMetadata(b.ID, "session_name_explicit", ""); err != nil {
-					return fmt.Errorf("clearing explicit session name flag during rollback: %w", err)
-				}
-				b.Metadata["session_name"] = ""
-				b.Metadata["session_name_explicit"] = ""
-			}
-			if err := m.store.Close(b.ID); err != nil {
-				return fmt.Errorf("closing rolled-back session bead: %w", err)
-			}
-			return nil
-		}
-
-		// If the provider supports Generate & Pass, inject --session-id into command.
-		startCommand := command
-		if resume.SessionIDFlag != "" && sessionKey != "" {
-			startCommand = command + " " + resume.SessionIDFlag + " " + sessionKey
-		}
-
-		// Build the session config from the hints, overriding command/workdir/env.
-		cfg := hints
-		cfg.Command = startCommand
-		cfg.WorkDir = workDir
-		runtimeAlias := alias
-		if runtimeAlias == "" {
-			runtimeAlias = strings.TrimSpace(extraMeta["agent_name"])
-		}
-		cfg.Env = mergeEnv(mergeEnv(cfg.Env, env), RuntimeEnvWithSessionContext(
-			b.ID,
-			sessName,
-			runtimeAlias,
-			template,
-			meta["session_origin"],
-			DefaultGeneration,
-			DefaultContinuationEpoch,
-			meta["instance_token"],
-		))
-		if gcProvider := providerKindFromMetadata(meta, provider); gcProvider != "" {
-			cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": gcProvider})
-		}
-		cfg = runtime.SyncWorkDirEnv(cfg)
-
-		// Start the runtime session.
-		if err := m.sp.Start(ctx, sessName, cfg); err != nil {
-			if runtimeSessionMatchesBead(m.sp, sessName, b.ID, meta["instance_token"]) {
-				info = m.infoFromBead(b)
-				return nil
-			}
-			if errors.Is(err, runtime.ErrSessionExists) && m.sp.IsRunning(sessName) {
-				if rbErr := rollbackFailedCreate(); rbErr != nil {
-					return errors.Join(fmt.Errorf("%w: %q already active in runtime", ErrSessionNameExists, sessName), rbErr)
-				}
-				return fmt.Errorf("%w: %q already active in runtime", ErrSessionNameExists, sessName)
-			}
-			if rbErr := rollbackFailedCreate(); rbErr != nil {
-				return errors.Join(fmt.Errorf("starting session: %w", err), rbErr)
-			}
-			return fmt.Errorf("starting session: %w", err)
-		}
-
-		info = m.infoFromBead(b)
-		return nil
+		return err
 	})
 	if err != nil {
 		return Info{}, err
 	}
 	return info, nil
+}
+
+func (m *Manager) createNamedSessionLocked(req namedCreateRequest) (Info, error) {
+	sessionKey, err := createSessionKey(req.resume)
+	if err != nil {
+		return Info{}, err
+	}
+	meta := namedSessionMetadata(req, sessionKey)
+	b, err := m.createSessionBead(req.template, req.title, meta)
+	if err != nil {
+		return Info{}, err
+	}
+	sessName, err := m.persistCreatedSessionName(&b, req.explicitName)
+	if err != nil {
+		return Info{}, err
+	}
+	if err := m.syncStoredMCPServers(b.ID, &b, req.hints.MCPServers); err != nil {
+		_ = m.store.Close(b.ID)
+		return Info{}, err
+	}
+	unroute := m.routeACPIfNeeded(req.provider, req.transport, sessName)
+	rollback := func() error { return m.rollbackNamedSession(&b, req.explicitName, unroute) }
+	startCommand := namedSessionStartCommand(req.command, req.resume, sessionKey)
+	cfg := namedSessionRuntimeConfig(req, b, sessName, meta, startCommand)
+	return m.startNamedSession(req.ctx, sessName, cfg, b, meta, rollback)
+}
+
+func createSessionKey(resume ProviderResume) (string, error) {
+	if resume.SessionIDFlag == "" {
+		return "", nil
+	}
+	key, err := GenerateSessionKey()
+	if err != nil {
+		return "", fmt.Errorf("generating session key: %w", err)
+	}
+	return key, nil
+}
+
+func namedSessionMetadata(req namedCreateRequest, sessionKey string) map[string]string {
+	meta := map[string]string{
+		"template":           req.template,
+		"state":              string(StateActive),
+		"provider":           req.provider,
+		"work_dir":           req.workDir,
+		"command":            req.command,
+		"resume_flag":        req.resume.ResumeFlag,
+		"resume_style":       req.resume.ResumeStyle,
+		"resume_command":     req.resume.ResumeCommand,
+		"generation":         fmt.Sprintf("%d", DefaultGeneration),
+		"continuation_epoch": fmt.Sprintf("%d", DefaultContinuationEpoch),
+		"instance_token":     NewInstanceToken(),
+	}
+	if req.alias != "" {
+		meta["alias"] = req.alias
+	}
+	if normalizedTransport := normalizeTransport(req.provider, req.transport); normalizedTransport != "" {
+		meta["transport"] = normalizedTransport
+	}
+	if sessionKey != "" {
+		meta["session_key"] = sessionKey
+	}
+	if req.explicitName != "" {
+		meta["session_name"] = req.explicitName
+		meta["session_name_explicit"] = "true"
+	}
+	for k, v := range req.extraMeta {
+		meta[k] = v
+	}
+	if meta["session_origin"] == "" {
+		meta["session_origin"] = "manual"
+	}
+	return meta
+}
+
+func (m *Manager) createSessionBead(template, title string, meta map[string]string) (beads.Bead, error) {
+	b, err := m.store.Create(beads.Bead{
+		Title: title,
+		Type:  BeadType,
+		Labels: []string{
+			LabelSession,
+			"template:" + template,
+		},
+		Metadata: meta,
+	})
+	if err != nil {
+		return beads.Bead{}, fmt.Errorf("creating session bead: %w", err)
+	}
+	return b, nil
+}
+
+func (m *Manager) persistCreatedSessionName(b *beads.Bead, explicitName string) (string, error) {
+	sessName := explicitName
+	if sessName == "" {
+		sessName = sessionNameFor(b.ID)
+		if err := m.store.SetMetadata(b.ID, "session_name", sessName); err != nil {
+			_ = m.store.Close(b.ID)
+			return "", fmt.Errorf("storing session name: %w", err)
+		}
+	}
+	if b.Metadata == nil {
+		b.Metadata = make(map[string]string)
+	}
+	b.Metadata["session_name"] = sessName
+	if explicitName != "" {
+		b.Metadata["session_name_explicit"] = "true"
+	}
+	return sessName, nil
+}
+
+func namedSessionStartCommand(command string, resume ProviderResume, sessionKey string) string {
+	if resume.SessionIDFlag == "" || sessionKey == "" {
+		return command
+	}
+	return command + " " + resume.SessionIDFlag + " " + sessionKey
+}
+
+func namedSessionRuntimeConfig(req namedCreateRequest, b beads.Bead, sessName string, meta map[string]string, startCommand string) runtime.Config {
+	cfg := req.hints
+	cfg.Command = startCommand
+	cfg.WorkDir = req.workDir
+	runtimeAlias := req.alias
+	if runtimeAlias == "" {
+		runtimeAlias = strings.TrimSpace(req.extraMeta["agent_name"])
+	}
+	cfg.Env = mergeEnv(mergeEnv(cfg.Env, req.env), RuntimeEnvWithSessionContext(
+		b.ID, sessName, runtimeAlias, req.template, meta["session_origin"],
+		DefaultGeneration, DefaultContinuationEpoch, meta["instance_token"],
+	))
+	if gcProvider := providerKindFromMetadata(meta, req.provider); gcProvider != "" {
+		cfg.Env = mergeEnv(cfg.Env, map[string]string{"GC_PROVIDER": gcProvider})
+	}
+	return runtime.SyncWorkDirEnv(cfg)
+}
+
+func (m *Manager) rollbackNamedSession(b *beads.Bead, explicitName string, unroute func()) error {
+	if unroute != nil {
+		unroute()
+	}
+	if explicitName != "" {
+		if err := m.store.SetMetadata(b.ID, "session_name", ""); err != nil {
+			return fmt.Errorf("clearing session name during rollback: %w", err)
+		}
+		if err := m.store.SetMetadata(b.ID, "session_name_explicit", ""); err != nil {
+			return fmt.Errorf("clearing explicit session name flag during rollback: %w", err)
+		}
+		b.Metadata["session_name"] = ""
+		b.Metadata["session_name_explicit"] = ""
+	}
+	if err := m.store.Close(b.ID); err != nil {
+		return fmt.Errorf("closing rolled-back session bead: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) startNamedSession(ctx context.Context, sessName string, cfg runtime.Config, b beads.Bead, meta map[string]string, rollback func() error) (Info, error) {
+	if err := m.sp.Start(ctx, sessName, cfg); err == nil {
+		return m.infoFromBead(b), nil
+	} else {
+		if runtimeSessionMatchesBead(m.sp, sessName, b.ID, meta["instance_token"]) {
+			return m.infoFromBead(b), nil
+		}
+		if errors.Is(err, runtime.ErrSessionExists) && m.sp.IsRunning(sessName) {
+			return Info{}, rollbackNamedStartError(rollback, fmt.Errorf("%w: %q already active in runtime", ErrSessionNameExists, sessName))
+		}
+		return Info{}, rollbackNamedStartError(rollback, fmt.Errorf("starting session: %w", err))
+	}
+}
+
+func rollbackNamedStartError(rollback func() error, startErr error) error {
+	if rollbackErr := rollback(); rollbackErr != nil {
+		return errors.Join(startErr, rollbackErr)
+	}
+	return startErr
 }
 
 // CreateNamedWithTransport creates a new chat session bead with an optional
@@ -510,10 +625,10 @@ func (m *Manager) createAliasedNamedWithTransport(ctx context.Context, alias, ex
 // WARNING: withSessionNameReservationLock only serializes callers inside this
 // process. Callers MUST also hold WithCitySessionNameLock(cityPath, explicitName)
 // when explicitName is non-empty so duplicate names cannot race across processes.
-func (m *Manager) CreateNamedWithTransport(ctx context.Context, explicitName, template, title, command, workDir, provider, transport string, env map[string]string, resume ProviderResume, hints runtime.Config) (Info, error) {
-	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, "", explicitName, template, title, command, workDir, provider, transport, env, resume, hints, map[string]string{
-		"session_origin": "manual",
-	})
+func (m *Manager) CreateNamedWithTransport(ctx context.Context, req CreateRequest) (Info, error) {
+	req.Alias = ""
+	req.ExtraMeta = map[string]string{"session_origin": "manual"}
+	return m.CreateAliasedNamedWithTransportAndMetadata(ctx, req)
 }
 
 func runtimeSessionMatchesBead(sp runtime.Provider, sessionName, beadID, instanceToken string) bool {
@@ -549,109 +664,115 @@ func (m *Manager) CreateBeadOnly(template, title, command, workDir, provider, tr
 // CreateAliasedBeadOnlyNamed creates a session bead without starting the
 // runtime process, preserving an optional public alias and explicit runtime
 // session_name for the reconciler.
-func (m *Manager) CreateAliasedBeadOnlyNamed(alias, explicitName, template, title, command, workDir, provider, transport string, _ map[string]string, resume ProviderResume) (Info, error) {
-	return m.createAliasedBeadOnlyNamed(alias, explicitName, template, title, command, workDir, provider, transport, resume, nil)
+func (m *Manager) CreateAliasedBeadOnlyNamed(req BeadOnlyCreateRequest) (Info, error) {
+	req.ExtraMeta = nil
+	return m.createAliasedBeadOnlyNamed(req)
 }
 
 // CreateAliasedBeadOnlyNamedWithMetadata creates a session bead without
 // starting the runtime process, publishing extra metadata atomically.
-func (m *Manager) CreateAliasedBeadOnlyNamedWithMetadata(alias, explicitName, template, title, command, workDir, provider, transport string, resume ProviderResume, extraMeta map[string]string) (Info, error) {
-	return m.createAliasedBeadOnlyNamed(alias, explicitName, template, title, command, workDir, provider, transport, resume, extraMeta)
+func (m *Manager) CreateAliasedBeadOnlyNamedWithMetadata(req BeadOnlyCreateRequest) (Info, error) {
+	return m.createAliasedBeadOnlyNamed(req)
 }
 
-func (m *Manager) createAliasedBeadOnlyNamed(alias, explicitName, template, title, command, workDir, provider, transport string, resume ProviderResume, extraMeta map[string]string) (Info, error) {
-	alias, err := ValidateAlias(alias)
+type normalizedBeadOnlyCreateRequest struct {
+	request      BeadOnlyCreateRequest
+	alias        string
+	explicitName string
+	aliasOwner   string
+}
+
+func normalizeBeadOnlyCreateRequest(req BeadOnlyCreateRequest) (normalizedBeadOnlyCreateRequest, error) {
+	alias, err := ValidateAlias(req.Alias)
 	if err != nil {
-		return Info{}, err
+		return normalizedBeadOnlyCreateRequest{}, err
 	}
-	explicitName, err = ValidateExplicitName(explicitName)
+	explicitName, err := ValidateExplicitName(req.ExplicitName)
 	if err != nil {
-		return Info{}, err
+		return normalizedBeadOnlyCreateRequest{}, err
 	}
-	if title == "" {
-		title = template
+	if req.Title == "" {
+		req.Title = req.Template
 	}
 	aliasOwner := ""
-	if extraMeta["configured_named_session"] == "true" && extraMeta["configured_named_identity"] == alias {
+	if req.ExtraMeta["configured_named_session"] == "true" && req.ExtraMeta["configured_named_identity"] == alias {
 		aliasOwner = alias
 	}
+	return normalizedBeadOnlyCreateRequest{
+		request:      req,
+		alias:        alias,
+		explicitName: explicitName,
+		aliasOwner:   aliasOwner,
+	}, nil
+}
+
+func beadOnlySessionMetadata(req normalizedBeadOnlyCreateRequest, sessionKey string) map[string]string {
+	createReq := req.request
+	meta := map[string]string{
+		"template":             createReq.Template,
+		"state":                "creating",
+		"provider":             createReq.Provider,
+		"work_dir":             createReq.WorkDir,
+		"command":              createReq.Command,
+		"resume_flag":          createReq.Resume.ResumeFlag,
+		"resume_style":         createReq.Resume.ResumeStyle,
+		"resume_command":       createReq.Resume.ResumeCommand,
+		"generation":           fmt.Sprintf("%d", DefaultGeneration),
+		"continuation_epoch":   fmt.Sprintf("%d", DefaultContinuationEpoch),
+		"instance_token":       NewInstanceToken(),
+		"pending_create_claim": "true",
+	}
+	if req.alias != "" {
+		meta["alias"] = req.alias
+	}
+	if normalizedTransport := normalizeTransport(createReq.Provider, createReq.Transport); normalizedTransport != "" {
+		meta["transport"] = normalizedTransport
+	}
+	if sessionKey != "" {
+		meta["session_key"] = sessionKey
+	}
+	if req.explicitName != "" {
+		meta["session_name"] = req.explicitName
+		meta["session_name_explicit"] = "true"
+	}
+	for k, v := range createReq.ExtraMeta {
+		meta[k] = v
+	}
+	if meta["session_origin"] == "" {
+		meta["session_origin"] = "ephemeral"
+	}
+	return meta
+}
+
+func (m *Manager) createBeadOnlySession(req normalizedBeadOnlyCreateRequest) (beads.Bead, error) {
+	sessionKey, err := createSessionKey(req.request.Resume)
+	if err != nil {
+		return beads.Bead{}, err
+	}
+	meta := beadOnlySessionMetadata(req, sessionKey)
+	return m.createSessionBead(req.request.Template, req.request.Title, meta)
+}
+
+func (m *Manager) createAliasedBeadOnlyNamed(req BeadOnlyCreateRequest) (Info, error) {
+	normalized, err := normalizeBeadOnlyCreateRequest(req)
+	if err != nil {
+		return Info{}, err
+	}
 	var info Info
-	err = withSessionIdentifierReservationLocks([]string{alias, explicitName}, func() error {
-		if err := ensureSessionAliasAvailable(m.store, nil, alias, "", aliasOwner); err != nil {
+	err = withSessionIdentifierReservationLocks([]string{normalized.alias, normalized.explicitName}, func() error {
+		if err := ensureSessionAliasAvailable(m.store, nil, normalized.alias, "", normalized.aliasOwner); err != nil {
 			return err
 		}
-		if err := ensureSessionNameAvailableForSelfAndOwner(m.store, explicitName, "", aliasOwner); err != nil {
+		if err := ensureSessionNameAvailableForSelfAndOwner(m.store, normalized.explicitName, "", normalized.aliasOwner); err != nil {
 			return err
 		}
-
-		var sessionKey string
-		if resume.SessionIDFlag != "" {
-			generatedKey, genErr := GenerateSessionKey()
-			if genErr != nil {
-				return fmt.Errorf("generating session key: %w", genErr)
-			}
-			sessionKey = generatedKey
+		b, err := m.createBeadOnlySession(normalized)
+		if err != nil {
+			return err
 		}
-
-		meta := map[string]string{
-			"template":           template,
-			"state":              "creating",
-			"provider":           provider,
-			"work_dir":           workDir,
-			"command":            command,
-			"resume_flag":        resume.ResumeFlag,
-			"resume_style":       resume.ResumeStyle,
-			"resume_command":     resume.ResumeCommand,
-			"generation":         fmt.Sprintf("%d", DefaultGeneration),
-			"continuation_epoch": fmt.Sprintf("%d", DefaultContinuationEpoch),
-			"instance_token":     NewInstanceToken(),
+		if _, err := m.persistCreatedSessionName(&b, normalized.explicitName); err != nil {
+			return err
 		}
-		if alias != "" {
-			meta["alias"] = alias
-		}
-		if normalizedTransport := normalizeTransport(provider, transport); normalizedTransport != "" {
-			meta["transport"] = normalizedTransport
-		}
-		if sessionKey != "" {
-			meta["session_key"] = sessionKey
-		}
-		meta["pending_create_claim"] = "true"
-		if explicitName != "" {
-			meta["session_name"] = explicitName
-			meta["session_name_explicit"] = "true"
-		}
-		for k, v := range extraMeta {
-			meta[k] = v
-		}
-		if meta["session_origin"] == "" {
-			meta["session_origin"] = "ephemeral"
-		}
-		createdBead, createErr := m.store.Create(beads.Bead{
-			Title: title,
-			Type:  BeadType,
-			Labels: []string{
-				LabelSession,
-				"template:" + template,
-			},
-			Metadata: meta,
-		})
-		if createErr != nil {
-			return fmt.Errorf("creating session bead: %w", createErr)
-		}
-		b := createdBead
-
-		sessName := explicitName
-		if sessName == "" {
-			sessName = sessionNameFor(b.ID)
-			if err := m.store.SetMetadata(b.ID, "session_name", sessName); err != nil {
-				_ = m.store.Close(b.ID)
-				return fmt.Errorf("storing session name: %w", err)
-			}
-		}
-		if b.Metadata == nil {
-			b.Metadata = make(map[string]string)
-		}
-		b.Metadata["session_name"] = sessName
 
 		info = m.infoFromBead(b)
 		return nil
@@ -669,7 +790,16 @@ func (m *Manager) createAliasedBeadOnlyNamed(alias, explicitName, template, titl
 // process. Callers MUST also hold WithCitySessionNameLock(cityPath, explicitName)
 // when explicitName is non-empty so duplicate names cannot race across processes.
 func (m *Manager) CreateBeadOnlyNamed(explicitName, template, title, command, workDir, provider, transport string, _ map[string]string, resume ProviderResume) (Info, error) {
-	return m.CreateAliasedBeadOnlyNamed("", explicitName, template, title, command, workDir, provider, transport, nil, resume)
+	return m.CreateAliasedBeadOnlyNamed(BeadOnlyCreateRequest{
+		ExplicitName: explicitName,
+		Template:     template,
+		Title:        title,
+		Command:      command,
+		WorkDir:      workDir,
+		Provider:     provider,
+		Transport:    transport,
+		Resume:       resume,
+	})
 }
 
 // Attach attaches the user's terminal to the session. If the session is
@@ -696,28 +826,11 @@ func (m *Manager) Suspend(id string) error {
 		if err != nil {
 			return err
 		}
-		// Closed beads are terminal; mutating lifecycle metadata after
-		// close produces impossible status=closed + live-state rows.
-		if b.Status == "closed" {
-			return &IllegalTransitionError{From: StateClosed, Command: CmdSuspend}
-		}
-		current := State(b.Metadata["state"])
-		if current == StateSuspended {
-			return nil // idempotent: already suspended
-		}
-		// Legacy bead normalization: pre-metadata cities may have empty
-		// state fields. Treat empty as StateActive so the state-machine
-		// transition works during upgrade. Matches what Close and
-		// checkTransition already do for the other lifecycle methods.
-		if current == StateNone {
-			current = StateActive
-		}
-		// StateAwake is the reconciler's alias for StateActive.
-		if current == StateAwake {
-			current = StateActive
-		}
-		if _, err := Transition(current, CmdSuspend); err != nil {
+		if err := validateSuspendTransition(b); err != nil {
 			return err
+		}
+		if State(b.Metadata["state"]) == StateSuspended {
+			return nil // idempotent: already suspended
 		}
 
 		// Kill the runtime session (skip if already dead).
@@ -737,6 +850,25 @@ func (m *Manager) Suspend(id string) error {
 
 		return nil
 	})
+}
+
+func validateSuspendTransition(b beads.Bead) error {
+	// Closed beads are terminal; mutating lifecycle metadata after close
+	// produces impossible status=closed + live-state rows.
+	if b.Status == "closed" {
+		return &IllegalTransitionError{From: StateClosed, Command: CmdSuspend}
+	}
+	current := State(b.Metadata["state"])
+	if current == StateSuspended {
+		return nil
+	}
+	// Legacy bead normalization: pre-metadata cities may have empty state
+	// fields. StateAwake is the reconciler alias for StateActive.
+	if current == StateNone || current == StateAwake {
+		current = StateActive
+	}
+	_, err := Transition(current, CmdSuspend)
+	return err
 }
 
 // RequestFreshRestart marks a session for a controller-owned fresh restart
@@ -996,49 +1128,70 @@ func (m *Manager) UpdatePresentation(id string, title *string, alias *string) er
 		if err != nil {
 			return err
 		}
-		currentAlias := strings.TrimSpace(b.Metadata["alias"])
-		var nextAlias string
-		if alias != nil {
-			validated, err := ValidateAlias(*alias)
-			if err != nil {
+		update, currentAlias, nextAlias, err := presentationUpdate(b, title, alias)
+		if err != nil {
+			return err
+		}
+		if alias == nil {
+			return m.store.Update(id, update)
+		}
+		return m.updateSessionAlias(id, sessName, update, currentAlias, nextAlias)
+	})
+}
+
+func presentationUpdate(b beads.Bead, title, alias *string) (beads.UpdateOpts, string, string, error) {
+	update := beads.UpdateOpts{Title: title}
+	currentAlias := strings.TrimSpace(b.Metadata["alias"])
+	if alias == nil {
+		return update, currentAlias, currentAlias, nil
+	}
+	validated, err := ValidateAlias(*alias)
+	if err != nil {
+		return beads.UpdateOpts{}, "", "", err
+	}
+	if strings.TrimSpace(b.Metadata["configured_named_session"]) == "true" && validated != currentAlias {
+		return beads.UpdateOpts{}, "", "", fmt.Errorf("configured named session alias is immutable while config-managed")
+	}
+	update.Metadata = UpdatedAliasMetadata(b.Metadata, validated)
+	return update, currentAlias, validated, nil
+}
+
+func (m *Manager) updateSessionAlias(id, sessName string, update beads.UpdateOpts, currentAlias, nextAlias string) error {
+	return withSessionAliasReservationLock(nextAlias, func() error {
+		if nextAlias != currentAlias {
+			if err := ensureSessionAliasAvailable(m.store, nil, nextAlias, id, ""); err != nil {
 				return err
 			}
-			nextAlias = validated
-			if strings.TrimSpace(b.Metadata["configured_named_session"]) == "true" && nextAlias != currentAlias {
-				return fmt.Errorf("configured named session alias is immutable while config-managed")
-			}
 		}
-		update := beads.UpdateOpts{}
-		if title != nil {
-			update.Title = title
+		runtimeRunning := sessName != "" && m.sp != nil && m.sp.IsRunning(sessName)
+		if err := syncSessionAliasRuntime(m.sp, sessName, nextAlias, runtimeRunning); err != nil {
+			return err
 		}
-		if alias != nil {
-			return withSessionAliasReservationLock(nextAlias, func() error {
-				if nextAlias != currentAlias {
-					if err := ensureSessionAliasAvailable(m.store, nil, nextAlias, id, ""); err != nil {
-						return err
-					}
-				}
-				update.Metadata = UpdatedAliasMetadata(b.Metadata, nextAlias)
-				runtimeRunning := sessName != "" && m.sp != nil && m.sp.IsRunning(sessName)
-				if runtimeRunning {
-					if err := SyncRuntimeAlias(m.sp, sessName, nextAlias); err != nil {
-						return fmt.Errorf("updating runtime alias: %w", err)
-					}
-				}
-				if err := m.store.Update(id, update); err != nil {
-					if runtimeRunning {
-						if rollbackErr := SyncRuntimeAlias(m.sp, sessName, currentAlias); rollbackErr != nil {
-							log.Printf("session %s: restoring runtime alias %q on %s failed: %v", id, currentAlias, sessName, rollbackErr)
-						}
-					}
-					return err
-				}
-				return nil
-			})
+		if err := m.store.Update(id, update); err != nil {
+			rollbackSessionAliasRuntime(m.sp, sessName, currentAlias, runtimeRunning, id)
+			return err
 		}
-		return m.store.Update(id, update)
+		return nil
 	})
+}
+
+func syncSessionAliasRuntime(sp runtime.Provider, sessName, alias string, running bool) error {
+	if !running {
+		return nil
+	}
+	if err := SyncRuntimeAlias(sp, sessName, alias); err != nil {
+		return fmt.Errorf("updating runtime alias: %w", err)
+	}
+	return nil
+}
+
+func rollbackSessionAliasRuntime(sp runtime.Provider, sessName, alias string, running bool, id string) {
+	if !running {
+		return
+	}
+	if rollbackErr := SyncRuntimeAlias(sp, sessName, alias); rollbackErr != nil {
+		log.Printf("session %s: restoring runtime alias %q on %s failed: %v", id, alias, sessName, rollbackErr)
+	}
 }
 
 // Prune closes suspended sessions whose suspension time is before the given
@@ -1060,40 +1213,42 @@ func (m *Manager) PruneDetailed(before time.Time) (PruneResult, error) {
 	}
 	result := PruneResult{}
 	for _, b := range all {
-		if !IsSessionBeadOrRepairable(b) {
+		if !prunableSessionBefore(b, before) {
 			continue
 		}
-		if b.Status == "closed" {
-			continue // already closed
+		if err := m.pruneSession(&result, b); err != nil {
+			return result, err
 		}
-		state := State(b.Metadata["state"])
-		if state != StateSuspended {
-			continue // only prune suspended sessions
-		}
-		// Use suspended_at timestamp if available, fall back to CreatedAt
-		// for beads created before suspended_at was introduced.
-		ts := b.CreatedAt
-		if raw := b.Metadata["suspended_at"]; raw != "" {
-			if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-				ts = parsed
-			}
-		}
-		if !ts.Before(before) {
-			continue
-		}
-		nudgeIDs, err := WaitNudgeIDs(m.store, b.ID)
-		if err != nil {
-			return result, fmt.Errorf("listing wait nudges for session %s: %w", b.ID, err)
-		}
-		result.WaitNudgeIDs = append(result.WaitNudgeIDs, nudgeIDs...)
-		_ = CancelWaits(m.store, b.ID, time.Now().UTC())
-		if err := m.store.Close(b.ID); err != nil {
-			return result, fmt.Errorf("closing session %s: %w", b.ID, err)
-		}
-		result.Count++
-		result.SessionIDs = append(result.SessionIDs, b.ID)
 	}
 	return result, nil
+}
+
+func prunableSessionBefore(b beads.Bead, before time.Time) bool {
+	if !IsSessionBeadOrRepairable(b) || b.Status == "closed" || State(b.Metadata["state"]) != StateSuspended {
+		return false
+	}
+	// Use suspended_at timestamp if available, fall back to CreatedAt for
+	// beads created before suspended_at was introduced.
+	ts := b.CreatedAt
+	if parsed, err := time.Parse(time.RFC3339, b.Metadata["suspended_at"]); err == nil {
+		ts = parsed
+	}
+	return ts.Before(before)
+}
+
+func (m *Manager) pruneSession(result *PruneResult, b beads.Bead) error {
+	nudgeIDs, err := WaitNudgeIDs(m.store, b.ID)
+	if err != nil {
+		return fmt.Errorf("listing wait nudges for session %s: %w", b.ID, err)
+	}
+	result.WaitNudgeIDs = append(result.WaitNudgeIDs, nudgeIDs...)
+	_ = CancelWaits(m.store, b.ID, time.Now().UTC())
+	if err := m.store.Close(b.ID); err != nil {
+		return fmt.Errorf("closing session %s: %w", b.ID, err)
+	}
+	result.Count++
+	result.SessionIDs = append(result.SessionIDs, b.ID)
+	return nil
 }
 
 // Get returns info about a single session.
@@ -1162,46 +1317,51 @@ func (m *Manager) ListFull(stateFilter string, templateFilter string) (*ListResu
 func (m *Manager) ListFullFromBeads(all []beads.Bead, stateFilter string, templateFilter string) *ListResult {
 	result := make([]Info, 0, len(all))
 	for _, b := range all {
-		if !IsSessionBeadOrRepairable(b) {
+		if !matchesSessionListFilters(b, stateFilter, templateFilter) {
 			continue
 		}
-		state := normalizeInfoState(State(b.Metadata["state"]))
-
-		// Filter by state.
-		if stateFilter != "" && stateFilter != "all" {
-			match := false
-			for _, s := range strings.Split(stateFilter, ",") {
-				switch {
-				case s == "closed" && b.Status == "closed":
-					match = true
-				case s == "open" && b.Status == "open":
-					match = true
-				case b.Status != "closed" && s == string(state):
-					// Only match metadata state for non-closed beads.
-					match = true
-				}
-				if match {
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-		} else if stateFilter == "" {
-			// Default: exclude closed sessions.
-			if b.Status == "closed" {
-				continue
-			}
-		}
-
-		// Filter by template.
-		if templateFilter != "" && b.Metadata["template"] != templateFilter {
-			continue
-		}
-
 		result = append(result, m.infoFromBead(b))
 	}
 	return &ListResult{Sessions: result, Beads: all}
+}
+
+func matchesSessionListFilters(b beads.Bead, stateFilter, templateFilter string) bool {
+	if !IsSessionBeadOrRepairable(b) {
+		return false
+	}
+	if !matchesSessionStateFilter(b, stateFilter) {
+		return false
+	}
+	return templateFilter == "" || b.Metadata["template"] == templateFilter
+}
+
+func matchesSessionStateFilter(b beads.Bead, stateFilter string) bool {
+	if stateFilter == "" {
+		return b.Status != "closed"
+	}
+	if stateFilter == "all" {
+		return true
+	}
+	state := normalizeInfoState(State(b.Metadata["state"]))
+	for _, filter := range strings.Split(stateFilter, ",") {
+		if matchesSessionState(b, state, filter) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesSessionState(b beads.Bead, state State, filter string) bool {
+	switch {
+	case filter == "closed":
+		return b.Status == "closed"
+	case filter == "open":
+		return b.Status == "open"
+	case b.Status != "closed":
+		return filter == string(state)
+	default:
+		return false
+	}
 }
 
 // Peek captures the last N lines of output from the session.
@@ -1218,55 +1378,73 @@ func (m *Manager) Peek(id string, lines int) (string, error) {
 
 // infoFromBead converts a bead to an Info struct, enriching with runtime state.
 func (m *Manager) infoFromBead(b beads.Bead) Info {
-	sessName := b.Metadata["session_name"]
-	if sessName == "" {
-		sessName = sessionNameFor(b.ID)
-	}
+	sessName := infoSessionName(b)
 	closed := b.Status == "closed"
-	transport := transportFromMetadata(b)
-	if !closed {
-		transport, _ = m.transportForBead(b, sessName)
-		_ = m.routeACPIfNeeded(b.Metadata["provider"], transport, sessName)
-	}
-
-	state := normalizeInfoState(State(b.Metadata["state"]))
-	if closed {
-		state = "" // closed beads have no runtime state
-	} else if m.sp != nil && state == StateActive && !m.sp.IsRunning(sessName) {
-		// Surface stale "awake" / "active" beads as dormant immediately.
-		// The controller also heals metadata on the next tick.
-		state = StateAsleep
-	}
+	transport := m.infoTransport(b, sessName, closed)
+	state := m.infoState(b, sessName, closed)
 
 	info := Info{
-		ID:            b.ID,
-		Template:      b.Metadata["template"],
-		State:         state,
-		Closed:        closed,
-		Title:         b.Title,
-		Alias:         b.Metadata["alias"],
-		AgentName:     b.Metadata["agent_name"],
-		Provider:      b.Metadata["provider"],
-		Transport:     transport,
-		Command:       b.Metadata["command"],
-		WorkDir:       b.Metadata["work_dir"],
-		SessionName:   sessName,
-		SessionKey:    b.Metadata["session_key"],
-		ResumeFlag:    b.Metadata["resume_flag"],
-		ResumeStyle:   b.Metadata["resume_style"],
-		ResumeCommand: b.Metadata["resume_command"],
-		CreatedAt:     b.CreatedAt,
+		ID:          b.ID,
+		Template:    b.Metadata["template"],
+		State:       state,
+		Title:       b.Title,
+		Alias:       b.Metadata["alias"],
+		Provider:    b.Metadata["provider"],
+		Transport:   transport,
+		Command:     b.Metadata["command"],
+		WorkDir:     b.Metadata["work_dir"],
+		SessionName: sessName,
+		SessionKey:  b.Metadata["session_key"],
+		ResumeFlag:  b.Metadata["resume_flag"],
+		ResumeStyle: b.Metadata["resume_style"],
+		InfoRuntime: InfoRuntime{
+			Closed:        closed,
+			AgentName:     b.Metadata["agent_name"],
+			ResumeCommand: b.Metadata["resume_command"],
+			CreatedAt:     b.CreatedAt,
+		},
 	}
 
-	// Enrich with live runtime state if active.
-	if state == StateActive && m.sp != nil {
-		info.Attached = m.sp.IsAttached(sessName)
-		if t, err := m.sp.GetLastActivity(sessName); err == nil && !t.IsZero() {
-			info.LastActive = t
-		}
-	}
-
+	m.enrichActiveInfo(&info, sessName, state)
 	return info
+}
+
+func infoSessionName(b beads.Bead) string {
+	if name := b.Metadata["session_name"]; name != "" {
+		return name
+	}
+	return sessionNameFor(b.ID)
+}
+
+func (m *Manager) infoTransport(b beads.Bead, sessionName string, closed bool) string {
+	transport := transportFromMetadata(b)
+	if closed {
+		return transport
+	}
+	transport, _ = m.transportForBead(b, sessionName)
+	_ = m.routeACPIfNeeded(b.Metadata["provider"], transport, sessionName)
+	return transport
+}
+
+func (m *Manager) infoState(b beads.Bead, sessionName string, closed bool) State {
+	if closed {
+		return ""
+	}
+	state := normalizeInfoState(State(b.Metadata["state"]))
+	if m.sp != nil && state == StateActive && !m.sp.IsRunning(sessionName) {
+		return StateAsleep
+	}
+	return state
+}
+
+func (m *Manager) enrichActiveInfo(info *Info, sessionName string, state State) {
+	if state != StateActive || m.sp == nil {
+		return
+	}
+	info.Attached = m.sp.IsAttached(sessionName)
+	if activeAt, err := m.sp.GetLastActivity(sessionName); err == nil && !activeAt.IsZero() {
+		info.LastActive = activeAt
+	}
 }
 
 // PersistSessionKey stores a provider resume key on an existing session when

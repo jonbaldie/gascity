@@ -113,24 +113,35 @@ func syncLock(cityRoot string, imports map[string]config.Import, mode InstallMod
 	}
 
 	for i := 0; ; i++ {
-		chosenChanged, err := state.ensureChosen(constraints, reachable)
+		nextConstraints, nextReachable, converged, err := state.syncLockPass(imports, constraints, reachable, i, len(existing.Packs))
 		if err != nil {
 			return nil, err
 		}
-		nextConstraints, nextReachable, dirty, err := state.discoverReachableClosure(imports)
-		if err != nil {
-			return nil, err
-		}
-		if !dirty && !chosenChanged && sameStringMap(constraints, nextConstraints) && sameSet(reachable, nextReachable) {
-			return state.buildLock(nextReachable), nil
+		if converged {
+			return buildLock(&state, nextReachable), nil
 		}
 		constraints = nextConstraints
 		reachable = nextReachable
-		maxIterations := len(imports) + len(reachable) + len(state.chosen) + len(existing.Packs) + 32
-		if i >= maxIterations {
-			return nil, fmt.Errorf("import resolution did not converge")
-		}
 	}
+}
+
+func (s *syncState) syncLockPass(imports map[string]config.Import, constraints map[string]string, reachable map[string]struct{}, iteration, existingCount int) (map[string]string, map[string]struct{}, bool, error) {
+	chosenChanged, err := s.ensureChosen(constraints, reachable)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	nextConstraints, nextReachable, dirty, err := s.discoverReachableClosure(imports)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !dirty && !chosenChanged && sameStringMap(constraints, nextConstraints) && sameSet(reachable, nextReachable) {
+		return nextConstraints, nextReachable, true, nil
+	}
+	maxIterations := len(imports) + len(nextReachable) + len(s.chosen) + existingCount + 32
+	if iteration >= maxIterations {
+		return nil, nil, false, fmt.Errorf("import resolution did not converge")
+	}
+	return nextConstraints, nextReachable, false, nil
 }
 
 type syncState struct {
@@ -162,37 +173,64 @@ func (s *syncState) ensureChosen(constraints map[string]string, reachable map[st
 }
 
 func (s *syncState) resolveSource(source, constraint string) (bool, error) {
-	forceUpgrade := s.mode == InstallUpgrade
-	if !forceUpgrade && s.upgradeSources != nil {
-		_, forceUpgrade = s.upgradeSources[source]
-	}
-
-	if current, ok := s.chosen[source]; ok && matchesExisting(current, constraint) {
-		if !forceUpgrade || s.refreshed[source] {
-			return false, nil
-		}
+	forceUpgrade := forceUpgradeFor(s, source)
+	if handled, changed := reuseChosen(s, source, constraint, forceUpgrade); handled {
+		return changed, nil
 	}
 
 	existing, hasExisting := s.existing.Packs[source]
+	if handled, changed, err := resolveExisting(s, source, constraint, existing, hasExisting, forceUpgrade); handled || err != nil {
+		return changed, err
+	}
+
+	return refreshSource(s, source, constraint)
+}
+
+func forceUpgradeFor(s *syncState, source string) bool {
+	if s.mode == InstallUpgrade {
+		return true
+	}
+	if s.upgradeSources == nil {
+		return false
+	}
+	_, force := s.upgradeSources[source]
+	return force
+}
+
+func reuseChosen(s *syncState, source, constraint string, forceUpgrade bool) (handled bool, changed bool) {
+	current, ok := s.chosen[source]
+	if !ok || !matchesExisting(current, constraint) {
+		return false, false
+	}
+	if !forceUpgrade || s.refreshed[source] {
+		return true, false
+	}
+	return false, false
+}
+
+func resolveExisting(s *syncState, source, constraint string, existing LockedPack, hasExisting, forceUpgrade bool) (handled bool, changed bool, err error) {
 	switch s.mode {
 	case InstallFromLock:
 		if !hasExisting {
-			return false, fmt.Errorf("missing lock entry for %q", source)
+			return true, false, fmt.Errorf("missing lock entry for %q", source)
 		}
 		if !matchesExisting(existing, constraint) {
-			return false, fmt.Errorf("source %q has conflicting constraints", source)
+			return true, false, fmt.Errorf("source %q has conflicting constraints", source)
 		}
-		return s.storeChosen(source, existing, false), nil
-	case InstallUpgrade:
-		// Always refresh below unless this sync already resolved the source.
+		return true, s.storeChosen(source, existing, false), nil
 	case InstallResolveIfNeeded:
 		if !forceUpgrade && hasExisting && matchesExisting(existing, constraint) {
-			return s.storeChosen(source, existing, false), nil
+			return true, s.storeChosen(source, existing, false), nil
 		}
+		return false, false, nil
+	case InstallUpgrade:
+		return false, false, nil
 	default:
-		return false, fmt.Errorf("unknown install mode %d", s.mode)
+		return true, false, fmt.Errorf("unknown install mode %d", s.mode)
 	}
+}
 
+func refreshSource(s *syncState, source, constraint string) (bool, error) {
 	resolved, err := ResolveVersion(source, constraint)
 	if err != nil {
 		return false, err
@@ -246,15 +284,16 @@ func (s *syncState) walkImport(_ string, imp config.Import, constraints map[stri
 	if _, err := s.cachedPackPath(imp.Source, chosen.Commit); err != nil {
 		return err
 	}
-	if !imp.ImportIsTransitive() {
-		return nil
-	}
-	if seen[imp.Source] {
+	if !imp.ImportIsTransitive() || seen[imp.Source] {
 		return nil
 	}
 	seen[imp.Source] = true
 
-	nested, err := ReadCachedPackImports(imp.Source, chosen.Commit)
+	return walkNestedImports(s, imp.Source, chosen.Commit, constraints, reachable, seen, dirty)
+}
+
+func walkNestedImports(s *syncState, source, commit string, constraints map[string]string, reachable map[string]struct{}, seen map[string]bool, dirty *bool) error {
+	nested, err := ReadCachedPackImports(source, commit)
 	if err != nil {
 		return err
 	}
@@ -293,7 +332,7 @@ func (s *syncState) storeChosen(source string, pack LockedPack, refreshed bool) 
 	return prev.Version != pack.Version || prev.Commit != pack.Commit || prevRefreshed != refreshed
 }
 
-func (s *syncState) buildLock(reachable map[string]struct{}) *Lockfile {
+func buildLock(s *syncState, reachable map[string]struct{}) *Lockfile {
 	lock := &Lockfile{
 		Schema: LockfileSchema,
 		Packs:  make(map[string]LockedPack, len(reachable)),

@@ -179,18 +179,8 @@ func applyOrderExecCanonicalDoltEnv(cityPath, scopeRoot string, env map[string]s
 }
 
 func applyOrderExecManagedDoltFallback(cityPath, scopeRoot string, env map[string]string, _ error) bool {
-	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
-	if err != nil || resolved.Kind != contract.ScopeConfigAuthoritative {
-		return false
-	}
-	switch resolved.State.EndpointOrigin {
-	case contract.EndpointOriginManagedCity:
-	case contract.EndpointOriginInheritedCity:
-		cityResolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, cityPath, "")
-		if err != nil || cityResolved.Kind != contract.ScopeConfigAuthoritative || cityResolved.State.EndpointOrigin != contract.EndpointOriginManagedCity {
-			return false
-		}
-	default:
+	resolved, ok := resolveOrderExecFallbackState(cityPath, scopeRoot)
+	if !ok {
 		return false
 	}
 
@@ -206,10 +196,33 @@ func applyOrderExecManagedDoltFallback(cityPath, scopeRoot string, env map[strin
 	}
 	env["GC_DOLT_MANAGED_LOCAL"] = "1"
 	applyManagedDoltRuntimeLayoutEnv(env, cityPath)
-	target := contract.DoltConnectionTarget{EndpointOrigin: resolved.State.EndpointOrigin}
-	applyResolvedDoltAuthEnv(env, doltauth.AuthScopeRoot(cityPath, scopeRoot, target), strings.TrimSpace(resolved.State.DoltUser))
+	target := contract.DoltConnectionTarget{EndpointOrigin: resolved.EndpointOrigin}
+	applyResolvedDoltAuthEnv(env, doltauth.AuthScopeRoot(cityPath, scopeRoot, target), strings.TrimSpace(resolved.DoltUser))
 	mirrorBeadsDoltEnv(env)
 	return true
+}
+
+func resolveOrderExecFallbackState(cityPath, scopeRoot string) (contract.ConfigState, bool) {
+	resolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, scopeRoot, "")
+	if err != nil || resolved.Kind != contract.ScopeConfigAuthoritative {
+		return contract.ConfigState{}, false
+	}
+	switch resolved.State.EndpointOrigin {
+	case contract.EndpointOriginManagedCity:
+		return resolved.State, true
+	case contract.EndpointOriginInheritedCity:
+		return resolveInheritedOrderExecFallbackState(cityPath, resolved.State)
+	default:
+		return contract.ConfigState{}, false
+	}
+}
+
+func resolveInheritedOrderExecFallbackState(cityPath string, state contract.ConfigState) (contract.ConfigState, bool) {
+	cityResolved, err := contract.ResolveScopeConfigState(fsys.OSFS{}, cityPath, cityPath, "")
+	if err != nil || cityResolved.Kind != contract.ScopeConfigAuthoritative || cityResolved.State.EndpointOrigin != contract.EndpointOriginManagedCity {
+		return contract.ConfigState{}, false
+	}
+	return state, true
 }
 
 func applyManagedDoltRuntimeLayoutEnv(env map[string]string, cityPath string) {
@@ -283,14 +296,8 @@ func managedDoltOrderDataDir(cityPath, fallback string) string {
 
 func publishedManagedDoltDataDir(cityPath string) string {
 	packStateDir := managedDoltOrderPackStateDir(cityPath, nil)
-	data, err := os.ReadFile(managedDoltOrderStateFile(managedDoltRuntimeLayout{
-		PackStateDir: packStateDir,
-	})) //nolint:gosec // path is derived from managed city layout
-	if err != nil {
-		return ""
-	}
-	var state doltRuntimeState
-	if json.Unmarshal(data, &state) != nil {
+	state, ok := readPublishedManagedDoltOrderState(packStateDir)
+	if !ok {
 		return ""
 	}
 	dataDir := strings.TrimSpace(state.DataDir)
@@ -310,6 +317,20 @@ func publishedManagedDoltDataDir(cityPath string) string {
 		return ""
 	}
 	return normalizePathForCompare(dataDir)
+}
+
+func readPublishedManagedDoltOrderState(packStateDir string) (doltRuntimeState, bool) {
+	data, err := os.ReadFile(managedDoltOrderStateFile(managedDoltRuntimeLayout{
+		PackStateDir: packStateDir,
+	})) //nolint:gosec // path is derived from managed city layout
+	if err != nil {
+		return doltRuntimeState{}, false
+	}
+	var state doltRuntimeState
+	if json.Unmarshal(data, &state) != nil {
+		return doltRuntimeState{}, false
+	}
+	return state, true
 }
 
 func validPublishedManagedDoltDataDirState(cityPath string, state doltRuntimeState, dataDir string) bool {
@@ -379,16 +400,24 @@ func managedDoltPortForLayout(layout managedDoltRuntimeLayout) string {
 }
 
 func validDoltRuntimeStateForLayout(state doltRuntimeState, layout managedDoltRuntimeLayout) bool {
+	if !validDoltRuntimeStateBasicsForLayout(state, layout) {
+		return false
+	}
+	holderPID := findPortHolderPID(strconv.Itoa(state.Port))
+	return validDoltRuntimeStateOwnership(state, layout, holderPID)
+}
+
+func validDoltRuntimeStateBasicsForLayout(state doltRuntimeState, layout managedDoltRuntimeLayout) bool {
 	if !state.Running || state.Port <= 0 || state.PID <= 0 {
 		return false
 	}
 	if !samePath(strings.TrimSpace(state.DataDir), layout.DataDir) {
 		return false
 	}
-	if !pidAlive(state.PID) || !doltPortReachable(strconv.Itoa(state.Port)) {
-		return false
-	}
-	holderPID := findPortHolderPID(strconv.Itoa(state.Port))
+	return pidAlive(state.PID) && doltPortReachable(strconv.Itoa(state.Port))
+}
+
+func validDoltRuntimeStateOwnership(state doltRuntimeState, layout managedDoltRuntimeLayout, holderPID int) bool {
 	if holderPID > 0 && holderPID != state.PID {
 		return false
 	}

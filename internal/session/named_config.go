@@ -83,12 +83,20 @@ func ResolveNamedSessionSpecForConfigTarget(cfg *config.City, cityName, target, 
 		return NamedSessionSpec{}, false, nil
 	}
 
+	identities, qualified := namedSessionTargetIdentities(target, rigContext)
+	return findNamedSessionTargetCandidate(cfg, cityName, target, rigContext, qualified, identities)
+}
+
+func namedSessionTargetIdentities(target, rigContext string) (map[string]bool, bool) {
 	qualified := strings.Contains(target, "/")
 	identities := map[string]bool{target: true}
 	if !qualified && rigContext != "" {
 		identities[rigContext+"/"+target] = true
 	}
+	return identities, qualified
+}
 
+func findNamedSessionTargetCandidate(cfg *config.City, cityName, target, rigContext string, qualified bool, identities map[string]bool) (NamedSessionSpec, bool, error) {
 	// Collect every configured named session whose identity, runtime
 	// session_name, or in-scope bare leaf matches the target. Bare leaf
 	// matches are how packs-V2 imports like `gastown.mayor` accept a
@@ -96,30 +104,13 @@ func ResolveNamedSessionSpecForConfigTarget(cfg *config.City, cityName, target, 
 	// set so rig/city and direct/fallback collisions surface as
 	// ErrAmbiguous uniformly instead of the direct-match loop silently
 	// winning.
-	matched := NamedSessionSpec{}
+	var matched NamedSessionSpec
 	found := false
 	for i := range cfg.NamedSessions {
 		ns := &cfg.NamedSessions[i]
 		identity := ns.QualifiedName()
 		spec, ok := FindNamedSessionSpec(cfg, cityName, identity)
-		if !ok {
-			continue
-		}
-		match := false
-		switch {
-		case identities[identity]:
-			match = true
-		case spec.SessionName == target:
-			match = true
-		case !qualified && namedSessionBareName(ns) == target:
-			// Rig-scoped named sessions are only reachable by bare
-			// name from inside the rig, matching the pre-refactor
-			// agent-template resolver.
-			if ns.Dir == "" || (rigContext != "" && ns.Dir == rigContext) {
-				match = true
-			}
-		}
-		if !match {
+		if !ok || !namedSessionTargetMatches(ns, spec, target, rigContext, qualified, identities) {
 			continue
 		}
 		if found && matched.Identity != spec.Identity {
@@ -132,6 +123,18 @@ func ResolveNamedSessionSpecForConfigTarget(cfg *config.City, cityName, target, 
 		return matched, true, nil
 	}
 	return NamedSessionSpec{}, false, nil
+}
+
+func namedSessionTargetMatches(ns *config.NamedSession, spec NamedSessionSpec, target, rigContext string, qualified bool, identities map[string]bool) bool {
+	if identities[spec.Identity] || spec.SessionName == target {
+		return true
+	}
+	if qualified || namedSessionBareName(ns) != target {
+		return false
+	}
+	// Rig-scoped named sessions are only reachable by bare name from inside
+	// the rig, matching the pre-refactor agent-template resolver.
+	return ns.Dir == "" || (rigContext != "" && ns.Dir == rigContext)
 }
 
 // namedSessionBareName returns the unqualified public leaf name for a
@@ -256,6 +259,14 @@ func FindClosedNamedSessionBeadForSessionName(store beads.Store, identity, sessi
 	}
 	identity = NormalizeNamedSessionTarget(identity)
 	sessionName = strings.TrimSpace(sessionName)
+	candidates, err := closedNamedSessionCandidates(store, identity)
+	if err != nil {
+		return beads.Bead{}, false, err
+	}
+	return selectClosedNamedSessionBead(candidates, sessionName)
+}
+
+func closedNamedSessionCandidates(store beads.Store, identity string) ([]beads.Bead, error) {
 	candidates, err := store.List(beads.ListQuery{
 		Metadata: map[string]string{
 			NamedSessionIdentityMetadata: identity,
@@ -264,8 +275,12 @@ func FindClosedNamedSessionBeadForSessionName(store beads.Store, identity, sessi
 		Sort:          beads.SortCreatedDesc,
 	})
 	if err != nil {
-		return beads.Bead{}, false, fmt.Errorf("listing closed named session beads for %q: %w", identity, err)
+		return nil, fmt.Errorf("listing closed named session beads for %q: %w", identity, err)
 	}
+	return candidates, nil
+}
+
+func selectClosedNamedSessionBead(candidates []beads.Bead, sessionName string) (beads.Bead, bool, error) {
 	var fallback beads.Bead
 	hasFallback := false
 	for _, b := range candidates {
@@ -296,26 +311,31 @@ func FindClosedNamedSessionBeadForSessionName(store beads.Store, identity, sessi
 func FindCanonicalNamedSessionBead(candidates []beads.Bead, spec NamedSessionSpec) (beads.Bead, bool) {
 	identity := NormalizeNamedSessionTarget(spec.Identity)
 	for _, b := range candidates {
-		if !IsSessionBeadOrRepairable(b) || b.Status == "closed" || !NamedSessionContinuityEligible(b) {
-			continue
-		}
-		if IsNamedSessionBead(b) && NamedSessionIdentity(b) == identity {
+		if eligibleNamedSessionBead(b) && IsNamedSessionBead(b) && NamedSessionIdentity(b) == identity {
 			return b, true
 		}
 	}
 	for _, b := range candidates {
-		if !IsSessionBeadOrRepairable(b) || b.Status == "closed" || !NamedSessionContinuityEligible(b) {
+		if !eligibleNamedSessionBead(b) {
 			continue
 		}
-		if !NamedSessionBeadMatchesSpec(b, spec) {
-			continue
-		}
-		sn := strings.TrimSpace(b.Metadata["session_name"])
-		if sn == spec.SessionName || sn == identity {
+		if namedSessionFallbackMatches(b, spec, identity) {
 			return b, true
 		}
 	}
 	return beads.Bead{}, false
+}
+
+func eligibleNamedSessionBead(b beads.Bead) bool {
+	return IsSessionBeadOrRepairable(b) && b.Status != "closed" && NamedSessionContinuityEligible(b)
+}
+
+func namedSessionFallbackMatches(b beads.Bead, spec NamedSessionSpec, identity string) bool {
+	if !NamedSessionBeadMatchesSpec(b, spec) {
+		return false
+	}
+	sessionName := strings.TrimSpace(b.Metadata["session_name"])
+	return sessionName == spec.SessionName || sessionName == identity
 }
 
 // FindConflictingNamedSessionSpecForBead finds the configured named session blocked by a bead.

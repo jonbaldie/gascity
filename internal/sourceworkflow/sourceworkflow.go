@@ -146,10 +146,14 @@ func BlockingWorkflowIDs(roots []beads.Bead) []string {
 	return ids
 }
 
-var (
-	localLocksMu sync.Mutex
-	localLocks   = map[string]*localLock{}
-)
+type localLockRegistry struct {
+	mu    sync.Mutex
+	locks map[string]*localLock
+}
+
+var localLocks = sync.OnceValue(func() *localLockRegistry {
+	return &localLockRegistry{locks: make(map[string]*localLock)}
+})
 
 const fileLockRetryInterval = 25 * time.Millisecond
 
@@ -180,6 +184,10 @@ func WithLock(ctx context.Context, cityPath, scopeRef, sourceBeadID string, fn f
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return withSourceWorkflowFileLock(ctx, lockPath, sourceBeadID, fn)
+}
+
+func withSourceWorkflowFileLock(ctx context.Context, lockPath, sourceBeadID string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return fmt.Errorf("create source workflow lock dir: %w", err)
 	}
@@ -199,21 +207,23 @@ func WithLock(ctx context.Context, cityPath, scopeRef, sourceBeadID string, fn f
 }
 
 func inProcessMutex(key string) *localLock {
-	localLocksMu.Lock()
-	defer localLocksMu.Unlock()
-	mu := localLocks[key]
+	registry := localLocks()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	mu := registry.locks[key]
 	if mu == nil {
 		mu = newLocalLock()
-		localLocks[key] = mu
+		registry.locks[key] = mu
 	}
 	mu.refs++
 	return mu
 }
 
 func releaseInProcessMutex(key string, mu *localLock) {
-	localLocksMu.Lock()
-	defer localLocksMu.Unlock()
-	current := localLocks[key]
+	registry := localLocks()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	current := registry.locks[key]
 	if current == nil || current != mu {
 		return
 	}
@@ -221,7 +231,7 @@ func releaseInProcessMutex(key string, mu *localLock) {
 		current.refs--
 	}
 	if current.refs == 0 {
-		delete(localLocks, key)
+		delete(registry.locks, key)
 	}
 }
 
@@ -344,40 +354,48 @@ func CloseWorkflowSubtree(store beads.Store, rootID string) (int, error) {
 		byID[bead.ID] = bead
 	}
 	depthMemo := make(map[string]int, len(matched))
-	const visitingDepth = -1
-	var depth func(string) int
-	depth = func(id string) int {
-		if d, ok := depthMemo[id]; ok {
-			if d == visitingDepth {
-				return 0
-			}
-			return d
-		}
-		bead, ok := byID[id]
-		if !ok {
-			return 0
-		}
-		parentID := strings.TrimSpace(bead.ParentID)
-		if parentID == "" || parentID == id {
-			depthMemo[id] = 0
-			return 0
-		}
-		parent, ok := byID[parentID]
-		if !ok || parent.ID == "" {
-			depthMemo[id] = 0
-			return 0
-		}
-		depthMemo[id] = visitingDepth
-		d := depth(parentID) + 1
-		depthMemo[id] = d
-		return d
-	}
 	slices.SortFunc(matched, func(a, b beads.Bead) int {
-		if da, db := depth(a.ID), depth(b.ID); da != db {
+		if da, db := workflowBeadDepth(a.ID, byID, depthMemo), workflowBeadDepth(b.ID, byID, depthMemo); da != db {
 			return cmp.Compare(db, da)
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	ids := openWorkflowBeadIDs(matched)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return store.CloseAll(ids, map[string]string{"gc.outcome": "skipped"})
+}
+
+func workflowBeadDepth(id string, byID map[string]beads.Bead, depthMemo map[string]int) int {
+	const visitingDepth = -1
+	if d, ok := depthMemo[id]; ok {
+		if d == visitingDepth {
+			return 0
+		}
+		return d
+	}
+	bead, ok := byID[id]
+	if !ok {
+		return 0
+	}
+	parentID := strings.TrimSpace(bead.ParentID)
+	if parentID == "" || parentID == id {
+		depthMemo[id] = 0
+		return 0
+	}
+	parent, ok := byID[parentID]
+	if !ok || parent.ID == "" {
+		depthMemo[id] = 0
+		return 0
+	}
+	depthMemo[id] = visitingDepth
+	d := workflowBeadDepth(parentID, byID, depthMemo) + 1
+	depthMemo[id] = d
+	return d
+}
+
+func openWorkflowBeadIDs(matched []beads.Bead) []string {
 	ids := make([]string, 0, len(matched))
 	for _, bead := range matched {
 		if bead.ID == "" || bead.Status == "closed" {
@@ -385,10 +403,7 @@ func CloseWorkflowSubtree(store beads.Store, rootID string) (int, error) {
 		}
 		ids = append(ids, bead.ID)
 	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	return store.CloseAll(ids, map[string]string{"gc.outcome": "skipped"})
+	return ids
 }
 
 // WorkflowBeadSnapshot captures the mutable fields of a workflow subtree

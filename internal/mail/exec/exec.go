@@ -17,8 +17,24 @@ import (
 	"github.com/gastownhall/gascity/internal/mail"
 )
 
+type writeOps struct {
+	owner *Provider
+}
+
+type readOps struct {
+	owner *Provider
+}
+
+type lifecycleOps struct {
+	owner *Provider
+}
+
 // Provider implements [mail.Provider] by delegating to a user-supplied script.
 type Provider struct {
+	writeOps
+	readOps
+	lifecycleOps
+
 	script  string
 	timeout time.Duration
 	ready   sync.Once // ensure-running called once
@@ -26,20 +42,25 @@ type Provider struct {
 
 // NewProvider returns an exec mail provider that delegates to the given script.
 func NewProvider(script string) *Provider {
-	return &Provider{
+	p := &Provider{
 		script:  script,
 		timeout: 30 * time.Second,
 	}
+	p.writeOps.owner = p
+	p.readOps.owner = p
+	p.lifecycleOps.owner = p
+	return p
 }
 
 // Send delegates to: script send <to> with JSON {"from":"...","subject":"...","body":"..."} on stdin.
-func (p *Provider) Send(from, to, subject, body string) (mail.Message, error) {
+func (o *writeOps) Send(from, to, subject, body string) (mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
 	data, err := marshalSendInput(from, subject, body)
 	if err != nil {
 		return mail.Message{}, err
 	}
-	out, err := p.run(data, "send", to)
+	out, err := runScript(p, data, "send", to)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -47,9 +68,10 @@ func (p *Provider) Send(from, to, subject, body string) (mail.Message, error) {
 }
 
 // Inbox delegates to: script inbox <recipient>
-func (p *Provider) Inbox(recipient string) ([]mail.Message, error) {
+func (o *readOps) Inbox(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "inbox", recipient)
+	out, err := runScript(p, nil, "inbox", recipient)
 	if err != nil {
 		return nil, err
 	}
@@ -60,9 +82,10 @@ func (p *Provider) Inbox(recipient string) ([]mail.Message, error) {
 }
 
 // Get delegates to: script get <id>
-func (p *Provider) Get(id string) (mail.Message, error) {
+func (o *readOps) Get(id string) (mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "get", id)
+	out, err := runScript(p, nil, "get", id)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -70,9 +93,10 @@ func (p *Provider) Get(id string) (mail.Message, error) {
 }
 
 // Read delegates to: script read <id>
-func (p *Provider) Read(id string) (mail.Message, error) {
+func (o *readOps) Read(id string) (mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "read", id)
+	out, err := runScript(p, nil, "read", id)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -80,25 +104,28 @@ func (p *Provider) Read(id string) (mail.Message, error) {
 }
 
 // MarkRead delegates to: script mark-read <id>
-func (p *Provider) MarkRead(id string) error {
+func (o *writeOps) MarkRead(id string) error {
+	p := o.owner
 	p.ensureRunning()
-	_, err := p.run(nil, "mark-read", id)
+	_, err := runScript(p, nil, "mark-read", id)
 	return err
 }
 
 // MarkUnread delegates to: script mark-unread <id>
-func (p *Provider) MarkUnread(id string) error {
+func (o *writeOps) MarkUnread(id string) error {
+	p := o.owner
 	p.ensureRunning()
-	_, err := p.run(nil, "mark-unread", id)
+	_, err := runScript(p, nil, "mark-unread", id)
 	return err
 }
 
 // Archive delegates to: script archive <id>
 // If the script writes "already archived" to stderr and exits non-zero,
 // the error wraps [mail.ErrAlreadyArchived].
-func (p *Provider) Archive(id string) error {
+func (o *writeOps) Archive(id string) error {
+	p := o.owner
 	p.ensureRunning()
-	_, err := p.run(nil, "archive", id)
+	_, err := runScript(p, nil, "archive", id)
 	if err != nil && strings.Contains(err.Error(), "already archived") {
 		return fmt.Errorf("exec mail archive: %w", mail.ErrAlreadyArchived)
 	}
@@ -106,9 +133,10 @@ func (p *Provider) Archive(id string) error {
 }
 
 // Delete delegates to: script delete <id>
-func (p *Provider) Delete(id string) error {
+func (o *writeOps) Delete(id string) error {
+	p := o.owner
 	p.ensureRunning()
-	_, err := p.run(nil, "delete", id)
+	_, err := runScript(p, nil, "delete", id)
 	if err != nil && strings.Contains(err.Error(), "already archived") {
 		return fmt.Errorf("exec mail delete: %w", mail.ErrAlreadyArchived)
 	}
@@ -116,9 +144,10 @@ func (p *Provider) Delete(id string) error {
 }
 
 // All delegates to: script all <recipient>
-func (p *Provider) All(recipient string) ([]mail.Message, error) {
+func (o *readOps) All(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "all", recipient)
+	out, err := runScript(p, nil, "all", recipient)
 	if err != nil {
 		return nil, err
 	}
@@ -129,9 +158,10 @@ func (p *Provider) All(recipient string) ([]mail.Message, error) {
 }
 
 // Check delegates to: script check <recipient>
-func (p *Provider) Check(recipient string) ([]mail.Message, error) {
+func (o *readOps) Check(recipient string) ([]mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "check", recipient)
+	out, err := runScript(p, nil, "check", recipient)
 	if err != nil {
 		return nil, err
 	}
@@ -142,13 +172,14 @@ func (p *Provider) Check(recipient string) ([]mail.Message, error) {
 }
 
 // Reply delegates to: script reply <id> with JSON {"from":"...","subject":"...","body":"..."} on stdin.
-func (p *Provider) Reply(id, from, subject, body string) (mail.Message, error) {
+func (o *writeOps) Reply(id, from, subject, body string) (mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
 	data, err := marshalReplyInput(from, subject, body)
 	if err != nil {
 		return mail.Message{}, err
 	}
-	out, err := p.run(data, "reply", id)
+	out, err := runScript(p, data, "reply", id)
 	if err != nil {
 		return mail.Message{}, err
 	}
@@ -156,9 +187,10 @@ func (p *Provider) Reply(id, from, subject, body string) (mail.Message, error) {
 }
 
 // Thread delegates to: script thread <thread-id>
-func (p *Provider) Thread(threadID string) ([]mail.Message, error) {
+func (o *readOps) Thread(threadID string) ([]mail.Message, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "thread", threadID)
+	out, err := runScript(p, nil, "thread", threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +201,10 @@ func (p *Provider) Thread(threadID string) ([]mail.Message, error) {
 }
 
 // Count delegates to: script count <recipient>
-func (p *Provider) Count(recipient string) (int, int, error) {
+func (o *readOps) Count(recipient string) (int, int, error) {
+	p := o.owner
 	p.ensureRunning()
-	out, err := p.run(nil, "count", recipient)
+	out, err := runScript(p, nil, "count", recipient)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -183,9 +216,10 @@ func (p *Provider) Count(recipient string) (int, int, error) {
 
 // ensureRunning calls "ensure-running" on the script once per provider
 // lifetime. Exit 2 (unknown op) is treated as success.
-func (p *Provider) ensureRunning() {
+func (o *lifecycleOps) ensureRunning() {
+	p := o.owner
 	p.ready.Do(func() {
-		_, _ = p.run(nil, "ensure-running")
+		_, _ = runScript(p, nil, "ensure-running")
 	})
 }
 
@@ -194,7 +228,7 @@ func (p *Provider) ensureRunning() {
 //
 // Exit code 2 is treated as success (unknown operation — forward compatible).
 // Any other non-zero exit code returns an error wrapping stderr.
-func (p *Provider) run(stdinData []byte, args ...string) (string, error) {
+func runScript(p *Provider, stdinData []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
 

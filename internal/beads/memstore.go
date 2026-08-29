@@ -9,10 +9,26 @@ import (
 	"time"
 )
 
+type memMutationOps struct {
+	owner *MemStore
+}
+
+type memQueryOps struct {
+	owner *MemStore
+}
+
+type memDependencyOps struct {
+	owner *MemStore
+}
+
 // MemStore is an in-memory Store implementation backed by a slice. It is
 // exported for use as a test double in cross-package tests. It is safe for
 // concurrent use.
 type MemStore struct {
+	memMutationOps
+	memQueryOps
+	memDependencyOps
+
 	mu    sync.Mutex
 	beads []Bead
 	deps  []Dep
@@ -21,7 +37,7 @@ type MemStore struct {
 
 // NewMemStore returns a new empty MemStore.
 func NewMemStore() *MemStore {
-	return &MemStore{}
+	return newMemStore(0, nil, nil)
 }
 
 // NewMemStoreFrom returns a MemStore seeded with existing beads, deps, and
@@ -31,12 +47,20 @@ func NewMemStoreFrom(seq int, existing []Bead, deps []Dep) *MemStore {
 	copy(b, existing)
 	d := make([]Dep, len(deps))
 	copy(d, deps)
-	return &MemStore{seq: seq, beads: b, deps: d}
+	return newMemStore(seq, b, d)
 }
 
-// restoreFrom replaces the in-memory state with the given snapshot.
-// Used by FileStore to roll back mutations when a disk flush fails.
-func (m *MemStore) restoreFrom(seq int, beads []Bead, deps []Dep) {
+func newMemStore(seq int, beads []Bead, deps []Dep) *MemStore {
+	m := &MemStore{seq: seq, beads: beads, deps: deps}
+	m.memMutationOps.owner = m
+	m.memQueryOps.owner = m
+	m.memDependencyOps.owner = m
+	return m
+}
+
+// restoreMemStore replaces the in-memory state with the given snapshot.
+// Callers use it while coordinating FileStore persistence.
+func restoreMemStore(m *MemStore, seq int, beads []Bead, deps []Dep) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq = seq
@@ -44,9 +68,9 @@ func (m *MemStore) restoreFrom(seq int, beads []Bead, deps []Dep) {
 	m.deps = deps
 }
 
-// snapshot returns the current sequence counter, a deep copy of all beads, and
-// a copy of all deps. Used by FileStore for serialization. Caller must hold m.mu.
-func (m *MemStore) snapshot() (int, []Bead, []Dep) {
+// snapshotMemStore returns the current sequence counter, a deep copy of all
+// beads, and a copy of all deps. Caller must hold m.mu.
+func snapshotMemStore(m *MemStore) (int, []Bead, []Dep) {
 	b := make([]Bead, len(m.beads))
 	for i, bead := range m.beads {
 		b[i] = cloneBead(bead)
@@ -69,7 +93,8 @@ func cloneBead(b Bead) Bead {
 }
 
 // Create persists a new bead in memory with a sequential ID.
-func (m *MemStore) Create(b Bead) (Bead, error) {
+func (o *memMutationOps) Create(b Bead) (Bead, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -104,65 +129,88 @@ func (m *MemStore) Create(b Bead) (Bead, error) {
 
 // Update modifies fields of an existing bead. Only non-nil fields in opts
 // are applied. Returns a wrapped ErrNotFound if the ID does not exist.
-func (m *MemStore) Update(id string, opts UpdateOpts) error {
+func (o *memMutationOps) Update(id string, opts UpdateOpts) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.beads {
 		if m.beads[i].ID == id {
-			if opts.Title != nil {
-				m.beads[i].Title = *opts.Title
-			}
-			if opts.Status != nil {
-				m.beads[i].Status = *opts.Status
-			}
-			if opts.Description != nil {
-				m.beads[i].Description = *opts.Description
-			}
-			if opts.Priority != nil {
-				m.beads[i].Priority = cloneIntPtr(opts.Priority)
-			}
-			if opts.ParentID != nil {
-				m.beads[i].ParentID = *opts.ParentID
-			}
-			if opts.Assignee != nil {
-				m.beads[i].Assignee = *opts.Assignee
-			}
-			if opts.Type != nil {
-				m.beads[i].Type = *opts.Type
-			}
-			if len(opts.Metadata) > 0 {
-				if m.beads[i].Metadata == nil {
-					m.beads[i].Metadata = make(map[string]string, len(opts.Metadata))
-				}
-				for k, v := range opts.Metadata {
-					m.beads[i].Metadata[k] = v
-				}
-			}
-			if len(opts.Labels) > 0 {
-				m.beads[i].Labels = append(m.beads[i].Labels, opts.Labels...)
-			}
-			if len(opts.RemoveLabels) > 0 {
-				remove := make(map[string]bool, len(opts.RemoveLabels))
-				for _, rl := range opts.RemoveLabels {
-					remove[rl] = true
-				}
-				filtered := m.beads[i].Labels[:0]
-				for _, l := range m.beads[i].Labels {
-					if !remove[l] {
-						filtered = append(filtered, l)
-					}
-				}
-				m.beads[i].Labels = filtered
-			}
+			applyUpdate(&m.beads[i], opts)
 			return nil
 		}
 	}
 	return fmt.Errorf("updating bead %q: %w", id, ErrNotFound)
 }
 
+func applyUpdate(bead *Bead, opts UpdateOpts) {
+	applyUpdateFields(bead, opts)
+	applyUpdateMetadata(bead, opts)
+	applyUpdateLabels(bead, opts)
+}
+
+func applyUpdateFields(bead *Bead, opts UpdateOpts) {
+	if opts.Title != nil {
+		bead.Title = *opts.Title
+	}
+	if opts.Status != nil {
+		bead.Status = *opts.Status
+	}
+	if opts.Description != nil {
+		bead.Description = *opts.Description
+	}
+	if opts.Priority != nil {
+		bead.Priority = cloneIntPtr(opts.Priority)
+	}
+	if opts.ParentID != nil {
+		bead.ParentID = *opts.ParentID
+	}
+	if opts.Assignee != nil {
+		bead.Assignee = *opts.Assignee
+	}
+	if opts.Type != nil {
+		bead.Type = *opts.Type
+	}
+}
+
+func applyUpdateMetadata(bead *Bead, opts UpdateOpts) {
+	if len(opts.Metadata) == 0 {
+		return
+	}
+	if bead.Metadata == nil {
+		bead.Metadata = make(map[string]string, len(opts.Metadata))
+	}
+	for k, v := range opts.Metadata {
+		bead.Metadata[k] = v
+	}
+}
+
+func applyUpdateLabels(bead *Bead, opts UpdateOpts) {
+	if len(opts.Labels) > 0 {
+		bead.Labels = append(bead.Labels, opts.Labels...)
+	}
+	if len(opts.RemoveLabels) > 0 {
+		bead.Labels = removeLabels(bead.Labels, opts.RemoveLabels)
+	}
+}
+
+func removeLabels(labels, removeLabels []string) []string {
+	remove := make(map[string]bool, len(removeLabels))
+	for _, label := range removeLabels {
+		remove[label] = true
+	}
+	filtered := labels[:0]
+	for _, label := range labels {
+		if !remove[label] {
+			filtered = append(filtered, label)
+		}
+	}
+	return filtered
+}
+
 // Close sets a bead's status to "closed". Returns a wrapped ErrNotFound if
 // the ID does not exist. Closing an already-closed bead is a no-op.
-func (m *MemStore) Close(id string) error {
+func (o *memMutationOps) Close(id string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.beads {
@@ -175,7 +223,8 @@ func (m *MemStore) Close(id string) error {
 }
 
 // CloseAll closes multiple beads in a single batch and sets metadata on each.
-func (m *MemStore) CloseAll(ids []string, metadata map[string]string) (int, error) {
+func (o *memMutationOps) CloseAll(ids []string, metadata map[string]string) (int, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	idSet := make(map[string]bool, len(ids))
@@ -200,7 +249,8 @@ func (m *MemStore) CloseAll(ids []string, metadata map[string]string) (int, erro
 }
 
 // List returns beads matching the query.
-func (m *MemStore) List(query ListQuery) ([]Bead, error) {
+func (o *memQueryOps) List(query ListQuery) ([]Bead, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !query.HasFilter() && !query.AllowScan {
@@ -221,7 +271,8 @@ func (m *MemStore) List(query ListQuery) ([]Bead, error) {
 }
 
 // ListOpen returns non-closed beads in creation order by default.
-func (m *MemStore) ListOpen(status ...string) ([]Bead, error) {
+func (o *memQueryOps) ListOpen(status ...string) ([]Bead, error) {
+	m := o.owner
 	query := ListQuery{AllowScan: true}
 	if len(status) > 0 {
 		query.Status = status[0]
@@ -231,7 +282,8 @@ func (m *MemStore) ListOpen(status ...string) ([]Bead, error) {
 
 // Ready returns all open beads with no open blocking dependencies, in
 // creation order.
-func (m *MemStore) Ready() ([]Bead, error) {
+func (o *memQueryOps) Ready() ([]Bead, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -248,31 +300,38 @@ func (m *MemStore) Ready() ([]Bead, error) {
 		if IsReadyExcludedType(b.Type) {
 			continue
 		}
-		blocked := false
-		for _, dep := range m.deps {
-			if dep.IssueID != b.ID {
-				continue
-			}
-			switch dep.Type {
-			case "blocks", "waits-for", "conditional-blocks":
-			default:
-				continue
-			}
-			if statusByID[dep.DependsOnID] != "closed" {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
+		if !hasOpenBlockingDependency(b.ID, m.deps, statusByID) {
 			result = append(result, cloneBead(b))
 		}
 	}
 	return result, nil
 }
 
+func hasOpenBlockingDependency(id string, deps []Dep, statusByID map[string]string) bool {
+	for _, dep := range deps {
+		if dep.IssueID != id || !isBlockingDependencyType(dep.Type) {
+			continue
+		}
+		if statusByID[dep.DependsOnID] != "closed" {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlockingDependencyType(depType string) bool {
+	switch depType {
+	case "blocks", "waits-for", "conditional-blocks":
+		return true
+	default:
+		return false
+	}
+}
+
 // Get retrieves a bead by ID. Returns a wrapped ErrNotFound if the ID does
 // not exist.
-func (m *MemStore) Get(id string) (Bead, error) {
+func (o *memQueryOps) Get(id string) (Bead, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -286,7 +345,8 @@ func (m *MemStore) Get(id string) (Bead, error) {
 
 // Children returns all non-closed beads whose ParentID matches the given ID,
 // in creation order by default.
-func (m *MemStore) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
+func (o *memQueryOps) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
+	m := o.owner
 	return m.List(ListQuery{
 		ParentID:      parentID,
 		IncludeClosed: HasOpt(opts, IncludeClosed),
@@ -297,7 +357,8 @@ func (m *MemStore) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
 // ListByLabel returns non-closed beads matching an exact label string by
 // default. Results are returned in reverse creation order (newest first).
 // Limit controls max results (0 = unlimited).
-func (m *MemStore) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead, error) {
+func (o *memQueryOps) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead, error) {
+	m := o.owner
 	return m.List(ListQuery{
 		Label:         label,
 		Limit:         limit,
@@ -308,7 +369,8 @@ func (m *MemStore) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bea
 
 // ListByAssignee returns beads assigned to the given agent with the specified
 // status. Limit controls max results (0 = unlimited).
-func (m *MemStore) ListByAssignee(assignee, status string, limit int) ([]Bead, error) {
+func (o *memQueryOps) ListByAssignee(assignee, status string, limit int) ([]Bead, error) {
+	m := o.owner
 	return m.List(ListQuery{
 		Assignee: assignee,
 		Status:   status,
@@ -320,7 +382,8 @@ func (m *MemStore) ListByAssignee(assignee, status string, limit int) ([]Bead, e
 // ListByMetadata returns non-closed beads whose metadata contains all
 // key-value pairs in filters by default. Limit controls max results
 // (0 = unlimited).
-func (m *MemStore) ListByMetadata(filters map[string]string, limit int, opts ...QueryOpt) ([]Bead, error) {
+func (o *memQueryOps) ListByMetadata(filters map[string]string, limit int, opts ...QueryOpt) ([]Bead, error) {
+	m := o.owner
 	return m.List(ListQuery{
 		Metadata:      filters,
 		Limit:         limit,
@@ -331,7 +394,8 @@ func (m *MemStore) ListByMetadata(filters map[string]string, limit int, opts ...
 
 // SetMetadata sets a key-value metadata pair on a bead. Returns a wrapped
 // ErrNotFound if the bead does not exist.
-func (m *MemStore) SetMetadata(id, key, value string) error {
+func (o *memMutationOps) SetMetadata(id, key, value string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, b := range m.beads {
@@ -347,7 +411,8 @@ func (m *MemStore) SetMetadata(id, key, value string) error {
 }
 
 // SetMetadataBatch atomically sets multiple key-value metadata pairs on a bead.
-func (m *MemStore) SetMetadataBatch(id string, kvs map[string]string) error {
+func (o *memMutationOps) SetMetadataBatch(id string, kvs map[string]string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, b := range m.beads {
@@ -365,7 +430,8 @@ func (m *MemStore) SetMetadataBatch(id string, kvs map[string]string) error {
 }
 
 // Delete removes a bead from the in-memory store.
-func (m *MemStore) Delete(id string) error {
+func (o *memMutationOps) Delete(id string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, b := range m.beads {
@@ -378,12 +444,13 @@ func (m *MemStore) Delete(id string) error {
 }
 
 // Ping always succeeds for MemStore (in-memory, always available).
-func (m *MemStore) Ping() error {
+func (o *memQueryOps) Ping() error {
 	return nil
 }
 
 // DepAdd records a dependency: issueID depends on dependsOnID.
-func (m *MemStore) DepAdd(issueID, dependsOnID, depType string) error {
+func (o *memDependencyOps) DepAdd(issueID, dependsOnID, depType string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, d := range m.deps {
@@ -404,7 +471,8 @@ func (m *MemStore) DepAdd(issueID, dependsOnID, depType string) error {
 }
 
 // DepRemove removes a dependency between two beads.
-func (m *MemStore) DepRemove(issueID, dependsOnID string) error {
+func (o *memDependencyOps) DepRemove(issueID, dependsOnID string) error {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, d := range m.deps {
@@ -418,7 +486,8 @@ func (m *MemStore) DepRemove(issueID, dependsOnID string) error {
 
 // DepList returns dependencies for a bead. Direction "down" (default)
 // returns what this bead depends on; "up" returns what depends on this bead.
-func (m *MemStore) DepList(id, direction string) ([]Dep, error) {
+func (o *memDependencyOps) DepList(id, direction string) ([]Dep, error) {
+	m := o.owner
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var result []Dep

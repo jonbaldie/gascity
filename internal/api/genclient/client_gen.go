@@ -243,53 +243,6 @@ type AgentOutputResponse struct {
 	Turns      *[]OutputTurn   `json:"turns"`
 }
 
-// AgentPatch defines model for AgentPatch.
-type AgentPatch struct {
-	AppendFragments         *[]string         `json:"AppendFragments"`
-	Attach                  *bool             `json:"Attach"`
-	DefaultSlingFormula     *string           `json:"DefaultSlingFormula"`
-	DependsOn               *[]string         `json:"DependsOn"`
-	Dir                     string            `json:"Dir"`
-	Env                     map[string]string `json:"Env"`
-	EnvRemove               *[]string         `json:"EnvRemove"`
-	HooksInstalled          *bool             `json:"HooksInstalled"`
-	IdleTimeout             *string           `json:"IdleTimeout"`
-	InjectAssignedSkills    *bool             `json:"InjectAssignedSkills"`
-	InjectFragments         *[]string         `json:"InjectFragments"`
-	InjectFragmentsAppend   *[]string         `json:"InjectFragmentsAppend"`
-	InstallAgentHooks       *[]string         `json:"InstallAgentHooks"`
-	InstallAgentHooksAppend *[]string         `json:"InstallAgentHooksAppend"`
-	MCP                     *[]string         `json:"MCP"`
-	MCPAppend               *[]string         `json:"MCPAppend"`
-	MaxActiveSessions       *int64            `json:"MaxActiveSessions"`
-	MinActiveSessions       *int64            `json:"MinActiveSessions"`
-	Name                    string            `json:"Name"`
-	Nudge                   *string           `json:"Nudge"`
-	OptionDefaults          map[string]string `json:"OptionDefaults"`
-	OverlayDir              *string           `json:"OverlayDir"`
-	Pool                    PoolOverride      `json:"Pool"`
-	PreStart                *[]string         `json:"PreStart"`
-	PreStartAppend          *[]string         `json:"PreStartAppend"`
-	PromptTemplate          *string           `json:"PromptTemplate"`
-	Provider                *string           `json:"Provider"`
-	ResumeCommand           *string           `json:"ResumeCommand"`
-	ScaleCheck              *string           `json:"ScaleCheck"`
-	Scope                   *string           `json:"Scope"`
-	Session                 *string           `json:"Session"`
-	SessionLive             *[]string         `json:"SessionLive"`
-	SessionLiveAppend       *[]string         `json:"SessionLiveAppend"`
-	SessionSetup            *[]string         `json:"SessionSetup"`
-	SessionSetupAppend      *[]string         `json:"SessionSetupAppend"`
-	SessionSetupScript      *string           `json:"SessionSetupScript"`
-	Skills                  *[]string         `json:"Skills"`
-	SkillsAppend            *[]string         `json:"SkillsAppend"`
-	SleepAfterIdle          *string           `json:"SleepAfterIdle"`
-	StartCommand            *string           `json:"StartCommand"`
-	Suspended               *bool             `json:"Suspended"`
-	WakeMode                *string           `json:"WakeMode"`
-	WorkDir                 *string           `json:"WorkDir"`
-}
-
 // AgentPatchSetInputBody defines model for AgentPatchSetInputBody.
 type AgentPatchSetInputBody struct {
 	// Dir Agent directory scope.
@@ -309,28 +262,6 @@ type AgentPatchSetInputBody struct {
 
 	// WorkDir Override session working directory.
 	WorkDir *string `json:"work_dir,omitempty"`
-}
-
-// AgentResponse defines model for AgentResponse.
-type AgentResponse struct {
-	ActiveBead        *string      `json:"active_bead,omitempty"`
-	Activity          *string      `json:"activity,omitempty"`
-	Available         bool         `json:"available"`
-	ContextPct        *int64       `json:"context_pct,omitempty"`
-	ContextWindow     *int64       `json:"context_window,omitempty"`
-	Description       *string      `json:"description,omitempty"`
-	DisplayName       *string      `json:"display_name,omitempty"`
-	LastOutput        *string      `json:"last_output,omitempty"`
-	Model             *string      `json:"model,omitempty"`
-	Name              string       `json:"name"`
-	Pool              *string      `json:"pool,omitempty"`
-	Provider          *string      `json:"provider,omitempty"`
-	Rig               *string      `json:"rig,omitempty"`
-	Running           bool         `json:"running"`
-	Session           *SessionInfo `json:"session,omitempty"`
-	State             string       `json:"state"`
-	Suspended         bool         `json:"suspended"`
-	UnavailableReason *string      `json:"unavailable_reason,omitempty"`
 }
 
 // AgentUpdateInputBody defines model for AgentUpdateInputBody.
@@ -825,11 +756,6 @@ type EventEmitRequest struct {
 
 	// Type Event type.
 	Type string `json:"type"`
-}
-
-// EventPayload defines model for EventPayload.
-type EventPayload struct {
-	union json.RawMessage
 }
 
 // EventStreamEnvelope defines model for EventStreamEnvelope.
@@ -1533,28 +1459,6 @@ type Message struct {
 	To        string    `json:"to"`
 }
 
-// MonitorFeedItemResponse defines model for MonitorFeedItemResponse.
-type MonitorFeedItemResponse struct {
-	AttachedBeadId     *string `json:"attached_bead_id,omitempty"`
-	BeadId             *string `json:"bead_id,omitempty"`
-	DetailAvailable    *bool   `json:"detail_available,omitempty"`
-	Id                 string  `json:"id"`
-	LogicalBeadId      *string `json:"logical_bead_id,omitempty"`
-	RootBeadId         *string `json:"root_bead_id,omitempty"`
-	RootStoreRef       *string `json:"root_store_ref,omitempty"`
-	RunDetailAvailable *bool   `json:"run_detail_available,omitempty"`
-	ScopeKind          string  `json:"scope_kind"`
-	ScopeRef           string  `json:"scope_ref"`
-	StartedAt          string  `json:"started_at"`
-	Status             string  `json:"status"`
-	StoreRef           *string `json:"store_ref,omitempty"`
-	Target             string  `json:"target"`
-	Title              string  `json:"title"`
-	Type               string  `json:"type"`
-	UpdatedAt          string  `json:"updated_at"`
-	WorkflowId         *string `json:"workflow_id,omitempty"`
-}
-
 // NoPayload defines model for NoPayload.
 type NoPayload = map[string]interface{}
 
@@ -1633,29 +1537,6 @@ type OrderHistoryListBody struct {
 type OrderListBody struct {
 	// Orders Registered orders.
 	Orders *[]OrderResponse `json:"orders"`
-}
-
-// OrderResponse defines model for OrderResponse.
-type OrderResponse struct {
-	CaptureOutput bool    `json:"capture_output"`
-	Check         *string `json:"check,omitempty"`
-	Description   *string `json:"description,omitempty"`
-	Enabled       bool    `json:"enabled"`
-	Exec          *string `json:"exec,omitempty"`
-	Formula       *string `json:"formula,omitempty"`
-	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
-	Gate       *string `json:"gate,omitempty"`
-	Interval   *string `json:"interval,omitempty"`
-	Name       string  `json:"name"`
-	On         *string `json:"on,omitempty"`
-	Pool       *string `json:"pool,omitempty"`
-	Rig        *string `json:"rig,omitempty"`
-	Schedule   *string `json:"schedule,omitempty"`
-	ScopedName string  `json:"scoped_name"`
-	Timeout    *string `json:"timeout,omitempty"`
-	TimeoutMs  int64   `json:"timeout_ms"`
-	Trigger    *string `json:"trigger,omitempty"`
-	Type       string  `json:"type"`
 }
 
 // OrdersFeedBody defines model for OrdersFeedBody.
@@ -2226,41 +2107,6 @@ type SessionRespondOutputBody struct {
 	Status string `json:"status"`
 }
 
-// SessionResponse defines model for SessionResponse.
-type SessionResponse struct {
-	ActiveBead             *string                 `json:"active_bead,omitempty"`
-	Activity               *string                 `json:"activity,omitempty"`
-	Alias                  *string                 `json:"alias,omitempty"`
-	Attached               bool                    `json:"attached"`
-	ConfiguredNamedSession *bool                   `json:"configured_named_session,omitempty"`
-	ContextPct             *int64                  `json:"context_pct,omitempty"`
-	ContextWindow          *int64                  `json:"context_window,omitempty"`
-	CreatedAt              string                  `json:"created_at"`
-	DisplayName            *string                 `json:"display_name,omitempty"`
-	Id                     string                  `json:"id"`
-	Kind                   *string                 `json:"kind,omitempty"`
-	LastActive             *string                 `json:"last_active,omitempty"`
-	LastOutput             *string                 `json:"last_output,omitempty"`
-	Metadata               *map[string]string      `json:"metadata,omitempty"`
-	Model                  *string                 `json:"model,omitempty"`
-	Options                *map[string]string      `json:"options,omitempty"`
-	Pool                   *string                 `json:"pool,omitempty"`
-	Provider               string                  `json:"provider"`
-	Reason                 *string                 `json:"reason,omitempty"`
-	Rig                    *string                 `json:"rig,omitempty"`
-	Running                bool                    `json:"running"`
-	SessionName            string                  `json:"session_name"`
-	State                  string                  `json:"state"`
-	SubmissionCapabilities *SubmissionCapabilities `json:"submission_capabilities,omitempty"`
-	Template               string                  `json:"template"`
-	Title                  string                  `json:"title"`
-}
-
-// SessionStreamCommonEvent Non-message events emitted on the session SSE stream: activity transitions, pending interactions, and keepalive heartbeats. The concrete variant is identified by the SSE event name.
-type SessionStreamCommonEvent struct {
-	union json.RawMessage
-}
-
 // SessionStreamMessageEvent defines model for SessionStreamMessageEvent.
 type SessionStreamMessageEvent struct {
 	Format     string          `json:"format"`
@@ -2543,11 +2389,6 @@ type TranscriptMessageKind string
 
 // TranscriptProvenance Provenance of a transcript entry (freshly observed vs. replayed from persisted history).
 type TranscriptProvenance string
-
-// TypedEventStreamEnvelope Discriminated union of city event stream envelopes. Each variant constrains the envelope type and payload schema together.
-type TypedEventStreamEnvelope struct {
-	union json.RawMessage
-}
 
 // TypedEventStreamEnvelopeBeadClosed defines model for TypedEventStreamEnvelopeBeadClosed.
 type TypedEventStreamEnvelopeBeadClosed struct {
@@ -3063,11 +2904,6 @@ type TypedEventStreamEnvelopeWorkerOperation struct {
 	Ts       time.Time                   `json:"ts"`
 	Type     string                      `json:"type"`
 	Workflow *WorkflowEventProjection    `json:"workflow,omitempty"`
-}
-
-// TypedTaggedEventStreamEnvelope Discriminated union of supervisor event stream envelopes. Each variant constrains the envelope type and payload schema together and includes the source city.
-type TypedTaggedEventStreamEnvelope struct {
-	union json.RawMessage
 }
 
 // TypedTaggedEventStreamEnvelopeBeadClosed defines model for TypedTaggedEventStreamEnvelopeBeadClosed.
@@ -3720,26 +3556,6 @@ type WorkflowDepResponse struct {
 	From string  `json:"from"`
 	Kind *string `json:"kind,omitempty"`
 	To   string  `json:"to"`
-}
-
-// WorkflowEventProjection defines model for WorkflowEventProjection.
-type WorkflowEventProjection struct {
-	AttemptSummary  *WorkflowAttemptSummary `json:"attempt_summary,omitempty"`
-	Bead            WorkflowBeadResponse    `json:"bead"`
-	ChangedFields   *[]string               `json:"changed_fields"`
-	EventSeq        int64                   `json:"event_seq"`
-	EventTs         string                  `json:"event_ts"`
-	EventType       string                  `json:"event_type"`
-	LogicalNodeId   string                  `json:"logical_node_id"`
-	RequiresResync  *bool                   `json:"requires_resync,omitempty"`
-	RootBeadId      string                  `json:"root_bead_id"`
-	RootStoreRef    string                  `json:"root_store_ref"`
-	ScopeKind       string                  `json:"scope_kind"`
-	ScopeRef        string                  `json:"scope_ref"`
-	Type            string                  `json:"type"`
-	WatchGeneration string                  `json:"watch_generation"`
-	WorkflowId      string                  `json:"workflow_id"`
-	WorkflowSeq     int64                   `json:"workflow_seq"`
 }
 
 // WorkflowSnapshotResponse defines model for WorkflowSnapshotResponse.
@@ -6402,95 +6218,195 @@ func (t TypedEventStreamEnvelope) ValueByDiscriminator() (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v, err, found := t.valueByDiscriminator1(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator2(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator3(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator4(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator5(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator6(discriminator); found {
+		return v, err
+	}
+	return nil, errors.New("unknown discriminator value: " + discriminator)
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator1(discriminator string) (interface{}, error, bool) {
 	switch discriminator {
 	case "bead.closed":
-		return t.AsTypedEventStreamEnvelopeBeadClosed()
+		v, err := t.AsTypedEventStreamEnvelopeBeadClosed()
+		return v, err, true
 	case "bead.created":
-		return t.AsTypedEventStreamEnvelopeBeadCreated()
+		v, err := t.AsTypedEventStreamEnvelopeBeadCreated()
+		return v, err, true
 	case "bead.updated":
-		return t.AsTypedEventStreamEnvelopeBeadUpdated()
+		v, err := t.AsTypedEventStreamEnvelopeBeadUpdated()
+		return v, err, true
 	case "city.created":
-		return t.AsTypedEventStreamEnvelopeCityCreated()
+		v, err := t.AsTypedEventStreamEnvelopeCityCreated()
+		return v, err, true
 	case "city.init_failed":
-		return t.AsTypedEventStreamEnvelopeCityInitFailed()
+		v, err := t.AsTypedEventStreamEnvelopeCityInitFailed()
+		return v, err, true
 	case "city.ready":
-		return t.AsTypedEventStreamEnvelopeCityReady()
+		v, err := t.AsTypedEventStreamEnvelopeCityReady()
+		return v, err, true
 	case "city.resumed":
-		return t.AsTypedEventStreamEnvelopeCityResumed()
+		v, err := t.AsTypedEventStreamEnvelopeCityResumed()
+		return v, err, true
 	case "city.suspended":
-		return t.AsTypedEventStreamEnvelopeCitySuspended()
-	case "city.unregister_failed":
-		return t.AsTypedEventStreamEnvelopeCityUnregisterFailed()
-	case "city.unregister_requested":
-		return t.AsTypedEventStreamEnvelopeCityUnregisterRequested()
-	case "city.unregistered":
-		return t.AsTypedEventStreamEnvelopeCityUnregistered()
-	case "controller.started":
-		return t.AsTypedEventStreamEnvelopeControllerStarted()
-	case "controller.stopped":
-		return t.AsTypedEventStreamEnvelopeControllerStopped()
-	case "convoy.closed":
-		return t.AsTypedEventStreamEnvelopeConvoyClosed()
-	case "convoy.created":
-		return t.AsTypedEventStreamEnvelopeConvoyCreated()
-	case "extmsg.adapter_added":
-		return t.AsTypedEventStreamEnvelopeExtmsgAdapterAdded()
-	case "extmsg.adapter_removed":
-		return t.AsTypedEventStreamEnvelopeExtmsgAdapterRemoved()
-	case "extmsg.bound":
-		return t.AsTypedEventStreamEnvelopeExtmsgBound()
-	case "extmsg.group_created":
-		return t.AsTypedEventStreamEnvelopeExtmsgGroupCreated()
-	case "extmsg.inbound":
-		return t.AsTypedEventStreamEnvelopeExtmsgInbound()
-	case "extmsg.outbound":
-		return t.AsTypedEventStreamEnvelopeExtmsgOutbound()
-	case "extmsg.unbound":
-		return t.AsTypedEventStreamEnvelopeExtmsgUnbound()
-	case "mail.archived":
-		return t.AsTypedEventStreamEnvelopeMailArchived()
-	case "mail.deleted":
-		return t.AsTypedEventStreamEnvelopeMailDeleted()
-	case "mail.marked_read":
-		return t.AsTypedEventStreamEnvelopeMailMarkedRead()
-	case "mail.marked_unread":
-		return t.AsTypedEventStreamEnvelopeMailMarkedUnread()
-	case "mail.read":
-		return t.AsTypedEventStreamEnvelopeMailRead()
-	case "mail.replied":
-		return t.AsTypedEventStreamEnvelopeMailReplied()
-	case "mail.sent":
-		return t.AsTypedEventStreamEnvelopeMailSent()
-	case "order.completed":
-		return t.AsTypedEventStreamEnvelopeOrderCompleted()
-	case "order.failed":
-		return t.AsTypedEventStreamEnvelopeOrderFailed()
-	case "order.fired":
-		return t.AsTypedEventStreamEnvelopeOrderFired()
-	case "provider.swapped":
-		return t.AsTypedEventStreamEnvelopeProviderSwapped()
-	case "session.crashed":
-		return t.AsTypedEventStreamEnvelopeSessionCrashed()
-	case "session.draining":
-		return t.AsTypedEventStreamEnvelopeSessionDraining()
-	case "session.idle_killed":
-		return t.AsTypedEventStreamEnvelopeSessionIdleKilled()
-	case "session.quarantined":
-		return t.AsTypedEventStreamEnvelopeSessionQuarantined()
-	case "session.stopped":
-		return t.AsTypedEventStreamEnvelopeSessionStopped()
-	case "session.suspended":
-		return t.AsTypedEventStreamEnvelopeSessionSuspended()
-	case "session.undrained":
-		return t.AsTypedEventStreamEnvelopeSessionUndrained()
-	case "session.updated":
-		return t.AsTypedEventStreamEnvelopeSessionUpdated()
-	case "session.woke":
-		return t.AsTypedEventStreamEnvelopeSessionWoke()
-	case "worker.operation":
-		return t.AsTypedEventStreamEnvelopeWorkerOperation()
+		v, err := t.AsTypedEventStreamEnvelopeCitySuspended()
+		return v, err, true
 	default:
-		return nil, errors.New("unknown discriminator value: " + discriminator)
+		return nil, nil, false
+	}
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator2(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "city.unregister_failed":
+		v, err := t.AsTypedEventStreamEnvelopeCityUnregisterFailed()
+		return v, err, true
+	case "city.unregister_requested":
+		v, err := t.AsTypedEventStreamEnvelopeCityUnregisterRequested()
+		return v, err, true
+	case "city.unregistered":
+		v, err := t.AsTypedEventStreamEnvelopeCityUnregistered()
+		return v, err, true
+	case "controller.started":
+		v, err := t.AsTypedEventStreamEnvelopeControllerStarted()
+		return v, err, true
+	case "controller.stopped":
+		v, err := t.AsTypedEventStreamEnvelopeControllerStopped()
+		return v, err, true
+	case "convoy.closed":
+		v, err := t.AsTypedEventStreamEnvelopeConvoyClosed()
+		return v, err, true
+	case "convoy.created":
+		v, err := t.AsTypedEventStreamEnvelopeConvoyCreated()
+		return v, err, true
+	case "extmsg.adapter_added":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgAdapterAdded()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator3(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "extmsg.adapter_removed":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgAdapterRemoved()
+		return v, err, true
+	case "extmsg.bound":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgBound()
+		return v, err, true
+	case "extmsg.group_created":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgGroupCreated()
+		return v, err, true
+	case "extmsg.inbound":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgInbound()
+		return v, err, true
+	case "extmsg.outbound":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgOutbound()
+		return v, err, true
+	case "extmsg.unbound":
+		v, err := t.AsTypedEventStreamEnvelopeExtmsgUnbound()
+		return v, err, true
+	case "mail.archived":
+		v, err := t.AsTypedEventStreamEnvelopeMailArchived()
+		return v, err, true
+	case "mail.deleted":
+		v, err := t.AsTypedEventStreamEnvelopeMailDeleted()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator4(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "mail.marked_read":
+		v, err := t.AsTypedEventStreamEnvelopeMailMarkedRead()
+		return v, err, true
+	case "mail.marked_unread":
+		v, err := t.AsTypedEventStreamEnvelopeMailMarkedUnread()
+		return v, err, true
+	case "mail.read":
+		v, err := t.AsTypedEventStreamEnvelopeMailRead()
+		return v, err, true
+	case "mail.replied":
+		v, err := t.AsTypedEventStreamEnvelopeMailReplied()
+		return v, err, true
+	case "mail.sent":
+		v, err := t.AsTypedEventStreamEnvelopeMailSent()
+		return v, err, true
+	case "order.completed":
+		v, err := t.AsTypedEventStreamEnvelopeOrderCompleted()
+		return v, err, true
+	case "order.failed":
+		v, err := t.AsTypedEventStreamEnvelopeOrderFailed()
+		return v, err, true
+	case "order.fired":
+		v, err := t.AsTypedEventStreamEnvelopeOrderFired()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator5(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "provider.swapped":
+		v, err := t.AsTypedEventStreamEnvelopeProviderSwapped()
+		return v, err, true
+	case "session.crashed":
+		v, err := t.AsTypedEventStreamEnvelopeSessionCrashed()
+		return v, err, true
+	case "session.draining":
+		v, err := t.AsTypedEventStreamEnvelopeSessionDraining()
+		return v, err, true
+	case "session.idle_killed":
+		v, err := t.AsTypedEventStreamEnvelopeSessionIdleKilled()
+		return v, err, true
+	case "session.quarantined":
+		v, err := t.AsTypedEventStreamEnvelopeSessionQuarantined()
+		return v, err, true
+	case "session.stopped":
+		v, err := t.AsTypedEventStreamEnvelopeSessionStopped()
+		return v, err, true
+	case "session.suspended":
+		v, err := t.AsTypedEventStreamEnvelopeSessionSuspended()
+		return v, err, true
+	case "session.undrained":
+		v, err := t.AsTypedEventStreamEnvelopeSessionUndrained()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedEventStreamEnvelope) valueByDiscriminator6(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "session.updated":
+		v, err := t.AsTypedEventStreamEnvelopeSessionUpdated()
+		return v, err, true
+	case "session.woke":
+		v, err := t.AsTypedEventStreamEnvelopeSessionWoke()
+		return v, err, true
+	case "worker.operation":
+		v, err := t.AsTypedEventStreamEnvelopeWorkerOperation()
+		return v, err, true
+	default:
+		return nil, nil, false
 	}
 }
 
@@ -7721,95 +7637,195 @@ func (t TypedTaggedEventStreamEnvelope) ValueByDiscriminator() (interface{}, err
 	if err != nil {
 		return nil, err
 	}
+	if v, err, found := t.valueByDiscriminator1(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator2(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator3(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator4(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator5(discriminator); found {
+		return v, err
+	}
+	if v, err, found := t.valueByDiscriminator6(discriminator); found {
+		return v, err
+	}
+	return nil, errors.New("unknown discriminator value: " + discriminator)
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator1(discriminator string) (interface{}, error, bool) {
 	switch discriminator {
 	case "bead.closed":
-		return t.AsTypedTaggedEventStreamEnvelopeBeadClosed()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeBeadClosed()
+		return v, err, true
 	case "bead.created":
-		return t.AsTypedTaggedEventStreamEnvelopeBeadCreated()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeBeadCreated()
+		return v, err, true
 	case "bead.updated":
-		return t.AsTypedTaggedEventStreamEnvelopeBeadUpdated()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeBeadUpdated()
+		return v, err, true
 	case "city.created":
-		return t.AsTypedTaggedEventStreamEnvelopeCityCreated()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityCreated()
+		return v, err, true
 	case "city.init_failed":
-		return t.AsTypedTaggedEventStreamEnvelopeCityInitFailed()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityInitFailed()
+		return v, err, true
 	case "city.ready":
-		return t.AsTypedTaggedEventStreamEnvelopeCityReady()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityReady()
+		return v, err, true
 	case "city.resumed":
-		return t.AsTypedTaggedEventStreamEnvelopeCityResumed()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityResumed()
+		return v, err, true
 	case "city.suspended":
-		return t.AsTypedTaggedEventStreamEnvelopeCitySuspended()
-	case "city.unregister_failed":
-		return t.AsTypedTaggedEventStreamEnvelopeCityUnregisterFailed()
-	case "city.unregister_requested":
-		return t.AsTypedTaggedEventStreamEnvelopeCityUnregisterRequested()
-	case "city.unregistered":
-		return t.AsTypedTaggedEventStreamEnvelopeCityUnregistered()
-	case "controller.started":
-		return t.AsTypedTaggedEventStreamEnvelopeControllerStarted()
-	case "controller.stopped":
-		return t.AsTypedTaggedEventStreamEnvelopeControllerStopped()
-	case "convoy.closed":
-		return t.AsTypedTaggedEventStreamEnvelopeConvoyClosed()
-	case "convoy.created":
-		return t.AsTypedTaggedEventStreamEnvelopeConvoyCreated()
-	case "extmsg.adapter_added":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgAdapterAdded()
-	case "extmsg.adapter_removed":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgAdapterRemoved()
-	case "extmsg.bound":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgBound()
-	case "extmsg.group_created":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgGroupCreated()
-	case "extmsg.inbound":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgInbound()
-	case "extmsg.outbound":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgOutbound()
-	case "extmsg.unbound":
-		return t.AsTypedTaggedEventStreamEnvelopeExtmsgUnbound()
-	case "mail.archived":
-		return t.AsTypedTaggedEventStreamEnvelopeMailArchived()
-	case "mail.deleted":
-		return t.AsTypedTaggedEventStreamEnvelopeMailDeleted()
-	case "mail.marked_read":
-		return t.AsTypedTaggedEventStreamEnvelopeMailMarkedRead()
-	case "mail.marked_unread":
-		return t.AsTypedTaggedEventStreamEnvelopeMailMarkedUnread()
-	case "mail.read":
-		return t.AsTypedTaggedEventStreamEnvelopeMailRead()
-	case "mail.replied":
-		return t.AsTypedTaggedEventStreamEnvelopeMailReplied()
-	case "mail.sent":
-		return t.AsTypedTaggedEventStreamEnvelopeMailSent()
-	case "order.completed":
-		return t.AsTypedTaggedEventStreamEnvelopeOrderCompleted()
-	case "order.failed":
-		return t.AsTypedTaggedEventStreamEnvelopeOrderFailed()
-	case "order.fired":
-		return t.AsTypedTaggedEventStreamEnvelopeOrderFired()
-	case "provider.swapped":
-		return t.AsTypedTaggedEventStreamEnvelopeProviderSwapped()
-	case "session.crashed":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionCrashed()
-	case "session.draining":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionDraining()
-	case "session.idle_killed":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionIdleKilled()
-	case "session.quarantined":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionQuarantined()
-	case "session.stopped":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionStopped()
-	case "session.suspended":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionSuspended()
-	case "session.undrained":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionUndrained()
-	case "session.updated":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionUpdated()
-	case "session.woke":
-		return t.AsTypedTaggedEventStreamEnvelopeSessionWoke()
-	case "worker.operation":
-		return t.AsTypedTaggedEventStreamEnvelopeWorkerOperation()
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCitySuspended()
+		return v, err, true
 	default:
-		return nil, errors.New("unknown discriminator value: " + discriminator)
+		return nil, nil, false
+	}
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator2(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "city.unregister_failed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityUnregisterFailed()
+		return v, err, true
+	case "city.unregister_requested":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityUnregisterRequested()
+		return v, err, true
+	case "city.unregistered":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeCityUnregistered()
+		return v, err, true
+	case "controller.started":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeControllerStarted()
+		return v, err, true
+	case "controller.stopped":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeControllerStopped()
+		return v, err, true
+	case "convoy.closed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeConvoyClosed()
+		return v, err, true
+	case "convoy.created":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeConvoyCreated()
+		return v, err, true
+	case "extmsg.adapter_added":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgAdapterAdded()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator3(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "extmsg.adapter_removed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgAdapterRemoved()
+		return v, err, true
+	case "extmsg.bound":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgBound()
+		return v, err, true
+	case "extmsg.group_created":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgGroupCreated()
+		return v, err, true
+	case "extmsg.inbound":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgInbound()
+		return v, err, true
+	case "extmsg.outbound":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgOutbound()
+		return v, err, true
+	case "extmsg.unbound":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeExtmsgUnbound()
+		return v, err, true
+	case "mail.archived":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailArchived()
+		return v, err, true
+	case "mail.deleted":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailDeleted()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator4(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "mail.marked_read":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailMarkedRead()
+		return v, err, true
+	case "mail.marked_unread":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailMarkedUnread()
+		return v, err, true
+	case "mail.read":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailRead()
+		return v, err, true
+	case "mail.replied":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailReplied()
+		return v, err, true
+	case "mail.sent":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeMailSent()
+		return v, err, true
+	case "order.completed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeOrderCompleted()
+		return v, err, true
+	case "order.failed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeOrderFailed()
+		return v, err, true
+	case "order.fired":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeOrderFired()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator5(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "provider.swapped":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeProviderSwapped()
+		return v, err, true
+	case "session.crashed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionCrashed()
+		return v, err, true
+	case "session.draining":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionDraining()
+		return v, err, true
+	case "session.idle_killed":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionIdleKilled()
+		return v, err, true
+	case "session.quarantined":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionQuarantined()
+		return v, err, true
+	case "session.stopped":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionStopped()
+		return v, err, true
+	case "session.suspended":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionSuspended()
+		return v, err, true
+	case "session.undrained":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionUndrained()
+		return v, err, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (t TypedTaggedEventStreamEnvelope) valueByDiscriminator6(discriminator string) (interface{}, error, bool) {
+	switch discriminator {
+	case "session.updated":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionUpdated()
+		return v, err, true
+	case "session.woke":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeSessionWoke()
+		return v, err, true
+	case "worker.operation":
+		v, err := t.AsTypedTaggedEventStreamEnvelopeWorkerOperation()
+		return v, err, true
+	default:
+		return nil, nil, false
 	}
 }
 
@@ -7831,23 +7847,6 @@ type RequestEditorFn func(ctx context.Context, req *http.Request) error
 // The standard http.Client implements this interface.
 type HttpRequestDoer interface {
 	Do(req *http.Request) (*http.Response, error)
-}
-
-// Client which conforms to the OpenAPI3 specification for this service.
-type Client struct {
-	// The endpoint of the server conforming to this interface, with scheme,
-	// https://api.deepmap.com for example. This can contain a path relative
-	// to the server, such as https://api.deepmap.com/dev-test, and all the
-	// paths in the swagger spec will be appended to the server.
-	Server string
-
-	// Doer for performing requests, typically a *http.Client with any
-	// customized settings, such as certificate chains.
-	Client HttpRequestDoer
-
-	// A list of callbacks for modifying requests which are generated before sending over
-	// the network.
-	RequestEditors []RequestEditorFn
 }
 
 // ClientOption allows setting custom parameters during construction
@@ -10604,19 +10603,7 @@ func (c *Client) GetV0Readiness(ctx context.Context, params *GetV0ReadinessParam
 
 // NewGetHealthRequest generates requests for GetHealth
 func NewGetHealthRequest(server string) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/health")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/health")
 	if err != nil {
 		return nil, err
 	}
@@ -10631,19 +10618,7 @@ func NewGetHealthRequest(server string) (*http.Request, error) {
 
 // NewGetV0CitiesRequest generates requests for GetV0Cities
 func NewGetV0CitiesRequest(server string) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/cities")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/cities")
 	if err != nil {
 		return nil, err
 	}
@@ -10669,19 +10644,7 @@ func NewPostV0CityRequest(server string, params *PostV0CityParams, body PostV0Ci
 
 // NewPostV0CityRequestWithBody generates requests for PostV0City with any type of body
 func NewPostV0CityRequestWithBody(server string, params *PostV0CityParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/city")
 	if err != nil {
 		return nil, err
 	}
@@ -10694,16 +10657,9 @@ func NewPostV0CityRequestWithBody(server string, params *PostV0CityParams, conte
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -10711,26 +10667,13 @@ func NewPostV0CityRequestWithBody(server string, params *PostV0CityParams, conte
 
 // NewGetV0CityByCityNameRequest generates requests for GetV0CityByCityName
 func NewGetV0CityByCityNameRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -10756,26 +10699,13 @@ func NewPatchV0CityByCityNameRequest(server string, cityName string, params *Pat
 
 // NewPatchV0CityByCityNameRequestWithBody generates requests for PatchV0CityByCityName with any type of body
 func NewPatchV0CityByCityNameRequestWithBody(server string, cityName string, params *PatchV0CityByCityNameParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -10788,16 +10718,9 @@ func NewPatchV0CityByCityNameRequestWithBody(server string, cityName string, par
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -10805,33 +10728,14 @@ func NewPatchV0CityByCityNameRequestWithBody(server string, cityName string, par
 
 // NewDeleteV0CityByCityNameAgentByBaseRequest generates requests for DeleteV0CityByCityNameAgentByBase
 func NewDeleteV0CityByCityNameAgentByBaseRequest(server string, cityName string, base string, params *DeleteV0CityByCityNameAgentByBaseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -10842,16 +10746,9 @@ func NewDeleteV0CityByCityNameAgentByBaseRequest(server string, cityName string,
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -10859,33 +10756,14 @@ func NewDeleteV0CityByCityNameAgentByBaseRequest(server string, cityName string,
 
 // NewGetV0CityByCityNameAgentByBaseRequest generates requests for GetV0CityByCityNameAgentByBase
 func NewGetV0CityByCityNameAgentByBaseRequest(server string, cityName string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -10911,33 +10789,14 @@ func NewPatchV0CityByCityNameAgentByBaseRequest(server string, cityName string, 
 
 // NewPatchV0CityByCityNameAgentByBaseRequestWithBody generates requests for PatchV0CityByCityNameAgentByBase with any type of body
 func NewPatchV0CityByCityNameAgentByBaseRequestWithBody(server string, cityName string, base string, params *PatchV0CityByCityNameAgentByBaseParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -10950,16 +10809,9 @@ func NewPatchV0CityByCityNameAgentByBaseRequestWithBody(server string, cityName 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -10967,72 +10819,26 @@ func NewPatchV0CityByCityNameAgentByBaseRequestWithBody(server string, cityName 
 
 // NewGetV0CityByCityNameAgentByBaseOutputRequest generates requests for GetV0CityByCityNameAgentByBaseOutput
 func NewGetV0CityByCityNameAgentByBaseOutputRequest(server string, cityName string, base string, params *GetV0CityByCityNameAgentByBaseOutputParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/output", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/output", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Tail != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "tail", *params.Tail, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "tail", Value: params.Tail, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "before", Value: params.Before, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Before != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "before", *params.Before, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -11046,33 +10852,14 @@ func NewGetV0CityByCityNameAgentByBaseOutputRequest(server string, cityName stri
 
 // NewStreamAgentOutputRequest generates requests for StreamAgentOutput
 func NewStreamAgentOutputRequest(server string, cityName string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/output/stream", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/output/stream", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11087,40 +10874,15 @@ func NewStreamAgentOutputRequest(server string, cityName string, base string) (*
 
 // NewPostV0CityByCityNameAgentByBaseByActionRequest generates requests for PostV0CityByCityNameAgentByBaseByAction
 func NewPostV0CityByCityNameAgentByBaseByActionRequest(server string, cityName string, base string, action PostV0CityByCityNameAgentByBaseByActionParamsAction, params *PostV0CityByCityNameAgentByBaseByActionParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+		pathValue{Name: "action", Value: action},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "action", action, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -11131,16 +10893,9 @@ func NewPostV0CityByCityNameAgentByBaseByActionRequest(server string, cityName s
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11148,40 +10903,15 @@ func NewPostV0CityByCityNameAgentByBaseByActionRequest(server string, cityName s
 
 // NewDeleteV0CityByCityNameAgentByDirByBaseRequest generates requests for DeleteV0CityByCityNameAgentByDirByBase
 func NewDeleteV0CityByCityNameAgentByDirByBaseRequest(server string, cityName string, dir string, base string, params *DeleteV0CityByCityNameAgentByDirByBaseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -11192,16 +10922,9 @@ func NewDeleteV0CityByCityNameAgentByDirByBaseRequest(server string, cityName st
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11209,40 +10932,15 @@ func NewDeleteV0CityByCityNameAgentByDirByBaseRequest(server string, cityName st
 
 // NewGetV0CityByCityNameAgentByDirByBaseRequest generates requests for GetV0CityByCityNameAgentByDirByBase
 func NewGetV0CityByCityNameAgentByDirByBaseRequest(server string, cityName string, dir string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -11268,40 +10966,15 @@ func NewPatchV0CityByCityNameAgentByDirByBaseRequest(server string, cityName str
 
 // NewPatchV0CityByCityNameAgentByDirByBaseRequestWithBody generates requests for PatchV0CityByCityNameAgentByDirByBase with any type of body
 func NewPatchV0CityByCityNameAgentByDirByBaseRequestWithBody(server string, cityName string, dir string, base string, params *PatchV0CityByCityNameAgentByDirByBaseParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -11314,16 +10987,9 @@ func NewPatchV0CityByCityNameAgentByDirByBaseRequestWithBody(server string, city
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11331,79 +10997,27 @@ func NewPatchV0CityByCityNameAgentByDirByBaseRequestWithBody(server string, city
 
 // NewGetV0CityByCityNameAgentByDirByBaseOutputRequest generates requests for GetV0CityByCityNameAgentByDirByBaseOutput
 func NewGetV0CityByCityNameAgentByDirByBaseOutputRequest(server string, cityName string, dir string, base string, params *GetV0CityByCityNameAgentByDirByBaseOutputParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s/output", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s/output", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Tail != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "tail", *params.Tail, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "tail", Value: params.Tail, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "before", Value: params.Before, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Before != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "before", *params.Before, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -11417,40 +11031,15 @@ func NewGetV0CityByCityNameAgentByDirByBaseOutputRequest(server string, cityName
 
 // NewStreamAgentOutputQualifiedRequest generates requests for StreamAgentOutputQualified
 func NewStreamAgentOutputQualifiedRequest(server string, cityName string, dir string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s/output/stream", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s/output/stream", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -11465,47 +11054,16 @@ func NewStreamAgentOutputQualifiedRequest(server string, cityName string, dir st
 
 // NewPostV0CityByCityNameAgentByDirByBaseByActionRequest generates requests for PostV0CityByCityNameAgentByDirByBaseByAction
 func NewPostV0CityByCityNameAgentByDirByBaseByActionRequest(server string, cityName string, dir string, base string, action PostV0CityByCityNameAgentByDirByBaseByActionParamsAction, params *PostV0CityByCityNameAgentByDirByBaseByActionParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+		pathValue{Name: "action", Value: action},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam3 string
-
-	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "action", action, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agent/%s/%s/%s", pathParam0, pathParam1, pathParam2, pathParam3)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agent/%s/%s/%s", pathParams[0], pathParams[1], pathParams[2], pathParams[3]))
 	if err != nil {
 		return nil, err
 	}
@@ -11516,16 +11074,9 @@ func NewPostV0CityByCityNameAgentByDirByBaseByActionRequest(server string, cityN
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11533,129 +11084,29 @@ func NewPostV0CityByCityNameAgentByDirByBaseByActionRequest(server string, cityN
 
 // NewGetV0CityByCityNameAgentsRequest generates requests for GetV0CityByCityNameAgents
 func NewGetV0CityByCityNameAgentsRequest(server string, cityName string, params *GetV0CityByCityNameAgentsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agents", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agents", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "pool", Value: params.Pool, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "running", Value: params.Running, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "peek", Value: params.Peek, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Pool != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "pool", *params.Pool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Running != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "running", *params.Running, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Peek != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "peek", *params.Peek, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -11680,26 +11131,13 @@ func NewCreateAgentRequest(server string, cityName string, params *CreateAgentPa
 
 // NewCreateAgentRequestWithBody generates requests for CreateAgent with any type of body
 func NewCreateAgentRequestWithBody(server string, cityName string, params *CreateAgentParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/agents", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/agents", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -11712,16 +11150,9 @@ func NewCreateAgentRequestWithBody(server string, cityName string, params *Creat
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11729,33 +11160,14 @@ func NewCreateAgentRequestWithBody(server string, cityName string, params *Creat
 
 // NewDeleteV0CityByCityNameBeadByIdRequest generates requests for DeleteV0CityByCityNameBeadById
 func NewDeleteV0CityByCityNameBeadByIdRequest(server string, cityName string, id string, params *DeleteV0CityByCityNameBeadByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11766,16 +11178,9 @@ func NewDeleteV0CityByCityNameBeadByIdRequest(server string, cityName string, id
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11783,33 +11188,14 @@ func NewDeleteV0CityByCityNameBeadByIdRequest(server string, cityName string, id
 
 // NewGetV0CityByCityNameBeadByIdRequest generates requests for GetV0CityByCityNameBeadById
 func NewGetV0CityByCityNameBeadByIdRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11835,33 +11221,14 @@ func NewPatchV0CityByCityNameBeadByIdRequest(server string, cityName string, id 
 
 // NewPatchV0CityByCityNameBeadByIdRequestWithBody generates requests for PatchV0CityByCityNameBeadById with any type of body
 func NewPatchV0CityByCityNameBeadByIdRequestWithBody(server string, cityName string, id string, params *PatchV0CityByCityNameBeadByIdParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11874,16 +11241,9 @@ func NewPatchV0CityByCityNameBeadByIdRequestWithBody(server string, cityName str
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11902,33 +11262,14 @@ func NewPostV0CityByCityNameBeadByIdAssignRequest(server string, cityName string
 
 // NewPostV0CityByCityNameBeadByIdAssignRequestWithBody generates requests for PostV0CityByCityNameBeadByIdAssign with any type of body
 func NewPostV0CityByCityNameBeadByIdAssignRequestWithBody(server string, cityName string, id string, params *PostV0CityByCityNameBeadByIdAssignParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s/assign", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s/assign", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11941,16 +11282,9 @@ func NewPostV0CityByCityNameBeadByIdAssignRequestWithBody(server string, cityNam
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -11958,33 +11292,14 @@ func NewPostV0CityByCityNameBeadByIdAssignRequestWithBody(server string, cityNam
 
 // NewPostV0CityByCityNameBeadByIdCloseRequest generates requests for PostV0CityByCityNameBeadByIdClose
 func NewPostV0CityByCityNameBeadByIdCloseRequest(server string, cityName string, id string, params *PostV0CityByCityNameBeadByIdCloseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s/close", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s/close", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -11995,16 +11310,9 @@ func NewPostV0CityByCityNameBeadByIdCloseRequest(server string, cityName string,
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12012,33 +11320,14 @@ func NewPostV0CityByCityNameBeadByIdCloseRequest(server string, cityName string,
 
 // NewGetV0CityByCityNameBeadByIdDepsRequest generates requests for GetV0CityByCityNameBeadByIdDeps
 func NewGetV0CityByCityNameBeadByIdDepsRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s/deps", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s/deps", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12053,33 +11342,14 @@ func NewGetV0CityByCityNameBeadByIdDepsRequest(server string, cityName string, i
 
 // NewPostV0CityByCityNameBeadByIdReopenRequest generates requests for PostV0CityByCityNameBeadByIdReopen
 func NewPostV0CityByCityNameBeadByIdReopenRequest(server string, cityName string, id string, params *PostV0CityByCityNameBeadByIdReopenParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s/reopen", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s/reopen", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12090,16 +11360,9 @@ func NewPostV0CityByCityNameBeadByIdReopenRequest(server string, cityName string
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12118,33 +11381,14 @@ func NewPostV0CityByCityNameBeadByIdUpdateRequest(server string, cityName string
 
 // NewPostV0CityByCityNameBeadByIdUpdateRequestWithBody generates requests for PostV0CityByCityNameBeadByIdUpdate with any type of body
 func NewPostV0CityByCityNameBeadByIdUpdateRequestWithBody(server string, cityName string, id string, params *PostV0CityByCityNameBeadByIdUpdateParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/bead/%s/update", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/bead/%s/update", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12157,16 +11401,9 @@ func NewPostV0CityByCityNameBeadByIdUpdateRequestWithBody(server string, cityNam
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12174,177 +11411,32 @@ func NewPostV0CityByCityNameBeadByIdUpdateRequestWithBody(server string, cityNam
 
 // NewGetV0CityByCityNameBeadsRequest generates requests for GetV0CityByCityNameBeads
 func NewGetV0CityByCityNameBeadsRequest(server string, cityName string, params *GetV0CityByCityNameBeadsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/beads", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/beads", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "cursor", Value: params.Cursor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+			{Style: "form", Explode: false, Name: "status", Value: params.Status, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "type", Value: params.Type, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "label", Value: params.Label, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "assignee", Value: params.Assignee, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Cursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Status != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Type != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "type", *params.Type, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Label != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "label", *params.Label, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Assignee != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "assignee", *params.Assignee, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -12369,26 +11461,13 @@ func NewCreateBeadRequest(server string, cityName string, params *CreateBeadPara
 
 // NewCreateBeadRequestWithBody generates requests for CreateBead with any type of body
 func NewCreateBeadRequestWithBody(server string, cityName string, params *CreateBeadParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/beads", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/beads", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -12401,27 +11480,14 @@ func NewCreateBeadRequestWithBody(server string, cityName string, params *Create
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 		if params.IdempotencyKey != nil {
-			var headerParam1 string
-
-			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
+			if err := setSimpleHeader(req, "Idempotency-Key", *params.IdempotencyKey); err != nil {
 				return nil, err
 			}
-
-			req.Header.Set("Idempotency-Key", headerParam1)
 		}
-
 	}
 
 	return req, nil
@@ -12429,33 +11495,14 @@ func NewCreateBeadRequestWithBody(server string, cityName string, params *Create
 
 // NewGetV0CityByCityNameBeadsGraphByRootIdRequest generates requests for GetV0CityByCityNameBeadsGraphByRootId
 func NewGetV0CityByCityNameBeadsGraphByRootIdRequest(server string, cityName string, rootID string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "rootID", Value: rootID},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "rootID", rootID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/beads/graph/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/beads/graph/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12470,65 +11517,25 @@ func NewGetV0CityByCityNameBeadsGraphByRootIdRequest(server string, cityName str
 
 // NewGetV0CityByCityNameBeadsReadyRequest generates requests for GetV0CityByCityNameBeadsReady
 func NewGetV0CityByCityNameBeadsReadyRequest(server string, cityName string, params *GetV0CityByCityNameBeadsReadyParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/beads/ready", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/beads/ready", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -12542,26 +11549,13 @@ func NewGetV0CityByCityNameBeadsReadyRequest(server string, cityName string, par
 
 // NewGetV0CityByCityNameConfigRequest generates requests for GetV0CityByCityNameConfig
 func NewGetV0CityByCityNameConfigRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/config", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/config", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -12576,26 +11570,13 @@ func NewGetV0CityByCityNameConfigRequest(server string, cityName string) (*http.
 
 // NewGetV0CityByCityNameConfigExplainRequest generates requests for GetV0CityByCityNameConfigExplain
 func NewGetV0CityByCityNameConfigExplainRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/config/explain", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/config/explain", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -12610,26 +11591,13 @@ func NewGetV0CityByCityNameConfigExplainRequest(server string, cityName string) 
 
 // NewGetV0CityByCityNameConfigValidateRequest generates requests for GetV0CityByCityNameConfigValidate
 func NewGetV0CityByCityNameConfigValidateRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/config/validate", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/config/validate", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -12644,33 +11612,14 @@ func NewGetV0CityByCityNameConfigValidateRequest(server string, cityName string)
 
 // NewDeleteV0CityByCityNameConvoyByIdRequest generates requests for DeleteV0CityByCityNameConvoyById
 func NewDeleteV0CityByCityNameConvoyByIdRequest(server string, cityName string, id string, params *DeleteV0CityByCityNameConvoyByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12681,16 +11630,9 @@ func NewDeleteV0CityByCityNameConvoyByIdRequest(server string, cityName string, 
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12698,33 +11640,14 @@ func NewDeleteV0CityByCityNameConvoyByIdRequest(server string, cityName string, 
 
 // NewGetV0CityByCityNameConvoyByIdRequest generates requests for GetV0CityByCityNameConvoyById
 func NewGetV0CityByCityNameConvoyByIdRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12750,33 +11673,14 @@ func NewPostV0CityByCityNameConvoyByIdAddRequest(server string, cityName string,
 
 // NewPostV0CityByCityNameConvoyByIdAddRequestWithBody generates requests for PostV0CityByCityNameConvoyByIdAdd with any type of body
 func NewPostV0CityByCityNameConvoyByIdAddRequestWithBody(server string, cityName string, id string, params *PostV0CityByCityNameConvoyByIdAddParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s/add", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s/add", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12789,16 +11693,9 @@ func NewPostV0CityByCityNameConvoyByIdAddRequestWithBody(server string, cityName
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12806,33 +11703,14 @@ func NewPostV0CityByCityNameConvoyByIdAddRequestWithBody(server string, cityName
 
 // NewGetV0CityByCityNameConvoyByIdCheckRequest generates requests for GetV0CityByCityNameConvoyByIdCheck
 func NewGetV0CityByCityNameConvoyByIdCheckRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s/check", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s/check", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12847,33 +11725,14 @@ func NewGetV0CityByCityNameConvoyByIdCheckRequest(server string, cityName string
 
 // NewPostV0CityByCityNameConvoyByIdCloseRequest generates requests for PostV0CityByCityNameConvoyByIdClose
 func NewPostV0CityByCityNameConvoyByIdCloseRequest(server string, cityName string, id string, params *PostV0CityByCityNameConvoyByIdCloseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s/close", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s/close", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12884,16 +11743,9 @@ func NewPostV0CityByCityNameConvoyByIdCloseRequest(server string, cityName strin
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12912,33 +11764,14 @@ func NewPostV0CityByCityNameConvoyByIdRemoveRequest(server string, cityName stri
 
 // NewPostV0CityByCityNameConvoyByIdRemoveRequestWithBody generates requests for PostV0CityByCityNameConvoyByIdRemove with any type of body
 func NewPostV0CityByCityNameConvoyByIdRemoveRequestWithBody(server string, cityName string, id string, params *PostV0CityByCityNameConvoyByIdRemoveParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoy/%s/remove", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoy/%s/remove", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -12951,16 +11784,9 @@ func NewPostV0CityByCityNameConvoyByIdRemoveRequestWithBody(server string, cityN
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -12968,97 +11794,27 @@ func NewPostV0CityByCityNameConvoyByIdRemoveRequestWithBody(server string, cityN
 
 // NewGetV0CityByCityNameConvoysRequest generates requests for GetV0CityByCityNameConvoys
 func NewGetV0CityByCityNameConvoysRequest(server string, cityName string, params *GetV0CityByCityNameConvoysParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoys", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoys", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "cursor", Value: params.Cursor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Cursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -13083,26 +11839,13 @@ func NewCreateConvoyRequest(server string, cityName string, params *CreateConvoy
 
 // NewCreateConvoyRequestWithBody generates requests for CreateConvoy with any type of body
 func NewCreateConvoyRequestWithBody(server string, cityName string, params *CreateConvoyParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/convoys", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/convoys", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13115,16 +11858,9 @@ func NewCreateConvoyRequestWithBody(server string, cityName string, params *Crea
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13132,145 +11868,30 @@ func NewCreateConvoyRequestWithBody(server string, cityName string, params *Crea
 
 // NewGetV0CityByCityNameEventsRequest generates requests for GetV0CityByCityNameEvents
 func NewGetV0CityByCityNameEventsRequest(server string, cityName string, params *GetV0CityByCityNameEventsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/events", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/events", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "cursor", Value: params.Cursor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+			{Style: "form", Explode: false, Name: "type", Value: params.Type, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "actor", Value: params.Actor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "since", Value: params.Since, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Cursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Type != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "type", *params.Type, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Actor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "actor", *params.Actor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Since != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "since", *params.Since, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -13295,26 +11916,13 @@ func NewEmitEventRequest(server string, cityName string, params *EmitEventParams
 
 // NewEmitEventRequestWithBody generates requests for EmitEvent with any type of body
 func NewEmitEventRequestWithBody(server string, cityName string, params *EmitEventParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/events", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/events", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13327,16 +11935,9 @@ func NewEmitEventRequestWithBody(server string, cityName string, params *EmitEve
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13344,49 +11945,24 @@ func NewEmitEventRequestWithBody(server string, cityName string, params *EmitEve
 
 // NewStreamEventsRequest generates requests for StreamEvents
 func NewStreamEventsRequest(server string, cityName string, params *StreamEventsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/events/stream", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/events/stream", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.AfterSeq != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "after_seq", *params.AfterSeq, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "after_seq", Value: params.AfterSeq, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -13396,18 +11972,11 @@ func NewStreamEventsRequest(server string, cityName string, params *StreamEvents
 	}
 
 	if params != nil {
-
 		if params.LastEventID != nil {
-			var headerParam0 string
-
-			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Last-Event-ID", *params.LastEventID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
+			if err := setSimpleHeader(req, "Last-Event-ID", *params.LastEventID); err != nil {
 				return nil, err
 			}
-
-			req.Header.Set("Last-Event-ID", headerParam0)
 		}
-
 	}
 
 	return req, nil
@@ -13426,26 +11995,13 @@ func NewDeleteV0CityByCityNameExtmsgAdaptersRequest(server string, cityName stri
 
 // NewDeleteV0CityByCityNameExtmsgAdaptersRequestWithBody generates requests for DeleteV0CityByCityNameExtmsgAdapters with any type of body
 func NewDeleteV0CityByCityNameExtmsgAdaptersRequestWithBody(server string, cityName string, params *DeleteV0CityByCityNameExtmsgAdaptersParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13458,16 +12014,9 @@ func NewDeleteV0CityByCityNameExtmsgAdaptersRequestWithBody(server string, cityN
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13475,26 +12024,13 @@ func NewDeleteV0CityByCityNameExtmsgAdaptersRequestWithBody(server string, cityN
 
 // NewGetV0CityByCityNameExtmsgAdaptersRequest generates requests for GetV0CityByCityNameExtmsgAdapters
 func NewGetV0CityByCityNameExtmsgAdaptersRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13520,26 +12056,13 @@ func NewRegisterExtmsgAdapterRequest(server string, cityName string, params *Reg
 
 // NewRegisterExtmsgAdapterRequestWithBody generates requests for RegisterExtmsgAdapter with any type of body
 func NewRegisterExtmsgAdapterRequestWithBody(server string, cityName string, params *RegisterExtmsgAdapterParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/adapters", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13552,16 +12075,9 @@ func NewRegisterExtmsgAdapterRequestWithBody(server string, cityName string, par
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13580,26 +12096,13 @@ func NewPostV0CityByCityNameExtmsgBindRequest(server string, cityName string, pa
 
 // NewPostV0CityByCityNameExtmsgBindRequestWithBody generates requests for PostV0CityByCityNameExtmsgBind with any type of body
 func NewPostV0CityByCityNameExtmsgBindRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgBindParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/bind", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/bind", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13612,16 +12115,9 @@ func NewPostV0CityByCityNameExtmsgBindRequestWithBody(server string, cityName st
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13629,49 +12125,24 @@ func NewPostV0CityByCityNameExtmsgBindRequestWithBody(server string, cityName st
 
 // NewGetV0CityByCityNameExtmsgBindingsRequest generates requests for GetV0CityByCityNameExtmsgBindings
 func NewGetV0CityByCityNameExtmsgBindingsRequest(server string, cityName string, params *GetV0CityByCityNameExtmsgBindingsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/bindings", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/bindings", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.SessionId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "session_id", *params.SessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "session_id", Value: params.SessionId, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -13685,113 +12156,28 @@ func NewGetV0CityByCityNameExtmsgBindingsRequest(server string, cityName string,
 
 // NewGetV0CityByCityNameExtmsgGroupsRequest generates requests for GetV0CityByCityNameExtmsgGroups
 func NewGetV0CityByCityNameExtmsgGroupsRequest(server string, cityName string, params *GetV0CityByCityNameExtmsgGroupsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/groups", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/groups", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_id", *params.ScopeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_id", Value: params.ScopeId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "provider", Value: params.Provider, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "account_id", Value: params.AccountId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "conversation_id", Value: params.ConversationId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "kind", Value: params.Kind, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Provider != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "provider", *params.Provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.AccountId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "account_id", *params.AccountId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.ConversationId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "conversation_id", *params.ConversationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Kind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -13816,26 +12202,13 @@ func NewEnsureExtmsgGroupRequest(server string, cityName string, params *EnsureE
 
 // NewEnsureExtmsgGroupRequestWithBody generates requests for EnsureExtmsgGroup with any type of body
 func NewEnsureExtmsgGroupRequestWithBody(server string, cityName string, params *EnsureExtmsgGroupParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/groups", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/groups", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13848,16 +12221,9 @@ func NewEnsureExtmsgGroupRequestWithBody(server string, cityName string, params 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13876,26 +12242,13 @@ func NewPostV0CityByCityNameExtmsgInboundRequest(server string, cityName string,
 
 // NewPostV0CityByCityNameExtmsgInboundRequestWithBody generates requests for PostV0CityByCityNameExtmsgInbound with any type of body
 func NewPostV0CityByCityNameExtmsgInboundRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgInboundParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/inbound", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/inbound", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13908,16 +12261,9 @@ func NewPostV0CityByCityNameExtmsgInboundRequestWithBody(server string, cityName
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13936,26 +12282,13 @@ func NewPostV0CityByCityNameExtmsgOutboundRequest(server string, cityName string
 
 // NewPostV0CityByCityNameExtmsgOutboundRequestWithBody generates requests for PostV0CityByCityNameExtmsgOutbound with any type of body
 func NewPostV0CityByCityNameExtmsgOutboundRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgOutboundParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/outbound", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/outbound", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -13968,16 +12301,9 @@ func NewPostV0CityByCityNameExtmsgOutboundRequestWithBody(server string, cityNam
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -13996,26 +12322,13 @@ func NewDeleteV0CityByCityNameExtmsgParticipantsRequest(server string, cityName 
 
 // NewDeleteV0CityByCityNameExtmsgParticipantsRequestWithBody generates requests for DeleteV0CityByCityNameExtmsgParticipants with any type of body
 func NewDeleteV0CityByCityNameExtmsgParticipantsRequestWithBody(server string, cityName string, params *DeleteV0CityByCityNameExtmsgParticipantsParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/participants", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/participants", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -14028,16 +12341,9 @@ func NewDeleteV0CityByCityNameExtmsgParticipantsRequestWithBody(server string, c
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -14056,26 +12362,13 @@ func NewPostV0CityByCityNameExtmsgParticipantsRequest(server string, cityName st
 
 // NewPostV0CityByCityNameExtmsgParticipantsRequestWithBody generates requests for PostV0CityByCityNameExtmsgParticipants with any type of body
 func NewPostV0CityByCityNameExtmsgParticipantsRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgParticipantsParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/participants", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/participants", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -14088,16 +12381,9 @@ func NewPostV0CityByCityNameExtmsgParticipantsRequestWithBody(server string, cit
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -14105,129 +12391,29 @@ func NewPostV0CityByCityNameExtmsgParticipantsRequestWithBody(server string, cit
 
 // NewGetV0CityByCityNameExtmsgTranscriptRequest generates requests for GetV0CityByCityNameExtmsgTranscript
 func NewGetV0CityByCityNameExtmsgTranscriptRequest(server string, cityName string, params *GetV0CityByCityNameExtmsgTranscriptParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/transcript", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/transcript", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_id", *params.ScopeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_id", Value: params.ScopeId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "provider", Value: params.Provider, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "account_id", Value: params.AccountId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "conversation_id", Value: params.ConversationId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "parent_conversation_id", Value: params.ParentConversationId, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "kind", Value: params.Kind, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Provider != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "provider", *params.Provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.AccountId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "account_id", *params.AccountId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.ConversationId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "conversation_id", *params.ConversationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.ParentConversationId != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "parent_conversation_id", *params.ParentConversationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Kind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14252,26 +12438,13 @@ func NewPostV0CityByCityNameExtmsgTranscriptAckRequest(server string, cityName s
 
 // NewPostV0CityByCityNameExtmsgTranscriptAckRequestWithBody generates requests for PostV0CityByCityNameExtmsgTranscriptAck with any type of body
 func NewPostV0CityByCityNameExtmsgTranscriptAckRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgTranscriptAckParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/transcript/ack", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/transcript/ack", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -14284,16 +12457,9 @@ func NewPostV0CityByCityNameExtmsgTranscriptAckRequestWithBody(server string, ci
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -14312,26 +12478,13 @@ func NewPostV0CityByCityNameExtmsgUnbindRequest(server string, cityName string, 
 
 // NewPostV0CityByCityNameExtmsgUnbindRequestWithBody generates requests for PostV0CityByCityNameExtmsgUnbind with any type of body
 func NewPostV0CityByCityNameExtmsgUnbindRequestWithBody(server string, cityName string, params *PostV0CityByCityNameExtmsgUnbindParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/extmsg/unbind", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/extmsg/unbind", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -14344,16 +12497,9 @@ func NewPostV0CityByCityNameExtmsgUnbindRequestWithBody(server string, cityName 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -14361,84 +12507,27 @@ func NewPostV0CityByCityNameExtmsgUnbindRequestWithBody(server string, cityName 
 
 // NewGetV0CityByCityNameFormulaByNameRequest generates requests for GetV0CityByCityNameFormulaByName
 func NewGetV0CityByCityNameFormulaByNameRequest(server string, cityName string, name string, params *GetV0CityByCityNameFormulaByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formula/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formula/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if queryFrag, err := runtime.StyleParamWithOptions("form", false, "target", params.Target, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "target", Value: params.Target, Type: "string", Format: ""},
+		}); err != nil {
 			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
-				}
-			}
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14452,65 +12541,25 @@ func NewGetV0CityByCityNameFormulaByNameRequest(server string, cityName string, 
 
 // NewGetV0CityByCityNameFormulasRequest generates requests for GetV0CityByCityNameFormulas
 func NewGetV0CityByCityNameFormulasRequest(server string, cityName string, params *GetV0CityByCityNameFormulasParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formulas", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formulas", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14524,81 +12573,26 @@ func NewGetV0CityByCityNameFormulasRequest(server string, cityName string, param
 
 // NewGetV0CityByCityNameFormulasFeedRequest generates requests for GetV0CityByCityNameFormulasFeed
 func NewGetV0CityByCityNameFormulasFeedRequest(server string, cityName string, params *GetV0CityByCityNameFormulasFeedParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formulas/feed", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formulas/feed", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14612,84 +12606,27 @@ func NewGetV0CityByCityNameFormulasFeedRequest(server string, cityName string, p
 
 // NewGetV0CityByCityNameFormulasByNameRequest generates requests for GetV0CityByCityNameFormulasByName
 func NewGetV0CityByCityNameFormulasByNameRequest(server string, cityName string, name string, params *GetV0CityByCityNameFormulasByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formulas/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formulas/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if queryFrag, err := runtime.StyleParamWithOptions("form", false, "target", params.Target, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "target", Value: params.Target, Type: "string", Format: ""},
+		}); err != nil {
 			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
-				}
-			}
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14714,33 +12651,14 @@ func NewPostV0CityByCityNameFormulasByNamePreviewRequest(server string, cityName
 
 // NewPostV0CityByCityNameFormulasByNamePreviewRequestWithBody generates requests for PostV0CityByCityNameFormulasByNamePreview with any type of body
 func NewPostV0CityByCityNameFormulasByNamePreviewRequestWithBody(server string, cityName string, name string, params *PostV0CityByCityNameFormulasByNamePreviewParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formulas/%s/preview", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formulas/%s/preview", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -14753,16 +12671,9 @@ func NewPostV0CityByCityNameFormulasByNamePreviewRequestWithBody(server string, 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -14770,88 +12681,27 @@ func NewPostV0CityByCityNameFormulasByNamePreviewRequestWithBody(server string, 
 
 // NewGetV0CityByCityNameFormulasByNameRunsRequest generates requests for GetV0CityByCityNameFormulasByNameRuns
 func NewGetV0CityByCityNameFormulasByNameRunsRequest(server string, cityName string, name string, params *GetV0CityByCityNameFormulasByNameRunsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/formulas/%s/runs", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/formulas/%s/runs", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -14865,26 +12715,13 @@ func NewGetV0CityByCityNameFormulasByNameRunsRequest(server string, cityName str
 
 // NewGetV0CityByCityNameHealthRequest generates requests for GetV0CityByCityNameHealth
 func NewGetV0CityByCityNameHealthRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/health", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/health", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -14899,145 +12736,30 @@ func NewGetV0CityByCityNameHealthRequest(server string, cityName string) (*http.
 
 // NewGetV0CityByCityNameMailRequest generates requests for GetV0CityByCityNameMail
 func NewGetV0CityByCityNameMailRequest(server string, cityName string, params *GetV0CityByCityNameMailParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "cursor", Value: params.Cursor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+			{Style: "form", Explode: false, Name: "agent", Value: params.Agent, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "status", Value: params.Status, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Cursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Agent != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "agent", *params.Agent, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Status != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15062,26 +12784,13 @@ func NewSendMailRequest(server string, cityName string, params *SendMailParams, 
 
 // NewSendMailRequestWithBody generates requests for SendMail with any type of body
 func NewSendMailRequestWithBody(server string, cityName string, params *SendMailParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -15094,27 +12803,14 @@ func NewSendMailRequestWithBody(server string, cityName string, params *SendMail
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 		if params.IdempotencyKey != nil {
-			var headerParam1 string
-
-			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
+			if err := setSimpleHeader(req, "Idempotency-Key", *params.IdempotencyKey); err != nil {
 				return nil, err
 			}
-
-			req.Header.Set("Idempotency-Key", headerParam1)
 		}
-
 	}
 
 	return req, nil
@@ -15122,65 +12818,25 @@ func NewSendMailRequestWithBody(server string, cityName string, params *SendMail
 
 // NewGetV0CityByCityNameMailCountRequest generates requests for GetV0CityByCityNameMailCount
 func NewGetV0CityByCityNameMailCountRequest(server string, cityName string, params *GetV0CityByCityNameMailCountParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/count", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/count", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Agent != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "agent", *params.Agent, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "agent", Value: params.Agent, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15194,56 +12850,25 @@ func NewGetV0CityByCityNameMailCountRequest(server string, cityName string, para
 
 // NewGetV0CityByCityNameMailThreadByIdRequest generates requests for GetV0CityByCityNameMailThreadById
 func NewGetV0CityByCityNameMailThreadByIdRequest(server string, cityName string, id string, params *GetV0CityByCityNameMailThreadByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/thread/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/thread/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15257,56 +12882,25 @@ func NewGetV0CityByCityNameMailThreadByIdRequest(server string, cityName string,
 
 // NewDeleteV0CityByCityNameMailByIdRequest generates requests for DeleteV0CityByCityNameMailById
 func NewDeleteV0CityByCityNameMailByIdRequest(server string, cityName string, id string, params *DeleteV0CityByCityNameMailByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15316,16 +12910,9 @@ func NewDeleteV0CityByCityNameMailByIdRequest(server string, cityName string, id
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15333,56 +12920,25 @@ func NewDeleteV0CityByCityNameMailByIdRequest(server string, cityName string, id
 
 // NewGetV0CityByCityNameMailByIdRequest generates requests for GetV0CityByCityNameMailById
 func NewGetV0CityByCityNameMailByIdRequest(server string, cityName string, id string, params *GetV0CityByCityNameMailByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15396,56 +12952,25 @@ func NewGetV0CityByCityNameMailByIdRequest(server string, cityName string, id st
 
 // NewPostV0CityByCityNameMailByIdArchiveRequest generates requests for PostV0CityByCityNameMailByIdArchive
 func NewPostV0CityByCityNameMailByIdArchiveRequest(server string, cityName string, id string, params *PostV0CityByCityNameMailByIdArchiveParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s/archive", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s/archive", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15455,16 +12980,9 @@ func NewPostV0CityByCityNameMailByIdArchiveRequest(server string, cityName strin
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15472,56 +12990,25 @@ func NewPostV0CityByCityNameMailByIdArchiveRequest(server string, cityName strin
 
 // NewPostV0CityByCityNameMailByIdMarkUnreadRequest generates requests for PostV0CityByCityNameMailByIdMarkUnread
 func NewPostV0CityByCityNameMailByIdMarkUnreadRequest(server string, cityName string, id string, params *PostV0CityByCityNameMailByIdMarkUnreadParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s/mark-unread", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s/mark-unread", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15531,16 +13018,9 @@ func NewPostV0CityByCityNameMailByIdMarkUnreadRequest(server string, cityName st
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15548,56 +13028,25 @@ func NewPostV0CityByCityNameMailByIdMarkUnreadRequest(server string, cityName st
 
 // NewPostV0CityByCityNameMailByIdReadRequest generates requests for PostV0CityByCityNameMailByIdRead
 func NewPostV0CityByCityNameMailByIdReadRequest(server string, cityName string, id string, params *PostV0CityByCityNameMailByIdReadParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s/read", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s/read", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15607,16 +13056,9 @@ func NewPostV0CityByCityNameMailByIdReadRequest(server string, cityName string, 
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15635,56 +13077,25 @@ func NewReplyMailRequest(server string, cityName string, id string, params *Repl
 
 // NewReplyMailRequestWithBody generates requests for ReplyMail with any type of body
 func NewReplyMailRequestWithBody(server string, cityName string, id string, params *ReplyMailParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/mail/%s/reply", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/mail/%s/reply", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Rig != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "rig", *params.Rig, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "rig", Value: params.Rig, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15696,16 +13107,9 @@ func NewReplyMailRequestWithBody(server string, cityName string, id string, para
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15713,56 +13117,25 @@ func NewReplyMailRequestWithBody(server string, cityName string, id string, para
 
 // NewGetV0CityByCityNameOrderHistoryByBeadIdRequest generates requests for GetV0CityByCityNameOrderHistoryByBeadId
 func NewGetV0CityByCityNameOrderHistoryByBeadIdRequest(server string, cityName string, beadId string, params *GetV0CityByCityNameOrderHistoryByBeadIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "bead_id", Value: beadId},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "bead_id", beadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/order/history/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/order/history/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.StoreRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "store_ref", *params.StoreRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "store_ref", Value: params.StoreRef, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -15776,33 +13149,14 @@ func NewGetV0CityByCityNameOrderHistoryByBeadIdRequest(server string, cityName s
 
 // NewGetV0CityByCityNameOrderByNameRequest generates requests for GetV0CityByCityNameOrderByName
 func NewGetV0CityByCityNameOrderByNameRequest(server string, cityName string, name string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/order/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/order/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -15817,33 +13171,14 @@ func NewGetV0CityByCityNameOrderByNameRequest(server string, cityName string, na
 
 // NewPostV0CityByCityNameOrderByNameDisableRequest generates requests for PostV0CityByCityNameOrderByNameDisable
 func NewPostV0CityByCityNameOrderByNameDisableRequest(server string, cityName string, name string, params *PostV0CityByCityNameOrderByNameDisableParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/order/%s/disable", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/order/%s/disable", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -15854,16 +13189,9 @@ func NewPostV0CityByCityNameOrderByNameDisableRequest(server string, cityName st
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15871,33 +13199,14 @@ func NewPostV0CityByCityNameOrderByNameDisableRequest(server string, cityName st
 
 // NewPostV0CityByCityNameOrderByNameEnableRequest generates requests for PostV0CityByCityNameOrderByNameEnable
 func NewPostV0CityByCityNameOrderByNameEnableRequest(server string, cityName string, name string, params *PostV0CityByCityNameOrderByNameEnableParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/order/%s/enable", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/order/%s/enable", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -15908,16 +13217,9 @@ func NewPostV0CityByCityNameOrderByNameEnableRequest(server string, cityName str
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -15925,26 +13227,13 @@ func NewPostV0CityByCityNameOrderByNameEnableRequest(server string, cityName str
 
 // NewGetV0CityByCityNameOrdersRequest generates requests for GetV0CityByCityNameOrders
 func NewGetV0CityByCityNameOrdersRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/orders", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/orders", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -15959,49 +13248,24 @@ func NewGetV0CityByCityNameOrdersRequest(server string, cityName string) (*http.
 
 // NewGetV0CityByCityNameOrdersCheckRequest generates requests for GetV0CityByCityNameOrdersCheck
 func NewGetV0CityByCityNameOrdersCheckRequest(server string, cityName string, params *GetV0CityByCityNameOrdersCheckParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/orders/check", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/orders/check", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Fresh != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "fresh", *params.Fresh, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "fresh", Value: params.Fresh, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -16015,81 +13279,26 @@ func NewGetV0CityByCityNameOrdersCheckRequest(server string, cityName string, pa
 
 // NewGetV0CityByCityNameOrdersFeedRequest generates requests for GetV0CityByCityNameOrdersFeed
 func NewGetV0CityByCityNameOrdersFeedRequest(server string, cityName string, params *GetV0CityByCityNameOrdersFeedParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/orders/feed", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/orders/feed", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -16103,77 +13312,26 @@ func NewGetV0CityByCityNameOrdersFeedRequest(server string, cityName string, par
 
 // NewGetV0CityByCityNameOrdersHistoryRequest generates requests for GetV0CityByCityNameOrdersHistory
 func NewGetV0CityByCityNameOrdersHistoryRequest(server string, cityName string, params *GetV0CityByCityNameOrdersHistoryParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/orders/history", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/orders/history", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scoped_name", params.ScopedName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+			{Style: "form", Explode: false, Name: "before", Value: params.Before, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scoped_name", Value: params.ScopedName, Type: "string", Format: ""},
+		}); err != nil {
 			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
-				}
-			}
 		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Before != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "before", *params.Before, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -16187,26 +13345,13 @@ func NewGetV0CityByCityNameOrdersHistoryRequest(server string, cityName string, 
 
 // NewGetV0CityByCityNamePacksRequest generates requests for GetV0CityByCityNamePacks
 func NewGetV0CityByCityNamePacksRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/packs", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/packs", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16221,33 +13366,14 @@ func NewGetV0CityByCityNamePacksRequest(server string, cityName string) (*http.R
 
 // NewDeleteV0CityByCityNamePatchesAgentByBaseRequest generates requests for DeleteV0CityByCityNamePatchesAgentByBase
 func NewDeleteV0CityByCityNamePatchesAgentByBaseRequest(server string, cityName string, base string, params *DeleteV0CityByCityNamePatchesAgentByBaseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agent/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agent/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16258,16 +13384,9 @@ func NewDeleteV0CityByCityNamePatchesAgentByBaseRequest(server string, cityName 
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16275,33 +13394,14 @@ func NewDeleteV0CityByCityNamePatchesAgentByBaseRequest(server string, cityName 
 
 // NewGetV0CityByCityNamePatchesAgentByBaseRequest generates requests for GetV0CityByCityNamePatchesAgentByBase
 func NewGetV0CityByCityNamePatchesAgentByBaseRequest(server string, cityName string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agent/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agent/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16316,40 +13416,15 @@ func NewGetV0CityByCityNamePatchesAgentByBaseRequest(server string, cityName str
 
 // NewDeleteV0CityByCityNamePatchesAgentByDirByBaseRequest generates requests for DeleteV0CityByCityNamePatchesAgentByDirByBase
 func NewDeleteV0CityByCityNamePatchesAgentByDirByBaseRequest(server string, cityName string, dir string, base string, params *DeleteV0CityByCityNamePatchesAgentByDirByBaseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -16360,16 +13435,9 @@ func NewDeleteV0CityByCityNamePatchesAgentByDirByBaseRequest(server string, city
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16377,40 +13445,15 @@ func NewDeleteV0CityByCityNamePatchesAgentByDirByBaseRequest(server string, city
 
 // NewGetV0CityByCityNamePatchesAgentByDirByBaseRequest generates requests for GetV0CityByCityNamePatchesAgentByDirByBase
 func NewGetV0CityByCityNamePatchesAgentByDirByBaseRequest(server string, cityName string, dir string, base string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "dir", Value: dir},
+		pathValue{Name: "base", Value: base},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "dir", dir, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "base", base, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agent/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agent/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -16425,26 +13468,13 @@ func NewGetV0CityByCityNamePatchesAgentByDirByBaseRequest(server string, cityNam
 
 // NewGetV0CityByCityNamePatchesAgentsRequest generates requests for GetV0CityByCityNamePatchesAgents
 func NewGetV0CityByCityNamePatchesAgentsRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agents", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agents", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16470,26 +13500,13 @@ func NewPutV0CityByCityNamePatchesAgentsRequest(server string, cityName string, 
 
 // NewPutV0CityByCityNamePatchesAgentsRequestWithBody generates requests for PutV0CityByCityNamePatchesAgents with any type of body
 func NewPutV0CityByCityNamePatchesAgentsRequestWithBody(server string, cityName string, params *PutV0CityByCityNamePatchesAgentsParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/agents", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/agents", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16502,16 +13519,9 @@ func NewPutV0CityByCityNamePatchesAgentsRequestWithBody(server string, cityName 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16519,33 +13529,14 @@ func NewPutV0CityByCityNamePatchesAgentsRequestWithBody(server string, cityName 
 
 // NewDeleteV0CityByCityNamePatchesProviderByNameRequest generates requests for DeleteV0CityByCityNamePatchesProviderByName
 func NewDeleteV0CityByCityNamePatchesProviderByNameRequest(server string, cityName string, name string, params *DeleteV0CityByCityNamePatchesProviderByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/provider/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/provider/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16556,16 +13547,9 @@ func NewDeleteV0CityByCityNamePatchesProviderByNameRequest(server string, cityNa
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16573,33 +13557,14 @@ func NewDeleteV0CityByCityNamePatchesProviderByNameRequest(server string, cityNa
 
 // NewGetV0CityByCityNamePatchesProviderByNameRequest generates requests for GetV0CityByCityNamePatchesProviderByName
 func NewGetV0CityByCityNamePatchesProviderByNameRequest(server string, cityName string, name string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/provider/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/provider/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16614,26 +13579,13 @@ func NewGetV0CityByCityNamePatchesProviderByNameRequest(server string, cityName 
 
 // NewGetV0CityByCityNamePatchesProvidersRequest generates requests for GetV0CityByCityNamePatchesProviders
 func NewGetV0CityByCityNamePatchesProvidersRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/providers", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/providers", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16659,26 +13611,13 @@ func NewPutV0CityByCityNamePatchesProvidersRequest(server string, cityName strin
 
 // NewPutV0CityByCityNamePatchesProvidersRequestWithBody generates requests for PutV0CityByCityNamePatchesProviders with any type of body
 func NewPutV0CityByCityNamePatchesProvidersRequestWithBody(server string, cityName string, params *PutV0CityByCityNamePatchesProvidersParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/providers", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/providers", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16691,16 +13630,9 @@ func NewPutV0CityByCityNamePatchesProvidersRequestWithBody(server string, cityNa
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16708,33 +13640,14 @@ func NewPutV0CityByCityNamePatchesProvidersRequestWithBody(server string, cityNa
 
 // NewDeleteV0CityByCityNamePatchesRigByNameRequest generates requests for DeleteV0CityByCityNamePatchesRigByName
 func NewDeleteV0CityByCityNamePatchesRigByNameRequest(server string, cityName string, name string, params *DeleteV0CityByCityNamePatchesRigByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/rig/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/rig/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16745,16 +13658,9 @@ func NewDeleteV0CityByCityNamePatchesRigByNameRequest(server string, cityName st
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16762,33 +13668,14 @@ func NewDeleteV0CityByCityNamePatchesRigByNameRequest(server string, cityName st
 
 // NewGetV0CityByCityNamePatchesRigByNameRequest generates requests for GetV0CityByCityNamePatchesRigByName
 func NewGetV0CityByCityNamePatchesRigByNameRequest(server string, cityName string, name string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/rig/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/rig/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -16803,26 +13690,13 @@ func NewGetV0CityByCityNamePatchesRigByNameRequest(server string, cityName strin
 
 // NewGetV0CityByCityNamePatchesRigsRequest generates requests for GetV0CityByCityNamePatchesRigs
 func NewGetV0CityByCityNamePatchesRigsRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/rigs", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/rigs", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16848,26 +13722,13 @@ func NewPutV0CityByCityNamePatchesRigsRequest(server string, cityName string, pa
 
 // NewPutV0CityByCityNamePatchesRigsRequestWithBody generates requests for PutV0CityByCityNamePatchesRigs with any type of body
 func NewPutV0CityByCityNamePatchesRigsRequestWithBody(server string, cityName string, params *PutV0CityByCityNamePatchesRigsParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/patches/rigs", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/patches/rigs", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -16880,16 +13741,9 @@ func NewPutV0CityByCityNamePatchesRigsRequestWithBody(server string, cityName st
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -16897,65 +13751,25 @@ func NewPutV0CityByCityNamePatchesRigsRequestWithBody(server string, cityName st
 
 // NewGetV0CityByCityNameProviderReadinessRequest generates requests for GetV0CityByCityNameProviderReadiness
 func NewGetV0CityByCityNameProviderReadinessRequest(server string, cityName string, params *GetV0CityByCityNameProviderReadinessParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/provider-readiness", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/provider-readiness", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Providers != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "providers", *params.Providers, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "providers", Value: params.Providers, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "fresh", Value: params.Fresh, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Fresh != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "fresh", *params.Fresh, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -16969,33 +13783,14 @@ func NewGetV0CityByCityNameProviderReadinessRequest(server string, cityName stri
 
 // NewDeleteV0CityByCityNameProviderByNameRequest generates requests for DeleteV0CityByCityNameProviderByName
 func NewDeleteV0CityByCityNameProviderByNameRequest(server string, cityName string, name string, params *DeleteV0CityByCityNameProviderByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/provider/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/provider/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17006,16 +13801,9 @@ func NewDeleteV0CityByCityNameProviderByNameRequest(server string, cityName stri
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17023,33 +13811,14 @@ func NewDeleteV0CityByCityNameProviderByNameRequest(server string, cityName stri
 
 // NewGetV0CityByCityNameProviderByNameRequest generates requests for GetV0CityByCityNameProviderByName
 func NewGetV0CityByCityNameProviderByNameRequest(server string, cityName string, name string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/provider/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/provider/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17075,33 +13844,14 @@ func NewPatchV0CityByCityNameProviderByNameRequest(server string, cityName strin
 
 // NewPatchV0CityByCityNameProviderByNameRequestWithBody generates requests for PatchV0CityByCityNameProviderByName with any type of body
 func NewPatchV0CityByCityNameProviderByNameRequestWithBody(server string, cityName string, name string, params *PatchV0CityByCityNameProviderByNameParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/provider/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/provider/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17114,16 +13864,9 @@ func NewPatchV0CityByCityNameProviderByNameRequestWithBody(server string, cityNa
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17131,26 +13874,13 @@ func NewPatchV0CityByCityNameProviderByNameRequestWithBody(server string, cityNa
 
 // NewGetV0CityByCityNameProvidersRequest generates requests for GetV0CityByCityNameProviders
 func NewGetV0CityByCityNameProvidersRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/providers", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/providers", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -17176,26 +13906,13 @@ func NewCreateProviderRequest(server string, cityName string, params *CreateProv
 
 // NewCreateProviderRequestWithBody generates requests for CreateProvider with any type of body
 func NewCreateProviderRequestWithBody(server string, cityName string, params *CreateProviderParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/providers", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/providers", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -17208,16 +13925,9 @@ func NewCreateProviderRequestWithBody(server string, cityName string, params *Cr
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17225,26 +13935,13 @@ func NewCreateProviderRequestWithBody(server string, cityName string, params *Cr
 
 // NewGetV0CityByCityNameProvidersPublicRequest generates requests for GetV0CityByCityNameProvidersPublic
 func NewGetV0CityByCityNameProvidersPublicRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/providers/public", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/providers/public", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -17259,65 +13956,25 @@ func NewGetV0CityByCityNameProvidersPublicRequest(server string, cityName string
 
 // NewGetV0CityByCityNameReadinessRequest generates requests for GetV0CityByCityNameReadiness
 func NewGetV0CityByCityNameReadinessRequest(server string, cityName string, params *GetV0CityByCityNameReadinessParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/readiness", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/readiness", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Items != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "items", *params.Items, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "items", Value: params.Items, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "fresh", Value: params.Fresh, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Fresh != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "fresh", *params.Fresh, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -17331,33 +13988,14 @@ func NewGetV0CityByCityNameReadinessRequest(server string, cityName string, para
 
 // NewDeleteV0CityByCityNameRigByNameRequest generates requests for DeleteV0CityByCityNameRigByName
 func NewDeleteV0CityByCityNameRigByNameRequest(server string, cityName string, name string, params *DeleteV0CityByCityNameRigByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rig/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rig/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17368,16 +14006,9 @@ func NewDeleteV0CityByCityNameRigByNameRequest(server string, cityName string, n
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17385,56 +14016,25 @@ func NewDeleteV0CityByCityNameRigByNameRequest(server string, cityName string, n
 
 // NewGetV0CityByCityNameRigByNameRequest generates requests for GetV0CityByCityNameRigByName
 func NewGetV0CityByCityNameRigByNameRequest(server string, cityName string, name string, params *GetV0CityByCityNameRigByNameParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rig/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rig/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Git != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "git", *params.Git, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "git", Value: params.Git, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -17459,33 +14059,14 @@ func NewPatchV0CityByCityNameRigByNameRequest(server string, cityName string, na
 
 // NewPatchV0CityByCityNameRigByNameRequestWithBody generates requests for PatchV0CityByCityNameRigByName with any type of body
 func NewPatchV0CityByCityNameRigByNameRequestWithBody(server string, cityName string, name string, params *PatchV0CityByCityNameRigByNameParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rig/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rig/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17498,16 +14079,9 @@ func NewPatchV0CityByCityNameRigByNameRequestWithBody(server string, cityName st
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17515,40 +14089,15 @@ func NewPatchV0CityByCityNameRigByNameRequestWithBody(server string, cityName st
 
 // NewPostV0CityByCityNameRigByNameByActionRequest generates requests for PostV0CityByCityNameRigByNameByAction
 func NewPostV0CityByCityNameRigByNameByActionRequest(server string, cityName string, name string, action string, params *PostV0CityByCityNameRigByNameByActionParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+		pathValue{Name: "action", Value: action},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "action", action, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rig/%s/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rig/%s/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -17559,16 +14108,9 @@ func NewPostV0CityByCityNameRigByNameByActionRequest(server string, cityName str
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17576,81 +14118,26 @@ func NewPostV0CityByCityNameRigByNameByActionRequest(server string, cityName str
 
 // NewGetV0CityByCityNameRigsRequest generates requests for GetV0CityByCityNameRigs
 func NewGetV0CityByCityNameRigsRequest(server string, cityName string, params *GetV0CityByCityNameRigsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rigs", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rigs", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "git", Value: params.Git, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Git != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "git", *params.Git, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -17675,26 +14162,13 @@ func NewCreateRigRequest(server string, cityName string, params *CreateRigParams
 
 // NewCreateRigRequestWithBody generates requests for CreateRig with any type of body
 func NewCreateRigRequestWithBody(server string, cityName string, params *CreateRigParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/rigs", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/rigs", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -17707,16 +14181,9 @@ func NewCreateRigRequestWithBody(server string, cityName string, params *CreateR
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17724,33 +14191,14 @@ func NewCreateRigRequestWithBody(server string, cityName string, params *CreateR
 
 // NewGetV0CityByCityNameServiceByNameRequest generates requests for GetV0CityByCityNameServiceByName
 func NewGetV0CityByCityNameServiceByNameRequest(server string, cityName string, name string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/service/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/service/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17765,33 +14213,14 @@ func NewGetV0CityByCityNameServiceByNameRequest(server string, cityName string, 
 
 // NewPostV0CityByCityNameServiceByNameRestartRequest generates requests for PostV0CityByCityNameServiceByNameRestart
 func NewPostV0CityByCityNameServiceByNameRestartRequest(server string, cityName string, name string, params *PostV0CityByCityNameServiceByNameRestartParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "name", Value: name},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/service/%s/restart", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/service/%s/restart", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17802,16 +14231,9 @@ func NewPostV0CityByCityNameServiceByNameRestartRequest(server string, cityName 
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17819,26 +14241,13 @@ func NewPostV0CityByCityNameServiceByNameRestartRequest(server string, cityName 
 
 // NewGetV0CityByCityNameServicesRequest generates requests for GetV0CityByCityNameServices
 func NewGetV0CityByCityNameServicesRequest(server string, cityName string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/services", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/services", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -17853,56 +14262,25 @@ func NewGetV0CityByCityNameServicesRequest(server string, cityName string) (*htt
 
 // NewGetV0CityByCityNameSessionByIdRequest generates requests for GetV0CityByCityNameSessionById
 func NewGetV0CityByCityNameSessionByIdRequest(server string, cityName string, id string, params *GetV0CityByCityNameSessionByIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Peek != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "peek", *params.Peek, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "peek", Value: params.Peek, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -17927,33 +14305,14 @@ func NewPatchV0CityByCityNameSessionByIdRequest(server string, cityName string, 
 
 // NewPatchV0CityByCityNameSessionByIdRequestWithBody generates requests for PatchV0CityByCityNameSessionById with any type of body
 func NewPatchV0CityByCityNameSessionByIdRequestWithBody(server string, cityName string, id string, params *PatchV0CityByCityNameSessionByIdParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -17966,16 +14325,9 @@ func NewPatchV0CityByCityNameSessionByIdRequestWithBody(server string, cityName 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -17983,33 +14335,14 @@ func NewPatchV0CityByCityNameSessionByIdRequestWithBody(server string, cityName 
 
 // NewGetV0CityByCityNameSessionByIdAgentsRequest generates requests for GetV0CityByCityNameSessionByIdAgents
 func NewGetV0CityByCityNameSessionByIdAgentsRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/agents", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/agents", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18024,40 +14357,15 @@ func NewGetV0CityByCityNameSessionByIdAgentsRequest(server string, cityName stri
 
 // NewGetV0CityByCityNameSessionByIdAgentsByAgentIdRequest generates requests for GetV0CityByCityNameSessionByIdAgentsByAgentId
 func NewGetV0CityByCityNameSessionByIdAgentsByAgentIdRequest(server string, cityName string, id string, agentId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+		pathValue{Name: "agentId", Value: agentId},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "agentId", agentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/agents/%s", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/agents/%s", pathParams[0], pathParams[1], pathParams[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -18072,56 +14380,25 @@ func NewGetV0CityByCityNameSessionByIdAgentsByAgentIdRequest(server string, city
 
 // NewPostV0CityByCityNameSessionByIdCloseRequest generates requests for PostV0CityByCityNameSessionByIdClose
 func NewPostV0CityByCityNameSessionByIdCloseRequest(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdCloseParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/close", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/close", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Delete != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "delete", *params.Delete, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "delete", Value: params.Delete, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -18131,16 +14408,9 @@ func NewPostV0CityByCityNameSessionByIdCloseRequest(server string, cityName stri
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18148,33 +14418,14 @@ func NewPostV0CityByCityNameSessionByIdCloseRequest(server string, cityName stri
 
 // NewPostV0CityByCityNameSessionByIdKillRequest generates requests for PostV0CityByCityNameSessionByIdKill
 func NewPostV0CityByCityNameSessionByIdKillRequest(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdKillParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/kill", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/kill", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18185,16 +14436,9 @@ func NewPostV0CityByCityNameSessionByIdKillRequest(server string, cityName strin
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18213,33 +14457,14 @@ func NewSendSessionMessageRequest(server string, cityName string, id string, par
 
 // NewSendSessionMessageRequestWithBody generates requests for SendSessionMessage with any type of body
 func NewSendSessionMessageRequestWithBody(server string, cityName string, id string, params *SendSessionMessageParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/messages", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/messages", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18252,16 +14477,9 @@ func NewSendSessionMessageRequestWithBody(server string, cityName string, id str
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18269,33 +14487,14 @@ func NewSendSessionMessageRequestWithBody(server string, cityName string, id str
 
 // NewGetV0CityByCityNameSessionByIdPendingRequest generates requests for GetV0CityByCityNameSessionByIdPending
 func NewGetV0CityByCityNameSessionByIdPendingRequest(server string, cityName string, id string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/pending", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/pending", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18321,33 +14520,14 @@ func NewPostV0CityByCityNameSessionByIdRenameRequest(server string, cityName str
 
 // NewPostV0CityByCityNameSessionByIdRenameRequestWithBody generates requests for PostV0CityByCityNameSessionByIdRename with any type of body
 func NewPostV0CityByCityNameSessionByIdRenameRequestWithBody(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdRenameParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/rename", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/rename", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18360,16 +14540,9 @@ func NewPostV0CityByCityNameSessionByIdRenameRequestWithBody(server string, city
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18388,33 +14561,14 @@ func NewRespondSessionRequest(server string, cityName string, id string, params 
 
 // NewRespondSessionRequestWithBody generates requests for RespondSession with any type of body
 func NewRespondSessionRequestWithBody(server string, cityName string, id string, params *RespondSessionParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/respond", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/respond", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18427,16 +14581,9 @@ func NewRespondSessionRequestWithBody(server string, cityName string, id string,
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18444,33 +14591,14 @@ func NewRespondSessionRequestWithBody(server string, cityName string, id string,
 
 // NewPostV0CityByCityNameSessionByIdStopRequest generates requests for PostV0CityByCityNameSessionByIdStop
 func NewPostV0CityByCityNameSessionByIdStopRequest(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdStopParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/stop", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/stop", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18481,16 +14609,9 @@ func NewPostV0CityByCityNameSessionByIdStopRequest(server string, cityName strin
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18498,56 +14619,25 @@ func NewPostV0CityByCityNameSessionByIdStopRequest(server string, cityName strin
 
 // NewStreamSessionRequest generates requests for StreamSession
 func NewStreamSessionRequest(server string, cityName string, id string, params *StreamSessionParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/stream", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/stream", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Format != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "format", *params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "format", Value: params.Format, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -18572,33 +14662,14 @@ func NewSubmitSessionRequest(server string, cityName string, id string, params *
 
 // NewSubmitSessionRequestWithBody generates requests for SubmitSession with any type of body
 func NewSubmitSessionRequestWithBody(server string, cityName string, id string, params *SubmitSessionParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/submit", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/submit", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18611,16 +14682,9 @@ func NewSubmitSessionRequestWithBody(server string, cityName string, id string, 
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18628,33 +14692,14 @@ func NewSubmitSessionRequestWithBody(server string, cityName string, id string, 
 
 // NewPostV0CityByCityNameSessionByIdSuspendRequest generates requests for PostV0CityByCityNameSessionByIdSuspend
 func NewPostV0CityByCityNameSessionByIdSuspendRequest(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdSuspendParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/suspend", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/suspend", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18665,16 +14710,9 @@ func NewPostV0CityByCityNameSessionByIdSuspendRequest(server string, cityName st
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18682,88 +14720,27 @@ func NewPostV0CityByCityNameSessionByIdSuspendRequest(server string, cityName st
 
 // NewGetV0CityByCityNameSessionByIdTranscriptRequest generates requests for GetV0CityByCityNameSessionByIdTranscript
 func NewGetV0CityByCityNameSessionByIdTranscriptRequest(server string, cityName string, id string, params *GetV0CityByCityNameSessionByIdTranscriptParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/transcript", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/transcript", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Tail != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "tail", *params.Tail, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "tail", Value: params.Tail, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "format", Value: params.Format, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "before", Value: params.Before, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Format != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "format", *params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Before != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "before", *params.Before, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -18777,33 +14754,14 @@ func NewGetV0CityByCityNameSessionByIdTranscriptRequest(server string, cityName 
 
 // NewPostV0CityByCityNameSessionByIdWakeRequest generates requests for PostV0CityByCityNameSessionByIdWake
 func NewPostV0CityByCityNameSessionByIdWakeRequest(server string, cityName string, id string, params *PostV0CityByCityNameSessionByIdWakeParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "id", Value: id},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/session/%s/wake", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/session/%s/wake", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
@@ -18814,16 +14772,9 @@ func NewPostV0CityByCityNameSessionByIdWakeRequest(server string, cityName strin
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -18831,113 +14782,28 @@ func NewPostV0CityByCityNameSessionByIdWakeRequest(server string, cityName strin
 
 // NewGetV0CityByCityNameSessionsRequest generates requests for GetV0CityByCityNameSessions
 func NewGetV0CityByCityNameSessionsRequest(server string, cityName string, params *GetV0CityByCityNameSessionsParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/sessions", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/sessions", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Cursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "cursor", Value: params.Cursor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+			{Style: "form", Explode: false, Name: "state", Value: params.State, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "template", Value: params.Template, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "peek", Value: params.Peek, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.State != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "state", *params.State, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Template != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "template", *params.Template, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Peek != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "peek", *params.Peek, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -18962,26 +14828,13 @@ func NewCreateSessionRequest(server string, cityName string, params *CreateSessi
 
 // NewCreateSessionRequestWithBody generates requests for CreateSession with any type of body
 func NewCreateSessionRequestWithBody(server string, cityName string, params *CreateSessionParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/sessions", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/sessions", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -18994,16 +14847,9 @@ func NewCreateSessionRequestWithBody(server string, cityName string, params *Cre
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -19022,26 +14868,13 @@ func NewPostV0CityByCityNameSlingRequest(server string, cityName string, params 
 
 // NewPostV0CityByCityNameSlingRequestWithBody generates requests for PostV0CityByCityNameSling with any type of body
 func NewPostV0CityByCityNameSlingRequestWithBody(server string, cityName string, params *PostV0CityByCityNameSlingParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/sling", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/sling", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -19054,16 +14887,9 @@ func NewPostV0CityByCityNameSlingRequestWithBody(server string, cityName string,
 	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -19071,65 +14897,25 @@ func NewPostV0CityByCityNameSlingRequestWithBody(server string, cityName string,
 
 // NewGetV0CityByCityNameStatusRequest generates requests for GetV0CityByCityNameStatus
 func NewGetV0CityByCityNameStatusRequest(server string, cityName string, params *GetV0CityByCityNameStatusParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/status", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/status", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Index != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "index", *params.Index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "index", Value: params.Index, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "wait", Value: params.Wait, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Wait != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "wait", *params.Wait, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19143,26 +14929,13 @@ func NewGetV0CityByCityNameStatusRequest(server string, cityName string, params 
 
 // NewPostV0CityByCityNameUnregisterRequest generates requests for PostV0CityByCityNameUnregister
 func NewPostV0CityByCityNameUnregisterRequest(server string, cityName string, params *PostV0CityByCityNameUnregisterParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/unregister", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/unregister", pathParams[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -19173,16 +14946,9 @@ func NewPostV0CityByCityNameUnregisterRequest(server string, cityName string, pa
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -19190,88 +14956,27 @@ func NewPostV0CityByCityNameUnregisterRequest(server string, cityName string, pa
 
 // NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest generates requests for DeleteV0CityByCityNameWorkflowByWorkflowId
 func NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityName string, workflowId string, params *DeleteV0CityByCityNameWorkflowByWorkflowIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "workflow_id", Value: workflowId},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "workflow_id", workflowId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/workflow/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/workflow/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "delete", Value: params.Delete, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Delete != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "delete", *params.Delete, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19281,16 +14986,9 @@ func NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityNam
 	}
 
 	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
+		if err := setSimpleHeader(req, "X-GC-Request", params.XGCRequest); err != nil {
 			return nil, err
 		}
-
-		req.Header.Set("X-GC-Request", headerParam0)
-
 	}
 
 	return req, nil
@@ -19298,72 +14996,26 @@ func NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityNam
 
 // NewGetV0CityByCityNameWorkflowByWorkflowIdRequest generates requests for GetV0CityByCityNameWorkflowByWorkflowId
 func NewGetV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityName string, workflowId string, params *GetV0CityByCityNameWorkflowByWorkflowIdParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	pathParams, err := encodeSimplePaths(
+		pathValue{Name: "cityName", Value: cityName},
+		pathValue{Name: "workflow_id", Value: workflowId},
+	)
 	if err != nil {
 		return nil, err
 	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "workflow_id", workflowId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/city/%s/workflow/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, fmt.Sprintf("/v0/city/%s/workflow/%s", pathParams[0], pathParams[1]))
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.ScopeKind != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_kind", *params.ScopeKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "scope_kind", Value: params.ScopeKind, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "scope_ref", Value: params.ScopeRef, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.ScopeRef != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope_ref", *params.ScopeRef, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19377,90 +15029,21 @@ func NewGetV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityName s
 
 // NewGetV0EventsRequest generates requests for GetV0Events
 func NewGetV0EventsRequest(server string, params *GetV0EventsParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/events")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/events")
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Type != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "type", *params.Type, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "type", Value: params.Type, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "actor", Value: params.Actor, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "since", Value: params.Since, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "limit", Value: params.Limit, Type: "integer", Format: "int64"},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Actor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "actor", *params.Actor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Since != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "since", *params.Since, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19474,42 +15057,18 @@ func NewGetV0EventsRequest(server string, params *GetV0EventsParams) (*http.Requ
 
 // NewStreamSupervisorEventsRequest generates requests for StreamSupervisorEvents
 func NewStreamSupervisorEventsRequest(server string, params *StreamSupervisorEventsParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/events/stream")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/events/stream")
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.AfterCursor != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "after_cursor", *params.AfterCursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "after_cursor", Value: params.AfterCursor, Type: "string", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19519,18 +15078,11 @@ func NewStreamSupervisorEventsRequest(server string, params *StreamSupervisorEve
 	}
 
 	if params != nil {
-
 		if params.LastEventID != nil {
-			var headerParam0 string
-
-			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Last-Event-ID", *params.LastEventID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
+			if err := setSimpleHeader(req, "Last-Event-ID", *params.LastEventID); err != nil {
 				return nil, err
 			}
-
-			req.Header.Set("Last-Event-ID", headerParam0)
 		}
-
 	}
 
 	return req, nil
@@ -19538,58 +15090,19 @@ func NewStreamSupervisorEventsRequest(server string, params *StreamSupervisorEve
 
 // NewGetV0ProviderReadinessRequest generates requests for GetV0ProviderReadiness
 func NewGetV0ProviderReadinessRequest(server string, params *GetV0ProviderReadinessParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/provider-readiness")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/provider-readiness")
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Providers != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "providers", *params.Providers, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "providers", Value: params.Providers, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "fresh", Value: params.Fresh, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Fresh != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "fresh", *params.Fresh, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19603,58 +15116,19 @@ func NewGetV0ProviderReadinessRequest(server string, params *GetV0ProviderReadin
 
 // NewGetV0ReadinessRequest generates requests for GetV0Readiness
 func NewGetV0ReadinessRequest(server string, params *GetV0ReadinessParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/v0/readiness")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
+	queryURL, err := parseServerOperationURL(server, "/v0/readiness")
 	if err != nil {
 		return nil, err
 	}
 
 	if params != nil {
 		queryValues := queryURL.Query()
-
-		if params.Items != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "items", *params.Items, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
+		if err := encodeQueryParams(queryValues, []queryParam{
+			{Style: "form", Explode: false, Name: "items", Value: params.Items, Type: "string", Format: ""},
+			{Style: "form", Explode: false, Name: "fresh", Value: params.Fresh, Type: "boolean", Format: ""},
+		}); err != nil {
+			return nil, err
 		}
-
-		if params.Fresh != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "fresh", *params.Fresh, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -19678,11 +15152,6 @@ func (c *Client) applyEditors(ctx context.Context, req *http.Request, additional
 		}
 	}
 	return nil
-}
-
-// ClientWithResponses builds on ClientInterface to offer response payloads
-type ClientWithResponses struct {
-	ClientInterface
 }
 
 // NewClientWithResponses creates a new ClientWithResponses, which wraps

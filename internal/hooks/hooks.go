@@ -309,7 +309,17 @@ func readClaudeSettingsOverride(fs fsys.FS, cityDir string, base []byte) (string
 	runtimePath := filepath.Join(cityDir, ".gc", "settings.json")
 	hookState, hookData, _ := readClaudeSettingsCandidate(fs, hookPath)
 	runtimeState, runtimeData, _ := readClaudeSettingsCandidate(fs, runtimePath)
+	return selectLegacyClaudeSettingsOverride(hookPath, hookState, hookData, runtimePath, runtimeState, runtimeData, base)
+}
 
+func selectLegacyClaudeSettingsOverride(
+	hookPath string,
+	hookState claudeCandidateState,
+	hookData []byte,
+	runtimePath string,
+	runtimeState claudeCandidateState,
+	runtimeData, base []byte,
+) (string, []byte, claudeSettingsSourceKind, error) {
 	if hookState == candidateUnreadable {
 		return "", nil, claudeSettingsSourceNone, nil
 	}
@@ -390,33 +400,44 @@ func upgradeCodexHookCommands(existing []byte) ([]byte, bool, error) {
 func upgradeCodexHookValue(v any) bool {
 	switch node := v.(type) {
 	case map[string]any:
-		changed := false
-		for key, val := range node {
-			if key == "command" {
-				if command, ok := val.(string); ok {
-					if upgraded, didUpgrade := upgradeCodexHookCommand(command); didUpgrade {
-						node[key] = upgraded
-						changed = true
-					}
-				}
-				continue
-			}
-			if upgradeCodexHookValue(val) {
-				changed = true
-			}
-		}
-		return changed
+		return upgradeCodexHookObject(node)
 	case []any:
-		changed := false
-		for _, elem := range node {
-			if upgradeCodexHookValue(elem) {
-				changed = true
-			}
-		}
-		return changed
+		return upgradeCodexHookArray(node)
 	default:
 		return false
 	}
+}
+
+func upgradeCodexHookObject(node map[string]any) bool {
+	changed := false
+	for key, value := range node {
+		if key == "command" {
+			changed = upgradeCodexHookObjectCommand(node, value) || changed
+			continue
+		}
+		changed = upgradeCodexHookValue(value) || changed
+	}
+	return changed
+}
+
+func upgradeCodexHookObjectCommand(node map[string]any, value any) bool {
+	command, ok := value.(string)
+	if !ok {
+		return false
+	}
+	upgraded, changed := upgradeCodexHookCommand(command)
+	if changed {
+		node["command"] = upgraded
+	}
+	return changed
+}
+
+func upgradeCodexHookArray(node []any) bool {
+	changed := false
+	for _, value := range node {
+		changed = upgradeCodexHookValue(value) || changed
+	}
+	return changed
 }
 
 func upgradeCodexHookCommand(command string) (string, bool) {
@@ -438,15 +459,32 @@ func upgradeCodexHookCommand(command string) (string, bool) {
 
 func writeManagedFile(fs fsys.FS, dst string, data []byte, policy writeManagedFilePolicy) error {
 	existing, readErr := fs.ReadFile(dst)
-	if readErr == nil && bytes.Equal(existing, data) {
+	if managedFileIsCurrent(existing, readErr, data) {
 		return nil
 	}
-	if readErr != nil {
-		if _, statErr := fs.Stat(dst); statErr == nil && policy == preserveUnreadable {
-			return nil
-		}
+	if preserveUnreadableManagedFile(fs, dst, readErr, policy) {
+		return nil
 	}
 
+	if err := writeManagedFileContents(fs, dst, data); err != nil {
+		return err
+	}
+	return restoreManagedFilePermissions(fs, dst, readErr, policy)
+}
+
+func managedFileIsCurrent(existing []byte, readErr error, data []byte) bool {
+	return readErr == nil && bytes.Equal(existing, data)
+}
+
+func preserveUnreadableManagedFile(fs fsys.FS, dst string, readErr error, policy writeManagedFilePolicy) bool {
+	if readErr == nil || policy != preserveUnreadable {
+		return false
+	}
+	_, statErr := fs.Stat(dst)
+	return statErr == nil
+}
+
+func writeManagedFileContents(fs fsys.FS, dst string, data []byte) error {
 	dir := filepath.Dir(dst)
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
@@ -454,18 +492,23 @@ func writeManagedFile(fs fsys.FS, dst string, data []byte, policy writeManagedFi
 	if err := fs.WriteFile(dst, data, 0o644); err != nil {
 		return fmt.Errorf("writing %s: %w", dst, err)
 	}
+	return nil
+}
 
-	if policy == forceOverwrite && readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		info, err := fs.Stat(dst)
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", dst, err)
-		}
-		currentMode := info.Mode().Perm()
-		if currentMode&0o400 == 0 {
-			if err := fs.Chmod(dst, currentMode|0o400); err != nil {
-				return fmt.Errorf("chmod %s: %w", dst, err)
-			}
-		}
+func restoreManagedFilePermissions(fs fsys.FS, dst string, readErr error, policy writeManagedFilePolicy) error {
+	if policy != forceOverwrite || readErr == nil || errors.Is(readErr, os.ErrNotExist) {
+		return nil
+	}
+	info, err := fs.Stat(dst)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", dst, err)
+	}
+	currentMode := info.Mode().Perm()
+	if currentMode&0o400 != 0 {
+		return nil
+	}
+	if err := fs.Chmod(dst, currentMode|0o400); err != nil {
+		return fmt.Errorf("chmod %s: %w", dst, err)
 	}
 	return nil
 }

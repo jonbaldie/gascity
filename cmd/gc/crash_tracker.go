@@ -11,15 +11,15 @@ import (
 // Erlang/OTP). Nil means no crash tracking (backward compatible).
 type crashTracker interface {
 	// recordStart notes that a session was (re)started at the given time.
-	recordStart(sessionName string, at time.Time)
+	recordStart(_ string, _ time.Time)
 
 	// isQuarantined returns true if the session has exceeded max_restarts
 	// within the restart window and the window hasn't expired yet.
-	isQuarantined(sessionName string, now time.Time) bool
+	isQuarantined(_ string, _ time.Time) bool
 
 	// clearHistory removes all tracking for a session (used when an agent
 	// is removed from config so orphan cleanup doesn't leave stale tracking).
-	clearHistory(sessionName string)
+	clearHistory(_ string)
 
 	// clearAll removes all tracking for all sessions (used on config reload
 	// so that a fixed config automatically unquarantines all agents).
@@ -37,6 +37,14 @@ type memoryCrashTracker struct {
 	restartWindow time.Duration
 	starts        map[string][]time.Time // session → recent start timestamps
 }
+
+var (
+	_ = (*memoryCrashTracker).recordStart
+	_ = (*memoryCrashTracker).isQuarantined
+	_ = (*memoryCrashTracker).clearHistory
+	_ = (*memoryCrashTracker).clearAll
+	_ = (*memoryCrashTracker).limits
+)
 
 // newCrashTracker creates a crash tracker with the given thresholds. Returns
 // nil if maxRestarts <= 0 (disabled / unlimited restarts). Callers check for
@@ -90,7 +98,8 @@ func (m *memoryCrashTracker) prune(sessionName string, now time.Time) {
 	}
 	cutoff := now.Add(-m.restartWindow)
 	i := 0
-	for i < len(times) && times[i].Before(cutoff) {
+	timeCount := len(times)
+	for i < timeCount && times[i].Before(cutoff) {
 		i++
 	}
 	if i > 0 {

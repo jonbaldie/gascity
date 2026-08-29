@@ -33,18 +33,10 @@ func TestResolvedSessionConfigForProviderBuildsNormalizedConfig(t *testing.T) {
 		SessionIDFlag:          "--session-id",
 	}
 
-	cfg, err := resolvedSessionConfigForProvider(
-		"worker",
-		"worker-named",
-		"myrig/worker",
-		"Worker Named",
-		"acp",
-		metadata,
-		resolved,
-		"",
-		"/tmp/workdir",
-		mcpServers,
-	)
+	cfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{
+		Alias: "worker", ExplicitName: "worker-named", Template: "myrig/worker", Title: "Worker Named",
+		Transport: "acp", Metadata: metadata, Resolved: resolved, WorkDir: "/tmp/workdir", MCPServers: mcpServers,
+	})
 	if err != nil {
 		t.Fatalf("resolvedSessionConfigForProvider: %v", err)
 	}
@@ -91,41 +83,26 @@ func TestResolvedSessionConfigForProviderBuildsNormalizedConfig(t *testing.T) {
 }
 
 func TestResolvedSessionConfigForProviderRejectsNilProvider(t *testing.T) {
-	if _, err := resolvedSessionConfigForProvider(
-		"worker",
-		"",
-		"myrig/worker",
-		"Worker",
-		"",
-		nil,
-		nil,
-		"",
-		"/tmp/workdir",
-		nil,
-	); err == nil {
+	if _, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{
+		Alias: "worker", Template: "myrig/worker", Title: "Worker", WorkDir: "/tmp/workdir",
+	}); err == nil {
 		t.Fatal("resolvedSessionConfigForProvider() error = nil, want error")
 	}
 }
 
 func TestResolvedSessionConfigForProviderSkipsStoredMCPMetadataForTmuxTransport(t *testing.T) {
-	cfg, err := resolvedSessionConfigForProvider(
-		"worker",
-		"",
-		"myrig/worker",
-		"Worker",
-		"",
-		map[string]string{
+	cfg, err := resolvedSessionConfigForProvider(resolvedSessionConfigInput{
+		Alias: "worker", Template: "myrig/worker", Title: "Worker",
+		Metadata: map[string]string{
 			"session_origin": "manual",
 			"agent_name":     "myrig/worker-adhoc-123",
 		},
-		&config.ResolvedProvider{
+		Resolved: &config.ResolvedProvider{
 			Name:    "stub",
 			Command: "/bin/echo",
 		},
-		"",
-		"/tmp/workdir",
-		nil,
-	)
+		WorkDir: "/tmp/workdir",
+	})
 	if err != nil {
 		t.Fatalf("resolvedSessionConfigForProvider: %v", err)
 	}

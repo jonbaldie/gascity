@@ -15,11 +15,22 @@ type fakeMsg struct {
 	archived bool
 }
 
+type fakeMessageWrites struct {
+	owner *Fake
+}
+
+type fakeMessageReads struct {
+	owner *Fake
+}
+
 // Fake is an in-memory mail provider for testing. It records messages and
 // supports all Provider operations. Safe for concurrent use.
 //
 // When broken is true (via [NewFailFake]), all operations return errors.
 type Fake struct {
+	fakeMessageWrites
+	fakeMessageReads
+
 	mu       sync.Mutex
 	messages []fakeMsg
 	seq      int
@@ -28,17 +39,25 @@ type Fake struct {
 
 // NewFake returns a ready-to-use in-memory mail provider.
 func NewFake() *Fake {
-	return &Fake{}
+	return newFake(false)
 }
 
 // NewFailFake returns a mail provider where all operations return errors.
 // Useful for testing error paths.
 func NewFailFake() *Fake {
-	return &Fake{broken: true}
+	return newFake(true)
+}
+
+func newFake(broken bool) *Fake {
+	f := &Fake{broken: broken}
+	f.fakeMessageWrites.owner = f
+	f.fakeMessageReads.owner = f
+	return f
 }
 
 // Send creates a message in memory.
-func (f *Fake) Send(from, to, subject, body string) (Message, error) {
+func (o *fakeMessageWrites) Send(from, to, subject, body string) (Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -60,7 +79,8 @@ func (f *Fake) Send(from, to, subject, body string) (Message, error) {
 }
 
 // Inbox returns unread, non-archived messages for the recipient.
-func (f *Fake) Inbox(recipient string) ([]Message, error) {
+func (o *fakeMessageReads) Inbox(recipient string) ([]Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -76,7 +96,8 @@ func (f *Fake) Inbox(recipient string) ([]Message, error) {
 }
 
 // Get returns a message by ID without marking it as read.
-func (f *Fake) Get(id string) (Message, error) {
+func (o *fakeMessageReads) Get(id string) (Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -93,7 +114,8 @@ func (f *Fake) Get(id string) (Message, error) {
 }
 
 // Read returns a message by ID and marks it as read.
-func (f *Fake) Read(id string) (Message, error) {
+func (o *fakeMessageReads) Read(id string) (Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -111,7 +133,8 @@ func (f *Fake) Read(id string) (Message, error) {
 }
 
 // MarkRead marks a message as read.
-func (f *Fake) MarkRead(id string) error {
+func (o *fakeMessageWrites) MarkRead(id string) error {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -127,7 +150,8 @@ func (f *Fake) MarkRead(id string) error {
 }
 
 // MarkUnread marks a message as unread.
-func (f *Fake) MarkUnread(id string) error {
+func (o *fakeMessageWrites) MarkUnread(id string) error {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -143,7 +167,8 @@ func (f *Fake) MarkUnread(id string) error {
 }
 
 // Archive closes a message without reading it.
-func (f *Fake) Archive(id string) error {
+func (o *fakeMessageWrites) Archive(id string) error {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -162,12 +187,13 @@ func (f *Fake) Archive(id string) error {
 }
 
 // Delete is an alias for Archive.
-func (f *Fake) Delete(id string) error {
-	return f.Archive(id)
+func (o *fakeMessageWrites) Delete(id string) error {
+	return o.Archive(id)
 }
 
 // All returns all open messages (read and unread) for the recipient.
-func (f *Fake) All(recipient string) ([]Message, error) {
+func (o *fakeMessageReads) All(recipient string) ([]Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -185,12 +211,13 @@ func (f *Fake) All(recipient string) ([]Message, error) {
 }
 
 // Check returns unread messages for the recipient without marking them read.
-func (f *Fake) Check(recipient string) ([]Message, error) {
-	return f.Inbox(recipient)
+func (o *fakeMessageReads) Check(recipient string) ([]Message, error) {
+	return o.Inbox(recipient)
 }
 
 // Reply creates a reply to an existing message.
-func (f *Fake) Reply(id, from, subject, body string) (Message, error) {
+func (o *fakeMessageWrites) Reply(id, from, subject, body string) (Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -229,7 +256,8 @@ func (f *Fake) Reply(id, from, subject, body string) (Message, error) {
 }
 
 // Thread returns all messages sharing a thread ID, ordered by time.
-func (f *Fake) Thread(threadID string) ([]Message, error) {
+func (o *fakeMessageReads) Thread(threadID string) ([]Message, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -250,7 +278,8 @@ func (f *Fake) Thread(threadID string) ([]Message, error) {
 }
 
 // Count returns (total, unread) message counts for a recipient.
-func (f *Fake) Count(recipient string) (int, int, error) {
+func (o *fakeMessageReads) Count(recipient string) (int, int, error) {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.broken {
@@ -269,7 +298,8 @@ func (f *Fake) Count(recipient string) (int, int, error) {
 }
 
 // Messages returns a copy of all messages currently stored, regardless of status.
-func (f *Fake) Messages() []Message {
+func (o *fakeMessageReads) Messages() []Message {
+	f := o.owner
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	result := make([]Message, len(f.messages))

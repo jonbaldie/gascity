@@ -17,6 +17,13 @@ var (
 	_ runtime.InteractionProvider = (*Provider)(nil)
 )
 
+func (t *Tmux) approvalDedup() *approvalDedup {
+	t.interactionDedupOnce.Do(func() {
+		t.interactionDedup = &approvalDedup{lastHash: make(map[string]string)}
+	})
+	return t.interactionDedup
+}
+
 // Pending delegates to the underlying Tmux instance.
 func (p *Provider) Pending(name string) (*runtime.PendingInteraction, error) {
 	return p.tm.Pending(name)
@@ -92,35 +99,48 @@ func parseApprovalPrompt(paneText string) *parsedApproval {
 // and the "This command requires approval" / "Approve edits?" line.
 // Searches backwards from the end of textBeforeApproval to find the last
 // tool header occurrence.
-func extractToolInput(textBeforeApproval, toolName string) string {
-	lines := strings.Split(textBeforeApproval, "\n")
-
-	// Find the last line containing the tool header
-	headerIdx := -1
+func findToolHeaderLine(lines []string, toolName string) int {
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.Contains(lines[i], "● "+toolName) {
-			headerIdx = i
-			break
+			return i
 		}
 	}
+	return -1
+}
+
+func isToolInputDecoration(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "⎿") || strings.HasPrefix(trimmed, "───") ||
+		strings.HasPrefix(trimmed, "│") || trimmed == "Running…"
+}
+
+func toolInputLine(line string) (string, bool, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", true, false
+	}
+	if isToolInputDecoration(trimmed) {
+		return "", false, false
+	}
+	if strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t") {
+		return trimmed, false, true
+	}
+	return "", false, false
+}
+
+func extractToolInput(textBeforeApproval, toolName string) string {
+	lines := strings.Split(textBeforeApproval, "\n")
+	headerIdx := findToolHeaderLine(lines, toolName)
 	if headerIdx < 0 {
 		return ""
 	}
-
 	var captured []string
 	for _, line := range lines[headerIdx+1:] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+		value, stop, keep := toolInputLine(line)
+		if stop {
 			break
 		}
-		// Skip UI decoration lines (spinners, box-drawing, etc.)
-		if strings.HasPrefix(trimmed, "⎿") || strings.HasPrefix(trimmed, "───") ||
-			strings.HasPrefix(trimmed, "│") || trimmed == "Running…" {
-			continue
-		}
-		// Claude indents tool input with leading spaces
-		if strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t") {
-			captured = append(captured, trimmed)
+		if keep {
+			captured = append(captured, value)
 		}
 	}
 
@@ -224,60 +244,66 @@ const (
 // Respond sends the appropriate keystroke to the tmux pane to approve or deny
 // a pending tool approval, then verifies the prompt was consumed.
 func (t *Tmux) Respond(name string, response runtime.InteractionResponse) error {
-	// Verify the expected approval is still present before sending keys.
-	paneText, err := t.CapturePane(name, 40)
+	present, err := t.currentApproval(name, response)
 	if err != nil {
-		return fmt.Errorf("pre-verify capture failed: %w", err)
+		return err
 	}
-	current := parseApprovalPrompt(paneText)
-	if current == nil {
+	if !present {
 		t.approvalDedup().clear(name)
-		return nil // prompt already gone
+		return nil
 	}
-	// If caller specified a RequestID, verify it matches the current prompt.
-	if response.RequestID != "" {
-		currentID := "tmux-" + approvalHash(current)
-		if currentID != response.RequestID {
-			return fmt.Errorf("approval prompt changed: expected %s, got %s", response.RequestID, currentID)
-		}
+	key, err := approvalResponseKey(response.Action)
+	if err != nil {
+		return err
 	}
-
-	// Map action to keystroke. Claude's prompt shows:
-	// 1. Yes
-	// 2. Yes, and don't ask again for: <tool>
-	// 3. No
-	var key string
-	switch response.Action {
-	case "approve":
-		key = "1"
-	case "approve_accept_edits", "approve_always":
-		key = "2"
-	case "deny":
-		key = "3"
-	default:
-		return fmt.Errorf("unknown action %q", response.Action)
-	}
-
-	// Send the keystroke once.
 	if _, err := t.run("send-keys", "-t", name, "-l", key); err != nil {
 		return fmt.Errorf("send-keys failed: %w", err)
 	}
+	return t.verifyApprovalConsumed(name)
+}
 
-	// Poll to verify the prompt cleared. Do NOT re-send the keystroke —
-	// if Claude is slow to process, re-sending would type into whatever
-	// comes next (message input or a subsequent approval).
+func (t *Tmux) currentApproval(name string, response runtime.InteractionResponse) (bool, error) {
+	paneText, err := t.CapturePane(name, 40)
+	if err != nil {
+		return false, fmt.Errorf("pre-verify capture failed: %w", err)
+	}
+	current := parseApprovalPrompt(paneText)
+	if current == nil {
+		return false, nil
+	}
+	if response.RequestID != "" {
+		currentID := "tmux-" + approvalHash(current)
+		if currentID != response.RequestID {
+			return false, fmt.Errorf("approval prompt changed: expected %s, got %s", response.RequestID, currentID)
+		}
+	}
+	return true, nil
+}
+
+func approvalResponseKey(action string) (string, error) {
+	switch action {
+	case "approve":
+		return "1", nil
+	case "approve_accept_edits", "approve_always":
+		return "2", nil
+	case "deny":
+		return "3", nil
+	default:
+		return "", fmt.Errorf("unknown action %q", action)
+	}
+}
+
+func (t *Tmux) verifyApprovalConsumed(name string) error {
 	for range respondVerifyAttempts {
 		time.Sleep(time.Duration(respondVerifyMs) * time.Millisecond)
 
 		verifyText, verifyErr := t.CapturePane(name, 40)
 		if verifyErr != nil {
-			// Pane gone — session ended, treat as success.
 			t.approvalDedup().clear(name)
 			return nil
 		}
 
 		if parseApprovalPrompt(verifyText) == nil {
-			// Prompt cleared — success.
 			t.approvalDedup().clear(name)
 			return nil
 		}

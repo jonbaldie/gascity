@@ -72,9 +72,9 @@ func (e *eventsAPITransportError) Unwrap() error {
 
 var eventsControllerAliveHook = controllerAlive
 
-func (s eventsAPIScope) isSupervisor() bool { return s.cityName == "" }
+func isSupervisorEventsScope(s eventsAPIScope) bool { return s.cityName == "" }
 
-func (s eventsAPIScope) client() (*genclient.ClientWithResponses, error) {
+func eventsScopeClient(s eventsAPIScope) (*genclient.ClientWithResponses, error) {
 	httpClient := &http.Client{}
 	return genclient.NewClientWithResponses(
 		s.apiURL,
@@ -115,32 +115,11 @@ DTO or SSE envelope.`,
   gc events --follow --after-cursor city-a:12,city-b:9`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			if afterFlag > 0 && strings.TrimSpace(afterCursor) != "" {
-				fmt.Fprintln(stderr, "gc events: --after and --after-cursor are mutually exclusive") //nolint:errcheck
-				return errExit
-			}
-			if seqFlag {
-				if cmdEventsSeq(apiURL, stdout, stderr) != 0 {
-					return errExit
-				}
-				return nil
-			}
-			if followFlag {
-				if cmdEventsFollow(apiURL, typeFilter, payloadMatch, afterFlag, afterCursor, stdout, stderr) != 0 {
-					return errExit
-				}
-				return nil
-			}
-			if watchFlag {
-				if cmdEventsWatch(apiURL, typeFilter, payloadMatch, afterFlag, afterCursor, timeoutFlag, stdout, stderr) != 0 {
-					return errExit
-				}
-				return nil
-			}
-			if cmdEvents(apiURL, typeFilter, sinceFlag, payloadMatch, stdout, stderr) != 0 {
-				return errExit
-			}
-			return nil
+			return runEventsCommand(eventsCommandOptions{
+				apiURL: apiURL, typeFilter: typeFilter, sinceFlag: sinceFlag,
+				watch: watchFlag, follow: followFlag, seq: seqFlag, timeout: timeoutFlag,
+				after: afterFlag, afterCursor: afterCursor, payloadMatch: payloadMatch,
+			}, stdout, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&apiURL, "api", "", "GC API server URL override (auto-discovered by default)")
@@ -156,6 +135,44 @@ DTO or SSE envelope.`,
 	cmd.Flags().BoolVar(&jsonFlagDeprecated, "json", false, "Deprecated: output is always JSONL. Accepted for back-compat.")
 	_ = cmd.Flags().MarkDeprecated("json", "output is always JSONL; the flag is now a no-op and will be removed in a future release")
 	return cmd
+}
+
+type eventsCommandOptions struct {
+	apiURL       string
+	typeFilter   string
+	sinceFlag    string
+	timeout      string
+	afterCursor  string
+	payloadMatch []string
+	watch        bool
+	follow       bool
+	seq          bool
+	after        uint64
+}
+
+func runEventsCommand(options eventsCommandOptions, stdout, stderr io.Writer) error {
+	if options.after > 0 && strings.TrimSpace(options.afterCursor) != "" {
+		fmt.Fprintln(stderr, "gc events: --after and --after-cursor are mutually exclusive") //nolint:errcheck
+		return errExit
+	}
+	code := runEventsCommandMode(options, stdout, stderr)
+	if code != 0 {
+		return errExit
+	}
+	return nil
+}
+
+func runEventsCommandMode(options eventsCommandOptions, stdout, stderr io.Writer) int {
+	if options.seq {
+		return cmdEventsSeq(options.apiURL, stdout, stderr)
+	}
+	if options.follow {
+		return cmdEventsFollow(options.apiURL, options.typeFilter, options.payloadMatch, options.after, options.afterCursor, stdout, stderr)
+	}
+	if options.watch {
+		return cmdEventsWatch(options.apiURL, options.typeFilter, options.payloadMatch, options.after, options.afterCursor, options.timeout, stdout, stderr)
+	}
+	return cmdEvents(options.apiURL, options.typeFilter, options.sinceFlag, options.payloadMatch, stdout, stderr)
 }
 
 func cmdEvents(apiURLOverride, typeFilter, sinceFlag string, payloadMatchArgs []string, stdout, stderr io.Writer) int {
@@ -382,10 +399,10 @@ func resolvedEventsCityName(cityPath string, cfg *config.City) string {
 }
 
 func validateEventsCursor(scope eventsAPIScope, afterSeq uint64, afterCursor string) error {
-	if scope.isSupervisor() && afterSeq > 0 {
+	if isSupervisorEventsScope(scope) && afterSeq > 0 {
 		return fmt.Errorf("--after is only valid when a city is in scope; use --after-cursor for supervisor events")
 	}
-	if !scope.isSupervisor() && strings.TrimSpace(afterCursor) != "" {
+	if !isSupervisorEventsScope(scope) && strings.TrimSpace(afterCursor) != "" {
 		return fmt.Errorf("--after-cursor is only valid in supervisor scope")
 	}
 	return nil
@@ -412,7 +429,7 @@ func doEvents(scope eventsAPIScope, typeFilter, sinceFlag string, payloadMatch m
 		return printJSONLines(fallback, stdout, stderr)
 	}
 
-	client, err := scope.client()
+	client, err := eventsScopeClient(scope)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 		return 1
@@ -421,7 +438,7 @@ func doEvents(scope eventsAPIScope, typeFilter, sinceFlag string, payloadMatch m
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if scope.isSupervisor() {
+	if isSupervisorEventsScope(scope) {
 		items, err := fetchSupervisorEvents(ctx, client, typeFilter, sinceFlag)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
@@ -450,16 +467,10 @@ func doEvents(scope eventsAPIScope, typeFilter, sinceFlag string, payloadMatch m
 
 func doEventsSeq(scope eventsAPIScope, stdout, stderr io.Writer) int {
 	if scope.localOnly {
-		fallback, _, fallbackErr := readLocalCityHeadIndex(scope, stoppedCityLocalFallbackError(scope))
-		if fallbackErr != nil {
-			fmt.Fprintf(stderr, "gc events: %v\n", fallbackErr) //nolint:errcheck
-			return 1
-		}
-		fmt.Fprintln(stdout, fallback) //nolint:errcheck
-		return 0
+		return printLocalCityHeadIndex(scope, stdout, stderr)
 	}
 
-	client, err := scope.client()
+	client, err := eventsScopeClient(scope)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 		return 1
@@ -468,34 +479,52 @@ func doEventsSeq(scope eventsAPIScope, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if scope.isSupervisor() {
-		cursor, err := fetchSupervisorHeadCursor(ctx, client)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-			return 1
-		}
-		if cursor == "" {
-			cursor = "0"
-		}
-		fmt.Fprintln(stdout, cursor) //nolint:errcheck
-		return 0
+	if isSupervisorEventsScope(scope) {
+		return printSupervisorHeadCursor(ctx, client, stdout, stderr)
 	}
+	return printCityHeadIndex(ctx, client, scope, stdout, stderr)
+}
 
-	index, err := fetchCityHeadIndex(ctx, client, scope.cityName)
+func printLocalCityHeadIndex(scope eventsAPIScope, stdout, stderr io.Writer) int {
+	fallback, _, fallbackErr := readLocalCityHeadIndex(scope, stoppedCityLocalFallbackError(scope))
+	if fallbackErr != nil {
+		fmt.Fprintf(stderr, "gc events: %v\n", fallbackErr) //nolint:errcheck
+		return 1
+	}
+	fmt.Fprintln(stdout, fallback) //nolint:errcheck
+	return 0
+}
+
+func printSupervisorHeadCursor(ctx context.Context, client *genclient.ClientWithResponses, stdout, stderr io.Writer) int {
+	cursor, err := fetchSupervisorHeadCursor(ctx, client)
 	if err != nil {
-		if fallback, ok, fallbackErr := readLocalCityHeadIndex(scope, err); ok {
-			if fallbackErr != nil {
-				fmt.Fprintf(stderr, "gc events: %v\n", fallbackErr) //nolint:errcheck
-				return 1
-			}
-			fmt.Fprintln(stdout, fallback) //nolint:errcheck
-			return 0
-		}
 		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	fmt.Fprintln(stdout, index) //nolint:errcheck
+	if cursor == "" {
+		cursor = "0"
+	}
+	fmt.Fprintln(stdout, cursor) //nolint:errcheck
 	return 0
+}
+
+func printCityHeadIndex(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, stdout, stderr io.Writer) int {
+	index, err := fetchCityHeadIndex(ctx, client, scope.cityName)
+	if err == nil {
+		fmt.Fprintln(stdout, index) //nolint:errcheck
+		return 0
+	}
+	fallback, ok, fallbackErr := readLocalCityHeadIndex(scope, err)
+	if ok {
+		if fallbackErr != nil {
+			fmt.Fprintf(stderr, "gc events: %v\n", fallbackErr) //nolint:errcheck
+			return 1
+		}
+		fmt.Fprintln(stdout, fallback) //nolint:errcheck
+		return 0
+	}
+	fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+	return 1
 }
 
 func readLocalCityEvents(scope eventsAPIScope, apiErr error, typeFilter, sinceFlag string, warningWriter io.Writer) ([]genclient.WireEvent, bool, error) {
@@ -633,40 +662,54 @@ func doEventsFollow(scope eventsAPIScope, typeFilter string, payloadMatch map[st
 		return 1
 	}
 
-	client, err := scope.client()
+	client, err := eventsScopeClient(scope)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 		return 1
 	}
 
 	ctx := context.Background()
-	if scope.isSupervisor() {
-		cursor := strings.TrimSpace(afterCursor)
-		if cursor == "" {
-			cursor, err = fetchSupervisorHeadCursor(ctx, client)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
-		return streamSupervisorEvents(ctx, client, cursor, typeFilter, payloadMatch, false, stdout, stderr)
+	if isSupervisorEventsScope(scope) {
+		return followSupervisorEvents(ctx, client, afterCursor, typeFilter, payloadMatch, stdout, stderr)
 	}
+	return followCityEvents(ctx, client, scope, afterSeq, typeFilter, payloadMatch, stdout, stderr)
+}
 
-	resumeSeq := afterSeq
-	if resumeSeq == 0 {
-		head, ok := requireStreamingCityAPI(ctx, client, scope, "--follow", stderr)
-		if !ok {
-			return 1
-		}
-		resumeSeq, err = strconv.ParseUint(head, 10, 64)
+func followSupervisorEvents(ctx context.Context, client *genclient.ClientWithResponses, afterCursor, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	cursor := strings.TrimSpace(afterCursor)
+	if cursor == "" {
+		var err error
+		cursor, err = fetchSupervisorHeadCursor(ctx, client)
 		if err != nil {
-			fmt.Fprintf(stderr, "gc events: invalid X-GC-Index %q\n", head) //nolint:errcheck
+			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 			return 1
 		}
-	} else if !requireStreamingCityEventsReachable(ctx, client, scope, "--follow", stderr) {
+	}
+	return streamSupervisorEvents(ctx, client, cursor, typeFilter, payloadMatch, false, stdout, stderr)
+}
+
+func followCityEvents(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, afterSeq uint64, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	resumeSeq, ok := resolveCityFollowStart(ctx, client, scope, afterSeq, stderr)
+	if !ok {
 		return 1
 	}
 	return streamCityEvents(ctx, client, scope.cityName, resumeSeq, typeFilter, payloadMatch, false, stdout, stderr)
+}
+
+func resolveCityFollowStart(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, afterSeq uint64, stderr io.Writer) (uint64, bool) {
+	if afterSeq > 0 {
+		return afterSeq, requireStreamingCityEventsReachable(ctx, client, scope, "--follow", stderr)
+	}
+	head, ok := requireStreamingCityAPI(ctx, client, scope, "--follow", stderr)
+	if !ok {
+		return 0, false
+	}
+	resumeSeq, err := strconv.ParseUint(head, 10, 64)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc events: invalid X-GC-Index %q\n", head) //nolint:errcheck
+		return 0, false
+	}
+	return resumeSeq, true
 }
 
 func doEventsWatch(scope eventsAPIScope, typeFilter string, payloadMatch map[string][]string, afterSeq uint64, afterCursor string, timeout time.Duration, stdout, stderr io.Writer) int {
@@ -675,7 +718,7 @@ func doEventsWatch(scope eventsAPIScope, typeFilter string, payloadMatch map[str
 		return 1
 	}
 
-	client, err := scope.client()
+	client, err := eventsScopeClient(scope)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 		return 1
@@ -684,56 +727,78 @@ func doEventsWatch(scope eventsAPIScope, typeFilter string, payloadMatch map[str
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	if scope.isSupervisor() {
-		cursor := strings.TrimSpace(afterCursor)
-		if cursor != "" {
-			items, err := fetchSupervisorEvents(ctx, client, "", "")
-			if err != nil {
-				fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-				return 1
-			}
-			matches := filterSupervisorEventsAfterCursor(items, cursor, typeFilter, payloadMatch)
-			if len(matches) > 0 {
-				return printJSONLines(taggedEnvelopesFor(matches), stdout, stderr)
-			}
-		} else {
-			cursor, err = fetchSupervisorHeadCursor(ctx, client)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
-		return streamSupervisorEvents(ctx, client, cursor, typeFilter, payloadMatch, true, stdout, stderr)
+	if isSupervisorEventsScope(scope) {
+		return watchSupervisorEvents(ctx, client, afterCursor, typeFilter, payloadMatch, stdout, stderr)
 	}
+	return watchCityEvents(ctx, client, scope, afterSeq, typeFilter, payloadMatch, stdout, stderr)
+}
 
-	resumeSeq := afterSeq
-	if resumeSeq > 0 {
-		items, err := fetchCityEvents(ctx, client, scope.cityName, "", "")
+func watchSupervisorEvents(ctx context.Context, client *genclient.ClientWithResponses, afterCursor, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	cursor := strings.TrimSpace(afterCursor)
+	if cursor == "" {
+		var err error
+		cursor, err = fetchSupervisorHeadCursor(ctx, client)
 		if err != nil {
-			if shouldUseLocalCityEventsFallback(scope, err) {
-				printStreamingCityAPIRequirement("--watch", stderr)
-				return 1
-			}
 			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
 			return 1
 		}
-		matches := filterCityEvents(items, resumeSeq, typeFilter, payloadMatch)
-		if len(matches) > 0 {
-			return printJSONLines(cityEnvelopesFor(matches), stdout, stderr)
-		}
-	} else {
-		head, ok := requireStreamingCityAPI(ctx, client, scope, "--watch", stderr)
-		if !ok {
-			return 1
-		}
-		resumeSeq, err = strconv.ParseUint(head, 10, 64)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc events: invalid X-GC-Index %q\n", head) //nolint:errcheck
-			return 1
-		}
+		return streamSupervisorEvents(ctx, client, cursor, typeFilter, payloadMatch, true, stdout, stderr)
 	}
+	return watchSupervisorBufferedEvents(ctx, client, cursor, typeFilter, payloadMatch, stdout, stderr)
+}
 
+func watchSupervisorBufferedEvents(ctx context.Context, client *genclient.ClientWithResponses, cursor, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	items, err := fetchSupervisorEvents(ctx, client, "", "")
+	if err != nil {
+		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+		return 1
+	}
+	matches := filterSupervisorEventsAfterCursor(items, cursor, typeFilter, payloadMatch)
+	if len(matches) == 0 {
+		return streamSupervisorEvents(ctx, client, cursor, typeFilter, payloadMatch, true, stdout, stderr)
+	}
+	return printJSONLines(taggedEnvelopesFor(matches), stdout, stderr)
+}
+
+func watchCityEvents(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, afterSeq uint64, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	if afterSeq > 0 {
+		return watchCityBufferedEvents(ctx, client, scope, afterSeq, typeFilter, payloadMatch, stdout, stderr)
+	}
+	resumeSeq, ok := resolveCityWatchStart(ctx, client, scope, stderr)
+	if !ok {
+		return 1
+	}
 	return streamCityEvents(ctx, client, scope.cityName, resumeSeq, typeFilter, payloadMatch, true, stdout, stderr)
+}
+
+func resolveCityWatchStart(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, stderr io.Writer) (uint64, bool) {
+	head, ok := requireStreamingCityAPI(ctx, client, scope, "--watch", stderr)
+	if !ok {
+		return 0, false
+	}
+	resumeSeq, err := strconv.ParseUint(head, 10, 64)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc events: invalid X-GC-Index %q\n", head) //nolint:errcheck
+		return 0, false
+	}
+	return resumeSeq, true
+}
+
+func watchCityBufferedEvents(ctx context.Context, client *genclient.ClientWithResponses, scope eventsAPIScope, afterSeq uint64, typeFilter string, payloadMatch map[string][]string, stdout, stderr io.Writer) int {
+	items, err := fetchCityEvents(ctx, client, scope.cityName, "", "")
+	if err != nil {
+		if shouldUseLocalCityEventsFallback(scope, err) {
+			printStreamingCityAPIRequirement("--watch", stderr)
+			return 1
+		}
+		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+		return 1
+	}
+	matches := filterCityEvents(items, afterSeq, typeFilter, payloadMatch)
+	if len(matches) > 0 {
+		return printJSONLines(cityEnvelopesFor(matches), stdout, stderr)
+	}
+	return streamCityEvents(ctx, client, scope.cityName, afterSeq, typeFilter, payloadMatch, true, stdout, stderr)
 }
 
 func probeCityEventsReachable(ctx context.Context, client *genclient.ClientWithResponses, cityName string) error {
@@ -748,37 +813,48 @@ func probeCityEventsReachable(ctx context.Context, client *genclient.ClientWithR
 }
 
 func fetchCityEvents(ctx context.Context, client *genclient.ClientWithResponses, cityName, typeFilter, sinceFlag string) ([]genclient.WireEvent, error) {
-	limit := int64(500)
 	var all []genclient.WireEvent
 	var cursor *string
-
 	for {
-		params := &genclient.GetV0CityByCityNameEventsParams{
-			Cursor: cursor,
-			Limit:  &limit,
-		}
-		if strings.TrimSpace(typeFilter) != "" {
-			params.Type = &typeFilter
-		}
-		if strings.TrimSpace(sinceFlag) != "" {
-			params.Since = &sinceFlag
-		}
-		resp, err := client.GetV0CityByCityNameEventsWithResponse(ctx, cityName, params)
+		page, next, done, err := fetchCityEventsPage(ctx, client, cityName, typeFilter, sinceFlag, cursor)
 		if err != nil {
-			return nil, &eventsAPITransportError{err: err}
-		}
-		if err := eventsListError(resp.StatusCode(), resp.ApplicationproblemJSONDefault); err != nil {
 			return nil, err
 		}
-		if resp.JSON200 == nil || resp.JSON200.Items == nil {
+		all = append(all, page...)
+		if done {
 			return all, nil
 		}
-		all = append(all, *resp.JSON200.Items...)
-		if resp.JSON200.NextCursor == nil || strings.TrimSpace(*resp.JSON200.NextCursor) == "" {
-			return all, nil
-		}
-		cursor = resp.JSON200.NextCursor
+		cursor = next
 	}
+}
+
+func fetchCityEventsPage(ctx context.Context, client *genclient.ClientWithResponses, cityName, typeFilter, sinceFlag string, cursor *string) ([]genclient.WireEvent, *string, bool, error) {
+	params := cityEventsParams(cursor, typeFilter, sinceFlag)
+	resp, err := client.GetV0CityByCityNameEventsWithResponse(ctx, cityName, params)
+	if err != nil {
+		return nil, nil, false, &eventsAPITransportError{err: err}
+	}
+	if err := eventsListError(resp.StatusCode(), resp.ApplicationproblemJSONDefault); err != nil {
+		return nil, nil, false, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Items == nil {
+		return nil, nil, true, nil
+	}
+	next := resp.JSON200.NextCursor
+	done := next == nil || strings.TrimSpace(*next) == ""
+	return *resp.JSON200.Items, next, done, nil
+}
+
+func cityEventsParams(cursor *string, typeFilter, sinceFlag string) *genclient.GetV0CityByCityNameEventsParams {
+	limit := int64(500)
+	params := &genclient.GetV0CityByCityNameEventsParams{Cursor: cursor, Limit: &limit}
+	if strings.TrimSpace(typeFilter) != "" {
+		params.Type = &typeFilter
+	}
+	if strings.TrimSpace(sinceFlag) != "" {
+		params.Since = &sinceFlag
+	}
+	return params
 }
 
 func fetchCityHeadIndex(ctx context.Context, client *genclient.ClientWithResponses, cityName string) (string, error) {
@@ -879,38 +955,31 @@ func eventsListError(statusCode int, problem *genclient.ErrorModel) error {
 func printJSONLines(items any, stdout, stderr io.Writer) int {
 	switch typed := items.(type) {
 	case []genclient.WireEvent:
-		for _, item := range typed {
-			if err := writeJSONLValue(stdout, item); err != nil {
-				fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
+		return printJSONLineSlice(stdout, stderr, typed)
 	case []genclient.WireTaggedEvent:
-		for _, item := range typed {
-			if err := writeJSONLValue(stdout, item); err != nil {
-				fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
+		return printJSONLineSlice(stdout, stderr, typed)
 	case []genclient.EventStreamEnvelope:
-		for _, item := range typed {
-			if err := writeJSONLValue(stdout, item); err != nil {
-				fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
+		return printJSONLineSlice(stdout, stderr, typed)
 	case []genclient.TaggedEventStreamEnvelope:
-		for _, item := range typed {
-			if err := writeJSONLValue(stdout, item); err != nil {
-				fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
+		return printJSONLineSlice(stdout, stderr, typed)
 	default:
-		if err := writeJSONLValue(stdout, typed); err != nil {
-			fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-			return 1
+		return printJSONLineValue(stdout, stderr, typed)
+	}
+}
+
+func printJSONLineSlice[T any](stdout, stderr io.Writer, items []T) int {
+	for _, item := range items {
+		if code := printJSONLineValue(stdout, stderr, item); code != 0 {
+			return code
 		}
+	}
+	return 0
+}
+
+func printJSONLineValue(stdout, stderr io.Writer, value any) int {
+	if err := writeJSONLValue(stdout, value); err != nil {
+		fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
+		return 1
 	}
 	return 0
 }
@@ -1036,73 +1105,116 @@ func streamCityEventsOnce(ctx context.Context, client *genclient.ClientWithRespo
 	after := strconv.FormatUint(afterSeq, 10)
 	resp, err := client.StreamEvents(ctx, cityName, &genclient.StreamEventsParams{AfterSeq: &after})
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return 0, afterSeq, false
-		}
-		// In follow mode, a transient setup failure (supervisor restart,
-		// brief network blip) should loop through the outer backoff
-		// rather than exiting status=1. --watch is bounded by its own
-		// timeout so stopAfterMatch=true still exits on setup failure.
-		if !stopAfterMatch {
-			fmt.Fprintf(stderr, "gc events: connect failed, retrying: %v\n", err) //nolint:errcheck
-			return 0, afterSeq, true
-		}
-		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-		return 1, afterSeq, false
+		return cityStreamConnectError(ctx, err, afterSeq, stopAfterMatch, stderr)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return printStreamError(resp, stderr), afterSeq, false
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	return readCityEventStream(ctx, resp.Body, afterSeq, typeFilter, payloadMatch, stopAfterMatch, stdout, stderr)
+}
 
+func cityStreamConnectError(ctx context.Context, err error, afterSeq uint64, stopAfterMatch bool, stderr io.Writer) (int, uint64, bool) {
+	if ctx.Err() == context.DeadlineExceeded {
+		return 0, afterSeq, false
+	}
+	if !stopAfterMatch {
+		fmt.Fprintf(stderr, "gc events: connect failed, retrying: %v\n", err) //nolint:errcheck
+		return 0, afterSeq, true
+	}
+	fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+	return 1, afterSeq, false
+}
+
+func readCityEventStream(ctx context.Context, body io.Reader, afterSeq uint64, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) (int, uint64, bool) {
 	lastSeq := afterSeq
-	decoder := newSSEDecoder(resp.Body)
+	decoder := newSSEDecoder(body)
 	for {
 		frame, err := decoder.Next()
 		if err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				return 0, lastSeq, false
-			}
-			if errors.Is(err, io.EOF) {
-				if stopAfterMatch {
-					fmt.Fprintln(stderr, "gc events: stream ended before a matching event arrived") //nolint:errcheck
-					return 1, lastSeq, false
-				}
-				// Follow mode: reconnect with lastSeq.
-				return 0, lastSeq, true
-			}
-			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-			return 1, lastSeq, false
+			return cityStreamReadError(ctx, err, lastSeq, stopAfterMatch, stderr)
 		}
-		if frame.Event == "heartbeat" || strings.TrimSpace(frame.Data) == "" {
-			continue
-		}
-		if frame.Event != "" && frame.Event != "event" {
-			continue
-		}
-
-		var envelope genclient.EventStreamEnvelope
-		if err := json.Unmarshal([]byte(frame.Data), &envelope); err != nil {
-			fmt.Fprintf(stderr, "gc events: decode: %v\n", err) //nolint:errcheck
-			return 1, lastSeq, false
-		}
-		if envelope.Seq > 0 && uint64(envelope.Seq) > lastSeq {
-			lastSeq = uint64(envelope.Seq)
-		}
-		if typeFilter != "" && envelope.Type != typeFilter {
-			continue
-		}
-		if !matchPayload(envelope.Payload, payloadMatch) {
-			continue
-		}
-		if err := writeJSONLValue(stdout, envelope); err != nil {
-			fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-			return 1, lastSeq, false
-		}
-		if stopAfterMatch {
-			return 0, lastSeq, false
+		result := consumeCityStreamFrame(frame, lastSeq, typeFilter, payloadMatch, stopAfterMatch, stdout, stderr)
+		lastSeq = result.lastSeq
+		if result.done {
+			return result.exitCode, result.lastSeq, result.reconnect
 		}
 	}
+}
+
+func cityStreamReadError(ctx context.Context, err error, lastSeq uint64, stopAfterMatch bool, stderr io.Writer) (int, uint64, bool) {
+	if ctx.Err() == context.DeadlineExceeded {
+		return 0, lastSeq, false
+	}
+	if errors.Is(err, io.EOF) {
+		if stopAfterMatch {
+			fmt.Fprintln(stderr, "gc events: stream ended before a matching event arrived") //nolint:errcheck
+			return 1, lastSeq, false
+		}
+		return 0, lastSeq, true
+	}
+	fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+	return 1, lastSeq, false
+}
+
+type cityStreamFrameResult struct {
+	exitCode  int
+	lastSeq   uint64
+	reconnect bool
+	done      bool
+}
+
+func consumeCityStreamFrame(frame sseFrame, lastSeq uint64, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) cityStreamFrameResult {
+	result := cityStreamFrameResult{lastSeq: lastSeq}
+	if cityStreamFrameIgnored(frame) {
+		return result
+	}
+	envelope, err := decodeCityStreamEnvelope(frame.Data)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc events: decode: %v\n", err) //nolint:errcheck
+		result.exitCode, result.done = 1, true
+		return result
+	}
+	result.lastSeq = nextCityStreamSeq(result.lastSeq, envelope)
+	if !cityStreamMatches(envelope, typeFilter, payloadMatch) {
+		return result
+	}
+	if err := writeJSONLValue(stdout, envelope); err != nil {
+		fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
+		result.exitCode, result.done = 1, true
+		return result
+	}
+	if stopAfterMatch {
+		result.done = true
+	}
+	return result
+}
+
+func cityStreamFrameIgnored(frame sseFrame) bool {
+	if frame.Event == "heartbeat" || strings.TrimSpace(frame.Data) == "" {
+		return true
+	}
+	return frame.Event != "" && frame.Event != "event"
+}
+
+func decodeCityStreamEnvelope(data string) (genclient.EventStreamEnvelope, error) {
+	var envelope genclient.EventStreamEnvelope
+	err := json.Unmarshal([]byte(data), &envelope)
+	return envelope, err
+}
+
+func nextCityStreamSeq(lastSeq uint64, envelope genclient.EventStreamEnvelope) uint64 {
+	if envelope.Seq > 0 && uint64(envelope.Seq) > lastSeq {
+		return uint64(envelope.Seq)
+	}
+	return lastSeq
+}
+
+func cityStreamMatches(envelope genclient.EventStreamEnvelope, typeFilter string, payloadMatch map[string][]string) bool {
+	if typeFilter != "" && envelope.Type != typeFilter {
+		return false
+	}
+	return matchPayload(envelope.Payload, payloadMatch)
 }
 
 func streamSupervisorEvents(ctx context.Context, client *genclient.ClientWithResponses, afterCursor, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) int {
@@ -1129,91 +1241,148 @@ func streamSupervisorEvents(ctx context.Context, client *genclient.ClientWithRes
 }
 
 func streamSupervisorEventsOnce(ctx context.Context, client *genclient.ClientWithResponses, afterCursor, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) (int, string, bool) {
-	params := &genclient.StreamSupervisorEventsParams{}
-	if strings.TrimSpace(afterCursor) != "" {
-		params.AfterCursor = &afterCursor
-	}
+	params := supervisorStreamParams(afterCursor)
 	resp, err := client.StreamSupervisorEvents(ctx, params)
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return 0, afterCursor, false
-		}
-		// Follow mode: transient connect failures loop through the
-		// outer backoff. --watch (stopAfterMatch=true) is bounded by
-		// its own timeout and still exits on setup failure.
-		if !stopAfterMatch {
-			fmt.Fprintf(stderr, "gc events: connect failed, retrying: %v\n", err) //nolint:errcheck
-			return 0, afterCursor, true
-		}
-		fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-		return 1, afterCursor, false
+		return supervisorStreamConnectError(ctx, err, afterCursor, stopAfterMatch, stderr)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return printStreamError(resp, stderr), afterCursor, false
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	return readSupervisorEventStream(ctx, resp.Body, afterCursor, typeFilter, payloadMatch, stopAfterMatch, stdout, stderr)
+}
 
-	lastCursor := afterCursor
-	cursors := events.ParseCursor(lastCursor)
-	decoder := newSSEDecoder(resp.Body)
+func supervisorStreamParams(afterCursor string) *genclient.StreamSupervisorEventsParams {
+	params := &genclient.StreamSupervisorEventsParams{}
+	if strings.TrimSpace(afterCursor) != "" {
+		params.AfterCursor = &afterCursor
+	}
+	return params
+}
+
+func supervisorStreamConnectError(ctx context.Context, err error, afterCursor string, stopAfterMatch bool, stderr io.Writer) (int, string, bool) {
+	if ctx.Err() == context.DeadlineExceeded {
+		return 0, afterCursor, false
+	}
+	if !stopAfterMatch {
+		fmt.Fprintf(stderr, "gc events: connect failed, retrying: %v\n", err) //nolint:errcheck
+		return 0, afterCursor, true
+	}
+	fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+	return 1, afterCursor, false
+}
+
+type supervisorStreamState struct {
+	lastCursor string
+	cursors    map[string]uint64
+}
+
+func newSupervisorStreamState(afterCursor string) supervisorStreamState {
+	return supervisorStreamState{lastCursor: afterCursor, cursors: events.ParseCursor(afterCursor)}
+}
+
+func readSupervisorEventStream(ctx context.Context, body io.Reader, afterCursor, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) (int, string, bool) {
+	state := newSupervisorStreamState(afterCursor)
+	decoder := newSSEDecoder(body)
 	for {
 		frame, err := decoder.Next()
 		if err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				return 0, lastCursor, false
-			}
-			if errors.Is(err, io.EOF) {
-				if stopAfterMatch {
-					fmt.Fprintln(stderr, "gc events: stream ended before a matching event arrived") //nolint:errcheck
-					return 1, lastCursor, false
-				}
-				return 0, lastCursor, true
-			}
-			fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
-			return 1, lastCursor, false
+			return supervisorStreamReadError(ctx, err, state.lastCursor, stopAfterMatch, stderr)
 		}
-		if frame.Event == "heartbeat" || strings.TrimSpace(frame.Data) == "" {
-			// Reconnect SSE ID carries composite cursor updates, preserved via frame.ID.
-			if strings.TrimSpace(frame.ID) != "" {
-				lastCursor = frame.ID
-				cursors = events.ParseCursor(lastCursor)
-			}
-			continue
-		}
-		if frame.Event != "" && frame.Event != "tagged_event" {
-			continue
-		}
-
-		var envelope genclient.TaggedEventStreamEnvelope
-		if err := json.Unmarshal([]byte(frame.Data), &envelope); err != nil {
-			fmt.Fprintf(stderr, "gc events: decode: %v\n", err) //nolint:errcheck
-			return 1, lastCursor, false
-		}
-		// Track per-city seq in the composite cursor so reconnects resume
-		// exactly where we left off.
-		if envelope.City != "" && envelope.Seq > 0 {
-			if cursors == nil {
-				cursors = map[string]uint64{}
-			}
-			if uint64(envelope.Seq) > cursors[envelope.City] {
-				cursors[envelope.City] = uint64(envelope.Seq)
-			}
-			lastCursor = events.FormatCursor(cursors)
-		}
-		if typeFilter != "" && envelope.Type != typeFilter {
-			continue
-		}
-		if !matchPayload(envelope.Payload, payloadMatch) {
-			continue
-		}
-		if err := writeJSONLValue(stdout, envelope); err != nil {
-			fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
-			return 1, lastCursor, false
-		}
-		if stopAfterMatch {
-			return 0, lastCursor, false
+		result := consumeSupervisorStreamFrame(frame, &state, typeFilter, payloadMatch, stopAfterMatch, stdout, stderr)
+		if result.done {
+			return result.exitCode, state.lastCursor, false
 		}
 	}
+}
+
+func supervisorStreamReadError(ctx context.Context, err error, lastCursor string, stopAfterMatch bool, stderr io.Writer) (int, string, bool) {
+	if ctx.Err() == context.DeadlineExceeded {
+		return 0, lastCursor, false
+	}
+	if errors.Is(err, io.EOF) {
+		if stopAfterMatch {
+			fmt.Fprintln(stderr, "gc events: stream ended before a matching event arrived") //nolint:errcheck
+			return 1, lastCursor, false
+		}
+		return 0, lastCursor, true
+	}
+	fmt.Fprintf(stderr, "gc events: %v\n", err) //nolint:errcheck
+	return 1, lastCursor, false
+}
+
+type supervisorStreamFrameResult struct {
+	exitCode int
+	done     bool
+}
+
+func consumeSupervisorStreamFrame(frame sseFrame, state *supervisorStreamState, typeFilter string, payloadMatch map[string][]string, stopAfterMatch bool, stdout, stderr io.Writer) supervisorStreamFrameResult {
+	if supervisorStreamFrameIgnored(frame) {
+		if supervisorStreamFrameUpdatesCursor(frame) {
+			updateSupervisorStreamCursor(state, frame.ID)
+		}
+		return supervisorStreamFrameResult{}
+	}
+	envelope, err := decodeSupervisorStreamEnvelope(frame.Data)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc events: decode: %v\n", err) //nolint:errcheck
+		return supervisorStreamFrameResult{exitCode: 1, done: true}
+	}
+	updateSupervisorEnvelopeCursor(state, envelope)
+	if !supervisorStreamMatches(envelope, typeFilter, payloadMatch) {
+		return supervisorStreamFrameResult{}
+	}
+	if err := writeJSONLValue(stdout, envelope); err != nil {
+		fmt.Fprintf(stderr, "gc events: marshal: %v\n", err) //nolint:errcheck
+		return supervisorStreamFrameResult{exitCode: 1, done: true}
+	}
+	return supervisorStreamFrameResult{done: stopAfterMatch}
+}
+
+func supervisorStreamFrameIgnored(frame sseFrame) bool {
+	if frame.Event == "heartbeat" || strings.TrimSpace(frame.Data) == "" {
+		return true
+	}
+	return frame.Event != "" && frame.Event != "tagged_event"
+}
+
+func supervisorStreamFrameUpdatesCursor(frame sseFrame) bool {
+	return frame.Event == "heartbeat" || strings.TrimSpace(frame.Data) == ""
+}
+
+func updateSupervisorStreamCursor(state *supervisorStreamState, cursor string) {
+	if strings.TrimSpace(cursor) == "" {
+		return
+	}
+	state.lastCursor = cursor
+	state.cursors = events.ParseCursor(cursor)
+}
+
+func decodeSupervisorStreamEnvelope(data string) (genclient.TaggedEventStreamEnvelope, error) {
+	var envelope genclient.TaggedEventStreamEnvelope
+	err := json.Unmarshal([]byte(data), &envelope)
+	return envelope, err
+}
+
+func updateSupervisorEnvelopeCursor(state *supervisorStreamState, envelope genclient.TaggedEventStreamEnvelope) {
+	if envelope.City == "" || envelope.Seq <= 0 {
+		return
+	}
+	if state.cursors == nil {
+		state.cursors = map[string]uint64{}
+	}
+	if uint64(envelope.Seq) > state.cursors[envelope.City] {
+		state.cursors[envelope.City] = uint64(envelope.Seq)
+	}
+	state.lastCursor = events.FormatCursor(state.cursors)
+}
+
+func supervisorStreamMatches(envelope genclient.TaggedEventStreamEnvelope, typeFilter string, payloadMatch map[string][]string) bool {
+	if typeFilter != "" && envelope.Type != typeFilter {
+		return false
+	}
+	return matchPayload(envelope.Payload, payloadMatch)
 }
 
 func printStreamError(resp *http.Response, stderr io.Writer) int {
@@ -1261,35 +1430,8 @@ func (d *sseDecoder) Next() (sseFrame, error) {
 	var sawField bool
 
 	for d.scanner.Scan() {
-		line := d.scanner.Text()
-		if line == "" {
-			if sawField {
-				return frame, nil
-			}
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-
-		field, value, found := strings.Cut(line, ":")
-		if !found {
-			continue
-		}
-		value = strings.TrimPrefix(value, " ")
-		switch field {
-		case "event":
-			frame.Event = value
-			sawField = true
-		case "id":
-			frame.ID = value
-			sawField = true
-		case "data":
-			if frame.Data != "" {
-				frame.Data += "\n"
-			}
-			frame.Data += value
-			sawField = true
+		if d.consumeSSELine(&frame, &sawField) {
+			return frame, nil
 		}
 	}
 
@@ -1300,6 +1442,39 @@ func (d *sseDecoder) Next() (sseFrame, error) {
 		return frame, nil
 	}
 	return sseFrame{}, io.EOF
+}
+
+func (d *sseDecoder) consumeSSELine(frame *sseFrame, sawField *bool) bool {
+	line := d.scanner.Text()
+	if line == "" {
+		return *sawField
+	}
+	if strings.HasPrefix(line, ":") {
+		return false
+	}
+	field, value, found := strings.Cut(line, ":")
+	if !found {
+		return false
+	}
+	applySSEField(frame, field, strings.TrimPrefix(value, " "), sawField)
+	return false
+}
+
+func applySSEField(frame *sseFrame, field, value string, sawField *bool) {
+	switch field {
+	case "event":
+		frame.Event = value
+		*sawField = true
+	case "id":
+		frame.ID = value
+		*sawField = true
+	case "data":
+		if frame.Data != "" {
+			frame.Data += "\n"
+		}
+		frame.Data += value
+		*sawField = true
+	}
 }
 
 func supervisorCursorFor(items []genclient.WireTaggedEvent) string {

@@ -21,6 +21,13 @@ import (
 
 // sessionResponse is the JSON representation of a chat session.
 type sessionResponse struct {
+	sessionResponseIdentity
+	sessionResponseClassification
+	sessionResponseRuntime
+	sessionResponseMetadata
+}
+
+type sessionResponseIdentity struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind,omitempty"`
 	Template    string `json:"template"`
@@ -34,12 +41,17 @@ type sessionResponse struct {
 	CreatedAt   string `json:"created_at"`
 	LastActive  string `json:"last_active,omitempty"`
 	Attached    bool   `json:"attached"`
+}
 
-	// Classification fields derived from config (for dashboard grouping).
+// sessionResponseClassification contains fields derived from config for
+// dashboard grouping.
+type sessionResponseClassification struct {
 	Rig  string `json:"rig,omitempty"`
 	Pool string `json:"pool,omitempty"`
+}
 
-	// Enrichment fields for dashboard consumption.
+// sessionResponseRuntime contains fields discovered from the live worker.
+type sessionResponseRuntime struct {
 	Running       bool   `json:"running"`
 	ActiveBead    string `json:"active_bead,omitempty"`
 	LastOutput    string `json:"last_output,omitempty"`
@@ -49,7 +61,11 @@ type sessionResponse struct {
 
 	// Activity indicates session turn state: "idle", "in-turn", or omitted.
 	Activity string `json:"activity,omitempty"`
+}
 
+// sessionResponseMetadata contains capability and bead metadata exposed by
+// the API.
+type sessionResponseMetadata struct {
 	// SubmissionCapabilities describes which semantic submit intents the
 	// session runtime can honor.
 	SubmissionCapabilities session.SubmissionCapabilities `json:"submission_capabilities,omitempty"`
@@ -85,17 +101,21 @@ func sessionToResponse(info session.Info, cfg *config.City) sessionResponse {
 	}
 	rig, _ := config.ParseQualifiedName(info.Template)
 	r := sessionResponse{
-		ID:          info.ID,
-		Template:    info.Template,
-		State:       string(info.State),
-		Title:       info.Title,
-		Alias:       info.Alias,
-		Provider:    provider,
-		DisplayName: displayName,
-		SessionName: info.SessionName,
-		CreatedAt:   info.CreatedAt.Format(time.RFC3339),
-		Attached:    info.Attached,
-		Rig:         rig,
+		sessionResponseIdentity: sessionResponseIdentity{
+			ID:          info.ID,
+			Template:    info.Template,
+			State:       string(info.State),
+			Title:       info.Title,
+			Alias:       info.Alias,
+			Provider:    provider,
+			DisplayName: displayName,
+			SessionName: info.SessionName,
+			CreatedAt:   info.CreatedAt.Format(time.RFC3339),
+			Attached:    info.Attached,
+		},
+		sessionResponseClassification: sessionResponseClassification{Rig: rig},
+		sessionResponseRuntime:        sessionResponseRuntime{},
+		sessionResponseMetadata:       sessionResponseMetadata{},
 	}
 	// Populate pool from config lookup. The pool field is the agent's
 	// base name (e.g., "polecat"), useful for dashboard type classification.
@@ -115,43 +135,52 @@ func sessionToResponse(info session.Info, cfg *config.City) sessionResponse {
 // in the index), the reason is omitted.
 func sessionResponseWithReason(info session.Info, b *beads.Bead, cfg *config.City, hasDeferredQueue bool) sessionResponse {
 	r := sessionToResponse(info, cfg)
-	// Expose effective options: provider EffectiveDefaults merged with
-	// per-session template_overrides. The dashboard uses this to display
-	// the actual permission mode and other settings.
-	if b != nil && cfg != nil {
-		rp, _ := resolveProviderForTemplate(info.Template, cfg)
-		if rp != nil && len(rp.EffectiveDefaults) > 0 {
-			merged := make(map[string]string, len(rp.EffectiveDefaults))
-			for k, v := range rp.EffectiveDefaults {
-				merged[k] = v
-			}
-			if raw := b.Metadata["template_overrides"]; raw != "" {
-				var overrides map[string]string
-				if err := json.Unmarshal([]byte(raw), &overrides); err == nil {
-					for k, v := range overrides {
-						if k != "initial_message" {
-							merged[k] = v
-						}
-					}
-				}
-			}
-			r.Options = merged
-		}
-	}
+	r.Options = sessionResponseOptions(info, b, cfg)
 	if b == nil || info.Closed {
 		return r
 	}
-	// Populate kind from persisted metadata.
-	if k := b.Metadata["mc_session_kind"]; k != "" {
-		r.Kind = k
-	}
-	r.Reason = session.LifecycleDisplayReason(b.Status, b.Metadata, time.Now().UTC())
-	r.ConfiguredNamedSession = strings.TrimSpace(b.Metadata[apiNamedSessionMetadataKey]) == "true"
-	r.SubmissionCapabilities = session.SubmissionCapabilitiesForMetadata(b.Metadata, hasDeferredQueue)
-	// Expose only mc_* prefixed metadata keys to API consumers.
-	// Internal fields (session_key, command, work_dir, etc.) are redacted.
-	r.Metadata = filterMetadata(b.Metadata)
+	populateSessionResponseMetadata(&r, b, hasDeferredQueue)
 	return r
+}
+
+func sessionResponseOptions(info session.Info, b *beads.Bead, cfg *config.City) map[string]string {
+	if b == nil || cfg == nil {
+		return nil
+	}
+	rp, _ := resolveProviderForTemplate(info.Template, cfg)
+	if rp == nil || len(rp.EffectiveDefaults) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(rp.EffectiveDefaults))
+	for k, v := range rp.EffectiveDefaults {
+		merged[k] = v
+	}
+	if raw := b.Metadata["template_overrides"]; raw != "" {
+		mergeSessionTemplateOverrides(merged, raw)
+	}
+	return merged
+}
+
+func mergeSessionTemplateOverrides(merged map[string]string, raw string) {
+	var overrides map[string]string
+	if err := json.Unmarshal([]byte(raw), &overrides); err != nil {
+		return
+	}
+	for k, v := range overrides {
+		if k != "initial_message" {
+			merged[k] = v
+		}
+	}
+}
+
+func populateSessionResponseMetadata(resp *sessionResponse, b *beads.Bead, hasDeferredQueue bool) {
+	if k := b.Metadata["mc_session_kind"]; k != "" {
+		resp.Kind = k
+	}
+	resp.Reason = session.LifecycleDisplayReason(b.Status, b.Metadata, time.Now().UTC())
+	resp.ConfiguredNamedSession = strings.TrimSpace(b.Metadata[apiNamedSessionMetadataKey]) == "true"
+	resp.SubmissionCapabilities = session.SubmissionCapabilitiesForMetadata(b.Metadata, hasDeferredQueue)
+	resp.Metadata = filterMetadata(b.Metadata)
 }
 
 // filterMetadataAllowedKeys lists non-mc_ metadata keys that are safe to expose.
@@ -402,36 +431,11 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body struct {
-		Title string `json:"title"`
-	}
-	if decErr := decodeBody(r, &body); decErr != nil {
-		writeError(w, http.StatusBadRequest, "invalid", decErr.Error())
+	title, ok := decodeSessionRenameTitle(w, r)
+	if !ok {
 		return
 	}
-	if body.Title == "" {
-		writeError(w, http.StatusBadRequest, "invalid", "title is required")
-		return
-	}
-
-	b, err := store.Get(id)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if !session.IsSessionBeadOrRepairable(b) {
-		writeError(w, http.StatusBadRequest, "invalid", id+" is not a session")
-		return
-	}
-	session.RepairEmptyType(store, &b)
-
-	handle, err := s.workerHandleForSession(store, id)
-	if err != nil {
-		writeSessionManagerError(w, err)
-		return
-	}
-	if err := handle.Rename(r.Context(), body.Title); err != nil {
-		writeSessionManagerError(w, err)
+	if !s.renameSession(w, r, store, id, title) {
 		return
 	}
 
@@ -451,37 +455,51 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rresp)
 }
 
+func decodeSessionRenameTitle(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var body struct {
+		Title string `json:"title"`
+	}
+	if decErr := decodeBody(r, &body); decErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid", decErr.Error())
+		return "", false
+	}
+	if body.Title == "" {
+		writeError(w, http.StatusBadRequest, "invalid", "title is required")
+		return "", false
+	}
+	return body.Title, true
+}
+
+func (s *Server) renameSession(w http.ResponseWriter, r *http.Request, store beads.Store, id, title string) bool {
+	b, err := store.Get(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	if !session.IsSessionBeadOrRepairable(b) {
+		writeError(w, http.StatusBadRequest, "invalid", id+" is not a session")
+		return false
+	}
+	session.RepairEmptyType(store, &b)
+	handle, err := s.workerHandleForSession(store, id)
+	if err != nil {
+		writeSessionManagerError(w, err)
+		return false
+	}
+	if err := handle.Rename(r.Context(), title); err != nil {
+		writeSessionManagerError(w, err)
+		return false
+	}
+	return true
+}
+
 // enrichSessionResponse populates runtime fields on a session response:
 // running state, active bead, peek output, and model/context metadata.
 func (s *Server) enrichSessionResponse(resp *sessionResponse, info session.Info, cfg *config.City, runtimeHandle any, wantPeek, liveActiveBead, allowWorkdirTranscriptDiscovery bool) {
 	if info.State != session.StateActive {
 		return
 	}
-	var (
-		stateHandle worker.StateHandle
-		peekHandle  worker.PeekHandle
-	)
-	switch v := runtimeHandle.(type) {
-	case worker.Handle:
-		stateHandle = v
-		peekHandle = v
-	case sessionResponseHandle:
-		stateHandle = v
-		peekHandle = v
-	case runtime.Provider:
-		store := s.state.CityBeadStore()
-		if store == nil {
-			return
-		}
-		resolved, err := s.workerHandleForSession(store, info.ID)
-		if err != nil {
-			return
-		}
-		stateHandle = resolved
-		peekHandle = resolved
-	default:
-		return
-	}
+	stateHandle, peekHandle := s.sessionResponseHandles(info, runtimeHandle)
 	if stateHandle == nil {
 		return
 	}
@@ -491,61 +509,90 @@ func (s *Server) enrichSessionResponse(resp *sessionResponse, info session.Info,
 	}
 	resp.Running = workerPhaseHasLiveOutput(state.Phase)
 
-	// Active bead: search rig stores for in_progress work assigned to the
-	// concrete session first, then fall back to alias/runtime/session names.
-	// Alias inclusion preserves compatibility with role flows that assign
-	// by alias (e.g., mayor, sky, wolf) until all assigners migrate to the
-	// concrete session ID.
-	//
-	// Search all rig stores for concrete session ownership first, then fall
-	// back to alias/runtime/session names for older assigners.
-	// A previous fix accidentally passed info.Alias as the first positional
-	// (rig) argument, which silently narrowed the search to a rig named after
-	// the alias — so alias-assigned work still disappeared from ActiveBead.
+	populateSessionResponseActiveBead(s, resp, info, liveActiveBead)
+	populateSessionResponsePeek(resp, peekHandle, wantPeek)
+	populateSessionResponseTranscript(s, resp, info, cfg, allowWorkdirTranscriptDiscovery)
+}
+
+func (s *Server) sessionResponseHandles(info session.Info, runtimeHandle any) (worker.StateHandle, worker.PeekHandle) {
+	switch v := runtimeHandle.(type) {
+	case worker.Handle:
+		return v, v
+	case sessionResponseHandle:
+		return v, v
+	case runtime.Provider:
+		store := s.state.CityBeadStore()
+		if store == nil {
+			return nil, nil
+		}
+		resolved, err := s.workerHandleForSession(store, info.ID)
+		if err != nil {
+			return nil, nil
+		}
+		return resolved, resolved
+	default:
+		return nil, nil
+	}
+}
+
+func populateSessionResponseActiveBead(s *Server, resp *sessionResponse, info session.Info, liveActiveBead bool) {
 	if liveActiveBead {
 		resp.ActiveBead = s.findLiveActiveBeadForAssignees("", info.ID, info.SessionName, info.Alias, info.Template)
-	} else {
-		resp.ActiveBead = s.findActiveBeadForAssignees("", info.ID, info.SessionName, info.Alias, info.Template)
+		return
 	}
+	resp.ActiveBead = s.findActiveBeadForAssignees("", info.ID, info.SessionName, info.Alias, info.Template)
+}
 
-	// Peek preview (opt-in, only when running).
-	if wantPeek && resp.Running && peekHandle != nil {
-		if output, err := peekHandle.Peek(context.Background(), 5); err == nil {
-			resp.LastOutput = output
-		}
+func populateSessionResponsePeek(resp *sessionResponse, peekHandle worker.PeekHandle, wantPeek bool) {
+	if !wantPeek || !resp.Running || peekHandle == nil {
+		return
 	}
+	if output, err := peekHandle.Peek(context.Background(), 5); err == nil {
+		resp.LastOutput = output
+	}
+}
 
-	// Model + context usage (best-effort).
-	if resp.Running && info.WorkDir != "" {
-		workDir := info.WorkDir
-		if abs, err := filepath.Abs(workDir); err == nil {
-			workDir = abs
-		}
-		factory, err := s.workerFactory(s.state.CityBeadStore())
-		if err != nil {
-			return
-		}
-		// Prefer session-key lookup to avoid cross-reading another session's transcript.
-		// Cache the resolved file path — session files don't move once created.
-		provider := info.Provider
-		if strings.TrimSpace(provider) == "" && cfg != nil {
-			provider, _ = resolveProviderInfo(provider, cfg)
-		}
-		if !allowWorkdirTranscriptDiscovery && !canUseCheapTranscriptLookup(provider, info.SessionKey) {
-			return
-		}
-		sessionFile := factory.DiscoverTranscript(provider, workDir, info.SessionKey)
-		if sessionFile != "" {
-			if meta, err := factory.TailMeta(sessionFile); err == nil && meta != nil {
-				resp.Model = meta.Model
-				if meta.ContextUsage != nil {
-					resp.ContextPct = &meta.ContextUsage.Percentage
-					resp.ContextWindow = &meta.ContextUsage.ContextWindow
-				}
-				resp.Activity = meta.Activity
-			}
-		}
+func populateSessionResponseTranscript(s *Server, resp *sessionResponse, info session.Info, cfg *config.City, allowWorkdirTranscriptDiscovery bool) {
+	if !resp.Running || info.WorkDir == "" {
+		return
 	}
+	workDir, provider, ok := sessionResponseTranscriptInputs(info, cfg, allowWorkdirTranscriptDiscovery)
+	if !ok {
+		return
+	}
+	factory, err := s.workerFactory(s.state.CityBeadStore())
+	if err != nil {
+		return
+	}
+	sessionFile := factory.DiscoverTranscript(provider, workDir, info.SessionKey)
+	if sessionFile == "" {
+		return
+	}
+	meta, err := factory.TailMeta(sessionFile)
+	if err != nil || meta == nil {
+		return
+	}
+	resp.Model = meta.Model
+	if meta.ContextUsage != nil {
+		resp.ContextPct = &meta.ContextUsage.Percentage
+		resp.ContextWindow = &meta.ContextUsage.ContextWindow
+	}
+	resp.Activity = meta.Activity
+}
+
+func sessionResponseTranscriptInputs(info session.Info, cfg *config.City, allowWorkdirTranscriptDiscovery bool) (string, string, bool) {
+	workDir := info.WorkDir
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
+	provider := info.Provider
+	if strings.TrimSpace(provider) == "" && cfg != nil {
+		provider, _ = resolveProviderInfo(provider, cfg)
+	}
+	if !allowWorkdirTranscriptDiscovery && !canUseCheapTranscriptLookup(provider, info.SessionKey) {
+		return "", "", false
+	}
+	return workDir, provider, true
 }
 
 func canUseCheapTranscriptLookup(provider, sessionKey string) bool {
@@ -573,27 +620,47 @@ func (s *Server) handleSessionPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body map[string]any
-	if decErr := decodeBody(r, &body); decErr != nil {
-		writeError(w, http.StatusBadRequest, "invalid", decErr.Error())
+	titlePtr, aliasPtr, ok := decodeSessionPatch(w, r)
+	if !ok {
 		return
 	}
 
-	// Reject any field other than "title" or "alias".
+	if !s.completeSessionPatch(w, store, id, titlePtr, aliasPtr) {
+		return
+	}
+}
+
+func decodeSessionPatch(w http.ResponseWriter, r *http.Request) (*string, *string, bool) {
+	var body map[string]any
+	if decErr := decodeBody(r, &body); decErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid", decErr.Error())
+		return nil, nil, false
+	}
+	if !validateSessionPatchFields(w, body) {
+		return nil, nil, false
+	}
+	titlePtr, aliasPtr, valid := sessionPatchValues(w, body)
+	return titlePtr, aliasPtr, valid
+}
+
+func validateSessionPatchFields(w http.ResponseWriter, body map[string]any) bool {
 	for key := range body {
 		if key != "title" && key != "alias" {
 			writeError(w, http.StatusForbidden, "forbidden",
 				fmt.Sprintf("field %q is immutable on sessions; only 'title' and 'alias' can be patched", key))
-			return
+			return false
 		}
 	}
+	return true
+}
 
+func sessionPatchValues(w http.ResponseWriter, body map[string]any) (*string, *string, bool) {
 	var titlePtr *string
 	if rawTitle, ok := body["title"]; ok {
 		title, isString := rawTitle.(string)
 		if !isString || title == "" {
 			writeError(w, http.StatusBadRequest, "invalid", "title must be a non-empty string")
-			return
+			return nil, nil, false
 		}
 		titlePtr = &title
 	}
@@ -603,62 +670,84 @@ func (s *Server) handleSessionPatch(w http.ResponseWriter, r *http.Request) {
 		alias, isString := rawAlias.(string)
 		if !isString {
 			writeError(w, http.StatusBadRequest, "invalid", "alias must be a string")
-			return
+			return nil, nil, false
 		}
 		aliasPtr = &alias
 	}
 	if titlePtr == nil && aliasPtr == nil {
 		writeError(w, http.StatusBadRequest, "invalid", "at least one of 'title' or 'alias' is required")
-		return
+		return nil, nil, false
 	}
+	return titlePtr, aliasPtr, true
+}
 
-	b, err := store.Get(id)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if !session.IsSessionBeadOrRepairable(b) {
-		writeError(w, http.StatusBadRequest, "invalid", id+" is not a session")
-		return
-	}
-	session.RepairEmptyType(store, &b)
-
-	catalog, err := s.workerSessionCatalog(store)
-	if err != nil {
-		writeSessionManagerError(w, err)
-		return
-	}
+func (s *Server) applySessionPatch(w http.ResponseWriter, store beads.Store, catalog *worker.SessionCatalog, b beads.Bead, id string, titlePtr, aliasPtr *string) bool {
 	updateFn := func() error {
 		return catalog.UpdatePresentation(id, titlePtr, aliasPtr)
 	}
-	if aliasPtr != nil {
-		if strings.TrimSpace(b.Metadata["agent_name"]) != "" {
-			writeError(w, http.StatusForbidden, "forbidden", "alias is controller-managed for this session")
-			return
-		}
-		if err := session.WithCitySessionAliasLock(s.state.CityPath(), *aliasPtr, func() error {
-			if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), *aliasPtr, id); err != nil {
-				return err
-			}
-			return updateFn()
-		}); err != nil {
+	if aliasPtr == nil {
+		if err := updateFn(); err != nil {
 			writeSessionManagerError(w, err)
-			return
+			return false
 		}
-	} else if err := updateFn(); err != nil {
-		writeSessionManagerError(w, err)
-		return
+		return true
 	}
+	if strings.TrimSpace(b.Metadata["agent_name"]) != "" {
+		writeError(w, http.StatusForbidden, "forbidden", "alias is controller-managed for this session")
+		return false
+	}
+	if err := session.WithCitySessionAliasLock(s.state.CityPath(), *aliasPtr, func() error {
+		if err := session.EnsureAliasAvailableWithConfig(store, s.state.Config(), *aliasPtr, id); err != nil {
+			return err
+		}
+		return updateFn()
+	}); err != nil {
+		writeSessionManagerError(w, err)
+		return false
+	}
+	return true
+}
 
-	// Re-fetch to get updated state.
+func (s *Server) completeSessionPatch(w http.ResponseWriter, store beads.Store, id string, titlePtr, aliasPtr *string) bool {
+	b, ok := loadPatchSession(w, store, id)
+	if !ok {
+		return false
+	}
+	catalog, err := s.workerSessionCatalog(store)
+	if err != nil {
+		writeSessionManagerError(w, err)
+		return false
+	}
+	if !s.applySessionPatch(w, store, catalog, b, id, titlePtr, aliasPtr) {
+		return false
+	}
+	return s.writePatchedSessionResponse(w, store, catalog, id)
+}
+
+func loadPatchSession(w http.ResponseWriter, store beads.Store, id string) (beads.Bead, bool) {
+	b, err := store.Get(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return beads.Bead{}, false
+	}
+	if !session.IsSessionBeadOrRepairable(b) {
+		writeError(w, http.StatusBadRequest, "invalid", id+" is not a session")
+		return beads.Bead{}, false
+	}
+	session.RepairEmptyType(store, &b)
+	return b, true
+}
+
+func (s *Server) writePatchedSessionResponse(w http.ResponseWriter, store beads.Store, catalog *worker.SessionCatalog, id string) bool {
 	info, err := catalog.Get(id)
 	if err != nil {
 		writeSessionManagerError(w, err)
-		return
+		return false
 	}
 	updated, _ := store.Get(id)
 	presp := sessionResponseWithReason(info, &updated, s.state.Config(), strings.TrimSpace(s.state.CityPath()) != "")
 	writeJSON(w, http.StatusOK, presp)
+	return true
 }
 
 // resolveProviderForTemplate resolves the provider for an agent template,

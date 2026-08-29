@@ -319,15 +319,15 @@ func resolveMailIdentity(store beads.Store, identifier string) (string, error) {
 	}
 	sessionID, err := resolveSessionID(store, identifier)
 	if err != nil {
-		if errors.Is(err, session.ErrSessionNotFound) {
-			if target, matched, targetErr := resolveLiveConfiguredNamedMailTarget(store, identifier); targetErr != nil {
-				return "", targetErr
-			} else if matched {
-				return target.display, nil
-			}
-			if address, ok := configuredMailboxAddress(identifier); ok {
-				return address, nil
-			}
+		if !errors.Is(err, session.ErrSessionNotFound) {
+			return "", err
+		}
+		address, found, fallbackErr := configuredMailIdentity(store, identifier)
+		if fallbackErr != nil {
+			return "", fallbackErr
+		}
+		if found {
+			return address, nil
 		}
 		return "", err
 	}
@@ -342,26 +342,29 @@ func resolveMailIdentity(store beads.Store, identifier string) (string, error) {
 	return address, nil
 }
 
+// configuredMailIdentity resolves a live named or configured mailbox address.
+func configuredMailIdentity(store beads.Store, identifier string) (string, bool, error) {
+	target, matched, err := resolveLiveConfiguredNamedMailTarget(store, identifier)
+	if err != nil {
+		return "", false, err
+	}
+	if matched {
+		return target.display, true, nil
+	}
+	address, ok := configuredMailboxAddress(identifier)
+	return address, ok, nil
+}
+
 func resolveMailIdentityWithConfig(cityPath string, cfg *config.City, store beads.Store, identifier string) (string, error) {
 	if identifier == "" || identifier == "human" {
 		return "human", nil
 	}
-	if store != nil && cfg != nil {
-		sessionID, err := resolveSessionIDWithConfig(cityPath, cfg, store, identifier)
-		if err == nil {
-			b, err := store.Get(sessionID)
-			if err != nil {
-				return "", err
-			}
-			address := sessionMailboxAddress(b)
-			if address == "" {
-				return "", fmt.Errorf("session %q has no mailbox identity", identifier)
-			}
-			return address, nil
-		}
-		if !errors.Is(err, session.ErrSessionNotFound) {
-			return "", err
-		}
+	address, found, err := configuredStoredMailIdentity(cityPath, cfg, store, identifier)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return address, nil
 	}
 	if target, matched, targetErr := resolveLiveConfiguredNamedMailTarget(store, identifier); targetErr != nil {
 		return "", targetErr
@@ -372,6 +375,29 @@ func resolveMailIdentityWithConfig(cityPath string, cfg *config.City, store bead
 		return address, nil
 	}
 	return resolveMailIdentity(store, identifier)
+}
+
+// configuredStoredMailIdentity resolves a mailbox from the configured session store.
+func configuredStoredMailIdentity(cityPath string, cfg *config.City, store beads.Store, identifier string) (string, bool, error) {
+	if store == nil || cfg == nil {
+		return "", false, nil
+	}
+	sessionID, err := resolveSessionIDWithConfig(cityPath, cfg, store, identifier)
+	if errors.Is(err, session.ErrSessionNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	bead, err := store.Get(sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	address := sessionMailboxAddress(bead)
+	if address == "" {
+		return "", false, fmt.Errorf("session %q has no mailbox identity", identifier)
+	}
+	return address, true, nil
 }
 
 func resolveMailRecipientIdentity(cityPath string, cfg *config.City, store beads.Store, identifier string) (string, error) {
@@ -503,33 +529,7 @@ func resolveLiveConfiguredNamedMailTarget(store beads.Store, identifier string) 
 		return resolvedMailTarget{}, false, err
 	}
 
-	matches := make(map[string]resolvedMailTarget)
-	order := make([]string, 0, 2)
-	for _, b := range all {
-		if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
-			continue
-		}
-		identity := strings.TrimSpace(b.Metadata[namedSessionIdentityMetadata])
-		if identity == "" || targetBasename(identity) != identifier {
-			continue
-		}
-		addresses := sessionMailboxAddresses(b)
-		if len(addresses) == 0 {
-			continue
-		}
-		display := sessionMailboxAddress(b)
-		if display == "" {
-			display = addresses[0]
-		}
-		if _, ok := matches[display]; ok {
-			continue
-		}
-		matches[display] = resolvedMailTarget{
-			display:    display,
-			recipients: addresses,
-		}
-		order = append(order, display)
-	}
+	matches, order := liveConfiguredMailTargetMatches(all, identifier)
 
 	switch len(order) {
 	case 0:
@@ -542,24 +542,69 @@ func resolveLiveConfiguredNamedMailTarget(store beads.Store, identifier string) 
 	}
 }
 
+func liveConfiguredMailTargetMatches(all []beads.Bead, identifier string) (map[string]resolvedMailTarget, []string) {
+	matches := make(map[string]resolvedMailTarget)
+	order := make([]string, 0, 2)
+	for _, b := range all {
+		target, ok := liveConfiguredMailTargetFromBead(b, identifier)
+		if !ok {
+			continue
+		}
+		if _, exists := matches[target.display]; exists {
+			continue
+		}
+		matches[target.display] = target
+		order = append(order, target.display)
+	}
+	return matches, order
+}
+
+func liveConfiguredMailTargetFromBead(b beads.Bead, identifier string) (resolvedMailTarget, bool) {
+	if !session.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
+		return resolvedMailTarget{}, false
+	}
+	identity := strings.TrimSpace(b.Metadata[namedSessionIdentityMetadata])
+	if identity == "" || targetBasename(identity) != identifier {
+		return resolvedMailTarget{}, false
+	}
+	addresses := sessionMailboxAddresses(b)
+	if len(addresses) == 0 {
+		return resolvedMailTarget{}, false
+	}
+	display := sessionMailboxAddress(b)
+	if display == "" {
+		display = addresses[0]
+	}
+	return resolvedMailTarget{display: display, recipients: addresses}, true
+}
+
 func resolveMailTargets(store beads.Store, identifier string) (resolvedMailTarget, error) {
 	if identifier == "" || identifier == "human" {
 		return resolvedMailTarget{display: "human", recipients: []string{"human"}}, nil
 	}
 	sessionID, err := resolveSessionID(store, identifier)
 	if err != nil {
-		if errors.Is(err, session.ErrSessionNotFound) {
-			if target, matched, targetErr := resolveLiveConfiguredNamedMailTarget(store, identifier); targetErr != nil {
-				return resolvedMailTarget{}, targetErr
-			} else if matched {
-				return target, nil
-			}
-			if address, ok := configuredMailboxAddress(identifier); ok {
-				return resolvedMailTarget{display: address, recipients: []string{address}}, nil
-			}
+		if !errors.Is(err, session.ErrSessionNotFound) {
+			return resolvedMailTarget{}, err
 		}
-		return resolvedMailTarget{}, err
+		return resolveMissingMailTarget(store, identifier, err)
 	}
+	return resolveStoredMailTarget(store, sessionID, identifier)
+}
+
+func resolveMissingMailTarget(store beads.Store, identifier string, notFoundErr error) (resolvedMailTarget, error) {
+	if target, matched, err := resolveLiveConfiguredNamedMailTarget(store, identifier); err != nil {
+		return resolvedMailTarget{}, err
+	} else if matched {
+		return target, nil
+	}
+	if address, ok := configuredMailboxAddress(identifier); ok {
+		return resolvedMailTarget{display: address, recipients: []string{address}}, nil
+	}
+	return resolvedMailTarget{}, notFoundErr
+}
+
+func resolveStoredMailTarget(store beads.Store, sessionID, identifier string) (resolvedMailTarget, error) {
 	b, err := store.Get(sessionID)
 	if err != nil {
 		return resolvedMailTarget{}, err
@@ -953,56 +998,96 @@ func cmdMailSend(args []string, notify bool, all bool, from string, to string, s
 	if mp == nil {
 		return code
 	}
+	ctx, ok := prepareMailSendContext(from, notify, stderr)
+	if !ok {
+		return 1
+	}
+	args, ok = prepareMailSendArgs(args, all, to, subject, message, ctx, stderr)
+	if !ok {
+		return 1
+	}
 
-	var (
-		store           beads.Store
-		validRecipients map[string]bool
-		cfg             *config.City
-	)
+	if all {
+		rec := openCityRecorder(stderr)
+		return doMailSendAll(mp, rec, ctx.validRecipients, ctx.sender, args, ctx.nudge, stdout, stderr)
+	}
+
+	rec := openCityRecorder(stderr)
+	return doMailSend(mp, rec, ctx.validRecipients, ctx.sender, args, ctx.nudge, stdout, stderr)
+}
+
+type mailSendContext struct {
+	store           beads.Store
+	validRecipients map[string]bool
+	cfg             *config.City
+	cityPath        string
+	sender          string
+	nudge           nudgeFunc
+}
+
+func prepareMailSendContext(from string, notify bool, stderr io.Writer) (mailSendContext, bool) {
+	ctx := mailSendContext{}
 	cityPath, err := resolveCity()
 	if err == nil {
-		cfg, _ = loadCityConfig(cityPath, stderr)
-		store, err = openCityStoreAt(cityPath)
+		ctx.cityPath = cityPath
+		ctx.cfg, _ = loadCityConfig(cityPath, stderr)
+		ctx.store, err = openCityStoreAt(cityPath)
 	}
 	// Narrower than isStorelessMailProvider: exec: providers can legitimately
 	// run without a city store, but fake/fail still require one for alias
 	// resolution in tests. Do not unify with isStorelessMailProvider.
 	if err != nil && !strings.HasPrefix(mailProviderName(), "exec:") {
 		fmt.Fprintf(stderr, "gc mail send: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+		return mailSendContext{}, false
 	}
-	if store != nil {
-		validRecipients, err = listLiveSessionMailboxes(store)
+	if ctx.store != nil {
+		ctx.validRecipients, err = listLiveSessionMailboxes(ctx.store)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc mail send: listing live sessions: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
+			return mailSendContext{}, false
 		}
 	}
+	if !resolveMailSendSender(&ctx, from, stderr) {
+		return mailSendContext{}, false
+	}
+	if notify && ctx.store != nil {
+		ctx.nudge = newMailNudgeFunc(ctx.sender)
+	}
+	return ctx, true
+}
 
-	sender := from
-	if sender == "" {
-		if store != nil {
+func resolveMailSendSender(ctx *mailSendContext, requested string, stderr io.Writer) bool {
+	ctx.sender = requested
+	if ctx.sender == "" {
+		if ctx.store != nil {
 			var ok bool
-			sender, ok = resolveDefaultMailSenderForCommand(cityPath, cfg, store, stderr, "gc mail send")
-			if !ok {
-				return 1
-			}
-		} else {
-			sender = defaultMailIdentity()
+			ctx.sender, ok = resolveDefaultMailSenderForCommand(ctx.cityPath, ctx.cfg, ctx.store, stderr, "gc mail send")
+			return ok
 		}
-	} else if sender != "human" && store != nil {
-		sender, err = resolveMailIdentityWithConfig(cityPath, cfg, store, sender)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc mail send: invalid sender %q: %v\n", sender, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+		ctx.sender = defaultMailIdentity()
+		return true
 	}
-
-	var nf nudgeFunc
-	if notify && store != nil {
-		nf = newMailNudgeFunc(sender)
+	if ctx.sender == "human" || ctx.store == nil {
+		return true
 	}
+	var err error
+	ctx.sender, err = resolveMailIdentityWithConfig(ctx.cityPath, ctx.cfg, ctx.store, ctx.sender)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mail send: invalid sender %q: %v\n", requested, err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	return true
+}
 
+func prepareMailSendArgs(args []string, all bool, to, subject, message string, ctx mailSendContext, stderr io.Writer) ([]string, bool) {
+	args, ok := mailSendFlagArgs(args, all, to, subject, message, stderr)
+	if !ok {
+		return nil, false
+	}
+	return canonicalizeMailSendRecipient(args, all, ctx, stderr)
+}
+
+func mailSendFlagArgs(args []string, all bool, to, subject, message string, stderr io.Writer) ([]string, bool) {
 	// When --to is set, prepend it to args so doMailSend sees [to, body].
 	if to != "" && !all {
 		args = append([]string{to}, args...)
@@ -1015,30 +1100,28 @@ func cmdMailSend(args []string, notify bool, all bool, from string, to string, s
 		} else {
 			if len(args) < 1 {
 				fmt.Fprintln(stderr, "gc mail send: missing recipient") //nolint:errcheck // best-effort stderr
-				return 1
+				return nil, false
 			}
 			args = []string{args[0], subject, message}
 		}
 	}
-	if !all && len(args) > 0 && store != nil {
-		canonicalTo, err := resolveMailRecipientIdentity(cityPath, cfg, store, args[0])
-		if err != nil {
-			fmt.Fprintf(stderr, "gc mail send: unknown recipient %q: %v\n", args[0], err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		args[0] = canonicalTo
-		if validRecipients != nil {
-			validRecipients[canonicalTo] = true
-		}
-	}
+	return args, true
+}
 
-	if all {
-		rec := openCityRecorder(stderr)
-		return doMailSendAll(mp, rec, validRecipients, sender, args, nf, stdout, stderr)
+func canonicalizeMailSendRecipient(args []string, all bool, ctx mailSendContext, stderr io.Writer) ([]string, bool) {
+	if all || len(args) == 0 || ctx.store == nil {
+		return args, true
 	}
-
-	rec := openCityRecorder(stderr)
-	return doMailSend(mp, rec, validRecipients, sender, args, nf, stdout, stderr)
+	canonicalTo, err := resolveMailRecipientIdentity(ctx.cityPath, ctx.cfg, ctx.store, args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mail send: unknown recipient %q: %v\n", args[0], err) //nolint:errcheck // best-effort stderr
+		return nil, false
+	}
+	args[0] = canonicalTo
+	if ctx.validRecipients != nil {
+		ctx.validRecipients[canonicalTo] = true
+	}
+	return args, true
 }
 
 // doMailSend creates a message addressed to a recipient. args is [to, subject, body]
@@ -1098,23 +1181,8 @@ func doMailSendAll(mp mail.Provider, rec events.Recorder, validRecipients map[st
 		return 1
 	}
 
-	var subject, body string
-	if len(args) >= 2 {
-		subject = args[0]
-		body = args[1]
-	} else {
-		body = args[0]
-	}
-
-	// Collect recipients in sorted order for deterministic output.
-	var recipients []string
-	for r := range validRecipients {
-		if r == sender || r == "human" {
-			continue
-		}
-		recipients = append(recipients, r)
-	}
-	sort.Strings(recipients)
+	subject, body := mailBroadcastContent(args)
+	recipients := mailBroadcastRecipients(validRecipients, sender)
 
 	if len(recipients) == 0 {
 		fmt.Fprintln(stderr, "gc mail send --all: no recipients (all live sessions excluded)") //nolint:errcheck // best-effort stderr
@@ -1122,20 +1190,11 @@ func doMailSendAll(mp mail.Provider, rec events.Recorder, validRecipients map[st
 	}
 
 	for _, to := range recipients {
-		m, err := mp.Send(sender, to, subject, body)
+		err := sendMailBroadcastMessage(mp, rec, sender, to, subject, body, stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc mail send --all: sending to %s: %v\n", to, err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
-		rec.Record(events.Event{
-			Type:    events.MailSent,
-			Actor:   m.From,
-			Subject: m.ID,
-			Message: to,
-			Payload: mailEventPayload(&m),
-		})
-		fmt.Fprintf(stdout, "Sent message %s to %s\n", m.ID, to) //nolint:errcheck // best-effort stdout
-
 		if nudgeFn != nil {
 			if err := nudgeFn(to); err != nil {
 				fmt.Fprintf(stderr, "gc mail send --all: nudge %s failed: %v\n", to, err) //nolint:errcheck // best-effort stderr
@@ -1143,6 +1202,44 @@ func doMailSendAll(mp mail.Provider, rec events.Recorder, validRecipients map[st
 		}
 	}
 	return 0
+}
+
+// mailBroadcastContent separates an optional subject from the body.
+func mailBroadcastContent(args []string) (string, string) {
+	if len(args) >= 2 {
+		return args[0], args[1]
+	}
+	return "", args[0]
+}
+
+// mailBroadcastRecipients returns live recipients in stable output order.
+func mailBroadcastRecipients(validRecipients map[string]bool, sender string) []string {
+	var recipients []string
+	for recipient := range validRecipients {
+		if recipient == sender || recipient == "human" {
+			continue
+		}
+		recipients = append(recipients, recipient)
+	}
+	sort.Strings(recipients)
+	return recipients
+}
+
+// sendMailBroadcastMessage sends, records, and prints one broadcast message.
+func sendMailBroadcastMessage(mp mail.Provider, rec events.Recorder, sender, to, subject, body string, stdout io.Writer) error {
+	m, err := mp.Send(sender, to, subject, body)
+	if err != nil {
+		return err
+	}
+	rec.Record(events.Event{
+		Type:    events.MailSent,
+		Actor:   m.From,
+		Subject: m.ID,
+		Message: to,
+		Payload: mailEventPayload(&m),
+	})
+	fmt.Fprintf(stdout, "Sent message %s to %s\n", m.ID, to) //nolint:errcheck // best-effort stdout
+	return nil
 }
 
 // cmdMailInbox is the CLI entry point for checking the inbox.
@@ -1262,65 +1359,90 @@ func cmdMailReply(args []string, subject, message string, notify bool, stdout, s
 		return code
 	}
 	rec := openCityRecorder(stderr)
+	ctx, code, ok := prepareMailReplyContext(notify, stderr)
+	if !ok {
+		return code
+	}
+	body := mailReplyBody(args, message)
+	nudge := configureMailReplyNotification(&ctx, notify, stderr)
+	return doMailReply(mp, rec, args[0], ctx.sender, subject, body, nudge, stdout, stderr)
+}
 
-	sender := defaultMailIdentity()
-	providerName := mailProviderName()
-	var store beads.Store
-	var cityPath string
-	var cfg *config.City
-	var notifySetupErr error
-	if sender != "human" || notify {
-		switch {
-		case strings.HasPrefix(providerName, "exec:"):
-			var err error
-			cityPath, err = resolveCity()
-			if err == nil {
-				cfg, _ = loadCityConfig(cityPath, stderr)
-				store, err = openCityStoreAt(cityPath)
-			}
-			if err != nil {
-				notifySetupErr = err
-				store = nil
-			}
-		case !isStorelessMailProvider():
-			var storeCode int
-			store, storeCode = openCityStore(stderr, "gc mail reply")
-			if store == nil {
-				return storeCode
-			}
-			var err error
-			cityPath, err = resolveCity()
-			if err != nil {
-				fmt.Fprintf(stderr, "gc mail reply: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			cfg, _ = loadCityConfig(cityPath, stderr)
+type mailReplyContext struct {
+	sender         string
+	providerName   string
+	store          beads.Store
+	cityPath       string
+	cfg            *config.City
+	notifySetupErr error
+}
+
+func prepareMailReplyContext(notify bool, stderr io.Writer) (mailReplyContext, int, bool) {
+	ctx := mailReplyContext{sender: defaultMailIdentity(), providerName: mailProviderName()}
+	if ctx.sender == "human" && !notify {
+		return ctx, 0, true
+	}
+	code, ok := loadMailReplyStore(&ctx, stderr)
+	if !ok {
+		return mailReplyContext{}, code, false
+	}
+	if ctx.sender != "human" && ctx.store != nil {
+		resolved, ok := resolveDefaultMailSenderForCommand(ctx.cityPath, ctx.cfg, ctx.store, stderr, "gc mail reply")
+		if !ok {
+			return mailReplyContext{}, 1, false
 		}
-		if sender != "human" {
-			if store != nil {
-				resolved, ok := resolveDefaultMailSenderForCommand(cityPath, cfg, store, stderr, "gc mail reply")
-				if !ok {
-					return 1
-				}
-				sender = resolved
-			}
+		ctx.sender = resolved
+	}
+	return ctx, 0, true
+}
+
+func loadMailReplyStore(ctx *mailReplyContext, stderr io.Writer) (int, bool) {
+	if strings.HasPrefix(ctx.providerName, "exec:") {
+		cityPath, err := resolveCity()
+		if err == nil {
+			ctx.cityPath = cityPath
+			ctx.cfg, _ = loadCityConfig(cityPath, stderr)
+			ctx.store, err = openCityStoreAt(cityPath)
 		}
+		if err != nil {
+			ctx.notifySetupErr = err
+			ctx.store = nil
+		}
+		return 0, true
 	}
-
-	// Determine body from remaining args if -m not set.
-	body := message
-	if body == "" && len(args) > 1 {
-		body = strings.Join(args[1:], " ")
+	if isStorelessMailProvider() {
+		return 0, true
 	}
-
-	var nf nudgeFunc
-	if notify && store != nil {
-		nf = newMailNudgeFunc(sender)
-	} else if notify && strings.HasPrefix(providerName, "exec:") && notifySetupErr != nil {
-		fmt.Fprintf(stderr, "gc mail reply: --notify requested but no city store available; nudge skipped: %v\n", notifySetupErr) //nolint:errcheck // best-effort stderr
+	var code int
+	ctx.store, code = openCityStore(stderr, "gc mail reply")
+	if ctx.store == nil {
+		return code, false
 	}
+	cityPath, err := resolveCity()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mail reply: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1, false
+	}
+	ctx.cityPath = cityPath
+	ctx.cfg, _ = loadCityConfig(cityPath, stderr)
+	return 0, true
+}
 
-	return doMailReply(mp, rec, args[0], sender, subject, body, nf, stdout, stderr)
+func mailReplyBody(args []string, message string) string {
+	if message != "" || len(args) <= 1 {
+		return message
+	}
+	return strings.Join(args[1:], " ")
+}
+
+func configureMailReplyNotification(ctx *mailReplyContext, notify bool, stderr io.Writer) nudgeFunc {
+	if notify && ctx.store != nil {
+		return newMailNudgeFunc(ctx.sender)
+	}
+	if notify && strings.HasPrefix(ctx.providerName, "exec:") && ctx.notifySetupErr != nil {
+		fmt.Fprintf(stderr, "gc mail reply: --notify requested but no city store available; nudge skipped: %v\n", ctx.notifySetupErr) //nolint:errcheck // best-effort stderr
+	}
+	return nil
 }
 
 // doMailReply creates a reply to an existing message.

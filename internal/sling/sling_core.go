@@ -63,60 +63,87 @@ func DoSling(opts SlingOpts, deps SlingDeps, querier BeadQuerier) (SlingResult, 
 // preflight performs warnings, idempotency check, dry-run short-circuit,
 // and cross-rig guard. Returns a partially populated result.
 func preflight(opts SlingOpts, deps SlingDeps, querier BeadQuerier) (SlingResult, error) {
-	a := opts.Target
-	var result SlingResult
-	result.Target = a.QualifiedName()
+	result := newPreflightResult(opts)
+	applyPreflightTargetWarnings(&result, opts.Target, opts.Force)
+	if err := validatePreflightGuards(opts, deps); err != nil {
+		return result, err
+	}
+	if done, err := applyPreflightBeadState(&result, opts, deps, querier); done || err != nil {
+		return result, err
+	}
+	if opts.DryRun {
+		return completePreflightDryRun(result, opts), nil
+	}
+	if invalidPreflightScope(opts) {
+		return result, fmt.Errorf("--scope-kind/--scope-ref require a formula-backed workflow launch")
+	}
+	return result, nil
+}
 
-	if a.Suspended && !opts.Force {
+func newPreflightResult(opts SlingOpts) SlingResult {
+	return SlingResult{Target: opts.Target.QualifiedName()}
+}
+
+func applyPreflightTargetWarnings(result *SlingResult, target config.Agent, force bool) {
+	if target.Suspended && !force {
 		result.AgentSuspended = true
 	}
-	sp := agentutil.ScaleParamsFor(&a)
-	if sp.Max == 0 && !opts.Force {
+	sp := agentutil.ScaleParamsFor(&target)
+	if sp.Max == 0 && !force {
 		result.PoolEmpty = true
 	}
+}
 
+func validatePreflightGuards(opts SlingOpts, deps SlingDeps) error {
 	if shouldValidateExistingBead(opts) {
 		if err := validateExistingBead(opts.BeadOrFormula, deps); err != nil {
-			return result, err
+			return err
 		}
 	}
 	if shouldGuardCrossRig(opts) {
-		if err := CrossRigRouteError(opts.BeadOrFormula, a, deps.Cfg); err != nil {
-			return result, err
+		if err := CrossRigRouteError(opts.BeadOrFormula, opts.Target, deps.Cfg); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Pre-flight idempotency check.
-	if shouldCheckBeadState(opts) {
-		check := CheckBeadState(querier, opts.BeadOrFormula, a, deps)
-		if check.Idempotent {
-			result.Idempotent = true
-			result.DryRun = opts.DryRun
-			result.BeadID = opts.BeadOrFormula
-			result.Method = "bead"
-			return result, nil
-		}
-		result.BeadWarnings = append(result.BeadWarnings, check.Warnings...)
+func applyPreflightBeadState(result *SlingResult, opts SlingOpts, deps SlingDeps, querier BeadQuerier) (bool, error) {
+	if !shouldCheckBeadState(opts) {
+		return false, nil
 	}
-
-	// Dry-run: return early with preview info.
-	if opts.DryRun {
-		result.DryRun = true
+	check := CheckBeadState(querier, opts.BeadOrFormula, opts.Target, deps)
+	if check.Idempotent {
+		result.Idempotent = true
+		result.DryRun = opts.DryRun
 		result.BeadID = opts.BeadOrFormula
 		result.Method = "bead"
-		if opts.IsFormula {
-			result.Method = "formula"
-		} else if opts.OnFormula != "" {
-			result.Method = "on-formula"
-		}
-		return result, nil
+		return true, nil
 	}
+	result.BeadWarnings = append(result.BeadWarnings, check.Warnings...)
+	return false, nil
+}
 
-	if opts.ScopeKind != "" && !opts.IsFormula && opts.OnFormula == "" && (opts.NoFormula || a.EffectiveDefaultSlingFormula() == "") {
-		return result, fmt.Errorf("--scope-kind/--scope-ref require a formula-backed workflow launch")
+func completePreflightDryRun(result SlingResult, opts SlingOpts) SlingResult {
+	result.DryRun = true
+	result.BeadID = opts.BeadOrFormula
+	result.Method = preflightMethod(opts)
+	return result
+}
+
+func preflightMethod(opts SlingOpts) string {
+	if opts.IsFormula {
+		return "formula"
 	}
+	if opts.OnFormula != "" {
+		return "on-formula"
+	}
+	return "bead"
+}
 
-	return result, nil
+func invalidPreflightScope(opts SlingOpts) bool {
+	return opts.ScopeKind != "" && !opts.IsFormula && opts.OnFormula == "" &&
+		(opts.NoFormula || opts.Target.EffectiveDefaultSlingFormula() == "")
 }
 
 func shouldValidateExistingBead(opts SlingOpts) bool {
@@ -187,60 +214,45 @@ func slingFormula(opts SlingOpts, deps SlingDeps) (SlingResult, error) {
 
 // slingOnFormula handles the --on formula attachment path.
 func slingOnFormula(opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID string, result SlingResult) (SlingResult, error) {
+	return slingFormulaAttachment(opts, deps, querier, beadID, result, slingAttachment{
+		formulaName: opts.OnFormula,
+		method:      "on-formula",
+		label:       "formula",
+	})
+}
+
+// slingDefaultFormula handles the default formula attachment path.
+func slingDefaultFormula(opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID string, result SlingResult) (SlingResult, error) {
+	defaultFormula := opts.Target.EffectiveDefaultSlingFormula()
+	return slingFormulaAttachment(opts, deps, querier, beadID, result, slingAttachment{
+		formulaName: defaultFormula,
+		method:      "default-on-formula",
+		label:       "default formula",
+	})
+}
+
+type slingAttachment struct {
+	formulaName string
+	method      string
+	label       string
+}
+
+func slingFormulaAttachment(opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID string, result SlingResult, attachment slingAttachment) (SlingResult, error) {
 	a := opts.Target
-	method := "on-formula"
-	formulaVars := BuildSlingFormulaVars(opts.OnFormula, beadID, opts.Vars, a, deps)
-	searchPaths := SlingFormulaSearchPaths(deps, a)
-	isGraph, err := isGraphSlingFormula(context.Background(), opts.OnFormula, searchPaths, formulaVars)
+	formulaVars := BuildSlingFormulaVars(attachment.formulaName, beadID, opts.Vars, a, deps)
+	isGraph, err := validateSlingAttachment(context.Background(), attachment, opts, beadID, formulaVars, querier, deps, &result)
 	if err != nil {
-		return result, fmt.Errorf("instantiating formula %q on %s: %w", opts.OnFormula, beadID, err)
-	}
-	if err := validateSlingFormulaRuntimeVars(context.Background(), opts.OnFormula, searchPaths, molecule.Options{
-		Title: opts.Title,
-		Vars:  formulaVars,
-	}); err != nil {
-		return result, fmt.Errorf("instantiating formula %q on %s: %w", opts.OnFormula, beadID, err)
-	}
-	checkAttachments := CheckNoMoleculeChildren
-	if isGraph && opts.Force {
-		checkAttachments = CheckNoMoleculeChildrenAllowLiveWorkflow
-	}
-	if err := checkAttachments(querier, beadID, deps.Store, &result); err != nil {
-		return result, fmt.Errorf("%w", err)
+		return result, err
 	}
 	run := func() (SlingResult, error) {
-		mResult, err := InstantiateSlingFormula(context.Background(), opts.OnFormula, SlingFormulaSearchPaths(deps, a), molecule.Options{
-			Title:            opts.Title,
-			Vars:             formulaVars,
-			PriorityOverride: BeadPriorityOverride(querier, beadID),
-		}, beadID, opts.ScopeKind, opts.ScopeRef, a, deps)
-		if err != nil {
-			return result, fmt.Errorf("instantiating formula %q on %s: %w", opts.OnFormula, beadID, err)
-		}
-		wispRootID := mResult.RootID
-		if mResult.GraphWorkflow || IsGraphWorkflowAttachment(deps.Store, wispRootID) {
-			wfResult, wfErr := doStartGraphWorkflow(mResult.RootID, beadID, a, method, deps)
-			wfResult.FormulaName = opts.OnFormula
-			return wfResult, wfErr
-		}
-		if err := deps.Store.SetMetadata(beadID, "molecule_id", wispRootID); err != nil {
-			result.MetadataErrors = append(result.MetadataErrors,
-				fmt.Sprintf("setting molecule_id on %s: %v", beadID, err))
-		}
-		result.WispRootID = wispRootID
-		result.FormulaName = opts.OnFormula
-		return finalize(opts, deps, beadID, method, result)
+		return runSlingAttachment(context.Background(), opts, deps, querier, beadID, result, attachment, formulaVars, a)
 	}
 	runGraph := func() (pendingSourceWorkflowLaunch, error) {
-		mResult, err := InstantiateSlingFormula(context.Background(), opts.OnFormula, SlingFormulaSearchPaths(deps, a), molecule.Options{
-			Title:            opts.Title,
-			Vars:             formulaVars,
-			PriorityOverride: BeadPriorityOverride(querier, beadID),
-		}, beadID, opts.ScopeKind, opts.ScopeRef, a, deps)
+		mResult, err := instantiateSlingAttachment(context.Background(), opts, deps, querier, beadID, attachment.formulaName, formulaVars, a)
 		if err != nil {
-			return pendingSourceWorkflowLaunch{}, fmt.Errorf("instantiating formula %q on %s: %w", opts.OnFormula, beadID, err)
+			return pendingSourceWorkflowLaunch{}, attachmentError(attachment, beadID, err)
 		}
-		return pendingGraphWorkflowLaunch(mResult.RootID, beadID, a, method, opts.OnFormula, deps), nil
+		return pendingGraphWorkflowLaunch(mResult.RootID, beadID, a, attachment.method, attachment.formulaName, deps), nil
 	}
 	if !isGraph {
 		return run()
@@ -248,68 +260,54 @@ func slingOnFormula(opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID 
 	return withSourceWorkflowLaunchLock(context.Background(), deps, beadID, opts.Force, runGraph)
 }
 
-// slingDefaultFormula handles the default formula attachment path.
-func slingDefaultFormula(opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID string, result SlingResult) (SlingResult, error) {
-	a := opts.Target
-	method := "default-on-formula"
-	defaultFormula := a.EffectiveDefaultSlingFormula()
-	defaultVars := BuildSlingFormulaVars(defaultFormula, beadID, opts.Vars, a, deps)
-	searchPaths := SlingFormulaSearchPaths(deps, a)
-	isGraph, err := isGraphSlingFormula(context.Background(), defaultFormula, searchPaths, defaultVars)
+func validateSlingAttachment(ctx context.Context, attachment slingAttachment, opts SlingOpts, beadID string, formulaVars map[string]string, querier BeadQuerier, deps SlingDeps, result *SlingResult) (bool, error) {
+	searchPaths := SlingFormulaSearchPaths(deps, opts.Target)
+	isGraph, err := isGraphSlingFormula(ctx, attachment.formulaName, searchPaths, formulaVars)
 	if err != nil {
-		return result, fmt.Errorf("instantiating default formula %q on %s: %w", defaultFormula, beadID, err)
+		return false, attachmentError(attachment, beadID, err)
 	}
-	if err := validateSlingFormulaRuntimeVars(context.Background(), defaultFormula, searchPaths, molecule.Options{
-		Title: opts.Title,
-		Vars:  defaultVars,
-	}); err != nil {
-		return result, fmt.Errorf("instantiating default formula %q on %s: %w", defaultFormula, beadID, err)
+	if err := validateSlingFormulaRuntimeVars(ctx, attachment.formulaName, searchPaths, molecule.Options{Title: opts.Title, Vars: formulaVars}); err != nil {
+		return false, attachmentError(attachment, beadID, err)
 	}
 	checkAttachments := CheckNoMoleculeChildren
 	if isGraph && opts.Force {
 		checkAttachments = CheckNoMoleculeChildrenAllowLiveWorkflow
 	}
-	if err := checkAttachments(querier, beadID, deps.Store, &result); err != nil {
-		return result, fmt.Errorf("%w", err)
+	if err := checkAttachments(querier, beadID, deps.Store, result); err != nil {
+		return false, fmt.Errorf("%w", err)
 	}
-	run := func() (SlingResult, error) {
-		mResult, err := InstantiateSlingFormula(context.Background(), defaultFormula, SlingFormulaSearchPaths(deps, a), molecule.Options{
-			Title:            opts.Title,
-			Vars:             defaultVars,
-			PriorityOverride: BeadPriorityOverride(querier, beadID),
-		}, beadID, opts.ScopeKind, opts.ScopeRef, a, deps)
-		if err != nil {
-			return result, fmt.Errorf("instantiating default formula %q on %s: %w", defaultFormula, beadID, err)
-		}
-		wispRootID := mResult.RootID
-		if mResult.GraphWorkflow || IsGraphWorkflowAttachment(deps.Store, wispRootID) {
-			wfResult, wfErr := doStartGraphWorkflow(mResult.RootID, beadID, a, method, deps)
-			wfResult.FormulaName = defaultFormula
-			return wfResult, wfErr
-		}
-		if err := deps.Store.SetMetadata(beadID, "molecule_id", wispRootID); err != nil {
-			result.MetadataErrors = append(result.MetadataErrors,
-				fmt.Sprintf("setting molecule_id on %s: %v", beadID, err))
-		}
-		result.WispRootID = wispRootID
-		result.FormulaName = defaultFormula
-		return finalize(opts, deps, beadID, method, result)
+	return isGraph, nil
+}
+
+func runSlingAttachment(ctx context.Context, opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID string, result SlingResult, attachment slingAttachment, formulaVars map[string]string, a config.Agent) (SlingResult, error) {
+	mResult, err := instantiateSlingAttachment(ctx, opts, deps, querier, beadID, attachment.formulaName, formulaVars, a)
+	if err != nil {
+		return result, attachmentError(attachment, beadID, err)
 	}
-	runGraph := func() (pendingSourceWorkflowLaunch, error) {
-		mResult, err := InstantiateSlingFormula(context.Background(), defaultFormula, SlingFormulaSearchPaths(deps, a), molecule.Options{
-			Title:            opts.Title,
-			Vars:             defaultVars,
-			PriorityOverride: BeadPriorityOverride(querier, beadID),
-		}, beadID, opts.ScopeKind, opts.ScopeRef, a, deps)
-		if err != nil {
-			return pendingSourceWorkflowLaunch{}, fmt.Errorf("instantiating default formula %q on %s: %w", defaultFormula, beadID, err)
-		}
-		return pendingGraphWorkflowLaunch(mResult.RootID, beadID, a, method, defaultFormula, deps), nil
+	if mResult.GraphWorkflow || IsGraphWorkflowAttachment(deps.Store, mResult.RootID) {
+		wfResult, wfErr := doStartGraphWorkflow(mResult.RootID, beadID, a, attachment.method, deps)
+		wfResult.FormulaName = attachment.formulaName
+		return wfResult, wfErr
 	}
-	if !isGraph {
-		return run()
+	if err := deps.Store.SetMetadata(beadID, "molecule_id", mResult.RootID); err != nil {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("setting molecule_id on %s: %v", beadID, err))
 	}
-	return withSourceWorkflowLaunchLock(context.Background(), deps, beadID, opts.Force, runGraph)
+	result.WispRootID = mResult.RootID
+	result.FormulaName = attachment.formulaName
+	return finalize(opts, deps, beadID, attachment.method, result)
+}
+
+func instantiateSlingAttachment(ctx context.Context, opts SlingOpts, deps SlingDeps, querier BeadQuerier, beadID, formulaName string, formulaVars map[string]string, a config.Agent) (*molecule.Result, error) {
+	return InstantiateSlingFormula(ctx, formulaName, SlingFormulaSearchPaths(deps, a), molecule.Options{
+		Title:            opts.Title,
+		Vars:             formulaVars,
+		PriorityOverride: BeadPriorityOverride(querier, beadID),
+	}, beadID, opts.ScopeKind, opts.ScopeRef, a, deps)
+}
+
+func attachmentError(attachment slingAttachment, beadID string, err error) error {
+	return fmt.Errorf("instantiating %s %q on %s: %w", attachment.label, attachment.formulaName, beadID, err)
 }
 
 // slingPlainBead handles plain bead routing (no formula).
@@ -323,78 +321,17 @@ func finalize(opts SlingOpts, deps SlingDeps, beadID, method string, result Slin
 	a := opts.Target
 
 	// Execute routing -- prefer typed Router, fall back to shell Runner.
-	slingEnv := ResolveSlingEnv(a, deps)
-	rigDir := SlingDirForBead(deps.Cfg, deps.CityPath, beadID)
-	if deps.Router != nil {
-		req := RouteRequest{
-			BeadID:  beadID,
-			Target:  a.QualifiedName(),
-			WorkDir: rigDir,
-			Env:     slingEnv,
-		}
-		if err := deps.Router.Route(context.Background(), req); err != nil {
-			telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), method, err)
-			return result, fmt.Errorf("%w", err)
-		}
-	} else {
-		slingCmd := BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), beadID, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, deps.Stderr)
-		if _, err := deps.Runner(rigDir, slingCmd, slingEnv); err != nil {
-			telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), method, err)
-			return result, fmt.Errorf("%w", err)
-		}
+	if err := routeSlingBead(a, deps, beadID); err != nil {
+		telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), method, err)
+		return result, fmt.Errorf("%w", err)
 	}
 	telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), method, nil)
 
 	// Merge strategy metadata.
-	if opts.Merge != "" && deps.Store != nil {
-		if err := deps.Store.SetMetadata(beadID, "merge_strategy", opts.Merge); err != nil {
-			result.MetadataErrors = append(result.MetadataErrors,
-				fmt.Sprintf("setting merge strategy: %v", err))
-		}
-	}
+	applyMergeStrategyMetadata(&result, opts, deps, beadID)
 
 	// Auto-convoy.
-	if !opts.NoConvoy && !opts.IsFormula && deps.Store != nil {
-		createAutoConvoy := true
-		exists, err := ProbeBeadInStore(deps.Store, beadID)
-		if err != nil {
-			result.MetadataErrors = append(result.MetadataErrors,
-				fmt.Sprintf("checking bead before auto-convoy: %v", err))
-			createAutoConvoy = false
-		} else if !exists {
-			if opts.Force {
-				result.MetadataErrors = append(result.MetadataErrors,
-					fmt.Sprintf("forced dispatch skipped missing-bead validation for %s; no local auto-convoy created", beadID))
-			} else {
-				result.MetadataErrors = append(result.MetadataErrors,
-					fmt.Sprintf("skipping auto-convoy: bead %s is not present in the local store", beadID))
-			}
-			createAutoConvoy = false
-		}
-		if createAutoConvoy {
-			var convoyLabels []string
-			if opts.Owned {
-				convoyLabels = []string{"owned"}
-			}
-			convoy, err := deps.Store.Create(beads.Bead{
-				Title:  fmt.Sprintf("sling-%s", beadID),
-				Type:   "convoy",
-				Labels: convoyLabels,
-			})
-			if err != nil {
-				result.MetadataErrors = append(result.MetadataErrors,
-					fmt.Sprintf("creating auto-convoy: %v", err))
-			} else {
-				parentID := convoy.ID
-				if err := deps.Store.Update(beadID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
-					result.MetadataErrors = append(result.MetadataErrors,
-						fmt.Sprintf("linking bead to convoy: %v", err))
-				} else {
-					result.ConvoyID = convoy.ID
-				}
-			}
-		}
-	}
+	applyAutoConvoy(&result, opts, deps, beadID)
 
 	result.BeadID = beadID
 	result.Method = method
@@ -410,6 +347,83 @@ func finalize(opts SlingOpts, deps SlingDeps, beadID, method string, result Slin
 	}
 
 	return result, nil
+}
+
+func routeSlingBead(a config.Agent, deps SlingDeps, beadID string) error {
+	slingEnv := ResolveSlingEnv(a, deps)
+	rigDir := SlingDirForBead(deps.Cfg, deps.CityPath, beadID)
+	if deps.Router != nil {
+		return deps.Router.Route(context.Background(), RouteRequest{
+			BeadID:  beadID,
+			Target:  a.QualifiedName(),
+			WorkDir: rigDir,
+			Env:     slingEnv,
+		})
+	}
+	slingCmd := BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), beadID, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, deps.Stderr)
+	_, err := deps.Runner(rigDir, slingCmd, slingEnv)
+	return err
+}
+
+func applyMergeStrategyMetadata(result *SlingResult, opts SlingOpts, deps SlingDeps, beadID string) {
+	if opts.Merge == "" || deps.Store == nil {
+		return
+	}
+	if err := deps.Store.SetMetadata(beadID, "merge_strategy", opts.Merge); err != nil {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("setting merge strategy: %v", err))
+	}
+}
+
+func applyAutoConvoy(result *SlingResult, opts SlingOpts, deps SlingDeps, beadID string) {
+	if opts.NoConvoy || opts.IsFormula || deps.Store == nil {
+		return
+	}
+	exists, err := ProbeBeadInStore(deps.Store, beadID)
+	if err != nil {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("checking bead before auto-convoy: %v", err))
+		return
+	}
+	if !exists {
+		appendMissingConvoyWarning(result, opts.Force, beadID)
+		return
+	}
+	createAutoConvoy(result, opts, deps, beadID)
+}
+
+func appendMissingConvoyWarning(result *SlingResult, force bool, beadID string) {
+	if force {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("forced dispatch skipped missing-bead validation for %s; no local auto-convoy created", beadID))
+		return
+	}
+	result.MetadataErrors = append(result.MetadataErrors,
+		fmt.Sprintf("skipping auto-convoy: bead %s is not present in the local store", beadID))
+}
+
+func createAutoConvoy(result *SlingResult, opts SlingOpts, deps SlingDeps, beadID string) {
+	var convoyLabels []string
+	if opts.Owned {
+		convoyLabels = []string{"owned"}
+	}
+	convoy, err := deps.Store.Create(beads.Bead{
+		Title:  fmt.Sprintf("sling-%s", beadID),
+		Type:   "convoy",
+		Labels: convoyLabels,
+	})
+	if err != nil {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("creating auto-convoy: %v", err))
+		return
+	}
+	parentID := convoy.ID
+	if err := deps.Store.Update(beadID, beads.UpdateOpts{ParentID: &parentID}); err != nil {
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("linking bead to convoy: %v", err))
+		return
+	}
+	result.ConvoyID = convoy.ID
 }
 
 // doStartGraphWorkflow performs post-instantiation graph workflow setup.
@@ -473,19 +487,7 @@ type workflowRestoreState struct {
 func listSourceWorkflowRoots(deps SlingDeps, sourceBeadID string) ([]sourceWorkflowRoot, error) {
 	sourceStoreRef := strings.TrimSpace(deps.StoreRef)
 	if deps.SourceWorkflowStores == nil {
-		roots, err := sourceworkflow.ListLiveRoots(deps.Store, sourceBeadID, sourceStoreRef, sourceStoreRef)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]sourceWorkflowRoot, 0, len(roots))
-		for _, root := range roots {
-			out = append(out, sourceWorkflowRoot{
-				root:     root,
-				store:    deps.Store,
-				storeRef: sourceStoreRef,
-			})
-		}
-		return out, nil
+		return sourceWorkflowRootsForStore(deps.Store, sourceBeadID, sourceStoreRef, sourceStoreRef)
 	}
 	stores, err := deps.SourceWorkflowStores()
 	if err != nil {
@@ -494,30 +496,12 @@ func listSourceWorkflowRoots(deps SlingDeps, sourceBeadID string) ([]sourceWorkf
 	roots := make([]sourceWorkflowRoot, 0)
 	seen := make(map[string]struct{}, len(stores))
 	for i, info := range stores {
-		if info.Store == nil {
-			continue
-		}
-		rootStoreRef := strings.TrimSpace(info.StoreRef)
-		matches, err := sourceworkflow.ListLiveRoots(info.Store, sourceBeadID, sourceStoreRef, rootStoreRef)
+		var added []sourceWorkflowRoot
+		added, err = sourceWorkflowRootsForIndexedStore(info, i, sourceBeadID, sourceStoreRef, seen)
 		if err != nil {
 			return nil, err
 		}
-		for _, root := range matches {
-			keyScope := rootStoreRef
-			if keyScope == "" {
-				keyScope = fmt.Sprintf("store#%d", i)
-			}
-			key := keyScope + "\x00" + root.ID
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			roots = append(roots, sourceWorkflowRoot{
-				root:     root,
-				store:    info.Store,
-				storeRef: rootStoreRef,
-			})
-		}
+		roots = append(roots, added...)
 	}
 	slices.SortFunc(roots, func(a, b sourceWorkflowRoot) int {
 		if cmp := strings.Compare(a.storeRef, b.storeRef); cmp != 0 {
@@ -526,6 +510,47 @@ func listSourceWorkflowRoots(deps SlingDeps, sourceBeadID string) ([]sourceWorkf
 		return strings.Compare(a.root.ID, b.root.ID)
 	})
 	return roots, nil
+}
+
+func sourceWorkflowRootsForStore(store beads.Store, sourceBeadID, sourceStoreRef, rootStoreRef string) ([]sourceWorkflowRoot, error) {
+	roots, err := sourceworkflow.ListLiveRoots(store, sourceBeadID, sourceStoreRef, rootStoreRef)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sourceWorkflowRoot, 0, len(roots))
+	for _, root := range roots {
+		out = append(out, sourceWorkflowRoot{root: root, store: store, storeRef: rootStoreRef})
+	}
+	return out, nil
+}
+
+func sourceWorkflowRootsForIndexedStore(info SourceWorkflowStore, index int, sourceBeadID, sourceStoreRef string, seen map[string]struct{}) ([]sourceWorkflowRoot, error) {
+	if info.Store == nil {
+		return nil, nil
+	}
+	rootStoreRef := strings.TrimSpace(info.StoreRef)
+	roots, err := sourceWorkflowRootsForStore(info.Store, sourceBeadID, sourceStoreRef, rootStoreRef)
+	if err != nil {
+		return nil, err
+	}
+	return unseenSourceWorkflowRoots(roots, rootStoreRef, index, seen), nil
+}
+
+func unseenSourceWorkflowRoots(roots []sourceWorkflowRoot, storeRef string, index int, seen map[string]struct{}) []sourceWorkflowRoot {
+	keyScope := storeRef
+	if keyScope == "" {
+		keyScope = fmt.Sprintf("store#%d", index)
+	}
+	out := make([]sourceWorkflowRoot, 0, len(roots))
+	for _, root := range roots {
+		key := keyScope + "\x00" + root.root.ID
+		if _, found := seen[key]; found {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, root)
+	}
+	return out
 }
 
 func pendingGraphWorkflowLaunch(rootID, sourceBeadID string, a config.Agent, method, formulaName string, deps SlingDeps) pendingSourceWorkflowLaunch {
@@ -620,94 +645,113 @@ func withSourceWorkflowLaunchLock(ctx context.Context, deps SlingDeps, sourceBea
 	}
 	var result SlingResult
 	err := sourceworkflow.WithLock(ctx, deps.CityPath, sourceWorkflowLockScope(deps), sourceBeadID, func() error {
-		previousWorkflowID := ""
-		sourceBead, err := deps.Store.Get(sourceBeadID)
-		if err != nil && !errors.Is(err, beads.ErrNotFound) {
-			return fmt.Errorf("get source bead %s: %w", sourceBeadID, err)
-		}
-		if err == nil {
-			previousWorkflowID = strings.TrimSpace(sourceBead.Metadata["workflow_id"])
-		}
-		roots, err := listSourceWorkflowRoots(deps, sourceBeadID)
-		if err != nil {
-			return fmt.Errorf("list live workflows for %s: %w", sourceBeadID, err)
-		}
-		blockingRoots := append([]sourceWorkflowRoot(nil), roots...)
-		if len(roots) > 0 {
-			if !force {
-				return &sourceworkflow.ConflictError{
-					SourceBeadID: sourceBeadID,
-					WorkflowIDs:  blockingWorkflowIDs(roots),
-				}
-			}
-		}
-		launch, err := fn()
-		if err != nil {
-			return err
-		}
-		if launch.workflowID == "" {
-			return fmt.Errorf("source workflow launch for %s returned empty workflow id", sourceBeadID)
-		}
-		restoreState, err := snapshotBlockingWorkflowState(blockingRoots, launch)
-		if err != nil {
-			if rollbackErr := rollbackSourceWorkflowReplacement(launch, deps.Store, sourceBeadID, previousWorkflowID, nil); rollbackErr != nil {
-				return errors.Join(err, rollbackErr)
-			}
-			return err
-		}
-		if force {
-			for _, root := range blockingRoots {
-				if root.root.ID == "" || sameWorkflowRoot(root, launch.workflowID, launch.storeRef) {
-					continue
-				}
-				if _, err := sourceworkflow.CloseWorkflowSubtree(root.store, root.root.ID); err != nil {
-					if rollbackErr := rollbackSourceWorkflowReplacement(launch, deps.Store, sourceBeadID, previousWorkflowID, restoreState); rollbackErr != nil {
-						return errors.Join(fmt.Errorf("close superseded workflow %s for %s: %w", root.root.ID, sourceBeadID, err), rollbackErr)
-					}
-					return fmt.Errorf("close superseded workflow %s for %s: %w", root.root.ID, sourceBeadID, err)
-				}
-			}
-		}
-		result, err = launch.finalize()
-		if err != nil {
-			if rollbackErr := rollbackSourceWorkflowReplacement(launch, deps.Store, sourceBeadID, previousWorkflowID, restoreState); rollbackErr != nil {
-				return errors.Join(err, rollbackErr)
-			}
-			return err
-		}
-		roots, err = listSourceWorkflowRoots(deps, sourceBeadID)
-		if err != nil {
-			// A transient store error while re-listing is recoverable:
-			// the finalize already succeeded, the lock is still held, and
-			// the underlying stores may briefly be unavailable. Warn and
-			// continue.
-			result.MetadataErrors = append(result.MetadataErrors,
-				fmt.Sprintf("verify live workflows for %s: %v", sourceBeadID, err))
-			return nil
-		}
-		if !slices.ContainsFunc(roots, func(root sourceWorkflowRoot) bool {
-			return sameWorkflowRoot(root, result.WorkflowID, launch.storeRef)
-		}) {
-			// Under the held lock, a successful finalize that is not
-			// visible via ListLiveRoots is an invariant violation: either
-			// the new root was never persisted or it no longer matches
-			// the singleton predicate. This must NOT be demoted to a
-			// warning — callers that rely on exactly-one-live-root will
-			// otherwise proceed with a phantom success. Run the same
-			// rollback the finalize-failure path uses so superseded
-			// roots are restored and the source bead's workflow_id is
-			// reverted to previousWorkflowID; otherwise we leave the
-			// system in a worse state than the one the invariant check
-			// was supposed to catch.
-			invariantErr := fmt.Errorf("workflow %s not visible for source bead %s after launch", result.WorkflowID, sourceBeadID)
-			if rollbackErr := rollbackSourceWorkflowReplacement(launch, deps.Store, sourceBeadID, previousWorkflowID, restoreState); rollbackErr != nil {
-				return errors.Join(invariantErr, rollbackErr)
-			}
-			return invariantErr
-		}
-		return nil
+		var err error
+		result, err = completeSourceWorkflowLaunch(deps, sourceBeadID, force, fn)
+		return err
 	})
 	return result, err
+}
+
+func completeSourceWorkflowLaunch(deps SlingDeps, sourceBeadID string, force bool, fn func() (pendingSourceWorkflowLaunch, error)) (SlingResult, error) {
+	previousWorkflowID, blockingRoots, err := loadSourceWorkflowState(deps, sourceBeadID)
+	if err != nil {
+		return SlingResult{}, err
+	}
+	if err := rejectSourceWorkflowConflict(sourceBeadID, force, blockingRoots); err != nil {
+		return SlingResult{}, err
+	}
+	launch, err := fn()
+	if err != nil {
+		return SlingResult{}, err
+	}
+	if launch.workflowID == "" {
+		return SlingResult{}, fmt.Errorf("source workflow launch for %s returned empty workflow id", sourceBeadID)
+	}
+	restoreState, err := snapshotBlockingWorkflowState(blockingRoots, launch)
+	if err != nil {
+		return SlingResult{}, rollbackLaunchError(err, launch, deps, sourceBeadID, previousWorkflowID, nil)
+	}
+	if err := closeSupersededWorkflows(blockingRoots, launch, force, deps, sourceBeadID, previousWorkflowID, restoreState); err != nil {
+		return SlingResult{}, err
+	}
+	return finalizeSourceWorkflowLaunch(deps, sourceBeadID, launch, previousWorkflowID, restoreState)
+}
+
+func finalizeSourceWorkflowLaunch(deps SlingDeps, sourceBeadID string, launch pendingSourceWorkflowLaunch, previousWorkflowID string, restoreState []workflowRestoreState) (SlingResult, error) {
+	result, err := launch.finalize()
+	if err != nil {
+		return SlingResult{}, rollbackLaunchError(err, launch, deps, sourceBeadID, previousWorkflowID, restoreState)
+	}
+	if err := verifySourceWorkflowLaunch(deps, sourceBeadID, launch, &result); err != nil {
+		return SlingResult{}, rollbackLaunchError(err, launch, deps, sourceBeadID, previousWorkflowID, restoreState)
+	}
+	return result, nil
+}
+
+func loadSourceWorkflowState(deps SlingDeps, sourceBeadID string) (string, []sourceWorkflowRoot, error) {
+	previousWorkflowID := ""
+	sourceBead, err := deps.Store.Get(sourceBeadID)
+	if err != nil && !errors.Is(err, beads.ErrNotFound) {
+		return "", nil, fmt.Errorf("get source bead %s: %w", sourceBeadID, err)
+	}
+	if err == nil {
+		previousWorkflowID = strings.TrimSpace(sourceBead.Metadata["workflow_id"])
+	}
+	roots, err := listSourceWorkflowRoots(deps, sourceBeadID)
+	if err != nil {
+		return "", nil, fmt.Errorf("list live workflows for %s: %w", sourceBeadID, err)
+	}
+	return previousWorkflowID, append([]sourceWorkflowRoot(nil), roots...), nil
+}
+
+func rejectSourceWorkflowConflict(sourceBeadID string, force bool, roots []sourceWorkflowRoot) error {
+	if force || len(roots) == 0 {
+		return nil
+	}
+	return &sourceworkflow.ConflictError{
+		SourceBeadID: sourceBeadID,
+		WorkflowIDs:  blockingWorkflowIDs(roots),
+	}
+}
+
+func closeSupersededWorkflows(roots []sourceWorkflowRoot, launch pendingSourceWorkflowLaunch, force bool, deps SlingDeps, sourceBeadID, previousWorkflowID string, restoreState []workflowRestoreState) error {
+	if !force {
+		return nil
+	}
+	for _, root := range roots {
+		if root.root.ID == "" || sameWorkflowRoot(root, launch.workflowID, launch.storeRef) {
+			continue
+		}
+		if _, err := sourceworkflow.CloseWorkflowSubtree(root.store, root.root.ID); err != nil {
+			closeErr := fmt.Errorf("close superseded workflow %s for %s: %w", root.root.ID, sourceBeadID, err)
+			return rollbackLaunchError(closeErr, launch, deps, sourceBeadID, previousWorkflowID, restoreState)
+		}
+	}
+	return nil
+}
+
+func rollbackLaunchError(err error, launch pendingSourceWorkflowLaunch, deps SlingDeps, sourceBeadID, previousWorkflowID string, restoreState []workflowRestoreState) error {
+	if rollbackErr := rollbackSourceWorkflowReplacement(launch, deps.Store, sourceBeadID, previousWorkflowID, restoreState); rollbackErr != nil {
+		return errors.Join(err, rollbackErr)
+	}
+	return err
+}
+
+func verifySourceWorkflowLaunch(deps SlingDeps, sourceBeadID string, launch pendingSourceWorkflowLaunch, result *SlingResult) error {
+	roots, err := listSourceWorkflowRoots(deps, sourceBeadID)
+	if err != nil {
+		// A transient store error while re-listing is recoverable because
+		// finalize already succeeded while the lock is still held.
+		result.MetadataErrors = append(result.MetadataErrors,
+			fmt.Sprintf("verify live workflows for %s: %v", sourceBeadID, err))
+		return nil
+	}
+	if slices.ContainsFunc(roots, func(root sourceWorkflowRoot) bool {
+		return sameWorkflowRoot(root, result.WorkflowID, launch.storeRef)
+	}) {
+		return nil
+	}
+	return fmt.Errorf("workflow %s not visible for source bead %s after launch", result.WorkflowID, sourceBeadID)
 }
 
 // attachBatchFormula launches one batch-child formula. The caller passes the
@@ -818,254 +862,353 @@ func sourceWorkflowLockScope(deps SlingDeps) string {
 
 // DoSlingBatch handles convoy expansion before delegating to DoSling.
 func DoSlingBatch(opts SlingOpts, deps SlingDeps, querier BeadChildQuerier) (SlingResult, error) {
-	a := opts.Target
-
-	// Formula mode, nil querier → delegate directly.
 	if opts.IsFormula || querier == nil {
 		return DoSling(opts, deps, querier)
 	}
+	return runSlingBatch(opts, deps, querier)
+}
 
-	containerQuerier := BeadQuerier(querier)
-	b, err := querier.Get(opts.BeadOrFormula)
+func runSlingBatch(opts SlingOpts, deps SlingDeps, querier BeadChildQuerier) (SlingResult, error) {
+	a := opts.Target
+	target, err := resolveSlingBatchTarget(opts, deps, querier)
 	if err != nil {
-		if !errors.Is(err, beads.ErrNotFound) {
-			return SlingResult{Target: a.QualifiedName()}, &BeadLookupError{
-				BeadID:   opts.BeadOrFormula,
-				StoreRef: deps.StoreRef,
-				Err:      err,
-			}
-		}
-		if selected, ok := selectedStoreContainer(opts, deps); ok {
-			b = selected
-			// The caller's querier could not see the container, so deps.Store
-			// becomes authoritative for both validation and child expansion.
-			querier = deps.Store
-			containerQuerier = deps.Store
-		} else {
-			singleOpts := opts
-			singleOpts.IsFormula = false
-			return DoSling(singleOpts, deps, querier)
-		}
+		return SlingResult{Target: a.QualifiedName()}, err
 	}
-	if b.Type == "epic" || beads.IsContainerType(b.Type) {
-		if shouldValidateExistingBead(opts) {
-			if err := validateExistingBeadInQuerier(opts.BeadOrFormula, deps.StoreRef, containerQuerier); err != nil {
-				return SlingResult{Target: a.QualifiedName()}, err
-			}
-		}
+	if target.delegate {
+		return delegateSlingBatch(opts, deps, target.querier)
 	}
-	if b.Type == "epic" {
-		return SlingResult{}, fmt.Errorf("bead %s is an epic; first-class support is for convoys only", b.ID)
-	}
-
-	if !beads.IsContainerType(b.Type) {
-		singleOpts := opts
-		singleOpts.IsFormula = false
-		singleDeps := deps
-		singleDeps.ValidationQuerier = containerQuerier
-		return DoSling(singleOpts, singleDeps, querier)
-	}
-
-	children, err := querier.List(beads.ListQuery{
-		ParentID:      b.ID,
-		IncludeClosed: true,
-		Sort:          beads.SortCreatedAsc,
-	})
+	isContainer, err := validateSlingBatchTarget(opts, deps, target)
 	if err != nil {
-		return SlingResult{}, fmt.Errorf("listing children of %s: %w", b.ID, err)
+		return SlingResult{}, err
 	}
-
-	var open, skipped []beads.Bead
-	for _, c := range children {
-		if c.Status == "open" {
-			open = append(open, c)
-		} else {
-			skipped = append(skipped, c)
-		}
+	if !isContainer {
+		return delegateSlingBatchWithValidation(opts, deps, target)
 	}
-
-	if len(open) == 0 {
-		return SlingResult{}, fmt.Errorf("%s %s has no open children", b.Type, b.ID)
+	children, open, skipped, err := loadSlingBatchChildren(target)
+	if err != nil {
+		return SlingResult{}, err
 	}
-
-	// Cross-rig guard on container.
-	if !opts.Force && !opts.DryRun {
-		if err := CrossRigRouteError(b.ID, a, deps.Cfg); err != nil {
-			return SlingResult{}, err
-		}
+	if err := guardSlingBatchRoute(opts, deps, target.bead); err != nil {
+		return SlingResult{}, err
 	}
-
-	// Dry-run: return early with container preview info.
 	if opts.DryRun {
-		var batchResult SlingResult
-		batchResult.DryRun = true
-		batchResult.Target = a.QualifiedName()
-		batchResult.BeadID = b.ID
-		batchResult.ContainerType = b.Type
-		batchResult.Method = "batch"
-		batchResult.Total = len(children)
-		batchResult.Routed = len(open)
-		batchResult.Skipped = len(skipped)
-		return batchResult, nil
+		return slingBatchPreview(a, target.bead, children, open, skipped), nil
 	}
+	work := newSlingBatchWork(opts, deps, target, children, open, skipped)
+	return executeSlingBatch(work)
+}
 
-	// Pre-check molecule attachments.
-	var batchResult SlingResult
-	batchResult.Target = a.QualifiedName()
-	batchResult.BeadID = b.ID
-	batchResult.ContainerType = b.Type
-	useFormula := opts.OnFormula
-	if useFormula == "" && !opts.IsFormula && !opts.NoFormula && a.EffectiveDefaultSlingFormula() != "" {
-		useFormula = a.EffectiveDefaultSlingFormula()
-	}
-	// isGraph is computed once per batch and threaded into every per-child
-	// attachBatchFormula call. Previously the helper compiled the formula
-	// once here and again per child, turning an O(1) compile into O(N) disk
-	// reads + template expansions for an N-child batch.
-	var isGraph bool
-	if useFormula != "" {
-		formulaVars := BuildSlingFormulaVars(useFormula, "", opts.Vars, a, deps)
-		searchPaths := SlingFormulaSearchPaths(deps, a)
-		var err error
-		isGraph, err = isGraphSlingFormula(context.Background(), useFormula, searchPaths, formulaVars)
-		if err != nil {
-			return SlingResult{}, fmt.Errorf("instantiating formula %q on %s %s: %w", useFormula, b.Type, b.ID, err)
-		}
-		if err := validateBatchSlingFormulaRuntimeVars(context.Background(), useFormula, searchPaths, opts, open, a, deps); err != nil {
-			return SlingResult{}, fmt.Errorf("instantiating formula %q on %s %s: %w", useFormula, b.Type, b.ID, err)
-		}
-		checkAttachments := CheckBatchNoMoleculeChildren
-		if isGraph && opts.Force {
-			checkAttachments = CheckBatchNoMoleculeChildrenAllowLiveWorkflow
-		}
-		if err := checkAttachments(querier, open, deps.Store, &batchResult); err != nil {
-			return batchResult, fmt.Errorf("%w", err)
-		}
-	}
+type slingBatchTarget struct {
+	bead             beads.Bead
+	querier          BeadChildQuerier
+	containerQuerier BeadQuerier
+	delegate         bool
+}
 
-	batchMethod := "batch"
+func resolveSlingBatchTarget(opts SlingOpts, deps SlingDeps, querier BeadChildQuerier) (slingBatchTarget, error) {
+	target := slingBatchTarget{querier: querier, containerQuerier: BeadQuerier(querier)}
+	b, err := querier.Get(opts.BeadOrFormula)
+	if err == nil {
+		target.bead = b
+		return target, nil
+	}
+	if !errors.Is(err, beads.ErrNotFound) {
+		return target, &BeadLookupError{BeadID: opts.BeadOrFormula, StoreRef: deps.StoreRef, Err: err}
+	}
+	selected, ok := selectedStoreContainer(opts, deps)
+	if !ok {
+		target.delegate = true
+		return target, nil
+	}
+	// The caller's querier could not see the container, so deps.Store
+	// becomes authoritative for both validation and child expansion.
+	target.bead = selected
+	target.querier = deps.Store
+	target.containerQuerier = deps.Store
+	return target, nil
+}
+
+func validateSlingBatchTarget(opts SlingOpts, deps SlingDeps, target slingBatchTarget) (bool, error) {
+	if target.bead.Type == "epic" || beads.IsContainerType(target.bead.Type) {
+		if shouldValidateExistingBead(opts) {
+			if err := validateExistingBeadInQuerier(opts.BeadOrFormula, deps.StoreRef, target.containerQuerier); err != nil {
+				return false, err
+			}
+		}
+	}
+	if target.bead.Type == "epic" {
+		return false, fmt.Errorf("bead %s is an epic; first-class support is for convoys only", target.bead.ID)
+	}
+	return beads.IsContainerType(target.bead.Type), nil
+}
+
+func delegateSlingBatch(opts SlingOpts, deps SlingDeps, querier BeadChildQuerier) (SlingResult, error) {
+	singleOpts := opts
+	singleOpts.IsFormula = false
+	return DoSling(singleOpts, deps, querier)
+}
+
+func delegateSlingBatchWithValidation(opts SlingOpts, deps SlingDeps, target slingBatchTarget) (SlingResult, error) {
+	singleOpts := opts
+	singleOpts.IsFormula = false
+	singleDeps := deps
+	singleDeps.ValidationQuerier = target.containerQuerier
+	return DoSling(singleOpts, singleDeps, target.querier)
+}
+
+func loadSlingBatchChildren(target slingBatchTarget) ([]beads.Bead, []beads.Bead, []beads.Bead, error) {
+	children, err := target.querier.List(beads.ListQuery{ParentID: target.bead.ID, IncludeClosed: true, Sort: beads.SortCreatedAsc})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("listing children of %s: %w", target.bead.ID, err)
+	}
+	var open, skipped []beads.Bead
+	for _, child := range children {
+		if child.Status == "open" {
+			open = append(open, child)
+			continue
+		}
+		skipped = append(skipped, child)
+	}
+	if len(open) == 0 {
+		return nil, nil, nil, fmt.Errorf("%s %s has no open children", target.bead.Type, target.bead.ID)
+	}
+	return children, open, skipped, nil
+}
+
+func guardSlingBatchRoute(opts SlingOpts, deps SlingDeps, bead beads.Bead) error {
+	if opts.Force || opts.DryRun {
+		return nil
+	}
+	if err := CrossRigRouteError(bead.ID, opts.Target, deps.Cfg); err != nil {
+		return err
+	}
+	return nil
+}
+
+func slingBatchPreview(a config.Agent, bead beads.Bead, children, open, skipped []beads.Bead) SlingResult {
+	return SlingResult{
+		DryRun: true,
+		Target: a.QualifiedName(),
+		BeadID: bead.ID,
+		Method: "batch",
+		SlingBatchResult: SlingBatchResult{
+			ContainerType: bead.Type,
+			Total:         len(children),
+			Routed:        len(open),
+			Skipped:       len(skipped),
+		},
+	}
+}
+
+type slingBatchWork struct {
+	opts         SlingOpts
+	deps         SlingDeps
+	target       slingBatchTarget
+	agent        config.Agent
+	children     []beads.Bead
+	open         []beads.Bead
+	skipped      []beads.Bead
+	result       SlingResult
+	formulaName  string
+	formulaLabel string
+	isGraph      bool
+	batchMethod  string
+	stats        slingBatchStats
+}
+
+type slingBatchStats struct {
+	routed      int
+	failed      int
+	idempotent  int
+	childErrors []error
+}
+
+func newSlingBatchWork(opts SlingOpts, deps SlingDeps, target slingBatchTarget, children, open, skipped []beads.Bead) slingBatchWork {
+	return slingBatchWork{
+		opts:     opts,
+		deps:     deps,
+		target:   target,
+		agent:    opts.Target,
+		children: children,
+		open:     open,
+		skipped:  skipped,
+		result: SlingResult{
+			Target: opts.Target.QualifiedName(),
+			BeadID: target.bead.ID,
+			SlingBatchResult: SlingBatchResult{
+				ContainerType: target.bead.Type,
+			},
+		},
+	}
+}
+
+func executeSlingBatch(work slingBatchWork) (SlingResult, error) {
+	if err := prepareSlingBatchRouting(&work); err != nil {
+		return work.result, err
+	}
+	routeSlingBatchChildren(&work)
+	appendSlingBatchSkipped(&work)
+	return finishSlingBatch(work)
+}
+
+func prepareSlingBatchRouting(work *slingBatchWork) error {
+	work.formulaName = slingBatchFormulaName(work.opts, work.agent)
+	work.formulaLabel = slingBatchFormulaLabel(work.opts)
+	if work.formulaName != "" {
+		if err := prepareSlingBatchFormula(work); err != nil {
+			return err
+		}
+	}
+	work.batchMethod = slingBatchMethod(work.opts, work.agent)
+	work.result.Method = work.batchMethod
+	work.result.Total = len(work.children)
+	return nil
+}
+
+func slingBatchFormulaName(opts SlingOpts, a config.Agent) string {
 	if opts.OnFormula != "" {
-		batchMethod = "batch-on"
-	} else if !opts.NoFormula && a.EffectiveDefaultSlingFormula() != "" {
-		batchMethod = "batch-default-on"
+		return opts.OnFormula
 	}
-	batchResult.Method = batchMethod
-	batchResult.Total = len(children)
-
-	routed := 0
-	failed := 0
-	idempotent := 0
-	// childErrors preserves typed child errors so errors.As at the top-level
-	// (cmdSling) can recover a *sourceworkflow.ConflictError emitted by any
-	// child and map it to exit code 3 + the cleanup hint. Stringifying into
-	// childResult.FailReason alone loses the type.
-	var childErrors []error
-	for _, child := range open {
-		childResult := SlingChildResult{BeadID: child.ID}
-
-		if !opts.Force {
-			check := CheckBeadState(querier, child.ID, a, deps)
-			if check.Idempotent {
-				childResult.Skipped = true
-				batchResult.Children = append(batchResult.Children, childResult)
-				idempotent++
-				continue
-			}
-			batchResult.BeadWarnings = append(batchResult.BeadWarnings, check.Warnings...)
-		}
-
-		if useFormula != "" {
-			formulaLabel := "formula"
-			if opts.OnFormula == "" {
-				formulaLabel = "default formula"
-			}
-			formulaResult, err := attachBatchFormula(context.Background(), opts, deps, child, a, useFormula, formulaLabel, batchMethod, isGraph)
-			if err != nil {
-				childResult.Failed = true
-				childResult.FailReason = err.Error()
-				batchResult.Children = append(batchResult.Children, childResult)
-				childErrors = append(childErrors, err)
-				telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), batchMethod, err)
-				failed++
-				continue
-			}
-			batchResult.MetadataErrors = append(batchResult.MetadataErrors, formulaResult.MetadataErrors...)
-			childResult.FormulaName = formulaResult.FormulaName
-			childResult.WorkflowID = formulaResult.WorkflowID
-			childResult.WispRootID = formulaResult.WispRootID
-			if formulaResult.WorkflowID != "" {
-				childResult.Routed = true
-				batchResult.Children = append(batchResult.Children, childResult)
-				routed++
-				continue
-			}
-		}
-
-		childEnv := ResolveSlingEnv(a, deps)
-		rigDir := SlingDirForBead(deps.Cfg, deps.CityPath, child.ID)
-		if deps.Router != nil {
-			req := RouteRequest{
-				BeadID:  child.ID,
-				Target:  a.QualifiedName(),
-				WorkDir: rigDir,
-				Env:     childEnv,
-			}
-			if err := deps.Router.Route(context.Background(), req); err != nil {
-				childResult.Failed = true
-				childResult.FailReason = err.Error()
-				batchResult.Children = append(batchResult.Children, childResult)
-				childErrors = append(childErrors, err)
-				telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), batchMethod, err)
-				failed++
-				continue
-			}
-		} else {
-			slingCmd := BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), child.ID, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, deps.Stderr)
-			if _, err := deps.Runner(rigDir, slingCmd, childEnv); err != nil {
-				childResult.Failed = true
-				childResult.FailReason = err.Error()
-				batchResult.Children = append(batchResult.Children, childResult)
-				childErrors = append(childErrors, err)
-				telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), batchMethod, err)
-				failed++
-				continue
-			}
-		}
-
-		telemetry.RecordSling(context.Background(), a.QualifiedName(), TargetType(&a), batchMethod, nil)
-		childResult.Routed = true
-		batchResult.Children = append(batchResult.Children, childResult)
-		routed++
+	if !opts.IsFormula && !opts.NoFormula {
+		return a.EffectiveDefaultSlingFormula()
 	}
+	return ""
+}
 
-	// Record skipped (non-open) children with their status.
-	for _, child := range skipped {
-		batchResult.Children = append(batchResult.Children, SlingChildResult{
+func slingBatchFormulaLabel(opts SlingOpts) string {
+	if opts.OnFormula != "" {
+		return "formula"
+	}
+	return "default formula"
+}
+
+func slingBatchMethod(opts SlingOpts, a config.Agent) string {
+	switch {
+	case opts.OnFormula != "":
+		return "batch-on"
+	case !opts.NoFormula && a.EffectiveDefaultSlingFormula() != "":
+		return "batch-default-on"
+	default:
+		return "batch"
+	}
+}
+
+func prepareSlingBatchFormula(work *slingBatchWork) error {
+	formulaVars := BuildSlingFormulaVars(work.formulaName, "", work.opts.Vars, work.agent, work.deps)
+	searchPaths := SlingFormulaSearchPaths(work.deps, work.agent)
+	isGraph, err := isGraphSlingFormula(context.Background(), work.formulaName, searchPaths, formulaVars)
+	if err != nil {
+		return fmt.Errorf("instantiating formula %q on %s %s: %w", work.formulaName, work.target.bead.Type, work.target.bead.ID, err)
+	}
+	if err := validateBatchSlingFormulaRuntimeVars(context.Background(), work.formulaName, searchPaths, work.opts, work.open, work.agent, work.deps); err != nil {
+		return fmt.Errorf("instantiating formula %q on %s %s: %w", work.formulaName, work.target.bead.Type, work.target.bead.ID, err)
+	}
+	checkAttachments := CheckBatchNoMoleculeChildren
+	if isGraph && work.opts.Force {
+		checkAttachments = CheckBatchNoMoleculeChildrenAllowLiveWorkflow
+	}
+	if err := checkAttachments(work.target.querier, work.open, work.deps.Store, &work.result); err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	work.isGraph = isGraph
+	return nil
+}
+
+func routeSlingBatchChildren(work *slingBatchWork) {
+	for _, child := range work.open {
+		childResult, err := routeSlingBatchChild(work, child)
+		work.result.Children = append(work.result.Children, childResult)
+		switch {
+		case childResult.Skipped:
+			work.stats.idempotent++
+		case err != nil:
+			work.stats.failed++
+			work.stats.childErrors = append(work.stats.childErrors, err)
+		case childResult.Routed:
+			work.stats.routed++
+		}
+	}
+}
+
+func routeSlingBatchChild(work *slingBatchWork, child beads.Bead) (SlingChildResult, error) {
+	childResult := SlingChildResult{BeadID: child.ID}
+	if !work.opts.Force {
+		check := CheckBeadState(work.target.querier, child.ID, work.agent, work.deps)
+		if check.Idempotent {
+			childResult.Skipped = true
+			return childResult, nil
+		}
+		work.result.BeadWarnings = append(work.result.BeadWarnings, check.Warnings...)
+	}
+	if work.formulaName != "" {
+		formulaResult, err := attachBatchFormula(context.Background(), work.opts, work.deps, child, work.agent, work.formulaName, work.formulaLabel, work.batchMethod, work.isGraph)
+		if err != nil {
+			return failSlingBatchChild(work, childResult, err)
+		}
+		childResult.FormulaName = formulaResult.FormulaName
+		childResult.WorkflowID = formulaResult.WorkflowID
+		childResult.WispRootID = formulaResult.WispRootID
+		work.result.MetadataErrors = append(work.result.MetadataErrors, formulaResult.MetadataErrors...)
+		if formulaResult.WorkflowID != "" {
+			childResult.Routed = true
+			return childResult, nil
+		}
+	}
+	if err := routeSlingBatchBead(work, child); err != nil {
+		return failSlingBatchChild(work, childResult, err)
+	}
+	telemetry.RecordSling(context.Background(), work.agent.QualifiedName(), TargetType(&work.agent), work.batchMethod, nil)
+	childResult.Routed = true
+	return childResult, nil
+}
+
+func failSlingBatchChild(work *slingBatchWork, child SlingChildResult, err error) (SlingChildResult, error) {
+	child.Failed = true
+	child.FailReason = err.Error()
+	telemetry.RecordSling(context.Background(), work.agent.QualifiedName(), TargetType(&work.agent), work.batchMethod, err)
+	return child, err
+}
+
+func routeSlingBatchBead(work *slingBatchWork, child beads.Bead) error {
+	childEnv := ResolveSlingEnv(work.agent, work.deps)
+	rigDir := SlingDirForBead(work.deps.Cfg, work.deps.CityPath, child.ID)
+	if work.deps.Router != nil {
+		return work.deps.Router.Route(context.Background(), RouteRequest{
+			BeadID:  child.ID,
+			Target:  work.agent.QualifiedName(),
+			WorkDir: rigDir,
+			Env:     childEnv,
+		})
+	}
+	slingCmd := BuildSlingCommandForAgent("sling_query", work.agent.EffectiveSlingQuery(), child.ID, work.deps.CityPath, work.deps.CityName, work.agent, work.deps.Cfg.Rigs, work.deps.Stderr)
+	_, err := work.deps.Runner(rigDir, slingCmd, childEnv)
+	return err
+}
+
+func appendSlingBatchSkipped(work *slingBatchWork) {
+	for _, child := range work.skipped {
+		work.result.Children = append(work.result.Children, SlingChildResult{
 			BeadID:  child.ID,
 			Status:  child.Status,
 			Skipped: true,
 		})
 	}
+}
 
-	batchResult.Routed = routed
-	batchResult.Failed = failed
-	batchResult.Skipped = idempotent + len(skipped)
-	batchResult.IdempotentCt = idempotent
-
-	if opts.Nudge && routed > 0 {
-		batchResult.NudgeAgent = &a
+func finishSlingBatch(work slingBatchWork) (SlingResult, error) {
+	work.result.Routed = work.stats.routed
+	work.result.Failed = work.stats.failed
+	work.result.Skipped = work.stats.idempotent + len(work.skipped)
+	work.result.IdempotentCt = work.stats.idempotent
+	if work.opts.Nudge && work.stats.routed > 0 {
+		work.result.NudgeAgent = &work.agent
 	}
-
-	if failed > 0 {
-		summary := fmt.Errorf("%d/%d children failed", failed, len(open))
-		// errors.Join threads typed child errors through Unwrap() []error so
-		// errors.As at the CLI/API boundary can recover *ConflictError and map
-		// it to exit 3 + the cleanup hint; the summary stays first for the
-		// human-readable message.
-		joined := append([]error{summary}, childErrors...)
-		return batchResult, errors.Join(joined...)
+	if work.stats.failed == 0 {
+		return work.result, nil
 	}
-	return batchResult, nil
+	summary := fmt.Errorf("%d/%d children failed", work.stats.failed, len(work.open))
+	joined := append([]error{summary}, work.stats.childErrors...)
+	return work.result, errors.Join(joined...)
 }
 
 func selectedStoreContainer(opts SlingOpts, deps SlingDeps) (beads.Bead, bool) {

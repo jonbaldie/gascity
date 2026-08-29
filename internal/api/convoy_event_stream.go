@@ -14,23 +14,27 @@ import (
 	"github.com/gastownhall/gascity/internal/events"
 )
 
+type workflowEventTiming struct {
+	EventSeq    uint64 `json:"event_seq"`
+	WorkflowSeq uint64 `json:"workflow_seq"`
+	EventTS     string `json:"event_ts"`
+	EventType   string `json:"event_type"`
+}
+
 type workflowEventProjection struct {
-	Type            string                  `json:"type"`
-	WorkflowID      string                  `json:"workflow_id"`
-	RootBeadID      string                  `json:"root_bead_id"`
-	RootStoreRef    string                  `json:"root_store_ref"`
-	ScopeKind       string                  `json:"scope_kind"`
-	ScopeRef        string                  `json:"scope_ref"`
-	WatchGeneration string                  `json:"watch_generation"`
-	EventSeq        uint64                  `json:"event_seq"`
-	WorkflowSeq     uint64                  `json:"workflow_seq"`
-	EventTS         string                  `json:"event_ts"`
-	EventType       string                  `json:"event_type"`
-	Bead            workflowBeadResponse    `json:"bead"`
-	ChangedFields   []string                `json:"changed_fields"`
-	LogicalNodeID   string                  `json:"logical_node_id"`
-	AttemptSummary  *WorkflowAttemptSummary `json:"attempt_summary,omitempty"`
-	RequiresResync  bool                    `json:"requires_resync,omitempty"`
+	Type            string `json:"type"`
+	WorkflowID      string `json:"workflow_id"`
+	RootBeadID      string `json:"root_bead_id"`
+	RootStoreRef    string `json:"root_store_ref"`
+	ScopeKind       string `json:"scope_kind"`
+	ScopeRef        string `json:"scope_ref"`
+	WatchGeneration string `json:"watch_generation"`
+	workflowEventTiming
+	Bead           workflowBeadResponse    `json:"bead"`
+	ChangedFields  []string                `json:"changed_fields"`
+	LogicalNodeID  string                  `json:"logical_node_id"`
+	AttemptSummary *WorkflowAttemptSummary `json:"attempt_summary,omitempty"`
+	RequiresResync bool                    `json:"requires_resync,omitempty"`
 }
 
 // WorkflowAttemptSummary describes retry accounting for a workflow bead.
@@ -273,19 +277,8 @@ func projectWorkflowEvent(state State, event events.Event) *workflowEventProject
 		return nil
 	}
 
-	workflowID := resolvedWorkflowID(root)
-	if workflowID == "" {
-		workflowID = strings.TrimSpace(bead.Metadata["gc.workflow_id"])
-	}
-	if workflowID == "" {
-		workflowID = root.ID
-	}
-
-	logicalNodeID := strings.TrimSpace(bead.Metadata["gc.logical_bead_id"])
-	if logicalNodeID == "" {
-		logicalNodeID = bead.ID
-	}
-	if logicalNodeID == "" {
+	workflowID, logicalNodeID, ok := workflowProjectionIDs(root, bead)
+	if !ok {
 		return nil
 	}
 
@@ -301,10 +294,12 @@ func projectWorkflowEvent(state State, event events.Event) *workflowEventProject
 		// GC only knows the pre-broker projection. The dashboard overwrites this
 		// with the active relay generation before fan-out to workflow watchers.
 		WatchGeneration: "pending",
-		EventSeq:        event.Seq,
-		WorkflowSeq:     event.Seq,
-		EventTS:         event.Ts.UTC().Format(time.RFC3339),
-		EventType:       event.Type,
+		workflowEventTiming: workflowEventTiming{
+			EventSeq:    event.Seq,
+			WorkflowSeq: event.Seq,
+			EventTS:     event.Ts.UTC().Format(time.RFC3339),
+			EventType:   event.Type,
+		},
 		Bead: workflowBeadResponse{
 			ID:            bead.ID,
 			Title:         bead.Title,
@@ -329,6 +324,21 @@ func projectWorkflowEvent(state State, event events.Event) *workflowEventProject
 	}
 
 	return projection
+}
+
+func workflowProjectionIDs(root, bead beads.Bead) (string, string, bool) {
+	workflowID := resolvedWorkflowID(root)
+	if workflowID == "" {
+		workflowID = strings.TrimSpace(bead.Metadata["gc.workflow_id"])
+	}
+	if workflowID == "" {
+		workflowID = root.ID
+	}
+	logicalNodeID := strings.TrimSpace(bead.Metadata["gc.logical_bead_id"])
+	if logicalNodeID == "" {
+		logicalNodeID = bead.ID
+	}
+	return workflowID, logicalNodeID, logicalNodeID != ""
 }
 
 func isWorkflowEventType(eventType string) bool {
@@ -393,21 +403,34 @@ func workflowEventBeadFromSubject(state State, subjectID string) (beads.Bead, bo
 }
 
 func workflowEventRoot(state State, bead beads.Bead) (workflowStoreInfo, beads.Bead, bool) {
-	rootID := strings.TrimSpace(bead.Metadata["gc.root_bead_id"])
-	if rootID == "" && workflowKind(bead) == "workflow" {
-		rootID = bead.ID
-	}
+	rootID := workflowEventRootID(bead)
 	if rootID == "" {
 		return workflowStoreInfo{}, beads.Bead{}, false
 	}
-
-	if info, ok := workflowStoreByRef(state, bead.Metadata["gc.root_store_ref"]); ok && info.store != nil {
-		root, ok := workflowRootInStore(info.store, rootID)
-		if ok {
-			return info, root, true
-		}
+	if info, root, ok := referencedWorkflowEventRoot(state, bead, rootID); ok {
+		return info, root, true
 	}
+	return uniqueWorkflowEventRoot(state, rootID)
+}
 
+func workflowEventRootID(bead beads.Bead) string {
+	rootID := strings.TrimSpace(bead.Metadata["gc.root_bead_id"])
+	if rootID == "" && workflowKind(bead) == "workflow" {
+		return bead.ID
+	}
+	return rootID
+}
+
+func referencedWorkflowEventRoot(state State, bead beads.Bead, rootID string) (workflowStoreInfo, beads.Bead, bool) {
+	info, ok := workflowStoreByRef(state, bead.Metadata["gc.root_store_ref"])
+	if !ok || info.store == nil {
+		return workflowStoreInfo{}, beads.Bead{}, false
+	}
+	root, ok := workflowRootInStore(info.store, rootID)
+	return info, root, ok
+}
+
+func uniqueWorkflowEventRoot(state State, rootID string) (workflowStoreInfo, beads.Bead, bool) {
 	matches := make([]workflowRootMatch, 0, 2)
 	for _, info := range workflowStores(state) {
 		if info.store == nil {

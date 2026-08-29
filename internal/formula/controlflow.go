@@ -64,8 +64,29 @@ func validateLoopSpec(loop *LoopSpec, stepID string) error {
 	if len(loop.Body) == 0 {
 		return fmt.Errorf("loop %q: body is required", stepID)
 	}
+	if err := validateLoopTypeCount(loop, stepID); err != nil {
+		return err
+	}
+	if loop.Until != "" && loop.Max == 0 {
+		return fmt.Errorf("loop %q: max is required when until is set", stepID)
+	}
+	if loop.Count < 0 {
+		return fmt.Errorf("loop %q: count must be positive", stepID)
+	}
 
-	// Count the number of loop types specified
+	if loop.Max < 0 {
+		return fmt.Errorf("loop %q: max must be positive", stepID)
+	}
+	if err := validateLoopUntil(loop, stepID); err != nil {
+		return err
+	}
+	if err := validateLoopRange(loop, stepID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateLoopTypeCount(loop *LoopSpec, stepID string) error {
 	loopTypes := 0
 	if loop.Count > 0 {
 		loopTypes++
@@ -76,139 +97,116 @@ func validateLoopSpec(loop *LoopSpec, stepID string) error {
 	if loop.Range != "" {
 		loopTypes++
 	}
-
 	if loopTypes == 0 {
 		return fmt.Errorf("loop %q: one of count, until, or range is required", stepID)
 	}
 	if loopTypes > 1 {
 		return fmt.Errorf("loop %q: only one of count, until, or range can be specified", stepID)
 	}
+	return nil
+}
 
-	if loop.Until != "" && loop.Max == 0 {
-		return fmt.Errorf("loop %q: max is required when until is set", stepID)
+func validateLoopUntil(loop *LoopSpec, stepID string) error {
+	if loop.Until == "" {
+		return nil
 	}
-
-	if loop.Count < 0 {
-		return fmt.Errorf("loop %q: count must be positive", stepID)
+	if _, err := ParseCondition(loop.Until); err != nil {
+		return fmt.Errorf("loop %q: invalid until condition %q: %w", stepID, loop.Until, err)
 	}
+	return nil
+}
 
-	if loop.Max < 0 {
-		return fmt.Errorf("loop %q: max must be positive", stepID)
+func validateLoopRange(loop *LoopSpec, stepID string) error {
+	if loop.Range == "" {
+		return nil
 	}
-
-	// Validate until condition syntax if present
-	if loop.Until != "" {
-		if _, err := ParseCondition(loop.Until); err != nil {
-			return fmt.Errorf("loop %q: invalid until condition %q: %w", stepID, loop.Until, err)
-		}
+	if err := ValidateRange(loop.Range); err != nil {
+		return fmt.Errorf("loop %q: invalid range %q: %w", stepID, loop.Range, err)
 	}
-
-	// Validate range syntax if present
-	if loop.Range != "" {
-		if err := ValidateRange(loop.Range); err != nil {
-			return fmt.Errorf("loop %q: invalid range %q: %w", stepID, loop.Range, err)
-		}
-	}
-
 	return nil
 }
 
 // expandLoopWithVars expands a loop step using the given variable context.
 // The vars map is used to resolve range expressions with variables.
 func expandLoopWithVars(step *Step, vars map[string]string) ([]*Step, error) {
-	var result []*Step
-
 	switch {
 	case step.Loop.Count > 0:
-		// Fixed-count loop: expand body N times
-		for i := 1; i <= step.Loop.Count; i++ {
-			iterSteps, err := expandLoopIteration(step, i, nil)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, iterSteps...)
-		}
-
-		// Recursively expand any nested loops FIRST
-		var err error
-		result, err = ApplyLoopsWithVars(result, vars)
-		if err != nil {
-			return nil, err
-		}
-
-		// THEN chain iterations on the expanded result
-		// This must happen AFTER recursive expansion so we chain the final steps
-		if step.Loop.Count > 1 {
-			result = chainExpandedIterations(result, step.ID, step.Loop.Count)
-		}
+		return expandCountLoop(step, vars)
 	case step.Loop.Range != "":
-		// Range loop: expand body for each value in the computed range
-		rangeSpec, err := ParseRange(step.Loop.Range, vars)
-		if err != nil {
-			return nil, fmt.Errorf("loop %q: %w", step.ID, err)
-		}
-
-		// Validate range
-		if rangeSpec.End < rangeSpec.Start {
-			return nil, fmt.Errorf("loop %q: range end (%d) is less than start (%d)",
-				step.ID, rangeSpec.End, rangeSpec.Start)
-		}
-
-		// Expand body for each value in range
-		count := rangeSpec.End - rangeSpec.Start + 1
-		iterNum := 0
-		for val := rangeSpec.Start; val <= rangeSpec.End; val++ {
-			iterNum++
-			// Build iteration vars: include the loop variable if specified
-			iterVars := make(map[string]string)
-			if step.Loop.Var != "" {
-				iterVars[step.Loop.Var] = fmt.Sprintf("%d", val)
-			}
-			iterSteps, err := expandLoopIteration(step, iterNum, iterVars)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, iterSteps...)
-		}
-
-		// Recursively expand any nested loops FIRST
-		result, err = ApplyLoopsWithVars(result, vars)
-		if err != nil {
-			return nil, err
-		}
-
-		// THEN chain iterations on the expanded result
-		if count > 1 {
-			result = chainExpandedIterations(result, step.ID, count)
-		}
+		return expandRangeLoop(step, vars)
 	default:
-		// Conditional loop: expand once with loop metadata
-		// The runtime executor will re-run until condition is met or max reached
-		iterSteps, err := expandLoopIteration(step, 1, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		// Add loop metadata to first step for runtime evaluation
-		if len(iterSteps) > 0 {
-			firstStep := iterSteps[0]
-			// Add labels for runtime loop control using JSON for unambiguous parsing
-			loopMeta := map[string]interface{}{
-				"until": step.Loop.Until,
-				"max":   step.Loop.Max,
-			}
-			loopJSON, _ := json.Marshal(loopMeta)
-			firstStep.Labels = append(firstStep.Labels, fmt.Sprintf("loop:%s", string(loopJSON)))
-		}
-
-		// Recursively expand any nested loops
-		result, err = ApplyLoops(iterSteps)
-		if err != nil {
-			return nil, err
-		}
+		return expandConditionalLoop(step)
 	}
+}
 
+func expandCountLoop(step *Step, vars map[string]string) ([]*Step, error) {
+	var result []*Step
+	for i := 1; i <= step.Loop.Count; i++ {
+		iterSteps, err := expandLoopIteration(step, i, nil)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, iterSteps...)
+	}
+	result, err := ApplyLoopsWithVars(result, vars)
+	if err != nil {
+		return nil, err
+	}
+	if step.Loop.Count > 1 {
+		result = chainExpandedIterations(result, step.ID, step.Loop.Count)
+	}
 	return result, nil
+}
+
+func expandRangeLoop(step *Step, vars map[string]string) ([]*Step, error) {
+	rangeSpec, err := ParseRange(step.Loop.Range, vars)
+	if err != nil {
+		return nil, fmt.Errorf("loop %q: %w", step.ID, err)
+	}
+	if rangeSpec.End < rangeSpec.Start {
+		return nil, fmt.Errorf("loop %q: range end (%d) is less than start (%d)", step.ID, rangeSpec.End, rangeSpec.Start)
+	}
+	count := rangeSpec.End - rangeSpec.Start + 1
+	var result []*Step
+	iterNum := 0
+	for val := rangeSpec.Start; val <= rangeSpec.End; val++ {
+		iterNum++
+		iterVars := loopIterationVars(step.Loop.Var, val)
+		iterSteps, err := expandLoopIteration(step, iterNum, iterVars)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, iterSteps...)
+	}
+	result, err = ApplyLoopsWithVars(result, vars)
+	if err != nil {
+		return nil, err
+	}
+	if count > 1 {
+		result = chainExpandedIterations(result, step.ID, count)
+	}
+	return result, nil
+}
+
+func loopIterationVars(name string, value int) map[string]string {
+	vars := make(map[string]string)
+	if name != "" {
+		vars[name] = fmt.Sprintf("%d", value)
+	}
+	return vars
+}
+
+func expandConditionalLoop(step *Step) ([]*Step, error) {
+	iterSteps, err := expandLoopIteration(step, 1, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(iterSteps) > 0 {
+		loopMeta := map[string]interface{}{"until": step.Loop.Until, "max": step.Loop.Max}
+		loopJSON, _ := json.Marshal(loopMeta)
+		iterSteps[0].Labels = append(iterSteps[0].Labels, fmt.Sprintf("loop:%s", string(loopJSON)))
+	}
+	return ApplyLoops(iterSteps)
 }
 
 // expandLoopIteration expands a single iteration of a loop.
@@ -378,37 +376,40 @@ func chainExpandedIterations(steps []*Step, loopID string, count int) []*Step {
 	if len(steps) == 0 || count < 2 {
 		return steps
 	}
+	firstIndexes, lastIndexes := expandedIterationIndexes(steps, loopID, count)
+	linkExpandedIterations(steps, firstIndexes, lastIndexes, count)
+	return steps
+}
 
-	// Find the first and last step index of each iteration
+func expandedIterationIndexes(steps []*Step, loopID string, count int) (map[int]int, map[int]int) {
 	// Iteration N has steps with ID prefix: {loopID}.iter{N}.
-	iterFirstIdx := make(map[int]int) // iteration -> index of first step
-	iterLastIdx := make(map[int]int)  // iteration -> index of last step
-
+	firstIndexes := make(map[int]int)
+	lastIndexes := make(map[int]int)
 	for i, s := range steps {
 		for iter := 1; iter <= count; iter++ {
 			prefix := fmt.Sprintf("%s.iter%d.", loopID, iter)
 			if strings.HasPrefix(s.ID, prefix) {
-				if _, found := iterFirstIdx[iter]; !found {
-					iterFirstIdx[iter] = i
+				if _, found := firstIndexes[iter]; !found {
+					firstIndexes[iter] = i
 				}
-				iterLastIdx[iter] = i
+				lastIndexes[iter] = i
 				break
 			}
 		}
 	}
+	return firstIndexes, lastIndexes
+}
 
-	// Chain: first step of iteration N+1 depends on last step of iteration N
+func linkExpandedIterations(steps []*Step, firstIndexes, lastIndexes map[int]int, count int) {
 	for iter := 2; iter <= count; iter++ {
-		firstIdx, hasFirst := iterFirstIdx[iter]
-		prevLastIdx, hasPrevLast := iterLastIdx[iter-1]
+		firstIdx, hasFirst := firstIndexes[iter]
+		prevLastIdx, hasPrevLast := lastIndexes[iter-1]
 
 		if hasFirst && hasPrevLast {
 			lastStepID := steps[prevLastIdx].ID
 			steps[firstIdx].Needs = appendUnique(steps[firstIdx].Needs, lastStepID)
 		}
 	}
-
-	return steps
 }
 
 // ApplyBranches wires fork-join dependency patterns.
@@ -443,44 +444,48 @@ func applyBranchesWithMap(stepMap map[string]*Step, compose *ComposeRules) error
 	}
 
 	for _, branch := range compose.Branch {
-		// Validate the branch rule
-		if branch.From == "" {
-			return fmt.Errorf("branch: from is required")
+		if err := validateBranchRule(branch, stepMap); err != nil {
+			return err
 		}
-		if len(branch.Steps) == 0 {
-			return fmt.Errorf("branch: steps is required")
-		}
-		if branch.Join == "" {
-			return fmt.Errorf("branch: join is required")
-		}
-
-		// Verify all steps exist
-		if _, ok := stepMap[branch.From]; !ok {
-			return fmt.Errorf("branch: from step %q not found", branch.From)
-		}
-		if _, ok := stepMap[branch.Join]; !ok {
-			return fmt.Errorf("branch: join step %q not found", branch.Join)
-		}
-		for _, stepID := range branch.Steps {
-			if _, ok := stepMap[stepID]; !ok {
-				return fmt.Errorf("branch: parallel step %q not found", stepID)
-			}
-		}
-
-		// Add dependencies: branch steps depend on 'from'
-		for _, stepID := range branch.Steps {
-			step := stepMap[stepID]
-			step.Needs = appendUnique(step.Needs, branch.From)
-		}
-
-		// Add dependencies: 'join' depends on all branch steps
-		joinStep := stepMap[branch.Join]
-		for _, stepID := range branch.Steps {
-			joinStep.Needs = appendUnique(joinStep.Needs, stepID)
-		}
+		applyBranchRule(branch, stepMap)
 	}
 
 	return nil
+}
+
+func validateBranchRule(branch *BranchRule, stepMap map[string]*Step) error {
+	if branch.From == "" {
+		return fmt.Errorf("branch: from is required")
+	}
+	if len(branch.Steps) == 0 {
+		return fmt.Errorf("branch: steps is required")
+	}
+	if branch.Join == "" {
+		return fmt.Errorf("branch: join is required")
+	}
+	if _, ok := stepMap[branch.From]; !ok {
+		return fmt.Errorf("branch: from step %q not found", branch.From)
+	}
+	if _, ok := stepMap[branch.Join]; !ok {
+		return fmt.Errorf("branch: join step %q not found", branch.Join)
+	}
+	for _, stepID := range branch.Steps {
+		if _, ok := stepMap[stepID]; !ok {
+			return fmt.Errorf("branch: parallel step %q not found", stepID)
+		}
+	}
+	return nil
+}
+
+func applyBranchRule(branch *BranchRule, stepMap map[string]*Step) {
+	for _, stepID := range branch.Steps {
+		step := stepMap[stepID]
+		step.Needs = appendUnique(step.Needs, branch.From)
+	}
+	joinStep := stepMap[branch.Join]
+	for _, stepID := range branch.Steps {
+		joinStep.Needs = appendUnique(joinStep.Needs, stepID)
+	}
 }
 
 // ApplyGates adds gate conditions to steps.

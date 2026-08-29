@@ -23,6 +23,11 @@ type workflowSQLStoreCandidate struct {
 	path string
 }
 
+type workflowSQLRootMatch struct {
+	candidate workflowSQLStoreCandidate
+	root      beads.Bead
+}
+
 func workflowSQLCandidatesForWorkflowID(
 	state State,
 	workflowID, requestedScopeKind, requestedScopeRef string,
@@ -48,15 +53,28 @@ func workflowSQLCandidatesForWorkflowID(
 // a pre-fetched dep map. Connects to the dolt server on the given port
 // using the given database name.
 func workflowSQLSnapshot(user, password, host string, port int, database, rootID string) ([]beads.Bead, map[string]beads.Bead, map[string][]beads.Dep, error) {
-	dsn := buildDoltDSN(user, password, host, port, database)
-	db, err := sql.Open("mysql", dsn)
+	db, err := openWorkflowSQLDB(user, password, host, port, database)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("sql open: %w", err)
+		return nil, nil, nil, err
 	}
 	defer db.Close() //nolint:errcheck // best-effort cleanup
-	db.SetMaxOpenConns(1)
-	db.SetConnMaxLifetime(30 * time.Second)
 
+	workflowBeads, beadIndex, err := queryWorkflowSQLBeads(db, rootID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	depMap, err := queryWorkflowSQLDeps(db, rootID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if labelMap, err := queryWorkflowSQLLabels(db, rootID); err == nil {
+		attachWorkflowSQLLabels(workflowBeads, beadIndex, labelMap)
+	}
+
+	return workflowBeads, beadIndex, depMap, nil
+}
+
+func queryWorkflowSQLBeads(db *sql.DB, rootID string) ([]beads.Bead, map[string]beads.Bead, error) {
 	// Query 1: All workflow beads (root + children by gc.root_bead_id metadata)
 	beadRows, err := db.Query(`
 		SELECT
@@ -69,62 +87,35 @@ func workflowSQLSnapshot(user, password, host string, port int, database, rootID
 		ORDER BY i.created_at
 	`, rootID, rootID)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("beads query: %w", err)
+		return nil, nil, fmt.Errorf("beads query: %w", err)
 	}
 	defer beadRows.Close() //nolint:errcheck // best-effort cleanup
 
 	var workflowBeads []beads.Bead
 	beadIndex := make(map[string]beads.Bead)
-	beadIDs := make([]string, 0, 100)
 
 	for beadRows.Next() {
-		var b beads.Bead
-		var assignee, description sql.NullString
-		var metadataJSON []byte
-		var createdAt, updatedAt time.Time
-
-		if err := beadRows.Scan(
-			&b.ID, &b.Title, &b.Status, &b.Type, &assignee,
-			&description, &createdAt, &updatedAt,
-			&metadataJSON,
-		); err != nil {
-			return nil, nil, nil, fmt.Errorf("bead scan: %w", err)
+		b, ok, err := workflowSQLScanBead(beadRows.Scan)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bead scan: %w", err)
 		}
-
-		b.Assignee = assignee.String
-		b.Description = description.String
-		b.CreatedAt = createdAt
-
-		// Parse JSON metadata
-		if len(metadataJSON) > 0 {
-			b.Metadata = make(map[string]string)
-			var raw map[string]interface{}
-			if json.Unmarshal(metadataJSON, &raw) == nil {
-				for k, v := range raw {
-					if s, ok := v.(string); ok {
-						b.Metadata[k] = s
-					} else {
-						// Non-string values: marshal back to string
-						if encoded, err := json.Marshal(v); err == nil {
-							b.Metadata[k] = string(encoded)
-						}
-					}
-				}
-			}
+		if !ok {
+			continue
 		}
-
 		workflowBeads = append(workflowBeads, b)
 		beadIndex[b.ID] = b
-		beadIDs = append(beadIDs, b.ID)
 	}
 	if err := beadRows.Err(); err != nil {
-		return nil, nil, nil, fmt.Errorf("bead rows: %w", err)
+		return nil, nil, fmt.Errorf("bead rows: %w", err)
 	}
 
-	if len(beadIDs) == 0 {
-		return nil, nil, nil, fmt.Errorf("no beads found for workflow %s", rootID)
+	if len(workflowBeads) == 0 {
+		return nil, nil, fmt.Errorf("no beads found for workflow %s", rootID)
 	}
+	return workflowBeads, beadIndex, nil
+}
 
+func queryWorkflowSQLDeps(db *sql.DB, rootID string) (map[string][]beads.Dep, error) {
 	// Query 2: All deps between workflow beads
 	// Use subquery instead of IN (?,?,...) — dolt handles subqueries much
 	// faster than large parameter lists (13s vs 46ms for 95 IDs).
@@ -141,7 +132,7 @@ func workflowSQLSnapshot(user, password, host string, port int, database, rootID
 		)
 	`, rootID, rootID, rootID, rootID)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("deps query: %w", err)
+		return nil, fmt.Errorf("deps query: %w", err)
 	}
 	defer depRows.Close() //nolint:errcheck // best-effort cleanup
 
@@ -149,14 +140,17 @@ func workflowSQLSnapshot(user, password, host string, port int, database, rootID
 	for depRows.Next() {
 		var d beads.Dep
 		if err := depRows.Scan(&d.IssueID, &d.DependsOnID, &d.Type); err != nil {
-			return nil, nil, nil, fmt.Errorf("dep scan: %w", err)
+			return nil, fmt.Errorf("dep scan: %w", err)
 		}
 		depMap[d.IssueID] = append(depMap[d.IssueID], d)
 	}
 	if err := depRows.Err(); err != nil {
-		return nil, nil, nil, fmt.Errorf("dep rows: %w", err)
+		return nil, fmt.Errorf("dep rows: %w", err)
 	}
+	return depMap, nil
+}
 
+func queryWorkflowSQLLabels(db *sql.DB, rootID string) (map[string][]string, error) {
 	// Query 3: Labels for workflow beads
 	labelRows, err := db.Query(`
 		SELECT l.issue_id, l.label
@@ -167,8 +161,7 @@ func workflowSQLSnapshot(user, password, host string, port int, database, rootID
 		)
 	`, rootID, rootID)
 	if err != nil {
-		// Non-fatal — labels are optional
-		return workflowBeads, beadIndex, depMap, nil
+		return nil, err
 	}
 	defer labelRows.Close() //nolint:errcheck // best-effort cleanup
 
@@ -180,16 +173,16 @@ func workflowSQLSnapshot(user, password, host string, port int, database, rootID
 		}
 		labelMap[issueID] = append(labelMap[issueID], label)
 	}
+	return labelMap, nil
+}
 
-	// Attach labels to beads
+func attachWorkflowSQLLabels(workflowBeads []beads.Bead, beadIndex map[string]beads.Bead, labelMap map[string][]string) {
 	for i := range workflowBeads {
 		if labels, ok := labelMap[workflowBeads[i].ID]; ok {
 			workflowBeads[i].Labels = labels
 			beadIndex[workflowBeads[i].ID] = workflowBeads[i]
 		}
 	}
-
-	return workflowBeads, beadIndex, depMap, nil
 }
 
 // tryFullWorkflowSQL does the entire workflow snapshot via SQL — root
@@ -206,24 +199,36 @@ func (s *Server) tryFullWorkflowSQL(workflowID, fallbackScopeKind, fallbackScope
 		return nil, fmt.Errorf("no sql workflow stores")
 	}
 
-	type sqlWorkflowRootMatch struct {
-		candidate workflowSQLStoreCandidate
-		root      beads.Bead
+	chosen, root, err := s.selectWorkflowSQLCandidate(candidates, workflowID, fallbackScopeKind, fallbackScopeRef)
+	if err != nil {
+		return nil, err
 	}
-	matches := make([]sqlWorkflowRootMatch, 0, len(candidates))
-	for _, candidate := range candidates {
-		host, port, database, user, password, err := resolveDoltConnection(s.state.CityPath(), candidate.path)
-		if err != nil {
-			continue
-		}
-		root, ok, err := workflowSQLFindRoot(user, password, host, port, database, workflowID)
-		if err != nil || !ok {
-			continue
-		}
-		matches = append(matches, sqlWorkflowRootMatch{candidate: candidate, root: root})
+
+	host, port, database, user, password, err := resolveDoltConnection(s.state.CityPath(), chosen.path)
+	if err != nil {
+		return nil, err
 	}
+
+	workflowBeads, beadIndex, depMap, err := workflowSQLSnapshot(user, password, host, port, database, root.ID)
+	if err != nil {
+		return nil, err
+	}
+	return buildFullWorkflowSQLSnapshot(
+		chosen,
+		root,
+		fallbackScopeKind,
+		fallbackScopeRef,
+		snapshotIndex,
+		workflowBeads,
+		beadIndex,
+		depMap,
+	)
+}
+
+func (s *Server) selectWorkflowSQLCandidate(candidates []workflowSQLStoreCandidate, workflowID, fallbackScopeKind, fallbackScopeRef string) (workflowSQLStoreCandidate, beads.Bead, error) {
+	matches := s.findWorkflowSQLRoots(candidates, workflowID)
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("workflow %q not found in sql stores", workflowID)
+		return workflowSQLStoreCandidate{}, beads.Bead{}, fmt.Errorf("workflow %q not found in sql stores", workflowID)
 	}
 
 	cityScopeRef := workflowCityScopeRef(s.state.CityName())
@@ -236,45 +241,45 @@ func (s *Server) tryFullWorkflowSQL(workflowID, fallbackScopeKind, fallbackScope
 	}
 	selected, ok := selectWorkflowRootMatch(workflowMatches, fallbackScopeKind, fallbackScopeRef, cityScopeRef)
 	if !ok {
-		return nil, fmt.Errorf("sql root match selection failed")
+		return workflowSQLStoreCandidate{}, beads.Bead{}, fmt.Errorf("sql root match selection failed")
 	}
 
-	var chosen workflowSQLStoreCandidate
-	foundCandidate := false
 	for _, match := range matches {
 		if match.root.ID == selected.root.ID && match.candidate.info.ref == selected.info.ref {
-			chosen = match.candidate
-			foundCandidate = true
-			break
+			return match.candidate, match.root, nil
 		}
 	}
-	if !foundCandidate {
-		return nil, fmt.Errorf("sql root match candidate missing")
-	}
+	return workflowSQLStoreCandidate{}, beads.Bead{}, fmt.Errorf("sql root match candidate missing")
+}
 
-	host, port, database, user, password, err := resolveDoltConnection(s.state.CityPath(), chosen.path)
-	if err != nil {
-		return nil, err
+func (s *Server) findWorkflowSQLRoots(candidates []workflowSQLStoreCandidate, workflowID string) []workflowSQLRootMatch {
+	matches := make([]workflowSQLRootMatch, 0, len(candidates))
+	for _, candidate := range candidates {
+		host, port, database, user, password, err := resolveDoltConnection(s.state.CityPath(), candidate.path)
+		if err != nil {
+			continue
+		}
+		root, ok, err := workflowSQLFindRoot(user, password, host, port, database, workflowID)
+		if err != nil || !ok {
+			continue
+		}
+		matches = append(matches, workflowSQLRootMatch{candidate: candidate, root: root})
 	}
+	return matches
+}
 
-	workflowBeads, beadIndex, depMap, err := workflowSQLSnapshot(user, password, host, port, database, selected.root.ID)
-	if err != nil {
-		return nil, err
-	}
+func buildFullWorkflowSQLSnapshot(candidate workflowSQLStoreCandidate, root beads.Bead, fallbackScopeKind, fallbackScopeRef string, snapshotIndex uint64, workflowBeads []beads.Bead, beadIndex map[string]beads.Bead, depMap map[string][]beads.Dep) (*workflowSnapshotResponse, error) {
 	if len(workflowBeads) == 0 {
 		return nil, fmt.Errorf("no beads found")
 	}
 
-	root, ok := beadIndex[selected.root.ID]
+	root, ok := beadIndex[root.ID]
 	if !ok {
 		return nil, fmt.Errorf("root bead not found in SQL results")
 	}
 
-	store := &prefetchedDepStore{deps: depMap}
-
 	// Collect physical deps only — logical nodes are computed by MC.
-	workflowDeps, partial := collectWorkflowDeps(store, beadIndex)
-
+	workflowDeps, partial := collectWorkflowDeps(&prefetchedDepStore{deps: depMap}, beadIndex)
 	scopeKind := fallbackScopeKind
 	scopeRef := fallbackScopeRef
 	if sk := strings.TrimSpace(root.Metadata["gc.scope_kind"]); sk != "" {
@@ -283,31 +288,14 @@ func (s *Server) tryFullWorkflowSQL(workflowID, fallbackScopeKind, fallbackScope
 	if sr := strings.TrimSpace(root.Metadata["gc.scope_ref"]); sr != "" {
 		scopeRef = sr
 	}
-
-	storeRef := chosen.info.ref
-	beadResponses := make([]workflowBeadResponse, 0, len(workflowBeads))
-	for _, bead := range workflowBeads {
-		beadResponses = append(beadResponses, workflowBeadResponse{
-			ID:            bead.ID,
-			Title:         bead.Title,
-			Status:        workflowStatus(bead),
-			Kind:          workflowKind(bead),
-			StepRef:       strings.TrimSpace(bead.Metadata["gc.step_ref"]),
-			Attempt:       workflowAttempt(bead),
-			LogicalBeadID: strings.TrimSpace(bead.Metadata["gc.logical_bead_id"]),
-			ScopeRef:      strings.TrimSpace(bead.Metadata["gc.scope_ref"]),
-			Assignee:      strings.TrimSpace(bead.Assignee),
-			Metadata:      cloneStringMap(bead.Metadata),
-		})
-	}
-
+	storeRef := candidate.info.ref
 	snapshot := &workflowSnapshotResponse{
 		WorkflowID:        resolvedWorkflowID(root),
 		RootBeadID:        root.ID,
 		RootStoreRef:      storeRef,
 		ScopeKind:         scopeKind,
 		ScopeRef:          scopeRef,
-		Beads:             beadResponses,
+		Beads:             workflowSQLBeadResponses(workflowBeads),
 		Deps:              workflowDeps,
 		LogicalNodes:      []LogicalNode{},
 		LogicalEdges:      []workflowDepResponse{},
@@ -321,6 +309,25 @@ func (s *Server) tryFullWorkflowSQL(workflowID, fallbackScopeKind, fallbackScope
 		snapshot.SnapshotEventSeq = &snapshotIndex
 	}
 	return snapshot, nil
+}
+
+func workflowSQLBeadResponses(workflowBeads []beads.Bead) []workflowBeadResponse {
+	responses := make([]workflowBeadResponse, 0, len(workflowBeads))
+	for _, bead := range workflowBeads {
+		responses = append(responses, workflowBeadResponse{
+			ID:            bead.ID,
+			Title:         bead.Title,
+			Status:        workflowStatus(bead),
+			Kind:          workflowKind(bead),
+			StepRef:       strings.TrimSpace(bead.Metadata["gc.step_ref"]),
+			Attempt:       workflowAttempt(bead),
+			LogicalBeadID: strings.TrimSpace(bead.Metadata["gc.logical_bead_id"]),
+			ScopeRef:      strings.TrimSpace(bead.Metadata["gc.scope_ref"]),
+			Assignee:      strings.TrimSpace(bead.Assignee),
+			Metadata:      cloneStringMap(bead.Metadata),
+		})
+	}
+	return responses
 }
 
 // tryWorkflowSQL attempts to resolve the dolt port and database for the
@@ -424,20 +431,27 @@ func workflowStorePath(state State, info workflowStoreInfo) (string, bool) {
 }
 
 func workflowSQLFindRoot(user, password, host string, port int, database, workflowID string) (beads.Bead, bool, error) {
-	if root, ok, err := workflowSQLGetBead(user, password, host, port, database, workflowID); err != nil {
+	root, ok, err := workflowSQLGetBead(user, password, host, port, database, workflowID)
+	if err != nil {
 		return beads.Bead{}, false, err
-	} else if ok {
-		if isWorkflowRoot(root) && matchesWorkflowID(root, workflowID) {
-			return root, true, nil
-		}
-		if beadPrefix(workflowID) != "" {
-			return beads.Bead{}, false, nil
-		}
+	}
+	if root, ok := workflowSQLDirectRoot(root, ok, workflowID); ok {
+		return root, true, nil
 	}
 	if beadPrefix(workflowID) != "" {
 		return beads.Bead{}, false, nil
 	}
+	return workflowSQLFindRootByWorkflowID(user, password, host, port, database, workflowID)
+}
 
+func workflowSQLDirectRoot(root beads.Bead, ok bool, workflowID string) (beads.Bead, bool) {
+	if ok && isWorkflowRoot(root) && matchesWorkflowID(root, workflowID) {
+		return root, true
+	}
+	return beads.Bead{}, false
+}
+
+func workflowSQLFindRootByWorkflowID(user, password, host string, port int, database, workflowID string) (beads.Bead, bool, error) {
 	db, err := openWorkflowSQLDB(user, password, host, port, database)
 	if err != nil {
 		return beads.Bead{}, false, err

@@ -61,31 +61,55 @@ func EnsureRepoInCache(source, commit string) (string, error) {
 }
 
 func ensureRepoInCacheLocked(source, commit string, parsed remoteSource, cachePath string) (string, error) {
-	if _, err := os.Stat(filepath.Join(cachePath, ".git")); err == nil {
-		if err := checkoutExistingCache(cachePath, commit); err == nil {
-			if err := validateCachedPackRoot(source, cachePath); err != nil {
-				if removeErr := os.RemoveAll(cachePath); removeErr != nil {
-					return "", fmt.Errorf("removing invalid repo cache %q after %w: %w", cachePath, err, removeErr)
-				}
-			} else {
-				return cachePath, nil
-			}
-		} else if err := os.RemoveAll(cachePath); err != nil {
-			return "", fmt.Errorf("removing stale repo cache %q: %w", cachePath, err)
-		}
-	} else if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
-		if _, statErr := os.Stat(cachePath); statErr == nil {
-			if removeErr := os.RemoveAll(cachePath); removeErr != nil {
-				return "", fmt.Errorf("removing invalid repo cache %q: %w", cachePath, removeErr)
-			}
-		} else if statErr != nil && !os.IsNotExist(statErr) {
-			return "", fmt.Errorf("checking repo cache %q: %w", cachePath, statErr)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("checking repo cache %q: %w", cachePath, err)
+	if reusable, err := prepareExistingRepoCache(source, commit, cachePath); err != nil {
+		return "", err
+	} else if reusable {
+		return cachePath, nil
 	}
 
-	if _, err := runGit("", "clone", "--quiet", parsed.CloneURL, cachePath); err != nil {
+	return cloneAndValidateRepo(source, commit, parsed.CloneURL, cachePath)
+}
+
+func prepareExistingRepoCache(source, commit, cachePath string) (bool, error) {
+	_, err := os.Stat(filepath.Join(cachePath, ".git"))
+	if err == nil {
+		return handleGitRepoCache(source, commit, cachePath)
+	}
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return handleMissingGitCache(cachePath)
+	}
+	return false, fmt.Errorf("checking repo cache %q: %w", cachePath, err)
+}
+
+func handleGitRepoCache(source, commit, cachePath string) (bool, error) {
+	if err := checkoutExistingCache(cachePath, commit); err != nil {
+		if removeErr := os.RemoveAll(cachePath); removeErr != nil {
+			return false, fmt.Errorf("removing stale repo cache %q: %w", cachePath, removeErr)
+		}
+		return false, nil
+	}
+	if err := validateCachedPackRoot(source, cachePath); err != nil {
+		if removeErr := os.RemoveAll(cachePath); removeErr != nil {
+			return false, fmt.Errorf("removing invalid repo cache %q after %w: %w", cachePath, err, removeErr)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func handleMissingGitCache(cachePath string) (bool, error) {
+	if _, statErr := os.Stat(cachePath); statErr == nil {
+		if removeErr := os.RemoveAll(cachePath); removeErr != nil {
+			return false, fmt.Errorf("removing invalid repo cache %q: %w", cachePath, removeErr)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return false, fmt.Errorf("checking repo cache %q: %w", cachePath, statErr)
+	}
+	return false, nil
+}
+
+func cloneAndValidateRepo(source, commit, cloneURL, cachePath string) (string, error) {
+	if _, err := runGit("", "clone", "--quiet", cloneURL, cachePath); err != nil {
 		return "", fmt.Errorf("cloning %q: %w", source, err)
 	}
 	if _, err := runGit(cachePath, "checkout", "--quiet", commit); err != nil {

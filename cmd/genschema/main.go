@@ -23,51 +23,71 @@ import (
 )
 
 func main() {
+	processExit := os.Exit
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "genschema: %v\n", err)
-		os.Exit(1)
+		processExit(1)
 	}
 }
 
 func run() error {
-	// Validate we're at repo root.
+	if err := requireRepoRoot(); err != nil {
+		return err
+	}
+	if err := ensureOutputDirs(); err != nil {
+		return err
+	}
+	if err := writeGeneratedDocs(); err != nil {
+		return err
+	}
+	printGeneratedFiles()
+	return nil
+}
+
+func requireRepoRoot() error {
 	if _, err := os.Stat("go.mod"); err != nil {
 		return fmt.Errorf("must run from repository root (go.mod not found)")
 	}
+	return nil
+}
 
-	// Ensure output directories exist.
+func ensureOutputDirs() error {
 	for _, dir := range []string{"docs/schema", "docs/reference"} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("creating %s: %w", dir, err)
 		}
 	}
+	return nil
+}
 
-	// Generate schemas.
+func writeGeneratedDocs() error {
 	citySchema, err := docgen.GenerateCitySchema()
 	if err != nil {
 		return fmt.Errorf("generating city schema: %w", err)
 	}
-	// Write JSON schema.
 	if err := writeSchema("docs/schema/city-schema.json", citySchema); err != nil {
 		return err
 	}
 	if err := writeSchema("docs/schema/city-schema.txt", citySchema); err != nil {
 		return err
 	}
-
-	// Write markdown reference doc.
 	if err := docgen.WriteMarkdown("docs/reference/config.md", citySchema); err != nil {
 		return fmt.Errorf("writing config.md: %w", err)
 	}
+	return generateCLIDocs()
+}
 
-	// Generate CLI reference via "gc gen-doc" (has access to real command tree).
+func generateCLIDocs() error {
 	genDoc := exec.Command("go", "run", "./cmd/gc", "gen-doc")
 	genDoc.Stdout = os.Stdout
 	genDoc.Stderr = os.Stderr
 	if err := genDoc.Run(); err != nil {
 		return fmt.Errorf("generating CLI docs: %w", err)
 	}
+	return nil
+}
 
+func printGeneratedFiles() {
 	files := []string{
 		"docs/schema/city-schema.json",
 		"docs/schema/city-schema.txt",
@@ -78,7 +98,6 @@ func run() error {
 	for _, f := range files {
 		fmt.Printf("  %s\n", f)
 	}
-	return nil
 }
 
 // writeSchema writes a JSON Schema to a file using atomic write (temp + rename).

@@ -20,7 +20,6 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 	sessionpkg "github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/shellquote"
-	"github.com/gastownhall/gascity/internal/worker"
 )
 
 const (
@@ -75,6 +74,43 @@ type startExecutionOptions struct {
 	asyncTracker  *asyncStartTracker
 }
 
+type plannedStartEnvironment struct {
+	sp       runtime.Provider
+	store    beads.Store
+	cityName string
+	cityPath string
+}
+
+type plannedStartReporting struct {
+	clk            clock.Clock
+	rec            events.Recorder
+	startupTimeout time.Duration
+	stdout         io.Writer
+	stderr         io.Writer
+	trace          *sessionReconcilerTraceCycle
+}
+
+type plannedStartExecution struct {
+	environment plannedStartEnvironment
+	reporting   plannedStartReporting
+}
+
+type plannedStartPlan struct {
+	ctx             context.Context
+	candidates      []startCandidate
+	cfg             *config.City
+	desiredState    map[string]TemplateParams
+	execution       plannedStartExecution
+	startOpts       startExecutionOptions
+	waveByCandidate map[int]int
+	maxWakes        int
+}
+
+type plannedStartBatch struct {
+	wave       int
+	candidates []startCandidate
+}
+
 type startExecutionOption func(*startExecutionOptions)
 
 func withAsyncStartExecution() startExecutionOption {
@@ -120,7 +156,8 @@ func (t *asyncStartTracker) start() (func(), bool) {
 	return t.wg.Done, true
 }
 
-func (t *asyncStartTracker) wait(timeout time.Duration) bool {
+// Wait stops new async starts and waits for the tracked starts to finish.
+func (t *asyncStartTracker) Wait(timeout time.Duration) bool {
 	if t == nil {
 		return true
 	}
@@ -156,6 +193,17 @@ type asyncPreparedStart struct {
 	item    preparedStart
 	release func()
 	done    func()
+}
+
+type asyncStartCommitContext struct {
+	sp     runtime.Provider
+	store  beads.Store
+	clk    clock.Clock
+	rec    events.Recorder
+	wave   int
+	stdout io.Writer
+	stderr io.Writer
+	trace  *sessionReconcilerTraceCycle
 }
 
 type stopTarget struct {
@@ -217,49 +265,71 @@ func dependencyTemplateWaveOrder(templatesInOrder []string, deps map[string][]st
 	if len(templatesInOrder) == 0 {
 		return map[string]int{}, true
 	}
-	present := make(map[string]bool, len(templatesInOrder))
-	indegree := make(map[string]int, len(templatesInOrder))
-	dependents := make(map[string][]string, len(templatesInOrder))
-	emitted := make(map[string]bool, len(templatesInOrder))
-	for _, template := range templatesInOrder {
-		present[template] = true
-	}
-	for _, template := range templatesInOrder {
-		for _, dep := range deps[template] {
-			if !present[dep] {
-				continue
-			}
-			indegree[template]++
-			dependents[dep] = append(dependents[dep], template)
-		}
-	}
+	graph := newTemplateDependencyGraph(templatesInOrder, deps)
 	waveByTemplate := make(map[string]int, len(templatesInOrder))
 	emittedCount := 0
+	templateCount := len(templatesInOrder)
 	wave := 0
-	for emittedCount < len(templatesInOrder) {
-		var ready []string
-		for _, template := range templatesInOrder {
-			if emitted[template] {
-				continue
-			}
-			if indegree[template] == 0 {
-				ready = append(ready, template)
-			}
-		}
+	for emittedCount < templateCount {
+		ready := graph.readyTemplates(templatesInOrder)
 		if len(ready) == 0 {
 			return nil, false
 		}
-		for _, template := range ready {
-			emitted[template] = true
-			waveByTemplate[template] = wave
-			emittedCount++
-			for _, dependent := range dependents[template] {
-				indegree[dependent]--
-			}
-		}
+		emittedCount += graph.emitReadyTemplates(ready, waveByTemplate, wave)
 		wave++
 	}
 	return waveByTemplate, true
+}
+
+type templateDependencyGraph struct {
+	present    map[string]bool
+	indegree   map[string]int
+	dependents map[string][]string
+	emitted    map[string]bool
+}
+
+func newTemplateDependencyGraph(templatesInOrder []string, deps map[string][]string) templateDependencyGraph {
+	graph := templateDependencyGraph{
+		present:    make(map[string]bool, len(templatesInOrder)),
+		indegree:   make(map[string]int, len(templatesInOrder)),
+		dependents: make(map[string][]string, len(templatesInOrder)),
+		emitted:    make(map[string]bool, len(templatesInOrder)),
+	}
+	for _, template := range templatesInOrder {
+		graph.present[template] = true
+	}
+	for _, template := range templatesInOrder {
+		for _, dep := range deps[template] {
+			if !graph.present[dep] {
+				continue
+			}
+			graph.indegree[template]++
+			graph.dependents[dep] = append(graph.dependents[dep], template)
+		}
+	}
+	return graph
+}
+
+func (g templateDependencyGraph) readyTemplates(templatesInOrder []string) []string {
+	var ready []string
+	for _, template := range templatesInOrder {
+		if g.emitted[template] || g.indegree[template] != 0 {
+			continue
+		}
+		ready = append(ready, template)
+	}
+	return ready
+}
+
+func (g templateDependencyGraph) emitReadyTemplates(ready []string, waveByTemplate map[string]int, wave int) int {
+	for _, template := range ready {
+		g.emitted[template] = true
+		waveByTemplate[template] = wave
+		for _, dependent := range g.dependents[template] {
+			g.indegree[dependent]--
+		}
+	}
+	return len(ready)
 }
 
 func strictSerialWaveOrder[T any](items []T) map[int]int {
@@ -287,18 +357,42 @@ func dependencyTemplateAlive(
 		return false
 	}
 	if isMultiSessionCfgAgent(cfgAgent) {
-		for name, tp := range desiredState {
-			if tp.TemplateName != template {
-				continue
-			}
-			if dependencySessionStartInFlight(store, name, cfg, clk) {
-				continue
-			}
-			if alive, err := workerSessionTargetAliveWithConfig(store, sp, cfg, name, tp.Hints.ProcessNames); err == nil && alive {
-				return true
-			}
+		return multiSessionDependencyTemplateAlive(template, desiredState, cfg, sp, store, clk)
+	}
+	return singleSessionDependencyTemplateAlive(template, desiredState, cfg, sp, cityName, store, clk)
+}
+
+func multiSessionDependencyTemplateAlive(
+	template string,
+	desiredState map[string]TemplateParams,
+	cfg *config.City,
+	sp runtime.Provider,
+	store beads.Store,
+	clk clock.Clock,
+) bool {
+	for name, tp := range desiredState {
+		if tp.TemplateName != template {
+			continue
+		}
+		if dependencySessionStartInFlight(store, name, cfg, clk) {
+			continue
+		}
+		if alive, err := workerSessionTargetAliveWithConfig(store, sp, cfg, name, tp.Hints.ProcessNames); err == nil && alive {
+			return true
 		}
 	}
+	return false
+}
+
+func singleSessionDependencyTemplateAlive(
+	template string,
+	desiredState map[string]TemplateParams,
+	cfg *config.City,
+	sp runtime.Provider,
+	cityName string,
+	store beads.Store,
+	clk clock.Clock,
+) bool {
 	sessionName := lookupSessionNameOrLegacy(store, cityName, template, cfg.Workspace.SessionTemplate)
 	if dependencySessionStartInFlight(store, sessionName, cfg, clk) {
 		return false
@@ -359,6 +453,16 @@ func candidateWaveOrder(
 	if len(candidates) == 0 {
 		return map[int]int{}, true
 	}
+	templatesInOrder, candidateTemplates, resolvedTemplates := startCandidateTemplateSet(candidates, cfg)
+	filteredDeps := candidateDependencyMap(templatesInOrder, candidateTemplates, cfg, desiredState, sp, cityName, store, clk)
+	templateWave, ok := dependencyTemplateWaveOrder(templatesInOrder, filteredDeps)
+	if !ok {
+		return strictSerialWaveOrder(candidates), false
+	}
+	return startCandidateWaveMap(candidates, resolvedTemplates, templateWave), true
+}
+
+func startCandidateTemplateSet(candidates []startCandidate, cfg *config.City) ([]string, map[string]bool, []string) {
 	var templatesInOrder []string
 	templateSeen := make(map[string]bool)
 	candidateTemplates := make(map[string]bool)
@@ -372,6 +476,19 @@ func candidateWaveOrder(
 			templatesInOrder = append(templatesInOrder, template)
 		}
 	}
+	return templatesInOrder, candidateTemplates, resolvedTemplates
+}
+
+func candidateDependencyMap(
+	templatesInOrder []string,
+	candidateTemplates map[string]bool,
+	cfg *config.City,
+	desiredState map[string]TemplateParams,
+	sp runtime.Provider,
+	cityName string,
+	store beads.Store,
+	clk clock.Clock,
+) map[string][]string {
 	filteredDeps := make(map[string][]string)
 	for _, template := range templatesInOrder {
 		cfgAgent := findAgentByTemplate(cfg, template)
@@ -387,10 +504,10 @@ func candidateWaveOrder(
 			}
 		}
 	}
-	templateWave, ok := dependencyTemplateWaveOrder(templatesInOrder, filteredDeps)
-	if !ok {
-		return strictSerialWaveOrder(candidates), false
-	}
+	return filteredDeps
+}
+
+func startCandidateWaveMap(candidates []startCandidate, resolvedTemplates []string, templateWave map[string]int) map[int]int {
 	candidateWave := make(map[int]int, len(candidates))
 	for idx := range candidates {
 		wave, ok := templateWave[resolvedTemplates[idx]]
@@ -399,7 +516,7 @@ func candidateWaveOrder(
 		}
 		candidateWave[idx] = wave
 	}
-	return candidateWave, true
+	return candidateWave
 }
 
 func prepareStartCandidate(
@@ -447,20 +564,27 @@ func refreshConfiguredNamedStartCandidate(
 	}
 	snapshot, err := loadSessionBeadSnapshot(store)
 	if err != nil {
-		if stderr != nil {
-			fmt.Fprintf(stderr, "session reconciler: refreshing named session start %s: listing sessions: %v\n", candidate.name(), err) //nolint:errcheck
-		}
+		logNamedStartRefreshError(stderr, candidate.name(), "listing sessions", err)
 		return candidate
 	}
 	refreshed, err := resolvePreservedConfiguredNamedSessionTemplate(cityPath, cityName, cfg, sp, store, snapshot.Open(), *candidate.session, clk, stderr)
 	if err != nil {
-		if stderr != nil {
-			fmt.Fprintf(stderr, "session reconciler: refreshing named session start %s: %v\n", candidate.name(), err) //nolint:errcheck
-		}
+		logNamedStartRefreshError(stderr, candidate.name(), "", err)
 		return candidate
 	}
 	candidate.tp = refreshed
 	return candidate
+}
+
+func logNamedStartRefreshError(stderr io.Writer, name, action string, err error) {
+	if stderr == nil {
+		return
+	}
+	if action != "" {
+		_, _ = fmt.Fprintf(stderr, "session reconciler: refreshing named session start %s: %s: %v\n", name, action, err)
+		return
+	}
+	_, _ = fmt.Fprintf(stderr, "session reconciler: refreshing named session start %s: %v\n", name, err)
 }
 
 func buildPreparedStart(
@@ -470,63 +594,108 @@ func buildPreparedStart(
 ) (*preparedStart, error) {
 	session := candidate.session
 	tp := candidate.tp
-	agentCfg := templateParamsToConfig(tp)
-
-	// Apply template_overrides from bead metadata. These are per-session
-	// schema option overrides (e.g., {"model":"opus","effort":"high"}) that
-	// override the agent's default CLI flags for specific options.
-	// Build complete options: effective defaults + explicit overrides so
-	// unoverridden defaults are preserved when replaceSchemaFlags strips all
-	// schema flags.
-	if rawOverrides := session.Metadata["template_overrides"]; rawOverrides != "" {
-		if tp.ResolvedProvider != nil && len(tp.ResolvedProvider.OptionsSchema) > 0 {
-			var overrides map[string]string
-			if err := json.Unmarshal([]byte(rawOverrides), &overrides); err != nil {
-				log.Printf("session %s: invalid template_overrides JSON: %v", session.ID, err)
-			} else if len(overrides) > 0 {
-				fullOptions := make(map[string]string)
-				for k, v := range tp.ResolvedProvider.EffectiveDefaults {
-					fullOptions[k] = v
-				}
-				for k, v := range overrides {
-					if k == "initial_message" {
-						continue // handled separately below, not a schema option
-					}
-					fullOptions[k] = v
-				}
-				args, resolveErr := config.ResolveExplicitOptions(tp.ResolvedProvider.OptionsSchema, fullOptions)
-				if resolveErr != nil {
-					log.Printf("session %s: template_overrides resolution error: %v", session.ID, resolveErr)
-				} else if len(args) > 0 {
-					agentCfg.Command = replaceSchemaFlags(agentCfg.Command, tp.ResolvedProvider.OptionsSchema, args)
-				}
-			}
-		}
-	}
+	agentCfg := applyTemplateOverrides(templateParamsToConfig(tp), session, tp)
 
 	coreHash := runtime.CoreFingerprint(agentCfg)
 	coreBreakdown := runtime.CoreFingerprintBreakdown(agentCfg)
 	liveHash := runtime.LiveFingerprint(agentCfg)
+	agentCfg = applyPreparedStartWorkDir(agentCfg, candidate, cfg, store)
+	if err := ensurePreparedStartSessionKey(session, tp, store); err != nil {
+		return nil, err
+	}
+	agentCfg = applyPreparedStartCommand(agentCfg, session, tp)
+	agentCfg = applyPreparedStartInitialMessage(agentCfg, session, tp)
+	agentCfg, err := applyPreparedStartRuntimeEnv(agentCfg, candidate, tp, session, store)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedStart{
+		candidate:     candidate,
+		cfg:           agentCfg,
+		coreHash:      coreHash,
+		coreBreakdown: coreBreakdown,
+		liveHash:      liveHash,
+	}, nil
+}
+
+func applyTemplateOverrides(agentCfg runtime.Config, session *beads.Bead, tp TemplateParams) runtime.Config {
+	rawOverrides := session.Metadata["template_overrides"]
+	if rawOverrides == "" || tp.ResolvedProvider == nil || len(tp.ResolvedProvider.OptionsSchema) == 0 {
+		return agentCfg
+	}
+	overrides, err := parseTemplateOverrides(rawOverrides)
+	if err != nil {
+		log.Printf("session %s: invalid template_overrides JSON: %v", session.ID, err)
+		return agentCfg
+	}
+	args, ok := resolveTemplateOverrideArgs(session.ID, tp, overrides)
+	if !ok || len(args) == 0 {
+		return agentCfg
+	}
+	agentCfg.Command = replaceSchemaFlags(agentCfg.Command, tp.ResolvedProvider.OptionsSchema, args)
+	return agentCfg
+}
+
+func parseTemplateOverrides(raw string) (map[string]string, error) {
+	var overrides map[string]string
+	if err := json.Unmarshal([]byte(raw), &overrides); err != nil {
+		return nil, err
+	}
+	return overrides, nil
+}
+
+func resolveTemplateOverrideArgs(sessionID string, tp TemplateParams, overrides map[string]string) ([]string, bool) {
+	if len(overrides) == 0 {
+		return nil, false
+	}
+	fullOptions := make(map[string]string, len(tp.ResolvedProvider.EffectiveDefaults)+len(overrides))
+	for key, value := range tp.ResolvedProvider.EffectiveDefaults {
+		fullOptions[key] = value
+	}
+	for key, value := range overrides {
+		if key != "initial_message" {
+			fullOptions[key] = value
+		}
+	}
+	args, err := config.ResolveExplicitOptions(tp.ResolvedProvider.OptionsSchema, fullOptions)
+	if err != nil {
+		log.Printf("session %s: template_overrides resolution error: %v", sessionID, err)
+		return nil, false
+	}
+	return args, true
+}
+
+func applyPreparedStartWorkDir(agentCfg runtime.Config, candidate startCandidate, cfg *config.City, store beads.Store) runtime.Config {
+	session := candidate.session
 	if wd := resolveTaskWorkDir(store, session.ID, candidate.name(), strings.TrimSpace(session.Metadata["alias"]), candidate.logicalTemplate(cfg)); wd != "" {
 		agentCfg.WorkDir = wd
 	} else if wd := session.Metadata["work_dir"]; wd != "" {
 		agentCfg.WorkDir = wd
 	}
-	if session.Metadata["session_key"] == "" && tp.ResolvedProvider != nil && tp.ResolvedProvider.SessionIDFlag != "" {
-		sessionKey, err := sessionpkg.GenerateSessionKey()
-		if err != nil {
-			return nil, fmt.Errorf("generating session key: %w", err)
-		}
-		if store != nil && session.ID != "" {
-			if err := store.SetMetadata(session.ID, "session_key", sessionKey); err != nil {
-				return nil, fmt.Errorf("storing session key: %w", err)
-			}
-		}
-		if session.Metadata == nil {
-			session.Metadata = make(map[string]string)
-		}
-		session.Metadata["session_key"] = sessionKey
+	return agentCfg
+}
+
+func ensurePreparedStartSessionKey(session *beads.Bead, tp TemplateParams, store beads.Store) error {
+	if session.Metadata["session_key"] != "" || tp.ResolvedProvider == nil || tp.ResolvedProvider.SessionIDFlag == "" {
+		return nil
 	}
+	sessionKey, err := sessionpkg.GenerateSessionKey()
+	if err != nil {
+		return fmt.Errorf("generating session key: %w", err)
+	}
+	if store != nil && session.ID != "" {
+		if err := store.SetMetadata(session.ID, "session_key", sessionKey); err != nil {
+			return fmt.Errorf("storing session key: %w", err)
+		}
+	}
+	if session.Metadata == nil {
+		session.Metadata = make(map[string]string)
+	}
+	session.Metadata["session_key"] = sessionKey
+	return nil
+}
+
+func applyPreparedStartCommand(agentCfg runtime.Config, session *beads.Bead, tp TemplateParams) runtime.Config {
 	if sk := session.Metadata["session_key"]; sk != "" && tp.ResolvedProvider != nil {
 		firstStart := session.Metadata["started_config_hash"] == ""
 		forceFresh := session.Metadata["wake_mode"] == "fresh"
@@ -542,54 +711,62 @@ func buildPreparedStart(
 			delete(agentCfg.Env, startupPromptDeliveredEnv)
 		}
 	}
-	// Initial message: append to prompt on first start only.
-	// Schema overrides were already applied in the block above (before coreHash).
-	// resolveSessionCommand only adds --resume/--session-id which are not schema
-	// flags, so the overrides don't need to be re-applied.
-	if raw := session.Metadata["template_overrides"]; raw != "" {
-		var overrides map[string]string
-		if err := json.Unmarshal([]byte(raw), &overrides); err == nil {
-			firstStart := session.Metadata["started_config_hash"] == ""
-			forceFresh := session.Metadata["wake_mode"] == "fresh"
-			if msg, ok := overrides["initial_message"]; ok && msg != "" && (firstStart || forceFresh) {
-				if tp.ResolvedProvider != nil && tp.ResolvedProvider.PromptMode == "none" {
-					if agentCfg.Nudge != "" {
-						agentCfg.Nudge = agentCfg.Nudge + "\n\n---\n\nUser message:\n" + msg
-					} else {
-						agentCfg.Nudge = msg
-					}
-				} else {
-					existing := ""
-					if agentCfg.PromptSuffix != "" {
-						parts := shellquote.Split(agentCfg.PromptSuffix)
-						if len(parts) > 0 {
-							existing = parts[0]
-						}
-					}
-					if existing != "" {
-						agentCfg.PromptSuffix = shellquote.Quote(existing + "\n\n---\n\nUser message:\n" + msg)
-					} else {
-						agentCfg.PromptSuffix = shellquote.Quote(msg)
-					}
-				}
-			}
+	return agentCfg
+}
+
+func applyPreparedStartInitialMessage(agentCfg runtime.Config, session *beads.Bead, tp TemplateParams) runtime.Config {
+	msg := initialMessageOverride(session.Metadata["template_overrides"])
+	if msg == "" || !preparedStartIsFresh(session) {
+		return agentCfg
+	}
+	if tp.ResolvedProvider != nil && tp.ResolvedProvider.PromptMode == "none" {
+		if agentCfg.Nudge != "" {
+			agentCfg.Nudge += "\n\n---\n\nUser message:\n" + msg
+		} else {
+			agentCfg.Nudge = msg
+		}
+		return agentCfg
+	}
+	existing := ""
+	if agentCfg.PromptSuffix != "" {
+		parts := shellquote.Split(agentCfg.PromptSuffix)
+		if len(parts) > 0 {
+			existing = parts[0]
 		}
 	}
-	generation, _ := strconv.Atoi(session.Metadata["generation"])
-	if generation <= 0 {
-		generation = sessionpkg.DefaultGeneration
+	if existing != "" {
+		agentCfg.PromptSuffix = shellquote.Quote(existing + "\n\n---\n\nUser message:\n" + msg)
+	} else {
+		agentCfg.PromptSuffix = shellquote.Quote(msg)
 	}
-	continuationEpoch, _ := strconv.Atoi(session.Metadata["continuation_epoch"])
-	if continuationEpoch <= 0 {
-		continuationEpoch = sessionpkg.DefaultContinuationEpoch
+	return agentCfg
+}
+
+func initialMessageOverride(raw string) string {
+	if raw == "" {
+		return ""
 	}
-	instanceToken := session.Metadata["instance_token"]
-	if instanceToken == "" {
-		instanceToken = sessionpkg.NewInstanceToken()
-		if err := store.SetMetadata(session.ID, "instance_token", instanceToken); err != nil {
-			return nil, err
-		}
-		session.Metadata["instance_token"] = instanceToken
+	overrides, err := parseTemplateOverrides(raw)
+	if err != nil {
+		return ""
+	}
+	return overrides["initial_message"]
+}
+
+func preparedStartIsFresh(session *beads.Bead) bool {
+	return session.Metadata["started_config_hash"] == "" || session.Metadata["wake_mode"] == "fresh"
+}
+
+func applyPreparedStartRuntimeEnv(
+	agentCfg runtime.Config,
+	candidate startCandidate,
+	tp TemplateParams,
+	session *beads.Bead,
+	store beads.Store,
+) (runtime.Config, error) {
+	generation, continuationEpoch, instanceToken, err := preparedStartRuntimeIdentity(session, store)
+	if err != nil {
+		return runtime.Config{}, err
 	}
 	beadAlias := strings.TrimSpace(session.Metadata["alias"])
 	runtimeEnv := sessionpkg.RuntimeEnvWithSessionContext(
@@ -602,14 +779,6 @@ func buildPreparedStart(
 		continuationEpoch,
 		instanceToken,
 	)
-	// When the bead has no alias but the template was identity-stamped
-	// (pool workers and dependency floors via setTemplateEnvIdentity),
-	// don't let mergeEnv's override-wins semantics clobber the stamped
-	// GC_ALIAS / GC_AGENT / BEADS_ACTOR with the runtime's empty-alias
-	// fallback (session name). For ordinary sessions the resolver-stamped
-	// GC_ALIAS is left to be overwritten by the empty runtime value so the
-	// tmux runtime emits `env -u GC_ALIAS` and scrubs any inherited GC_ALIAS
-	// from the tmux server.
 	if beadAlias == "" && tp.EnvIdentityStamped {
 		delete(runtimeEnv, "GC_ALIAS")
 		delete(runtimeEnv, "GC_AGENT")
@@ -619,14 +788,27 @@ func buildPreparedStart(
 	if gcProvider := sessionProviderFamily(*session); gcProvider != "" {
 		agentCfg.Env = mergeEnv(agentCfg.Env, map[string]string{"GC_PROVIDER": gcProvider})
 	}
-	agentCfg = runtime.SyncWorkDirEnv(agentCfg)
-	return &preparedStart{
-		candidate:     candidate,
-		cfg:           agentCfg,
-		coreHash:      coreHash,
-		coreBreakdown: coreBreakdown,
-		liveHash:      liveHash,
-	}, nil
+	return runtime.SyncWorkDirEnv(agentCfg), nil
+}
+
+func preparedStartRuntimeIdentity(session *beads.Bead, store beads.Store) (int, int, string, error) {
+	generation, _ := strconv.Atoi(session.Metadata["generation"])
+	if generation <= 0 {
+		generation = sessionpkg.DefaultGeneration
+	}
+	continuationEpoch, _ := strconv.Atoi(session.Metadata["continuation_epoch"])
+	if continuationEpoch <= 0 {
+		continuationEpoch = sessionpkg.DefaultContinuationEpoch
+	}
+	instanceToken := session.Metadata["instance_token"]
+	if instanceToken == "" {
+		instanceToken = sessionpkg.NewInstanceToken()
+		if err := store.SetMetadata(session.ID, "instance_token", instanceToken); err != nil {
+			return 0, 0, "", err
+		}
+		session.Metadata["instance_token"] = instanceToken
+	}
+	return generation, continuationEpoch, instanceToken, nil
 }
 
 func executePreparedStartWave(
@@ -709,35 +891,8 @@ func runPreparedStartCandidate(
 		startCtx, cancel = context.WithTimeout(ctx, startupTimeout)
 	}
 	defer cancel()
-	_, err := startPreparedStartCandidate(startCtx, item, cityPath, store, sp, cfg)
-	if err != nil && errors.Is(err, sessionpkg.ErrStateSync) {
-		running, runningErr := workerSessionTargetRunningWithConfig(cityPath, store, sp, cfg, item.candidate.name())
-		if runningErr == nil && running {
-			err = nil
-		}
-	}
-	// Stale session key detection: if the session was started
-	// with a resume flag but dies immediately, the session key
-	// likely references a conversation that no longer exists
-	// (e.g., "No conversation found"). Report as a failure so
-	// recordWakeFailure clears the key for the next attempt.
-	if err == nil && item.candidate.session != nil && item.candidate.session.Metadata["session_key"] != "" {
-		time.Sleep(staleKeyDetectDelay)
-		running := false
-		alive := false
-		if store == nil || strings.TrimSpace(item.candidate.session.ID) == "" {
-			running = sp != nil && sp.IsRunning(item.candidate.name())
-			alive = running && (sp == nil || sp.ProcessAlive(item.candidate.name(), item.cfg.ProcessNames))
-		} else {
-			var obs worker.LiveObservation
-			obs, err = workerObserveSessionTargetWithRuntimeHintsWithConfig(cityPath, store, sp, cfg, item.candidate.name(), item.cfg.ProcessNames)
-			running = obs.Running
-			alive = obs.Alive
-		}
-		if err != nil || !running || !alive {
-			err = fmt.Errorf("session %q died during startup", item.candidate.name())
-		}
-	}
+	err := executePreparedStart(startCtx, item, cityPath, store, sp, cfg)
+	err = detectStalePreparedStart(err, item, cityPath, store, sp, cfg)
 	finished := time.Now()
 	rollbackPending := err != nil && shouldRollbackPendingCreate(item.candidate.session)
 	if err != nil && rollbackPending && runningSessionMatchesPendingCreate(item.candidate.session, item.candidate.name(), sp) {
@@ -750,32 +905,16 @@ func runPreparedStartCandidate(
 			rollbackPending: false,
 		}
 	}
-	var outcome string
-	switch {
-	case err == nil:
-		outcome = "success"
-	case startCtx.Err() == context.DeadlineExceeded:
-		outcome = "deadline_exceeded"
-	case startCtx.Err() == context.Canceled:
-		outcome = "canceled"
-	case errors.Is(err, runtime.ErrSessionInitializing):
-		outcome = "session_initializing"
-		err = nil
-	case errors.Is(err, runtime.ErrSessionExists):
-		running, runningErr := workerSessionTargetRunningWithConfig(cityPath, store, sp, cfg, item.candidate.name())
-		switch {
-		case runningErr != nil || !running:
-			outcome = "provider_error"
-		case rollbackPending && runningSessionMatchesPendingCreate(item.candidate.session, item.candidate.name(), sp):
-			outcome = "session_exists_converged"
-			err = nil
-			rollbackPending = false
-		default:
-			outcome = "session_exists"
-		}
-	default:
-		outcome = "provider_error"
-	}
+	outcome, err, rollbackPending := classifyPreparedStartOutcome(
+		err,
+		startCtx,
+		item,
+		cityPath,
+		store,
+		sp,
+		cfg,
+		rollbackPending,
+	)
 	return startResult{
 		prepared:        item,
 		err:             err,
@@ -786,19 +925,117 @@ func runPreparedStartCandidate(
 	}
 }
 
+func executePreparedStart(
+	ctx context.Context,
+	item preparedStart,
+	cityPath string,
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+) error {
+	_, err := startPreparedStartCandidate(ctx, item, cityPath, store, sp, cfg)
+	if err == nil || !errors.Is(err, sessionpkg.ErrStateSync) {
+		return err
+	}
+	running, runningErr := workerSessionTargetRunningWithConfig(cityPath, store, sp, cfg, item.candidate.name())
+	if runningErr == nil && running {
+		return nil
+	}
+	return err
+}
+
+func detectStalePreparedStart(
+	err error,
+	item preparedStart,
+	cityPath string,
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+) error {
+	if err != nil || item.candidate.session == nil || item.candidate.session.Metadata["session_key"] == "" {
+		return err
+	}
+	// Stale session key detection: if the session was started with a resume
+	// flag but dies immediately, report a failure so the next attempt can
+	// clear the key.
+	time.Sleep(staleKeyDetectDelay)
+	running, alive, observeErr := observePreparedStart(item, cityPath, store, sp, cfg)
+	if observeErr != nil || !running || !alive {
+		return fmt.Errorf("session %q died during startup", item.candidate.name())
+	}
+	return nil
+}
+
+func observePreparedStart(
+	item preparedStart,
+	cityPath string,
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+) (running, alive bool, err error) {
+	name := item.candidate.name()
+	if store == nil || strings.TrimSpace(item.candidate.session.ID) == "" {
+		running = sp != nil && sp.IsRunning(name)
+		alive = running && (sp == nil || sp.ProcessAlive(name, item.cfg.ProcessNames))
+		return running, alive, nil
+	}
+	obs, err := workerObserveSessionTargetWithRuntimeHintsWithConfig(cityPath, store, sp, cfg, name, item.cfg.ProcessNames)
+	return obs.Running, obs.Alive, err
+}
+
+func classifyPreparedStartOutcome(
+	err error,
+	startCtx context.Context,
+	item preparedStart,
+	cityPath string,
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+	rollbackPending bool,
+) (outcome string, normalizedErr error, normalizedRollbackPending bool) {
+	normalizedErr = err
+	normalizedRollbackPending = rollbackPending
+	switch {
+	case err == nil:
+		return "success", normalizedErr, normalizedRollbackPending
+	case startCtx.Err() == context.DeadlineExceeded:
+		return "deadline_exceeded", normalizedErr, normalizedRollbackPending
+	case startCtx.Err() == context.Canceled:
+		return "canceled", normalizedErr, normalizedRollbackPending
+	case errors.Is(err, runtime.ErrSessionInitializing):
+		return "session_initializing", nil, normalizedRollbackPending
+	case errors.Is(err, runtime.ErrSessionExists):
+		return classifyExistingPreparedStart(err, item, cityPath, store, sp, cfg, normalizedRollbackPending)
+	default:
+		return "provider_error", normalizedErr, normalizedRollbackPending
+	}
+}
+
+func classifyExistingPreparedStart(
+	err error,
+	item preparedStart,
+	cityPath string,
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+	rollbackPending bool,
+) (string, error, bool) {
+	running, runningErr := workerSessionTargetRunningWithConfig(cityPath, store, sp, cfg, item.candidate.name())
+	if runningErr != nil || !running {
+		return "provider_error", err, rollbackPending
+	}
+	if rollbackPending && runningSessionMatchesPendingCreate(item.candidate.session, item.candidate.name(), sp) {
+		return "session_exists_converged", nil, false
+	}
+	return "session_exists", err, rollbackPending
+}
+
 func enqueuePreparedStartWaveForCity(
 	ctx context.Context,
 	prepared []asyncPreparedStart,
-	cityPath string,
-	sp runtime.Provider,
-	store beads.Store,
 	cfg *config.City,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
+	execution plannedStartExecution,
 	wave int,
-	stdout, stderr io.Writer,
-	trace *sessionReconcilerTraceCycle,
 	asyncFollowUp func(),
 ) []startResult {
 	if len(prepared) == 0 {
@@ -823,8 +1060,21 @@ func enqueuePreparedStartWaveForCity(
 			if release != nil {
 				defer release()
 			}
-			result := runPreparedStartCandidate(ctx, item, cityPath, sp, store, cfg, startupTimeout)
-			commitAsyncStartResultWithContext(ctx, result, sp, store, clk, rec, wave, stdout, stderr, trace)
+			result := runPreparedStartCandidate(
+				ctx,
+				item,
+				execution.environment.cityPath,
+				execution.environment.sp,
+				execution.environment.store,
+				cfg,
+				execution.reporting.startupTimeout,
+			)
+			commitAsyncStartResultWithContext(ctx, result, asyncStartCommitContext{
+				sp: execution.environment.sp, store: execution.environment.store,
+				clk: execution.reporting.clk, rec: execution.reporting.rec, wave: wave,
+				stdout: execution.reporting.stdout, stderr: execution.reporting.stderr,
+				trace: execution.reporting.trace,
+			})
 			if asyncFollowUp != nil {
 				asyncFollowUp()
 			}
@@ -855,64 +1105,99 @@ func reserveAsyncStartSlot(ctx context.Context, limiter chan struct{}) (func(), 
 func commitAsyncStartResultWithContext(
 	ctx context.Context,
 	result startResult,
-	sp runtime.Provider,
-	store beads.Store,
-	clk clock.Clock,
-	rec events.Recorder,
-	wave int,
-	stdout, stderr io.Writer,
-	trace *sessionReconcilerTraceCycle,
+	commitCtx asyncStartCommitContext,
 ) (committed bool) {
 	name := result.prepared.candidate.name()
 	template := result.prepared.candidate.tp.TemplateName
 	defer func() {
-		if trace != nil {
-			_ = trace.flushCurrentBatch(TraceDurabilityDurable)
-		}
+		flushAsyncStartTrace(commitCtx.trace)
 	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err := fmt.Errorf("panic during async start commit: %v\n%s", recovered, debug.Stack())
-			clearPendingStartInFlightLease(result.prepared.candidate.session, store, stderr)
-			fmt.Fprintf(stderr, "session reconciler: committing async start %s: %s\n", name, formatLifecycleError(err)) //nolint:errcheck
-			logLifecycleOutcome(stderr, "start", wave, name, template, "panic_recovered", result.started, time.Now(), err)
-			committed = false
+			recoverAsyncStartCommit(&committed, result, commitCtx, name, template, recovered)
 		}
 	}()
 
-	refreshed, ok, cleanupRuntime, releaseInFlight := refreshAsyncStartResult(result, store, stderr)
+	refreshed, ok, cleanupRuntime, releaseInFlight := refreshAsyncStartResult(result, commitCtx.store, commitCtx.stderr)
 	if !ok {
-		if cleanupRuntime {
-			stopStaleAsyncStartRuntime(result, sp, stderr)
-		}
-		outcome := "stale_async_start"
-		if releaseInFlight {
-			clearPendingStartInFlightLease(result.prepared.candidate.session, store, stderr)
-			outcome = "async_start_refresh_failed"
-		}
-		logLifecycleOutcome(stderr, "start", wave, name, template, outcome, result.started, time.Now(), nil)
-		return false
+		return handleAsyncStartRefreshFailure(result, cleanupRuntime, releaseInFlight, commitCtx, name, template)
 	}
-	if refreshed.err != nil && refreshed.rollbackPending && runningSessionMatchesPendingCreate(refreshed.prepared.candidate.session, refreshed.prepared.candidate.name(), sp) {
-		refreshed.err = nil
-		refreshed.outcome = "session_exists_converged"
-		refreshed.rollbackPending = false
-	}
+	refreshed = convergeAsyncStartResult(refreshed, commitCtx.sp)
 	if ctx != nil && ctx.Err() != nil {
-		if refreshed.err != nil && refreshed.rollbackPending {
-			return commitStartResultTraced(refreshed, store, clk, rec, wave, stdout, stderr, trace)
-		}
-		if refreshed.err == nil && shouldRollbackPendingCreate(refreshed.prepared.candidate.session) {
-			stopStaleAsyncStartRuntime(refreshed, sp, stderr)
-			clearPendingStartInFlightLease(refreshed.prepared.candidate.session, store, stderr)
-		}
-		logLifecycleOutcome(stderr, "start", wave, name, template, "context_canceled", refreshed.started, time.Now(), ctx.Err())
-		return false
+		return handleCanceledAsyncStart(ctx, refreshed, commitCtx, name, template)
 	}
-	if sp != nil && refreshed.err == nil && refreshed.outcome != "session_initializing" {
-		clearReconcilerDrainAckMetadata(sp, refreshed.prepared.candidate.name())
+	clearAsyncStartDrainAck(refreshed, commitCtx.sp)
+	return commitStartResultTraced(refreshed, commitCtx.store, commitCtx.clk, commitCtx.rec, commitCtx.wave, commitCtx.stdout, commitCtx.stderr, commitCtx.trace)
+}
+
+func flushAsyncStartTrace(trace *sessionReconcilerTraceCycle) {
+	if trace != nil {
+		_ = trace.flushCurrentBatch(TraceDurabilityDurable)
 	}
-	return commitStartResultTraced(refreshed, store, clk, rec, wave, stdout, stderr, trace)
+}
+
+func recoverAsyncStartCommit(
+	committed *bool,
+	result startResult,
+	commitCtx asyncStartCommitContext,
+	name, template string,
+	recovered any,
+) {
+	err := fmt.Errorf("panic during async start commit: %v\n%s", recovered, debug.Stack())
+	clearPendingStartInFlightLease(result.prepared.candidate.session, commitCtx.store, commitCtx.stderr)
+	fmt.Fprintf(commitCtx.stderr, "session reconciler: committing async start %s: %s\n", name, formatLifecycleError(err)) //nolint:errcheck
+	logLifecycleOutcome(commitCtx.stderr, "start", commitCtx.wave, name, template, "panic_recovered", result.started, time.Now(), err)
+	*committed = false
+}
+
+func handleAsyncStartRefreshFailure(
+	result startResult,
+	cleanupRuntime, releaseInFlight bool,
+	commitCtx asyncStartCommitContext,
+	name, template string,
+) bool {
+	if cleanupRuntime {
+		stopStaleAsyncStartRuntime(result, commitCtx.sp, commitCtx.stderr)
+	}
+	outcome := "stale_async_start"
+	if releaseInFlight {
+		clearPendingStartInFlightLease(result.prepared.candidate.session, commitCtx.store, commitCtx.stderr)
+		outcome = "async_start_refresh_failed"
+	}
+	logLifecycleOutcome(commitCtx.stderr, "start", commitCtx.wave, name, template, outcome, result.started, time.Now(), nil)
+	return false
+}
+
+func convergeAsyncStartResult(result startResult, sp runtime.Provider) startResult {
+	if result.err != nil && result.rollbackPending && runningSessionMatchesPendingCreate(result.prepared.candidate.session, result.prepared.candidate.name(), sp) {
+		result.err = nil
+		result.outcome = "session_exists_converged"
+		result.rollbackPending = false
+	}
+	return result
+}
+
+func handleCanceledAsyncStart(
+	ctx context.Context,
+	result startResult,
+	commitCtx asyncStartCommitContext,
+	name, template string,
+) bool {
+	if result.err != nil && result.rollbackPending {
+		return commitStartResultTraced(result, commitCtx.store, commitCtx.clk, commitCtx.rec, commitCtx.wave, commitCtx.stdout, commitCtx.stderr, commitCtx.trace)
+	}
+	if result.err == nil && shouldRollbackPendingCreate(result.prepared.candidate.session) {
+		stopStaleAsyncStartRuntime(result, commitCtx.sp, commitCtx.stderr)
+		clearPendingStartInFlightLease(result.prepared.candidate.session, commitCtx.store, commitCtx.stderr)
+	}
+	logLifecycleOutcome(commitCtx.stderr, "start", commitCtx.wave, name, template, "context_canceled", result.started, time.Now(), ctx.Err())
+	return false
+}
+
+func clearAsyncStartDrainAck(result startResult, sp runtime.Provider) {
+	if sp != nil && result.err == nil && result.outcome != "session_initializing" {
+		clearReconcilerDrainAckMetadata(sp, result.prepared.candidate.name())
+	}
 }
 
 func refreshAsyncStartResult(result startResult, store beads.Store, stderr io.Writer) (startResult, bool, bool, bool) {
@@ -972,42 +1257,42 @@ func asyncStartSessionStillCurrent(prepared, current beads.Bead) bool {
 	if strings.TrimSpace(current.Status) == "closed" {
 		return false
 	}
-	preparedGeneration := strings.TrimSpace(prepared.Metadata["generation"])
-	if preparedGeneration != "" && strings.TrimSpace(current.Metadata["generation"]) != preparedGeneration {
-		return false
-	}
-	preparedToken := strings.TrimSpace(prepared.Metadata["instance_token"])
-	if preparedToken != "" && strings.TrimSpace(current.Metadata["instance_token"]) != preparedToken {
+	if asyncStartGenerationChanged(prepared, current) || asyncStartInstanceTokenChanged(prepared, current) {
 		return false
 	}
 	if shouldRollbackPendingCreate(&prepared) && !shouldRollbackPendingCreate(&current) {
 		return false
 	}
-	currentState := strings.TrimSpace(current.Metadata["state"])
-	return confirmPendingStart(currentState) ||
-		sessionpkg.State(currentState) == sessionpkg.StateAwake ||
-		sessionpkg.State(currentState) == sessionpkg.StateActive
+	currentState := sessionpkg.State(strings.TrimSpace(current.Metadata["state"]))
+	return confirmPendingStart(string(currentState)) || asyncStartSessionStateLive(currentState)
 }
 
 func asyncStartStaleRuntimeCleanupAllowed(prepared, current beads.Bead) bool {
 	if strings.TrimSpace(current.Status) == "closed" {
 		return true
 	}
-	preparedGeneration := strings.TrimSpace(prepared.Metadata["generation"])
-	if preparedGeneration != "" && strings.TrimSpace(current.Metadata["generation"]) != preparedGeneration {
-		return true
-	}
-	preparedToken := strings.TrimSpace(prepared.Metadata["instance_token"])
-	if preparedToken != "" && strings.TrimSpace(current.Metadata["instance_token"]) != preparedToken {
-		return true
-	}
 	currentState := sessionpkg.State(strings.TrimSpace(current.Metadata["state"]))
-	if shouldRollbackPendingCreate(&prepared) && !shouldRollbackPendingCreate(&current) {
-		return currentState != sessionpkg.StateAwake && currentState != sessionpkg.StateActive
+	if asyncStartGenerationChanged(prepared, current) || asyncStartInstanceTokenChanged(prepared, current) {
+		return true
 	}
-	return !confirmPendingStart(string(currentState)) &&
-		currentState != sessionpkg.StateAwake &&
-		currentState != sessionpkg.StateActive
+	if shouldRollbackPendingCreate(&prepared) && !shouldRollbackPendingCreate(&current) {
+		return !asyncStartSessionStateLive(currentState)
+	}
+	return !confirmPendingStart(string(currentState)) && !asyncStartSessionStateLive(currentState)
+}
+
+func asyncStartGenerationChanged(prepared, current beads.Bead) bool {
+	preparedGeneration := strings.TrimSpace(prepared.Metadata["generation"])
+	return preparedGeneration != "" && strings.TrimSpace(current.Metadata["generation"]) != preparedGeneration
+}
+
+func asyncStartInstanceTokenChanged(prepared, current beads.Bead) bool {
+	preparedToken := strings.TrimSpace(prepared.Metadata["instance_token"])
+	return preparedToken != "" && strings.TrimSpace(current.Metadata["instance_token"]) != preparedToken
+}
+
+func asyncStartSessionStateLive(state sessionpkg.State) bool {
+	return state == sessionpkg.StateAwake || state == sessionpkg.StateActive
 }
 
 func clonePreparedStartForAsync(item preparedStart) preparedStart {
@@ -1094,49 +1379,143 @@ func commitStartResultTraced(
 	stdout, stderr io.Writer,
 	trace *sessionReconcilerTraceCycle,
 ) bool {
+	if result.outcome == "session_initializing" {
+		return commitInitializingStartResult(result, store, wave, stderr)
+	}
+	if result.err != nil {
+		return commitFailedStartResult(result, store, clk, wave, stderr, trace)
+	}
+	return commitSuccessfulStartResult(result, store, clk, rec, wave, stdout, stderr, trace)
+}
+
+func commitInitializingStartResult(result startResult, store beads.Store, wave int, stderr io.Writer) bool {
+	// Session still starting up — back off silently without recording failure.
+	// The reconciler will retry on the next patrol tick.
+	clearPendingStartInFlightLease(result.prepared.candidate.session, store, stderr)
+	logLifecycleOutcome(
+		stderr,
+		"start",
+		wave,
+		result.prepared.candidate.name(),
+		result.prepared.candidate.tp.TemplateName,
+		result.outcome,
+		result.started,
+		result.finished,
+		nil,
+	)
+	return false
+}
+
+func commitFailedStartResult(
+	result startResult,
+	store beads.Store,
+	clk clock.Clock,
+	wave int,
+	stderr io.Writer,
+	trace *sessionReconcilerTraceCycle,
+) bool {
+	if result.rollbackPending {
+		return rollbackFailedStartResult(result, store, clk, wave, stderr, trace)
+	}
 	session := result.prepared.candidate.session
 	name := result.prepared.candidate.name()
 	tp := result.prepared.candidate.tp
-	// Session still starting up — back off silently without recording failure.
-	// The reconciler will retry on the next patrol tick.
-	if result.outcome == "session_initializing" {
-		clearPendingStartInFlightLease(session, store, stderr)
-		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, nil)
-		return false
+	fmt.Fprintf(stderr, "session reconciler: starting %s: %s\n", name, formatLifecycleError(result.err)) //nolint:errcheck
+	if err := store.SetMetadata(session.ID, "last_woke_at", ""); err != nil {
+		fmt.Fprintf(stderr, "session reconciler: clearing last_woke_at for %s: %v\n", name, err) //nolint:errcheck
+	} else {
+		session.Metadata["last_woke_at"] = ""
 	}
-	if result.err != nil {
-		if result.rollbackPending {
-			fmt.Fprintf(stderr, "session reconciler: starting %s: %s\n", name, formatLifecycleError(result.err)) //nolint:errcheck
-			if trace != nil {
-				trace.recordOperation("reconciler.start.rollback_pending", tp.TemplateName, name, "", "start", result.outcome, traceRecordPayload{
-					"error": formatLifecycleError(result.err),
-				}, "")
-			}
-			rollbackPendingCreate(session, store, clk.Now().UTC(), stderr)
-			logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, result.err)
-			return false
-		}
-		fmt.Fprintf(stderr, "session reconciler: starting %s: %s\n", name, formatLifecycleError(result.err)) //nolint:errcheck
-		if err := store.SetMetadata(session.ID, "last_woke_at", ""); err != nil {
-			fmt.Fprintf(stderr, "session reconciler: clearing last_woke_at for %s: %v\n", name, err) //nolint:errcheck
-		} else {
-			session.Metadata["last_woke_at"] = ""
-		}
-		recordWakeFailure(session, store, clk)
-		if trace != nil {
-			trace.recordOperation("reconciler.start.failed", tp.TemplateName, name, "", "start", result.outcome, traceRecordPayload{
-				"error": formatLifecycleError(result.err),
-			}, "")
-		}
-		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, result.err)
-		return false
+	recordWakeFailure(session, store, clk)
+	if trace != nil {
+		trace.recordOperation("reconciler.start.failed", tp.TemplateName, name, "", "start", result.outcome, traceRecordPayload{
+			"error": formatLifecycleError(result.err),
+		}, "")
 	}
+	logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, result.err)
+	return false
+}
+
+func rollbackFailedStartResult(
+	result startResult,
+	store beads.Store,
+	clk clock.Clock,
+	wave int,
+	stderr io.Writer,
+	trace *sessionReconcilerTraceCycle,
+) bool {
+	session := result.prepared.candidate.session
+	name := result.prepared.candidate.name()
+	tp := result.prepared.candidate.tp
+	fmt.Fprintf(stderr, "session reconciler: starting %s: %s\n", name, formatLifecycleError(result.err)) //nolint:errcheck
+	if trace != nil {
+		trace.recordOperation("reconciler.start.rollback_pending", tp.TemplateName, name, "", "start", result.outcome, traceRecordPayload{
+			"error": formatLifecycleError(result.err),
+		}, "")
+	}
+	rollbackPendingCreate(session, store, clk.Now().UTC(), stderr)
+	logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, result.err)
+	return false
+}
+
+func commitSuccessfulStartResult(
+	result startResult,
+	store beads.Store,
+	clk clock.Clock,
+	rec events.Recorder,
+	wave int,
+	stdout, stderr io.Writer,
+	trace *sessionReconcilerTraceCycle,
+) bool {
+	session := result.prepared.candidate.session
+	name := result.prepared.candidate.name()
+	tp := result.prepared.candidate.tp
 	fmt.Fprintf(stdout, "Woke session '%s'\n", tp.DisplayName()) //nolint:errcheck
 	rec.Record(events.Event{
 		Type:    events.SessionWoke,
 		Actor:   "gc",
 		Subject: tp.DisplayName(),
 	})
+	metadata, failureOutcome, err := prepareSuccessfulStartMetadata(result, session, clk)
+	if err != nil {
+		clearPendingStartInFlightLease(session, store, stderr)
+		fmt.Fprintf(stderr, "session reconciler: %s for %s: %v\n", successfulStartMetadataErrorAction(failureOutcome), name, err) //nolint:errcheck
+		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, failureOutcome, result.started, result.finished, err)
+		return false
+	}
+	if err := store.SetMetadataBatch(session.ID, metadata); err != nil {
+		return failSuccessfulStartMetadata(result, store, wave, stderr, trace, err)
+	}
+	if session.Metadata == nil {
+		session.Metadata = make(map[string]string)
+	}
+	for key, value := range metadata {
+		session.Metadata[key] = value
+	}
+	if trace != nil {
+		trace.recordMutation(traceMutationRecord{
+			siteCode:    "bead_metadata",
+			template:    tp.TemplateName,
+			targetKind:  "metadata_batch",
+			targetID:    session.ID,
+			writeMethod: "started_config_hash",
+			before:      "",
+			after:       result.prepared.coreHash,
+			outcome:     "success",
+			data: traceRecordPayload{
+				"wave": wave,
+			},
+		})
+	}
+	logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, nil)
+	return true
+}
+
+func prepareSuccessfulStartMetadata(
+	result startResult,
+	session *beads.Bead,
+	clk clock.Clock,
+) (map[string]string, string, error) {
 	coreBreakdown := ""
 	if bdj, err := json.Marshal(result.prepared.coreBreakdown); err == nil {
 		coreBreakdown = string(bdj)
@@ -1144,10 +1523,7 @@ func commitStartResultTraced(
 	// Transition creating/asleep/drained beads to active once the runtime
 	// spawn has confirmed. Folded into this metadata batch so the state
 	// write is atomic with the hash writes, the pending_create_claim
-	// clear, and the creation_complete_at marker. This prevents the sweep
-	// from observing a transient state where the claim is gone but the
-	// post-create marker hasn't landed yet. See confirmPendingStart for
-	// the state gate.
+	// clear, and the creation_complete_at marker.
 	metadata := sessionpkg.CommitStartedPatch(sessionpkg.CommitStartedPatchInput{
 		CoreHash:                result.prepared.coreHash,
 		LiveHash:                result.prepared.liveHash,
@@ -1159,61 +1535,78 @@ func commitStartResultTraced(
 	})
 	storedMCPSnapshot, err := sessionpkg.EncodeMCPServersSnapshot(result.prepared.cfg.MCPServers)
 	if err != nil {
-		clearPendingStartInFlightLease(session, store, stderr)
-		fmt.Fprintf(stderr, "session reconciler: encoding MCP snapshot for %s: %v\n", name, err) //nolint:errcheck
-		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, "metadata_encode_failed", result.started, result.finished, err)
-		return false
+		return nil, "metadata_encode_failed", err
 	}
 	if storedMCPSnapshot != "" || session.Metadata[sessionpkg.MCPServersSnapshotMetadataKey] != "" {
 		metadata[sessionpkg.MCPServersSnapshotMetadataKey] = storedMCPSnapshot
 	}
 	if err := sessionpkg.PersistRuntimeMCPServersSnapshot(result.prepared.cfg.Env["GC_CITY_PATH"], session.ID, result.prepared.cfg.MCPServers); err != nil {
-		clearPendingStartInFlightLease(session, store, stderr)
-		fmt.Fprintf(stderr, "session reconciler: storing runtime MCP snapshot for %s: %v\n", name, err) //nolint:errcheck
-		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, "runtime_mcp_snapshot_failed", result.started, result.finished, err)
-		return false
+		return nil, "runtime_mcp_snapshot_failed", err
 	}
-	if result.prepared.candidate.tp.IsACP ||
-		session.Metadata[sessionpkg.MCPIdentityMetadataKey] != "" ||
-		session.Metadata[sessionpkg.MCPServersSnapshotMetadataKey] != "" {
-		storedMCPIdentity := firstNonEmptyGCString(
-			session.Metadata[sessionpkg.MCPIdentityMetadataKey],
-			session.Metadata[sessionpkg.NamedSessionIdentityMetadata],
-			session.Metadata["agent_name"],
-		)
-		if storedMCPIdentity != "" || session.Metadata[sessionpkg.MCPIdentityMetadataKey] != "" {
-			metadata[sessionpkg.MCPIdentityMetadataKey] = storedMCPIdentity
-		}
+	addMCPIdentityMetadata(metadata, result, session)
+	return metadata, "", nil
+}
+
+func addMCPIdentityMetadata(metadata map[string]string, result startResult, session *beads.Bead) {
+	if !result.prepared.candidate.tp.IsACP &&
+		session.Metadata[sessionpkg.MCPIdentityMetadataKey] == "" &&
+		session.Metadata[sessionpkg.MCPServersSnapshotMetadataKey] == "" {
+		return
 	}
-	if err := store.SetMetadataBatch(session.ID, metadata); err != nil {
-		clearPendingStartInFlightLease(session, store, stderr)
-		fmt.Fprintf(stderr, "session reconciler: storing hashes for %s: %v\n", name, err) //nolint:errcheck
-		if trace != nil {
-			trace.recordMutation("bead_metadata", tp.TemplateName, name, "metadata_batch", session.ID, "started_config_hash", "", result.prepared.coreHash, "failed", traceRecordPayload{
+	storedMCPIdentity := firstNonEmptyGCString(
+		session.Metadata[sessionpkg.MCPIdentityMetadataKey],
+		session.Metadata[sessionpkg.NamedSessionIdentityMetadata],
+		session.Metadata["agent_name"],
+	)
+	if storedMCPIdentity != "" || session.Metadata[sessionpkg.MCPIdentityMetadataKey] != "" {
+		metadata[sessionpkg.MCPIdentityMetadataKey] = storedMCPIdentity
+	}
+}
+
+func successfulStartMetadataErrorAction(outcome string) string {
+	switch outcome {
+	case "metadata_encode_failed":
+		return "encoding MCP snapshot"
+	case "runtime_mcp_snapshot_failed":
+		return "storing runtime MCP snapshot"
+	default:
+		return "preparing start metadata"
+	}
+}
+
+func failSuccessfulStartMetadata(
+	result startResult,
+	store beads.Store,
+	wave int,
+	stderr io.Writer,
+	trace *sessionReconcilerTraceCycle,
+	err error,
+) bool {
+	session := result.prepared.candidate.session
+	name := result.prepared.candidate.name()
+	tp := result.prepared.candidate.tp
+	clearPendingStartInFlightLease(session, store, stderr)
+	fmt.Fprintf(stderr, "session reconciler: storing hashes for %s: %v\n", name, err) //nolint:errcheck
+	if trace != nil {
+		trace.recordMutation(traceMutationRecord{
+			siteCode:    "bead_metadata",
+			template:    tp.TemplateName,
+			targetKind:  "metadata_batch",
+			targetID:    session.ID,
+			writeMethod: "started_config_hash",
+			before:      "",
+			after:       result.prepared.coreHash,
+			outcome:     "failed",
+			data: traceRecordPayload{
 				"wave":  wave,
 				"error": err.Error(),
-			}, "")
-		}
-		// The runtime started, but we failed to persist metadata
-		// (including the state transition to active). Report failure so
-		// the reconciler retries on the next tick rather than leaving
-		// the session stuck in "creating" where it gets orphan-drained.
-		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, "metadata_batch_failed", result.started, result.finished, err)
-		return false
+			},
+		})
 	}
-	if session.Metadata == nil {
-		session.Metadata = make(map[string]string)
-	}
-	for key, value := range metadata {
-		session.Metadata[key] = value
-	}
-	if trace != nil {
-		trace.recordMutation("bead_metadata", tp.TemplateName, name, "metadata_batch", session.ID, "started_config_hash", "", result.prepared.coreHash, "success", traceRecordPayload{
-			"wave": wave,
-		}, "")
-	}
-	logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, result.outcome, result.started, result.finished, nil)
-	return true
+	// The runtime started, but metadata persistence failed. Report failure so
+	// the reconciler retries on the next tick.
+	logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, "metadata_batch_failed", result.started, result.finished, err)
+	return false
 }
 
 func recoverRunningPendingCreate(
@@ -1229,58 +1622,75 @@ func recoverRunningPendingCreate(
 	}
 	prepared, err := buildPreparedStart(startCandidate{session: session, tp: tp}, cfg, store)
 	if err != nil {
-		if trace != nil {
-			trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, tp.SessionName, "pending_create_rebuild_failed", "failed", traceRecordPayload{
-				"error": err.Error(),
-			}, nil, "")
-		}
+		recordPendingCreateTrace(trace, tp, "pending_create_rebuild_failed", "failed", err)
 		return false
 	}
-	coreBreakdown := ""
-	if bdj, err := json.Marshal(prepared.coreBreakdown); err == nil {
-		coreBreakdown = string(bdj)
-	}
-	// Fall back to wall clock if the caller didn't inject one — the marker
-	// is load-bearing for the post-create sweep guard, so leaving it unset
-	// would re-open the crash/recovery spin-loop window.
-	var now time.Time
-	if clk != nil {
-		now = clk.Now()
-	} else {
-		now = time.Now()
-	}
 	metadata := sessionpkg.CommitStartedPatch(sessionpkg.CommitStartedPatchInput{
-		CoreHash:      prepared.coreHash,
-		LiveHash:      prepared.liveHash,
-		CoreBreakdown: coreBreakdown,
-		ConfirmState: confirmPendingStart(session.Metadata["state"]) ||
-			sessionpkg.State(strings.TrimSpace(session.Metadata["state"])) == sessionpkg.StateAwake,
+		CoreHash:         prepared.coreHash,
+		LiveHash:         prepared.liveHash,
+		CoreBreakdown:    coreBreakdownJSON(prepared.coreBreakdown),
+		ConfirmState:     pendingCreateConfirmState(session),
 		ClearSleepReason: session.Metadata["sleep_reason"] != "",
 		// recoverRunningPendingCreate's caller (session_reconciler.go)
 		// already gates entry on shouldRollbackPendingCreate(session), so
 		// at this point the claim is guaranteed to be set — hard-code the
 		// clear rather than re-evaluating the same predicate.
 		ClearPendingCreateClaim: true,
-		Now:                     now,
+		Now:                     clockNowOrWall(clk),
 	})
 	if err := store.SetMetadataBatch(session.ID, metadata); err != nil {
-		if trace != nil {
-			trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, tp.SessionName, "pending_create_commit_failed", "failed", traceRecordPayload{
-				"error": err.Error(),
-			}, nil, "")
-		}
+		recordPendingCreateTrace(trace, tp, "pending_create_commit_failed", "failed", err)
 		return false
 	}
+	applyMetadataToSession(session, metadata)
+	recordPendingCreateTrace(trace, tp, "pending_create_healed", "healed", nil)
+	return true
+}
+
+func coreBreakdownJSON(breakdown map[string]string) string {
+	bdj, err := json.Marshal(breakdown)
+	if err != nil {
+		return ""
+	}
+	return string(bdj)
+}
+
+func clockNowOrWall(clk clock.Clock) time.Time {
+	if clk != nil {
+		return clk.Now()
+	}
+	return time.Now()
+}
+
+func pendingCreateConfirmState(session *beads.Bead) bool {
+	state := sessionpkg.State(strings.TrimSpace(session.Metadata["state"]))
+	return confirmPendingStart(string(state)) || state == sessionpkg.StateAwake
+}
+
+func applyMetadataToSession(session *beads.Bead, metadata map[string]string) {
 	if session.Metadata == nil {
 		session.Metadata = make(map[string]string, len(metadata))
 	}
 	for key, value := range metadata {
 		session.Metadata[key] = value
 	}
-	if trace != nil {
-		trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, tp.SessionName, "pending_create_healed", "healed", nil, nil, "")
+}
+
+func recordPendingCreateTrace(
+	trace *sessionReconcilerTraceCycle,
+	tp TemplateParams,
+	decision string,
+	outcome string,
+	err error,
+) {
+	if trace == nil {
+		return
 	}
-	return true
+	var payload traceRecordPayload
+	if err != nil {
+		payload = traceRecordPayload{"error": err.Error()}
+	}
+	trace.recordDecision("reconciler.session.pending_create", tp.TemplateName, tp.SessionName, decision, outcome, payload, nil, "")
 }
 
 func shouldRollbackPendingCreate(session *beads.Bead) bool {
@@ -1294,36 +1704,43 @@ func runningSessionMatchesPendingCreate(session *beads.Bead, sessionName string,
 	if session == nil || sp == nil {
 		return false
 	}
-	liveID := ""
-	if value, err := sp.GetMeta(sessionName, "GC_SESSION_ID"); err == nil {
-		liveID = strings.TrimSpace(value)
-		if liveID != "" && liveID != session.ID {
-			return false
-		}
-	}
-	expectedToken := strings.TrimSpace(session.Metadata["instance_token"])
-	liveToken := ""
-	if value, err := sp.GetMeta(sessionName, "GC_INSTANCE_TOKEN"); err == nil {
-		liveToken = value
-		liveToken = strings.TrimSpace(liveToken)
-		if liveToken != "" && liveToken != expectedToken {
-			liveGeneration, _ := sp.GetMeta(sessionName, "GC_RUNTIME_EPOCH")
-			expectedGeneration := strings.TrimSpace(session.Metadata["generation"])
-			if strings.TrimSpace(liveGeneration) != "" && expectedGeneration != "" && strings.TrimSpace(liveGeneration) != expectedGeneration {
-				return false
-			}
-			if liveID == "" {
-				return false
-			}
-		}
-	}
-	if liveID != "" {
-		return liveID == session.ID
-	}
-	if expectedToken == "" {
+	live := pendingCreateRuntimeMetaForSession(sp, sessionName)
+	if live.sessionID != "" && live.sessionID != session.ID {
 		return false
 	}
-	return expectedToken != "" && liveToken == expectedToken
+	expectedToken := strings.TrimSpace(session.Metadata["instance_token"])
+	if live.instanceToken != "" && live.instanceToken != expectedToken {
+		return pendingCreateTokenMismatchAllowed(live, session)
+	}
+	return live.sessionID != "" || expectedToken != "" && live.instanceToken == expectedToken
+}
+
+type pendingCreateRuntimeMeta struct {
+	sessionID     string
+	instanceToken string
+	generation    string
+}
+
+func pendingCreateRuntimeMetaForSession(sp runtime.Provider, sessionName string) pendingCreateRuntimeMeta {
+	var meta pendingCreateRuntimeMeta
+	if value, err := sp.GetMeta(sessionName, "GC_SESSION_ID"); err == nil {
+		meta.sessionID = strings.TrimSpace(value)
+	}
+	if value, err := sp.GetMeta(sessionName, "GC_INSTANCE_TOKEN"); err == nil {
+		meta.instanceToken = strings.TrimSpace(value)
+	}
+	if value, err := sp.GetMeta(sessionName, "GC_RUNTIME_EPOCH"); err == nil {
+		meta.generation = strings.TrimSpace(value)
+	}
+	return meta
+}
+
+func pendingCreateTokenMismatchAllowed(live pendingCreateRuntimeMeta, session *beads.Bead) bool {
+	expectedGeneration := strings.TrimSpace(session.Metadata["generation"])
+	if live.generation != "" && expectedGeneration != "" && live.generation != expectedGeneration {
+		return false
+	}
+	return live.sessionID != ""
 }
 
 func rollbackPendingCreate(session *beads.Bead, store beads.Store, now time.Time, stderr io.Writer) {
@@ -1347,15 +1764,9 @@ func executePlannedStarts(
 	candidates []startCandidate,
 	cfg *config.City,
 	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	store beads.Store,
-	cityName string,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	stdout, stderr io.Writer,
+	execution plannedStartExecution,
 ) int {
-	return executePlannedStartsTraced(ctx, candidates, cfg, desiredState, sp, store, cityName, "", clk, rec, startupTimeout, stdout, stderr, nil)
+	return executePlannedStartsTraced(ctx, candidates, cfg, desiredState, execution)
 }
 
 func executePlannedStartsTraced(
@@ -1363,154 +1774,66 @@ func executePlannedStartsTraced(
 	candidates []startCandidate,
 	cfg *config.City,
 	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	store beads.Store,
-	cityName string,
-	cityPath string,
-	clk clock.Clock,
-	rec events.Recorder,
-	startupTimeout time.Duration,
-	stdout, stderr io.Writer,
-	trace *sessionReconcilerTraceCycle,
+	execution plannedStartExecution,
 	options ...startExecutionOption,
 ) int {
 	if len(candidates) == 0 {
 		return 0
 	}
-	startOpts := startExecutionOptions{}
-	for _, apply := range options {
-		if apply != nil {
-			apply(&startOpts)
-		}
-	}
+	startOpts := resolveStartExecutionOptions(options)
 	asyncLimiter := startOpts.asyncLimiter
 	if startOpts.async && asyncLimiter == nil {
 		asyncLimiter = make(chan struct{}, defaultMaxParallelStartsPerWave)
 	}
+	startOpts.asyncLimiter = asyncLimiter
 	maxWakes := cfg.Daemon.MaxWakesPerTickOrDefault()
-	waveByCandidate, ok := candidateWaveOrder(candidates, cfg, desiredState, sp, cityName, store, clk)
+	waveByCandidate, ok := candidateWaveOrder(
+		candidates,
+		cfg,
+		desiredState,
+		execution.environment.sp,
+		execution.environment.cityName,
+		execution.environment.store,
+		execution.reporting.clk,
+	)
 	if !ok {
-		fmt.Fprintln(stderr, "session reconciler: dependency graph fallback to serial start order") //nolint:errcheck
+		fmt.Fprintln(execution.reporting.stderr, "session reconciler: dependency graph fallback to serial start order") //nolint:errcheck
 	}
-	maxWave := -1
-	for _, wave := range waveByCandidate {
-		if wave > maxWave {
-			maxWave = wave
+	return executePlannedStartWaves(plannedStartPlan{
+		ctx:             ctx,
+		candidates:      candidates,
+		cfg:             cfg,
+		desiredState:    desiredState,
+		execution:       execution,
+		startOpts:       startOpts,
+		waveByCandidate: waveByCandidate,
+		maxWakes:        maxWakes,
+	})
+}
+
+func resolveStartExecutionOptions(options []startExecutionOption) startExecutionOptions {
+	var resolved startExecutionOptions
+	for _, apply := range options {
+		if apply != nil {
+			apply(&resolved)
 		}
 	}
+	return resolved
+}
+
+func executePlannedStartWaves(plan plannedStartPlan) int {
+	maxWave := maxPlannedStartWave(plan.waveByCandidate)
 	wakeCount := 0
 	for wave := 0; wave <= maxWave; wave++ {
-		waveStarted := time.Now()
-		asyncBatchEnqueued := false
-		var waveCandidates []startCandidate
-		for idx, candidate := range candidates {
-			if waveByCandidate[idx] == wave {
-				waveCandidates = append(waveCandidates, candidate)
-			}
-		}
+		waveCandidates := plannedStartCandidatesForWave(plan.candidates, plan.waveByCandidate, wave)
 		if len(waveCandidates) == 0 {
 			continue
 		}
-		if wakeCount >= maxWakes {
-			for _, candidate := range waveCandidates {
-				logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "deferred_by_wake_budget", time.Time{}, time.Time{}, nil)
-			}
-			continue
-		}
-		var ready []startCandidate
-		for _, candidate := range waveCandidates {
-			if !allDependenciesAliveForTemplateWithClock(candidate.logicalTemplate(cfg), cfg, desiredState, sp, cityName, store, clk) {
-				logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "blocked_on_dependencies", time.Time{}, time.Time{}, nil)
-				continue
-			}
-			ready = append(ready, candidate)
-		}
-		for offset := 0; offset < len(ready); {
-			if wakeCount >= maxWakes {
-				for _, candidate := range ready[offset:] {
-					logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "deferred_by_wake_budget", time.Time{}, time.Time{}, nil)
-				}
-				break
-			}
-			batchSize := min(defaultMaxParallelStartsPerWave, maxWakes-wakeCount)
-			end := min(offset+batchSize, len(ready))
-			var prepared []preparedStart
-			var asyncPrepared []asyncPreparedStart
-			for _, candidate := range ready[offset:end] {
-				if !allDependenciesAliveForTemplateWithClock(candidate.logicalTemplate(cfg), cfg, desiredState, sp, cityName, store, clk) {
-					logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "blocked_on_dependencies", time.Time{}, time.Time{}, nil)
-					continue
-				}
-				var release func()
-				var done func()
-				if startOpts.async {
-					var tracking bool
-					done, tracking = startOpts.asyncTracker.start()
-					if !tracking {
-						logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "context_canceled", time.Time{}, time.Time{}, nil)
-						continue
-					}
-					var reserved bool
-					var outcome string
-					release, reserved, outcome = reserveAsyncStartSlot(ctx, asyncLimiter)
-					if !reserved {
-						done()
-						logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), outcome, time.Time{}, time.Time{}, nil)
-						continue
-					}
-				}
-				item, err := prepareStartCandidateForCity(candidate, cityPath, cityName, cfg, sp, store, clk, stderr)
-				if err != nil {
-					clearPendingStartInFlightLease(candidate.session, store, stderr)
-					if release != nil {
-						release()
-					}
-					if done != nil {
-						done()
-					}
-					fmt.Fprintf(stderr, "session reconciler: pre-wake %s: %s\n", candidate.name(), formatLifecycleError(err)) //nolint:errcheck
-					logLifecycleOutcome(stderr, "start", wave, candidate.name(), candidate.logicalTemplate(cfg), "failed", time.Time{}, time.Time{}, err)
-					continue
-				}
-				if startOpts.async {
-					asyncPrepared = append(asyncPrepared, asyncPreparedStart{item: *item, release: release, done: done})
-				} else {
-					prepared = append(prepared, *item)
-				}
-			}
-			offset = end
-			var results []startResult
-			if startOpts.async {
-				results = enqueuePreparedStartWaveForCity(ctx, asyncPrepared, cityPath, sp, store, cfg, clk, rec, startupTimeout, wave, stdout, stderr, trace, startOpts.asyncFollowUp)
-			} else {
-				results = executePreparedStartWaveForCity(ctx, prepared, cityPath, sp, store, cfg, startupTimeout, defaultMaxParallelStartsPerWave)
-			}
-			for _, result := range results {
-				if trace != nil {
-					trace.recordOperation("reconciler.start.execute", result.prepared.candidate.tp.TemplateName, result.prepared.candidate.name(), "", "start", result.outcome, traceRecordPayload{
-						"rollback_pending": result.rollbackPending,
-						"duration_ms":      result.finished.Sub(result.started).Milliseconds(),
-					}, "")
-				}
-				if result.outcome == "start_enqueued" {
-					logLifecycleOutcome(stderr, "start", wave, result.prepared.candidate.name(), result.prepared.candidate.logicalTemplate(cfg), result.outcome, result.started, result.finished, nil)
-					wakeCount++
-					asyncBatchEnqueued = true
-					continue
-				}
-				if result.err == nil && result.outcome != "session_initializing" {
-					clearReconcilerDrainAckMetadata(sp, result.prepared.candidate.name())
-				}
-				if commitStartResultTraced(result, store, clk, rec, wave, stdout, stderr, trace) {
-					wakeCount++
-				}
-			}
-			if startOpts.async && asyncBatchEnqueued {
-				break
-			}
-		}
-		logLifecycleWave(stderr, "start", wave, waveStarted, len(waveCandidates))
-		if startOpts.async && asyncBatchEnqueued {
+		waveStarted := time.Now()
+		var asyncBatchEnqueued bool
+		wakeCount, asyncBatchEnqueued = executePlannedStartWave(plan, wave, waveCandidates, wakeCount)
+		logLifecycleWave(plan.execution.reporting.stderr, "start", wave, waveStarted, len(waveCandidates))
+		if plan.startOpts.async && asyncBatchEnqueued {
 			// Async starts intentionally enqueue one bounded batch per tick.
 			// Completion pokes the controller so the next batch observes
 			// committed dependency and pending-create state first.
@@ -1520,10 +1843,234 @@ func executePlannedStartsTraced(
 	return wakeCount
 }
 
+func maxPlannedStartWave(waveByCandidate map[int]int) int {
+	maxWave := -1
+	for _, wave := range waveByCandidate {
+		if wave > maxWave {
+			maxWave = wave
+		}
+	}
+	return maxWave
+}
+
+func plannedStartCandidatesForWave(candidates []startCandidate, waveByCandidate map[int]int, wave int) []startCandidate {
+	var selected []startCandidate
+	for idx, candidate := range candidates {
+		if waveByCandidate[idx] == wave {
+			selected = append(selected, candidate)
+		}
+	}
+	return selected
+}
+
+func executePlannedStartWave(
+	plan plannedStartPlan,
+	wave int,
+	waveCandidates []startCandidate,
+	wakeCount int,
+) (int, bool) {
+	if wakeCount >= plan.maxWakes {
+		logPlannedStartOutcomes(plan, wave, waveCandidates, "deferred_by_wake_budget")
+		return wakeCount, false
+	}
+	ready := readyPlannedStartCandidates(plan, wave, waveCandidates)
+	readyCount := len(ready)
+	for offset := 0; offset < readyCount; {
+		if wakeCount >= plan.maxWakes {
+			logPlannedStartOutcomes(plan, wave, ready[offset:], "deferred_by_wake_budget")
+			break
+		}
+		batchSize := min(defaultMaxParallelStartsPerWave, plan.maxWakes-wakeCount)
+		end := min(offset+batchSize, len(ready))
+		batchWakes, asyncBatchEnqueued := executePlannedStartBatch(plan, plannedStartBatch{
+			wave:       wave,
+			candidates: ready[offset:end],
+		})
+		offset = end
+		wakeCount += batchWakes
+		if plan.startOpts.async && asyncBatchEnqueued {
+			return wakeCount, true
+		}
+	}
+	return wakeCount, false
+}
+
+func readyPlannedStartCandidates(plan plannedStartPlan, wave int, candidates []startCandidate) []startCandidate {
+	var ready []startCandidate
+	for _, candidate := range candidates {
+		if !allDependenciesAliveForTemplateWithClock(
+			candidate.logicalTemplate(plan.cfg),
+			plan.cfg,
+			plan.desiredState,
+			plan.execution.environment.sp,
+			plan.execution.environment.cityName,
+			plan.execution.environment.store,
+			plan.execution.reporting.clk,
+		) {
+			logPlannedStartOutcome(plan, wave, candidate, "blocked_on_dependencies")
+			continue
+		}
+		ready = append(ready, candidate)
+	}
+	return ready
+}
+
+func logPlannedStartOutcomes(plan plannedStartPlan, wave int, candidates []startCandidate, outcome string) {
+	for _, candidate := range candidates {
+		logPlannedStartOutcome(plan, wave, candidate, outcome)
+	}
+}
+
+func logPlannedStartOutcome(plan plannedStartPlan, wave int, candidate startCandidate, outcome string) {
+	logLifecycleOutcome(
+		plan.execution.reporting.stderr,
+		"start",
+		wave,
+		candidate.name(),
+		candidate.logicalTemplate(plan.cfg),
+		outcome,
+		time.Time{},
+		time.Time{},
+		nil,
+	)
+}
+
+func executePlannedStartBatch(plan plannedStartPlan, batch plannedStartBatch) (int, bool) {
+	prepared, asyncPrepared := preparePlannedStartBatch(plan, batch)
+	var results []startResult
+	if plan.startOpts.async {
+		results = enqueuePreparedStartWaveForCity(
+			plan.ctx,
+			asyncPrepared,
+			plan.cfg,
+			plan.execution,
+			batch.wave,
+			plan.startOpts.asyncFollowUp,
+		)
+	} else {
+		results = executePreparedStartWaveForCity(
+			plan.ctx,
+			prepared,
+			plan.execution.environment.cityPath,
+			plan.execution.environment.sp,
+			plan.execution.environment.store,
+			plan.cfg,
+			plan.execution.reporting.startupTimeout,
+			defaultMaxParallelStartsPerWave,
+		)
+	}
+	return recordPlannedStartResults(plan, batch.wave, results)
+}
+
+func preparePlannedStartBatch(plan plannedStartPlan, batch plannedStartBatch) ([]preparedStart, []asyncPreparedStart) {
+	var prepared []preparedStart
+	var asyncPrepared []asyncPreparedStart
+	for _, candidate := range batch.candidates {
+		if !allDependenciesAliveForTemplateWithClock(
+			candidate.logicalTemplate(plan.cfg),
+			plan.cfg,
+			plan.desiredState,
+			plan.execution.environment.sp,
+			plan.execution.environment.cityName,
+			plan.execution.environment.store,
+			plan.execution.reporting.clk,
+		) {
+			logPlannedStartOutcome(plan, batch.wave, candidate, "blocked_on_dependencies")
+			continue
+		}
+		release, done, reserved := reservePlannedStart(plan, batch.wave, candidate)
+		if !reserved {
+			continue
+		}
+		item, err := prepareStartCandidateForCity(
+			candidate,
+			plan.execution.environment.cityPath,
+			plan.execution.environment.cityName,
+			plan.cfg,
+			plan.execution.environment.sp,
+			plan.execution.environment.store,
+			plan.execution.reporting.clk,
+			plan.execution.reporting.stderr,
+		)
+		if err != nil {
+			clearPendingStartInFlightLease(candidate.session, plan.execution.environment.store, plan.execution.reporting.stderr)
+			if release != nil {
+				release()
+			}
+			if done != nil {
+				done()
+			}
+			fmt.Fprintf(plan.execution.reporting.stderr, "session reconciler: pre-wake %s: %s\n", candidate.name(), formatLifecycleError(err)) //nolint:errcheck
+			logLifecycleOutcome(plan.execution.reporting.stderr, "start", batch.wave, candidate.name(), candidate.logicalTemplate(plan.cfg), "failed", time.Time{}, time.Time{}, err)
+			continue
+		}
+		if plan.startOpts.async {
+			asyncPrepared = append(asyncPrepared, asyncPreparedStart{item: *item, release: release, done: done})
+		} else {
+			prepared = append(prepared, *item)
+		}
+	}
+	return prepared, asyncPrepared
+}
+
+func reservePlannedStart(plan plannedStartPlan, wave int, candidate startCandidate) (func(), func(), bool) {
+	if !plan.startOpts.async {
+		return nil, nil, true
+	}
+	done, tracking := plan.startOpts.asyncTracker.start()
+	if !tracking {
+		logPlannedStartOutcome(plan, wave, candidate, "context_canceled")
+		return nil, nil, false
+	}
+	release, reserved, outcome := reserveAsyncStartSlot(plan.ctx, plan.startOpts.asyncLimiter)
+	if !reserved {
+		done()
+		logPlannedStartOutcome(plan, wave, candidate, outcome)
+		return nil, nil, false
+	}
+	return release, done, true
+}
+
+func recordPlannedStartResults(plan plannedStartPlan, wave int, results []startResult) (int, bool) {
+	wakes := 0
+	asyncBatchEnqueued := false
+	for _, result := range results {
+		if plan.execution.reporting.trace != nil {
+			plan.execution.reporting.trace.recordOperation("reconciler.start.execute", result.prepared.candidate.tp.TemplateName, result.prepared.candidate.name(), "", "start", result.outcome, traceRecordPayload{
+				"rollback_pending": result.rollbackPending,
+				"duration_ms":      result.finished.Sub(result.started).Milliseconds(),
+			}, "")
+		}
+		if result.outcome == "start_enqueued" {
+			logLifecycleOutcome(plan.execution.reporting.stderr, "start", wave, result.prepared.candidate.name(), result.prepared.candidate.logicalTemplate(plan.cfg), result.outcome, result.started, result.finished, nil)
+			wakes++
+			asyncBatchEnqueued = true
+			continue
+		}
+		if result.err == nil && result.outcome != "session_initializing" {
+			clearReconcilerDrainAckMetadata(plan.execution.environment.sp, result.prepared.candidate.name())
+		}
+		if commitStartResultTraced(result, plan.execution.environment.store, plan.execution.reporting.clk, plan.execution.reporting.rec, wave, plan.execution.reporting.stdout, plan.execution.reporting.stderr, plan.execution.reporting.trace) {
+			wakes++
+		}
+	}
+	return wakes, asyncBatchEnqueued
+}
+
 func stopWaveOrder(targets []stopTarget, cfg *config.City) (map[int]int, bool) {
 	if len(targets) == 0 {
 		return map[int]int{}, true
 	}
+	templatesInOrder := stopTemplatesInOrder(targets)
+	deps := stopDependencyMap(templatesInOrder, cfg)
+	templateWave, ok := dependencyTemplateWaveOrder(templatesInOrder, deps)
+	if !ok {
+		return strictSerialWaveOrder(targets), false
+	}
+	return reverseStopTargetWaveMap(targets, templateWave), true
+}
+
+func stopTemplatesInOrder(targets []stopTarget) []string {
 	var templatesInOrder []string
 	templateSeen := make(map[string]bool)
 	for _, target := range targets {
@@ -1533,6 +2080,10 @@ func stopWaveOrder(targets []stopTarget, cfg *config.City) (map[int]int, bool) {
 		templateSeen[target.template] = true
 		templatesInOrder = append(templatesInOrder, target.template)
 	}
+	return templatesInOrder
+}
+
+func stopDependencyMap(templatesInOrder []string, cfg *config.City) map[string][]string {
 	allDeps := buildDepsMap(cfg)
 	selected := make(map[string]bool, len(templatesInOrder))
 	for _, template := range templatesInOrder {
@@ -1542,10 +2093,10 @@ func stopWaveOrder(targets []stopTarget, cfg *config.City) (map[int]int, bool) {
 	for _, template := range templatesInOrder {
 		deps[template] = reachableSelectedDependencies(template, allDeps, selected)
 	}
-	templateWave, ok := dependencyTemplateWaveOrder(templatesInOrder, deps)
-	if !ok {
-		return strictSerialWaveOrder(targets), false
-	}
+	return deps
+}
+
+func reverseStopTargetWaveMap(targets []stopTarget, templateWave map[string]int) map[int]int {
 	maxWave := 0
 	for _, wave := range templateWave {
 		if wave > maxWave {
@@ -1556,7 +2107,7 @@ func stopWaveOrder(targets []stopTarget, cfg *config.City) (map[int]int, bool) {
 	for idx, target := range targets {
 		targetWave[idx] = maxWave - templateWave[target.template]
 	}
-	return targetWave, true
+	return targetWave
 }
 
 func reachableSelectedDependencies(
@@ -1639,73 +2190,102 @@ func executeTargetWave(
 	return results
 }
 
+type stopTargetIndex struct {
+	templates   map[string]string
+	subjects    map[string]string
+	poolManaged map[string]bool
+	ids         map[string]string
+}
+
 func stopTargetsForNames(names []string, cfg *config.City, store beads.Store, stderr io.Writer) []stopTarget {
-	sessionTemplates := make(map[string]string)
-	sessionSubjects := make(map[string]string)
-	sessionPoolManaged := make(map[string]bool)
-	sessionIDs := make(map[string]string)
-	if store != nil {
-		if sessionBeads, err := loadSessionBeads(store); err == nil {
-			for _, bead := range sessionBeads {
-				name := bead.Metadata["session_name"]
-				template := normalizedSessionTemplate(bead, cfg)
-				if name != "" && template != "" {
-					sessionTemplates[name] = template
-				}
-				if name != "" {
-					sessionIDs[name] = bead.ID
-					subject := sessionBeadAgentName(bead)
-					if subject == "" && template != "" && bead.Metadata["pool_slot"] != "" {
-						subject = template + "-" + bead.Metadata["pool_slot"]
-					}
-					if subject == "" {
-						subject = template
-					}
-					if subject == "" {
-						subject = name
-					}
-					sessionSubjects[name] = subject
-					if isPoolManagedSessionBead(bead) {
-						sessionPoolManaged[name] = true
-					}
-				}
-			}
-		} else if stderr != nil {
-			fmt.Fprintf(stderr, "gc lifecycle: session bead lookup degraded to legacy session-name resolution: %v\n", err) //nolint:errcheck
-		}
-	}
+	index := loadStopTargetIndex(cfg, store, stderr)
 	targets := make([]stopTarget, 0, len(names))
 	for idx, name := range names {
-		template := sessionTemplates[name]
-		resolved := false
-		if template == "" {
-			candidate := resolveAgentTemplate(name, cfg)
-			if candidate != "" && findAgentByTemplate(cfg, candidate) != nil {
-				template = candidate
-				resolved = true
-			}
-		} else if findAgentByTemplate(cfg, template) != nil {
-			resolved = true
-		}
-		subject := sessionSubjects[name]
-		if subject == "" {
-			if template != "" {
-				subject = template
-			} else {
-				subject = name
-			}
-		}
-		targets = append(targets, stopTarget{
-			sessionID:   sessionIDs[name],
-			name:        name,
-			template:    template,
-			subject:     subject,
-			order:       idx,
-			resolved:    resolved,
-			poolManaged: sessionPoolManaged[name],
-		})
+		targets = append(targets, stopTargetFromIndex(index, name, idx, cfg))
 	}
 	return targets
+}
+
+func loadStopTargetIndex(cfg *config.City, store beads.Store, stderr io.Writer) stopTargetIndex {
+	index := stopTargetIndex{
+		templates:   make(map[string]string),
+		subjects:    make(map[string]string),
+		poolManaged: make(map[string]bool),
+		ids:         make(map[string]string),
+	}
+	if store == nil {
+		return index
+	}
+	sessionBeads, err := loadSessionBeads(store)
+	if err != nil {
+		if stderr != nil {
+			fmt.Fprintf(stderr, "gc lifecycle: session bead lookup degraded to legacy session-name resolution: %v\n", err) //nolint:errcheck
+		}
+		return index
+	}
+	for _, bead := range sessionBeads {
+		index.add(bead, cfg)
+	}
+	return index
+}
+
+func (index *stopTargetIndex) add(bead beads.Bead, cfg *config.City) {
+	name := bead.Metadata["session_name"]
+	if name == "" {
+		return
+	}
+	template := normalizedSessionTemplate(bead, cfg)
+	if template != "" {
+		index.templates[name] = template
+	}
+	index.ids[name] = bead.ID
+	subject := sessionBeadAgentName(bead)
+	if subject == "" && template != "" && bead.Metadata["pool_slot"] != "" {
+		subject = template + "-" + bead.Metadata["pool_slot"]
+	}
+	if subject == "" {
+		subject = template
+	}
+	if subject == "" {
+		subject = name
+	}
+	index.subjects[name] = subject
+	if isPoolManagedSessionBead(bead) {
+		index.poolManaged[name] = true
+	}
+}
+
+func stopTargetFromIndex(index stopTargetIndex, name string, order int, cfg *config.City) stopTarget {
+	template := index.templates[name]
+	resolved := resolveStopTargetTemplate(&template, name, cfg)
+	subject := index.subjects[name]
+	if subject == "" {
+		subject = template
+		if subject == "" {
+			subject = name
+		}
+	}
+	return stopTarget{
+		sessionID:   index.ids[name],
+		name:        name,
+		template:    template,
+		subject:     subject,
+		order:       order,
+		resolved:    resolved,
+		poolManaged: index.poolManaged[name],
+	}
+}
+
+func resolveStopTargetTemplate(template *string, name string, cfg *config.City) bool {
+	if *template == "" {
+		candidate := resolveAgentTemplate(name, cfg)
+		if candidate == "" || findAgentByTemplate(cfg, candidate) == nil {
+			return false
+		}
+		*template = candidate
+		return true
+	}
+	return findAgentByTemplate(cfg, *template) != nil
 }
 
 func shouldLogStopOutcome(target stopTarget, cfg *config.City) bool {
@@ -1736,13 +2316,7 @@ func hydrateStopTargets(targets []stopTarget, cfg *config.City, store beads.Stor
 	if store == nil || len(targets) == 0 {
 		return targets
 	}
-	names := make([]string, 0, len(targets))
-	for _, target := range targets {
-		if strings.TrimSpace(target.name) == "" {
-			continue
-		}
-		names = append(names, target.name)
-	}
+	names := stopTargetNames(targets)
 	if len(names) == 0 {
 		return targets
 	}
@@ -1754,25 +2328,40 @@ func hydrateStopTargets(targets []stopTarget, cfg *config.City, store beads.Stor
 	merged := make([]stopTarget, 0, len(targets))
 	for _, target := range targets {
 		if hydratedTarget, ok := byName[target.name]; ok {
-			if strings.TrimSpace(target.sessionID) == "" {
-				target.sessionID = hydratedTarget.sessionID
-			}
-			if strings.TrimSpace(target.template) == "" {
-				target.template = hydratedTarget.template
-			}
-			if strings.TrimSpace(target.subject) == "" {
-				target.subject = hydratedTarget.subject
-			}
-			if !target.resolved {
-				target.resolved = hydratedTarget.resolved
-			}
-			if !target.poolManaged {
-				target.poolManaged = hydratedTarget.poolManaged
-			}
+			target = mergeHydratedStopTarget(target, hydratedTarget)
 		}
 		merged = append(merged, target)
 	}
 	return merged
+}
+
+func stopTargetNames(targets []stopTarget) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if strings.TrimSpace(target.name) != "" {
+			names = append(names, target.name)
+		}
+	}
+	return names
+}
+
+func mergeHydratedStopTarget(target, hydrated stopTarget) stopTarget {
+	if strings.TrimSpace(target.sessionID) == "" {
+		target.sessionID = hydrated.sessionID
+	}
+	if strings.TrimSpace(target.template) == "" {
+		target.template = hydrated.template
+	}
+	if strings.TrimSpace(target.subject) == "" {
+		target.subject = hydrated.subject
+	}
+	if !target.resolved {
+		target.resolved = hydrated.resolved
+	}
+	if !target.poolManaged {
+		target.poolManaged = hydrated.poolManaged
+	}
+	return target
 }
 
 func stopTargetThroughWorkerBoundary(target stopTarget, store beads.Store, sp runtime.Provider, cfg *config.City) error {
@@ -1865,74 +2454,114 @@ func stopTargetsBounded(
 	stdout, stderr io.Writer,
 ) int {
 	targets = hydrateStopTargets(targets, cfg, store, stderr)
+	if hasUnresolvedStopTarget(targets) {
+		if cfg != nil {
+			fmt.Fprintln(stderr, "session lifecycle: unresolved stop target template; falling back to serial stop order") //nolint:errcheck
+		}
+		return stopTargetsSerial(targets, cfg, store, sp, rec, actor, stdout, stderr)
+	}
+	return stopTargetsInWaves(targets, cfg, store, sp, rec, actor, stdout, stderr)
+}
+
+func hasUnresolvedStopTarget(targets []stopTarget) bool {
 	for _, target := range targets {
 		if !target.resolved {
-			if cfg != nil {
-				fmt.Fprintln(stderr, "session lifecycle: unresolved stop target template; falling back to serial stop order") //nolint:errcheck
-			}
-			stopped := 0
-			for wave, target := range targets {
-				waveStarted := time.Now()
-				results := executeTargetWave([]stopTarget{target}, 1, func(target stopTarget) error {
-					return stopTargetThroughWorkerBoundary(target, store, sp, cfg)
-				})
-				for _, result := range results {
-					if shouldLogStopOutcome(result.target, cfg) {
-						logLifecycleOutcome(stderr, "stop", wave, result.target.name, result.target.template, result.outcome, result.started, result.finished, result.err)
-					}
-					if result.err != nil {
-						fmt.Fprintf(stderr, "gc stop: stopping %s: %s\n", result.target.name, formatLifecycleError(result.err)) //nolint:errcheck
-						continue
-					}
-					fmt.Fprintf(stdout, "Stopped agent '%s'\n", result.target.name) //nolint:errcheck
-					stopped++
-					rec.Record(events.Event{
-						Type: events.SessionStopped, Actor: actor, Subject: result.target.subject,
-					})
-				}
-				logLifecycleWave(stderr, "stop", wave, waveStarted, 1)
-			}
-			return stopped
+			return true
 		}
 	}
+	return false
+}
 
+func stopTargetsSerial(
+	targets []stopTarget,
+	cfg *config.City,
+	store beads.Store,
+	sp runtime.Provider,
+	rec events.Recorder,
+	actor string,
+	stdout, stderr io.Writer,
+) int {
+	stopped := 0
+	for wave, target := range targets {
+		waveStarted := time.Now()
+		results := executeTargetWave([]stopTarget{target}, 1, func(target stopTarget) error {
+			return stopTargetThroughWorkerBoundary(target, store, sp, cfg)
+		})
+		stopped += recordStopResults(results, cfg, rec, actor, wave, stdout, stderr)
+		logLifecycleWave(stderr, "stop", wave, waveStarted, 1)
+	}
+	return stopped
+}
+
+func stopTargetsInWaves(
+	targets []stopTarget,
+	cfg *config.City,
+	store beads.Store,
+	sp runtime.Provider,
+	rec events.Recorder,
+	actor string,
+	stdout, stderr io.Writer,
+) int {
 	waveByTarget, ok := stopWaveOrder(targets, cfg)
 	if !ok {
 		fmt.Fprintln(stderr, "session lifecycle: dependency graph fallback to serial stop order") //nolint:errcheck
 	}
+	maxWave := maxStopWave(waveByTarget)
+	stopped := 0
+	for wave := 0; wave <= maxWave; wave++ {
+		waveStarted := time.Now()
+		waveTargets := stopTargetsForWave(targets, waveByTarget, wave)
+		results := executeTargetWave(waveTargets, defaultMaxParallelStopsPerWave, func(target stopTarget) error {
+			return stopTargetThroughWorkerBoundary(target, store, sp, cfg)
+		})
+		stopped += recordStopResults(results, cfg, rec, actor, wave, stdout, stderr)
+		logLifecycleWave(stderr, "stop", wave, waveStarted, len(waveTargets))
+	}
+	return stopped
+}
+
+func maxStopWave(waveByTarget map[int]int) int {
 	maxWave := -1
 	for _, wave := range waveByTarget {
 		if wave > maxWave {
 			maxWave = wave
 		}
 	}
+	return maxWave
+}
+
+func stopTargetsForWave(targets []stopTarget, waveByTarget map[int]int, wave int) []stopTarget {
+	var waveTargets []stopTarget
+	for idx, target := range targets {
+		if waveByTarget[idx] == wave {
+			waveTargets = append(waveTargets, target)
+		}
+	}
+	return waveTargets
+}
+
+func recordStopResults(
+	results []stopResult,
+	cfg *config.City,
+	rec events.Recorder,
+	actor string,
+	wave int,
+	stdout, stderr io.Writer,
+) int {
 	stopped := 0
-	for wave := 0; wave <= maxWave; wave++ {
-		waveStarted := time.Now()
-		var waveTargets []stopTarget
-		for idx, target := range targets {
-			if waveByTarget[idx] == wave {
-				waveTargets = append(waveTargets, target)
-			}
+	for _, result := range results {
+		if shouldLogStopOutcome(result.target, cfg) {
+			logLifecycleOutcome(stderr, "stop", wave, result.target.name, result.target.template, result.outcome, result.started, result.finished, result.err)
 		}
-		results := executeTargetWave(waveTargets, defaultMaxParallelStopsPerWave, func(target stopTarget) error {
-			return stopTargetThroughWorkerBoundary(target, store, sp, cfg)
+		if result.err != nil {
+			fmt.Fprintf(stderr, "gc stop: stopping %s: %s\n", result.target.name, formatLifecycleError(result.err)) //nolint:errcheck
+			continue
+		}
+		fmt.Fprintf(stdout, "Stopped agent '%s'\n", result.target.name) //nolint:errcheck
+		stopped++
+		rec.Record(events.Event{
+			Type: events.SessionStopped, Actor: actor, Subject: result.target.subject,
 		})
-		for _, result := range results {
-			if shouldLogStopOutcome(result.target, cfg) {
-				logLifecycleOutcome(stderr, "stop", wave, result.target.name, result.target.template, result.outcome, result.started, result.finished, result.err)
-			}
-			if result.err != nil {
-				fmt.Fprintf(stderr, "gc stop: stopping %s: %s\n", result.target.name, formatLifecycleError(result.err)) //nolint:errcheck
-				continue
-			}
-			fmt.Fprintf(stdout, "Stopped agent '%s'\n", result.target.name) //nolint:errcheck
-			stopped++
-			rec.Record(events.Event{
-				Type: events.SessionStopped, Actor: actor, Subject: result.target.subject,
-			})
-		}
-		logLifecycleWave(stderr, "stop", wave, waveStarted, len(waveTargets))
 	}
 	return stopped
 }

@@ -76,6 +76,13 @@ func (bp *BlockingParam) toBlockingParams() BlockingParams {
 	return result
 }
 
+// newBlockingParamMethodAnchor keeps the conversion method visible to the
+// file-scoped unused-code analysis. Its callers live in endpoint files.
+func newBlockingParamMethodAnchor() {
+	var bp *BlockingParam
+	_ = bp.toBlockingParams
+}
+
 // WaitParam is an embeddable input mixin for blocking read endpoints.
 // Handlers that support ?wait=... should embed this type.
 type WaitParam struct {

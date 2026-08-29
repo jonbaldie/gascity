@@ -391,45 +391,63 @@ func probeGemini(homeDir string) providerProbeResult {
 		return providerProbeResult{status: probeStatusNotInstalled, detail: "gemini executable not found in probe PATH"}
 	}
 
+	settings, failure := loadGeminiSettings(homeDir)
+	if failure != nil {
+		return *failure
+	}
+	return probeGeminiAuth(homeDir, strings.TrimSpace(settings.Security.Auth.SelectedType))
+}
+
+func loadGeminiSettings(homeDir string) (geminiSettings, *providerProbeResult) {
 	settingsPath := filepath.Join(homeDir, ".gemini", "settings.json")
 	data, err := os.ReadFile(settingsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return providerProbeResult{status: probeStatusNeedsAuth, detail: "missing ~/.gemini/settings.json"}
+			return geminiSettings{}, probeResultPtr(providerProbeResult{status: probeStatusNeedsAuth, detail: "missing ~/.gemini/settings.json"})
 		}
-		return providerProbeResult{status: probeStatusProbeError, detail: "failed to read ~/.gemini/settings.json"}
+		return geminiSettings{}, probeResultPtr(providerProbeResult{status: probeStatusProbeError, detail: "failed to read ~/.gemini/settings.json"})
 	}
 
 	var settings geminiSettings
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return providerProbeResult{status: probeStatusProbeError, detail: "invalid JSON in ~/.gemini/settings.json"}
+		return geminiSettings{}, probeResultPtr(providerProbeResult{status: probeStatusProbeError, detail: "invalid JSON in ~/.gemini/settings.json"})
 	}
+	return settings, nil
+}
 
-	selectedType := strings.TrimSpace(settings.Security.Auth.SelectedType)
+func probeResultPtr(result providerProbeResult) *providerProbeResult {
+	return &result
+}
+
+func probeGeminiAuth(homeDir, selectedType string) providerProbeResult {
 	switch selectedType {
 	case "":
 		return providerProbeResult{status: probeStatusNeedsAuth, detail: "Gemini selected auth type is unset"}
 	case "oauth-personal":
-		credData, err := os.ReadFile(filepath.Join(homeDir, ".gemini", "oauth_creds.json"))
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return providerProbeResult{status: probeStatusNeedsAuth, detail: "missing ~/.gemini/oauth_creds.json"}
-			}
-			return providerProbeResult{status: probeStatusProbeError, detail: "failed to read ~/.gemini/oauth_creds.json"}
-		}
-		var payload map[string]any
-		if err := json.Unmarshal(credData, &payload); err != nil {
-			return providerProbeResult{status: probeStatusProbeError, detail: "invalid JSON in ~/.gemini/oauth_creds.json"}
-		}
-		if !geminiOAuthCredsConfigured(payload) {
-			return providerProbeResult{status: probeStatusNeedsAuth, detail: "Gemini OAuth credentials are missing a refresh token"}
-		}
-		return providerProbeResult{status: probeStatusConfigured}
+		return probeGeminiOAuth(homeDir)
 	case "gemini-api-key", "vertex-ai", "compute-default-credentials":
 		return providerProbeResult{status: probeStatusInvalidConfiguration, detail: fmt.Sprintf("unsupported Gemini auth type %q", selectedType)}
 	default:
 		return providerProbeResult{status: probeStatusInvalidConfiguration, detail: fmt.Sprintf("unknown Gemini auth type %q", selectedType)}
 	}
+}
+
+func probeGeminiOAuth(homeDir string) providerProbeResult {
+	credData, err := os.ReadFile(filepath.Join(homeDir, ".gemini", "oauth_creds.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return providerProbeResult{status: probeStatusNeedsAuth, detail: "missing ~/.gemini/oauth_creds.json"}
+		}
+		return providerProbeResult{status: probeStatusProbeError, detail: "failed to read ~/.gemini/oauth_creds.json"}
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(credData, &payload); err != nil {
+		return providerProbeResult{status: probeStatusProbeError, detail: "invalid JSON in ~/.gemini/oauth_creds.json"}
+	}
+	if !geminiOAuthCredsConfigured(payload) {
+		return providerProbeResult{status: probeStatusNeedsAuth, detail: "Gemini OAuth credentials are missing a refresh token"}
+	}
+	return providerProbeResult{status: probeStatusConfigured}
 }
 
 func probeGitHubCLI(ctx context.Context, homeDir string) providerProbeResult {

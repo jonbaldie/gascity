@@ -16,9 +16,10 @@ import (
 func parseBeadFormat(args []string) (string, []string) {
 	format := "text"
 	var rest []string
-	for i := 0; i < len(args); i++ {
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
 		switch {
-		case args[i] == "--format" && i+1 < len(args):
+		case args[i] == "--format" && i+1 < argCount:
 			format = args[i+1]
 			i++
 		case strings.HasPrefix(args[i], "--format="):
@@ -44,16 +45,17 @@ type beadFilters struct {
 func parseBeadFilters(args []string) (beadFilters, []string) {
 	var f beadFilters
 	var rest []string
-	for i := 0; i < len(args); i++ {
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
 		switch {
 		case strings.HasPrefix(args[i], "--label="):
 			f.label = strings.TrimPrefix(args[i], "--label=")
-		case args[i] == "--label" && i+1 < len(args):
+		case args[i] == "--label" && i+1 < argCount:
 			f.label = args[i+1]
 			i++
 		case strings.HasPrefix(args[i], "--status="):
 			f.status = strings.TrimPrefix(args[i], "--status=")
-		case args[i] == "--status" && i+1 < len(args):
+		case args[i] == "--status" && i+1 < argCount:
 			f.status = args[i+1]
 			i++
 		case args[i] == "--all":
@@ -73,24 +75,27 @@ func filterBeads(bs []beads.Bead, f beadFilters) []beads.Bead {
 	}
 	var out []beads.Bead
 	for _, b := range bs {
-		if f.status != "" && b.Status != f.status {
+		if !beadMatchesFilters(b, f) {
 			continue
-		}
-		if f.label != "" {
-			found := false
-			for _, l := range b.Labels {
-				if l == f.label {
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
 		}
 		out = append(out, b)
 	}
 	return out
+}
+
+func beadMatchesFilters(b beads.Bead, f beadFilters) bool {
+	if f.status != "" && b.Status != f.status {
+		return false
+	}
+	if f.label == "" {
+		return true
+	}
+	for _, label := range b.Labels {
+		if label == f.label {
+			return true
+		}
+	}
+	return false
 }
 
 // writeBeadJSON writes a single bead as indented JSON.

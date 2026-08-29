@@ -33,9 +33,9 @@ type ProviderProvenance struct {
 	MapKeyLayer map[string]map[string]string
 }
 
-// clone returns a deep copy of the provenance so callers cannot mutate
-// the cached value.
-func (p ProviderProvenance) clone() ProviderProvenance {
+// cloneProviderProvenance returns a deep copy so callers cannot mutate the
+// cached value.
+func cloneProviderProvenance(p ProviderProvenance) ProviderProvenance {
 	out := ProviderProvenance{}
 	if p.Chain != nil {
 		out.Chain = append([]HopIdentity(nil), p.Chain...)

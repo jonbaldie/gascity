@@ -26,46 +26,65 @@ func ResolveFormulas(targetDir string, layers []string) error {
 	if len(layers) == 0 {
 		return nil
 	}
+	winners := formulaWinners(layers)
+	linkTargets := formulaLinkTargets(winners)
+	symlinkDir := filepath.Join(targetDir, ".beads", "formulas")
+	if len(winners) == 0 {
+		return cleanStaleFormulaSymlinks(symlinkDir, linkTargets)
+	}
+	if err := os.MkdirAll(symlinkDir, 0o755); err != nil {
+		return fmt.Errorf("creating formula symlink dir: %w", err)
+	}
+	if err := writeFormulaLinks(symlinkDir, linkTargets); err != nil {
+		return err
+	}
+	return cleanStaleFormulaSymlinks(symlinkDir, linkTargets)
+}
 
-	// Build winner map keyed by formula NAME (not filename). Later layers
-	// overwrite earlier ones (higher priority). Within a single layer, the
-	// canonical .toml form wins over the legacy .formula.toml form so a
-	// partially-migrated layer does not shadow its own canonical file.
+func formulaWinners(layers []string) map[string]string {
 	winners := make(map[string]string)
 	for _, layerDir := range layers {
 		entries, err := os.ReadDir(layerDir)
 		if err != nil {
 			continue // Layer dir doesn't exist — skip (not an error).
 		}
-		// Resolve within-layer winners first so canonical beats legacy
-		// sibling regardless of ReadDir order, then merge into the
-		// cross-layer winners map (overwriting lower layers).
-		layerPick := make(map[string]string)
-		layerLegacy := make(map[string]bool)
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name, ok := formula.TrimTOMLFilename(e.Name())
-			if !ok {
-				continue
-			}
-			legacy := e.Name() == name+formula.LegacyTOMLExt
-			if _, exists := layerPick[name]; exists && legacy && !layerLegacy[name] {
-				continue // Canonical already picked in this layer — skip legacy sibling.
-			}
-			abs, err := filepath.Abs(filepath.Join(layerDir, e.Name()))
-			if err != nil {
-				continue
-			}
-			layerPick[name] = abs
-			layerLegacy[name] = legacy
-		}
-		for name, abs := range layerPick {
+		for name, abs := range formulaLayerWinners(layerDir, entries) {
 			winners[name] = abs
 		}
 	}
+	return winners
+}
 
+func formulaLayerWinners(layerDir string, entries []os.DirEntry) map[string]string {
+	// Resolve within-layer winners first so canonical beats legacy
+	// sibling regardless of ReadDir order.
+	layerPick := make(map[string]string)
+	layerLegacy := make(map[string]bool)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name, ok := formula.TrimTOMLFilename(e.Name())
+		if !ok {
+			continue
+		}
+		legacy := e.Name() == name+formula.LegacyTOMLExt
+		if _, exists := layerPick[name]; exists && legacy && !layerLegacy[name] {
+			continue // Canonical already picked in this layer — skip legacy sibling.
+		}
+		abs, err := filepath.Abs(filepath.Join(layerDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		layerPick[name] = abs
+		layerLegacy[name] = legacy
+	}
+	return layerPick
+}
+
+// Build the set of formula link names we will emit. Each winning formula
+// gets a canonical link plus a legacy compatibility alias.
+func formulaLinkTargets(winners map[string]string) map[string]string {
 	// Build the set of formula link names we will emit. Each winning formula
 	// gets a canonical link plus a legacy compatibility alias.
 	linkTargets := make(map[string]string, len(winners)*2)
@@ -73,18 +92,10 @@ func ResolveFormulas(targetDir string, layers []string) error {
 		linkTargets[name+formula.CanonicalTOMLExt] = src
 		linkTargets[name+formula.LegacyTOMLExt] = src
 	}
+	return linkTargets
+}
 
-	symlinkDir := filepath.Join(targetDir, ".beads", "formulas")
-
-	if len(winners) == 0 {
-		return cleanStaleFormulaSymlinks(symlinkDir, linkTargets)
-	}
-
-	// Ensure target symlink directory exists.
-	if err := os.MkdirAll(symlinkDir, 0o755); err != nil {
-		return fmt.Errorf("creating formula symlink dir: %w", err)
-	}
-
+func writeFormulaLinks(symlinkDir string, linkTargets map[string]string) error {
 	// Create/update symlinks for winners. Both link names always point to the
 	// same winning source regardless of whether the source file on disk uses
 	// the canonical or legacy extension.
@@ -111,8 +122,7 @@ func ResolveFormulas(targetDir string, layers []string) error {
 			return fmt.Errorf("creating formula symlink %q → %q: %w", linkName, srcPath, err)
 		}
 	}
-
-	return cleanStaleFormulaSymlinks(symlinkDir, linkTargets)
+	return nil
 }
 
 // cleanStaleFormulaSymlinks removes symlinks in symlinkDir that are not in

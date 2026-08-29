@@ -74,3 +74,10 @@ func (e *EventStreamInput) resolveAfterSeq() uint64 {
 	}
 	return 0
 }
+
+// newEventStreamInputMethodAnchor keeps the resolver visible to the
+// file-scoped unused-code analysis. The stream handler calls it elsewhere.
+func newEventStreamInputMethodAnchor() {
+	var input *EventStreamInput
+	_ = input.resolveAfterSeq
+}

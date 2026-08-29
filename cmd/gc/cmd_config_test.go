@@ -3,8 +3,27 @@ package main
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
+
+	"github.com/gastownhall/gascity/internal/config"
 )
+
+func TestPrintProvenancePrintsNamedFieldGroups(t *testing.T) {
+	var output bytes.Buffer
+	printProvenance(&config.Provenance{
+		Sources:   []string{"city.toml"},
+		Agents:    map[string]string{"worker": "agents/worker/agent.toml"},
+		Rigs:      map[string]string{"web": "rigs/web/rig.toml"},
+		Workspace: map[string]string{"name": "city.toml"},
+	}, &output)
+
+	for _, want := range []string{"Sources (1 files):", "Agents:", "worker", "Rigs:", "web", "Workspace:", "name"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("printProvenance() output = %q, want %q", output.String(), want)
+		}
+	}
+}
 
 func TestDoConfigShowMissingRemoteImportSuggestsInstall(t *testing.T) {
 	clearGCEnv(t)

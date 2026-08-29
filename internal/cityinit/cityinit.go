@@ -154,7 +154,7 @@ type Initializer interface {
 	//
 	// Errors returned wrap one of the ErrXxx sentinels in this
 	// package so callers can dispatch via errors.Is.
-	Init(ctx context.Context, req InitRequest) (*InitResult, error)
+	Init(_ context.Context, _ InitRequest) (*InitResult, error)
 
 	// Scaffold writes the new city's on-disk shape and registers it
 	// with the supervisor — the fast portion of Init. Used by the
@@ -168,7 +168,7 @@ type Initializer interface {
 	// The implementation emits a city.created event before
 	// returning so subscribers of /v0/events/stream observe the
 	// new city before Finalize begins.
-	Scaffold(ctx context.Context, req InitRequest) (*InitResult, error)
+	Scaffold(_ context.Context, _ InitRequest) (*InitResult, error)
 
 	// Unregister removes the city from the supervisor's registry
 	// and signals the supervisor to reconcile. Used by the HTTP API
@@ -186,7 +186,7 @@ type Initializer interface {
 	//
 	// The city directory itself is NOT touched. Users that want to
 	// purge the directory remove it separately.
-	Unregister(ctx context.Context, req UnregisterRequest) (*UnregisterResult, error)
+	Unregister(_ context.Context, _ UnregisterRequest) (*UnregisterResult, error)
 }
 
 // UnregisterRequest is the typed input for Initializer.Unregister.

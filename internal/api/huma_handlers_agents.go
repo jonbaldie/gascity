@@ -8,12 +8,13 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/sse"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/runtime"
 )
 
 // humaHandleAgentList is the Huma-typed handler for GET /v0/agents.
 func (s *Server) humaHandleAgentList(ctx context.Context, input *AgentListInput) (*ListOutput[agentResponse], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
@@ -37,91 +38,14 @@ func (s *Server) humaHandleAgentList(ctx context.Context, input *AgentListInput)
 		}
 	}
 
-	var agents []agentResponse
-	for _, a := range cfg.Agents {
-		expanded := expandAgent(a, cityName, sessTmpl, sp)
-		for _, ea := range expanded {
-			if input.Rig != "" && ea.rig != input.Rig {
-				continue
-			}
-			if input.Pool != "" && ea.pool != input.Pool {
-				continue
-			}
-
-			sessionName := agentSessionName(cityName, ea.qualifiedName, sessTmpl)
-			running := sp.IsRunning(sessionName)
-
-			if input.Running == "true" && !running {
-				continue
-			}
-			if input.Running == "false" && running {
-				continue
-			}
-
-			suspended := ea.suspended
-			if v, err := sp.GetMeta(sessionName, "suspended"); err == nil && v == "true" {
-				suspended = true
-			}
-
-			provider, displayName := resolveProviderInfo(ea.provider, cfg)
-
-			available := true
-			var unavailableReason string
-			if suspended {
-				available = false
-				unavailableReason = "agent is suspended"
-			} else if provider != "" {
-				if !s.cachedLookPath(providerPathCheck(provider, cfg)) {
-					available = false
-					unavailableReason = "provider '" + provider + "' not found in PATH"
-				}
-			}
-
-			resp := agentResponse{
-				Name:              ea.qualifiedName,
-				Description:       ea.description,
-				Running:           running,
-				Suspended:         suspended,
-				Rig:               ea.rig,
-				Pool:              ea.pool,
-				Provider:          provider,
-				DisplayName:       displayName,
-				Available:         available,
-				UnavailableReason: unavailableReason,
-			}
-
-			var lastActivity *time.Time
-			sessionID := ""
-			if running {
-				si := &sessionInfo{Name: sessionName}
-				if t, err := sp.GetLastActivity(sessionName); err == nil && !t.IsZero() {
-					si.LastActivity = &t
-					lastActivity = &t
-				}
-				si.Attached = sp.IsAttached(sessionName)
-				resp.Session = si
-				if id, err := sp.GetMeta(sessionName, "GC_SESSION_ID"); err == nil {
-					sessionID = strings.TrimSpace(id)
-				}
-			}
-
-			resp.ActiveBead = s.findActiveBeadForAssignees(ea.rig, sessionID, sessionName, ea.qualifiedName)
-			quarantined := s.state.IsQuarantined(sessionName)
-			resp.State = computeAgentState(suspended, quarantined, running, resp.ActiveBead, lastActivity)
-
-			if wantPeek && running {
-				if output, err := sp.Peek(sessionName, 5); err == nil {
-					resp.LastOutput = output
-				}
-			}
-
-			if running && provider == "claude" && canAttributeSession(a, ea.qualifiedName, cfg, s.state.CityPath()) {
-				s.enrichSessionMeta(&resp, a, ea.qualifiedName)
-			}
-
-			agents = append(agents, resp)
-		}
-	}
+	agents := (agentListContext{
+		server:   s,
+		cfg:      cfg,
+		sp:       sp,
+		cityName: cityName,
+		sessTmpl: sessTmpl,
+		wantPeek: wantPeek,
+	}).collect(input)
 
 	if agents == nil {
 		agents = []agentResponse{}
@@ -170,24 +94,10 @@ func (s *Server) agentByName(name string) (*IndexOutput[agentResponse], error) {
 	sessionName := agentSessionName(cityName, name, cfg.Workspace.SessionTemplate)
 	running := sp.IsRunning(sessionName)
 
-	suspended := agentCfg.Suspended
-	if v, err := sp.GetMeta(sessionName, "suspended"); err == nil && v == "true" {
-		suspended = true
-	}
+	suspended := effectiveAgentSuspension(sp, sessionName, agentCfg.Suspended)
 
 	provider, displayName := resolveProviderInfo(agentCfg.Provider, cfg)
-
-	available := true
-	var unavailableReason string
-	if suspended {
-		available = false
-		unavailableReason = "agent is suspended"
-	} else if provider != "" {
-		if !s.cachedLookPath(providerPathCheck(provider, cfg)) {
-			available = false
-			unavailableReason = "provider '" + provider + "' not found in PATH"
-		}
-	}
+	available, unavailableReason := s.agentAvailability(provider, cfg, suspended)
 
 	resp := agentResponse{
 		Name:              name,
@@ -204,20 +114,8 @@ func (s *Server) agentByName(name string) (*IndexOutput[agentResponse], error) {
 		resp.Pool = agentCfg.QualifiedName()
 	}
 
-	var lastActivity *time.Time
-	sessionID := ""
-	if running {
-		si := &sessionInfo{Name: sessionName}
-		if t, err := sp.GetLastActivity(sessionName); err == nil && !t.IsZero() {
-			si.LastActivity = &t
-			lastActivity = &t
-		}
-		si.Attached = sp.IsAttached(sessionName)
-		resp.Session = si
-		if id, err := sp.GetMeta(sessionName, "GC_SESSION_ID"); err == nil {
-			sessionID = strings.TrimSpace(id)
-		}
-	}
+	session, sessionID, lastActivity := agentSessionDetails(sp, sessionName, running)
+	resp.Session = session
 
 	resp.ActiveBead = s.findLiveActiveBeadForAssignees(agentCfg.Dir, sessionID, sessionName, name)
 	quarantined := s.state.IsQuarantined(sessionName)
@@ -231,6 +129,122 @@ func (s *Server) agentByName(name string) (*IndexOutput[agentResponse], error) {
 		Index: s.latestIndex(),
 		Body:  resp,
 	}, nil
+}
+
+// agentListContext carries the state shared by one agent-list request.
+type agentListContext struct {
+	server   *Server
+	cfg      *config.City
+	sp       runtime.Provider
+	cityName string
+	sessTmpl string
+	wantPeek bool
+}
+
+func (c agentListContext) collect(input *AgentListInput) []agentResponse {
+	var agents []agentResponse
+	for _, a := range c.cfg.Agents {
+		for _, ea := range expandAgent(a, c.cityName, c.sessTmpl, c.sp) {
+			resp, ok := c.response(input, a, ea)
+			if ok {
+				agents = append(agents, resp)
+			}
+		}
+	}
+	return agents
+}
+
+func (c agentListContext) response(input *AgentListInput, a config.Agent, ea expandedAgent) (agentResponse, bool) {
+	sessionName := agentSessionName(c.cityName, ea.qualifiedName, c.sessTmpl)
+	running := c.sp.IsRunning(sessionName)
+	if !agentListEntryMatches(input, ea, running) {
+		return agentResponse{}, false
+	}
+
+	suspended := effectiveAgentSuspension(c.sp, sessionName, ea.suspended)
+	provider, displayName := resolveProviderInfo(ea.provider, c.cfg)
+	available, unavailableReason := c.server.agentAvailability(provider, c.cfg, suspended)
+	resp := agentResponse{
+		Name:              ea.qualifiedName,
+		Description:       ea.description,
+		Running:           running,
+		Suspended:         suspended,
+		Rig:               ea.rig,
+		Pool:              ea.pool,
+		Provider:          provider,
+		DisplayName:       displayName,
+		Available:         available,
+		UnavailableReason: unavailableReason,
+	}
+
+	session, sessionID, lastActivity := agentSessionDetails(c.sp, sessionName, running)
+	resp.Session = session
+	resp.ActiveBead = c.server.findActiveBeadForAssignees(ea.rig, sessionID, sessionName, ea.qualifiedName)
+	quarantined := c.server.state.IsQuarantined(sessionName)
+	resp.State = computeAgentState(suspended, quarantined, running, resp.ActiveBead, lastActivity)
+
+	if c.wantPeek && running {
+		if output, err := c.sp.Peek(sessionName, 5); err == nil {
+			resp.LastOutput = output
+		}
+	}
+	if running && provider == "claude" && canAttributeSession(a, ea.qualifiedName, c.cfg, c.server.state.CityPath()) {
+		c.server.enrichSessionMeta(&resp, a, ea.qualifiedName)
+	}
+	return resp, true
+}
+
+func agentListEntryMatches(input *AgentListInput, ea expandedAgent, running bool) bool {
+	if input.Rig != "" && ea.rig != input.Rig {
+		return false
+	}
+	if input.Pool != "" && ea.pool != input.Pool {
+		return false
+	}
+	switch input.Running {
+	case "true":
+		return running
+	case "false":
+		return !running
+	default:
+		return true
+	}
+}
+
+func effectiveAgentSuspension(sp runtime.Provider, sessionName string, configured bool) bool {
+	if v, err := sp.GetMeta(sessionName, "suspended"); err == nil && v == "true" {
+		return true
+	}
+	return configured
+}
+
+func (s *Server) agentAvailability(provider string, cfg *config.City, suspended bool) (bool, string) {
+	if suspended {
+		return false, "agent is suspended"
+	}
+	if provider != "" && !s.cachedLookPath(providerPathCheck(provider, cfg)) {
+		return false, "provider '" + provider + "' not found in PATH"
+	}
+	return true, ""
+}
+
+func agentSessionDetails(sp runtime.Provider, sessionName string, running bool) (*sessionInfo, string, *time.Time) {
+	if !running {
+		return nil, "", nil
+	}
+
+	si := &sessionInfo{Name: sessionName}
+	var lastActivity *time.Time
+	if t, err := sp.GetLastActivity(sessionName); err == nil && !t.IsZero() {
+		si.LastActivity = &t
+		lastActivity = &t
+	}
+	si.Attached = sp.IsAttached(sessionName)
+	sessionID := ""
+	if id, err := sp.GetMeta(sessionName, "GC_SESSION_ID"); err == nil {
+		sessionID = strings.TrimSpace(id)
+	}
+	return si, sessionID, lastActivity
 }
 
 // humaHandleAgentCreate is the Huma-typed handler for POST /v0/agents.

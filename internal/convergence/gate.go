@@ -42,38 +42,17 @@ func GateManualResult() GateResult {
 // ParseGateConfig extracts gate configuration from convergence metadata.
 // Uses defaults for missing fields: timeout=5m, timeout_action=iterate.
 func ParseGateConfig(meta map[string]string) (GateConfig, error) {
-	mode := meta[FieldGateMode]
-	if mode == "" {
-		mode = GateModeManual
+	mode, err := gateMode(meta[FieldGateMode])
+	if err != nil {
+		return GateConfig{}, err
 	}
-
-	switch mode {
-	case GateModeManual, GateModeCondition, GateModeHybrid:
-		// valid
-	default:
-		return GateConfig{}, fmt.Errorf("parsing gate config: invalid gate mode %q", mode)
+	timeout, err := gateTimeout(meta[FieldGateTimeout])
+	if err != nil {
+		return GateConfig{}, err
 	}
-
-	timeout := DefaultGateTimeout
-	if raw, ok := meta[FieldGateTimeout]; ok && raw != "" {
-		d, valid := DecodeDuration(raw)
-		if !valid {
-			return GateConfig{}, fmt.Errorf("parsing gate config: invalid gate timeout %q", raw)
-		}
-		if d <= 0 {
-			return GateConfig{}, fmt.Errorf("parsing gate config: gate timeout must be positive, got %v", d)
-		}
-		timeout = d
-	}
-
-	timeoutAction := TimeoutActionIterate
-	if raw, ok := meta[FieldGateTimeoutAction]; ok && raw != "" {
-		switch raw {
-		case TimeoutActionIterate, TimeoutActionRetry, TimeoutActionManual, TimeoutActionTerminate:
-			timeoutAction = raw
-		default:
-			return GateConfig{}, fmt.Errorf("parsing gate config: invalid gate timeout action %q", raw)
-		}
+	timeoutAction, err := gateTimeoutAction(meta[FieldGateTimeoutAction])
+	if err != nil {
+		return GateConfig{}, err
 	}
 
 	return GateConfig{
@@ -82,6 +61,44 @@ func ParseGateConfig(meta map[string]string) (GateConfig, error) {
 		Timeout:       timeout,
 		TimeoutAction: timeoutAction,
 	}, nil
+}
+
+func gateMode(raw string) (string, error) {
+	if raw == "" {
+		return GateModeManual, nil
+	}
+	switch raw {
+	case GateModeManual, GateModeCondition, GateModeHybrid:
+		return raw, nil
+	default:
+		return "", fmt.Errorf("parsing gate config: invalid gate mode %q", raw)
+	}
+}
+
+func gateTimeout(raw string) (time.Duration, error) {
+	if raw == "" {
+		return DefaultGateTimeout, nil
+	}
+	timeout, valid := DecodeDuration(raw)
+	if !valid {
+		return 0, fmt.Errorf("parsing gate config: invalid gate timeout %q", raw)
+	}
+	if timeout <= 0 {
+		return 0, fmt.Errorf("parsing gate config: gate timeout must be positive, got %v", timeout)
+	}
+	return timeout, nil
+}
+
+func gateTimeoutAction(raw string) (string, error) {
+	if raw == "" {
+		return TimeoutActionIterate, nil
+	}
+	switch raw {
+	case TimeoutActionIterate, TimeoutActionRetry, TimeoutActionManual, TimeoutActionTerminate:
+		return raw, nil
+	default:
+		return "", fmt.Errorf("parsing gate config: invalid gate timeout action %q", raw)
+	}
 }
 
 // NeedsConditionExecution returns true if the gate mode requires running

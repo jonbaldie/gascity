@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/overlay"
@@ -19,13 +19,186 @@ import (
 	"github.com/gastownhall/gascity/internal/shellquote"
 )
 
-// Provider adapts [Tmux] to the [runtime.Provider] interface.
-type Provider struct {
-	tm       *Tmux
-	cfg      Config
-	cache    *StateCache
-	mu       sync.Mutex
-	workDirs map[string]string // session name → workDir (for CopyTo)
+func (t *Tmux) requiresHiddenAttachedInterrupt(target string) bool {
+	switch t.providerEnv(target) {
+	case "gemini":
+		return true
+	case "":
+		return t.targetLooksLikeProvider(target, "gemini")
+	default:
+		return false
+	}
+}
+
+func (t *Tmux) ensureHiddenAttachedClient(target string) error {
+	if t.IsSessionAttached(target) {
+		return nil
+	}
+
+	t.hiddenAttachMu.Lock()
+	if client := t.hiddenAttachClients[target]; client != nil {
+		t.hiddenAttachMu.Unlock()
+		return t.waitForHiddenAttachReady(target, client)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), hiddenAttachMaxLifetime)
+	cmdArgs := []string{"-u"}
+	if t.cfg.SocketName != "" {
+		cmdArgs = append(cmdArgs, "-L", t.cfg.SocketName)
+	}
+	cmdArgs = append(cmdArgs, "attach-session", "-t", target)
+	cmd := exec.CommandContext(ctx, "script", hiddenAttachScriptArgs(goruntime.GOOS, cmdArgs)...)
+	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		t.hiddenAttachMu.Unlock()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		cancel()
+		t.hiddenAttachMu.Unlock()
+		return err
+	}
+	client := &hiddenAttachClient{
+		cancel: cancel,
+		done:   make(chan error, 1),
+		stdin:  stdin,
+	}
+	if t.hiddenAttachClients == nil {
+		t.hiddenAttachClients = make(map[string]*hiddenAttachClient)
+	}
+	t.hiddenAttachClients[target] = client
+	t.hiddenAttachMu.Unlock()
+
+	go func() {
+		err := cmd.Wait()
+		_ = stdin.Close()
+		client.done <- err
+		close(client.done)
+		t.clearHiddenAttachClient(target, client)
+	}()
+
+	if err := t.waitForHiddenAttachReady(target, client); err != nil {
+		t.CloseHiddenAttachClient(target)
+		return err
+	}
+	return nil
+}
+
+func hiddenAttachScriptArgs(goos string, tmuxArgs []string) []string {
+	if goos == "darwin" {
+		args := []string{"-q", "/dev/null", "tmux"}
+		return append(args, tmuxArgs...)
+	}
+	return []string{"-qfc", "tmux " + shellquote.Join(tmuxArgs), "/dev/null"}
+}
+
+func (t *Tmux) hiddenAttachClient(target string) *hiddenAttachClient {
+	t.hiddenAttachMu.Lock()
+	defer t.hiddenAttachMu.Unlock()
+	return t.hiddenAttachClients[target]
+}
+
+func (t *Tmux) waitForHiddenAttachReady(target string, client *hiddenAttachClient) error {
+	deadline := time.Now().Add(hiddenAttachReadyTimeout)
+	for time.Now().Before(deadline) {
+		if t.IsSessionAttached(target) {
+			return nil
+		}
+		select {
+		case err, ok := <-client.done:
+			if !ok {
+				return fmt.Errorf("hidden tmux client exited before attaching")
+			}
+			if err != nil {
+				return fmt.Errorf("hidden tmux client exited before attaching: %w", err)
+			}
+			return fmt.Errorf("hidden tmux client exited before attaching")
+		default:
+		}
+		time.Sleep(hiddenAttachPollInterval)
+	}
+	return fmt.Errorf("timed out waiting for hidden tmux client to attach")
+}
+
+func (t *Tmux) clearHiddenAttachClient(target string, client *hiddenAttachClient) {
+	t.hiddenAttachMu.Lock()
+	defer t.hiddenAttachMu.Unlock()
+	if existing := t.hiddenAttachClients[target]; existing == client {
+		delete(t.hiddenAttachClients, target)
+	}
+}
+
+func (c *hiddenAttachClient) write(input []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err := c.stdin.Write(input)
+	return err
+}
+
+func hiddenAttachedKeyBytes(key string) ([]byte, bool) {
+	switch strings.TrimSpace(key) {
+	case "C-c":
+		return []byte{0x03}, true
+	case "C-u":
+		return []byte{0x15}, true
+	case "Enter":
+		return []byte{'\r'}, true
+	case "Escape":
+		return []byte{0x1b}, true
+	case "Up":
+		return []byte{0x1b, '[', 'A'}, true
+	case "Down":
+		return []byte{0x1b, '[', 'B'}, true
+	case "Right":
+		return []byte{0x1b, '[', 'C'}, true
+	case "Left":
+		return []byte{0x1b, '[', 'D'}, true
+	default:
+		return nil, false
+	}
+}
+
+func (t *Tmux) sendHiddenAttachedKeys(target string, keys ...string) (bool, error) {
+	client := t.hiddenAttachClient(target)
+	if client == nil {
+		return false, nil
+	}
+	for _, key := range keys {
+		seq, ok := hiddenAttachedKeyBytes(key)
+		if !ok {
+			return false, nil
+		}
+		if err := client.write(seq); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+func (t *Tmux) sendHiddenAttachedText(target, text string) (bool, error) {
+	client := t.hiddenAttachClient(target)
+	if client == nil {
+		return false, nil
+	}
+	if text == "" {
+		return true, nil
+	}
+	if err := client.write([]byte(text)); err != nil {
+		return true, err
+	}
+	if t.cfg.DebounceMs > 0 {
+		time.Sleep(time.Duration(t.cfg.DebounceMs) * time.Millisecond)
+	}
+	if err := client.write([]byte{'\r'}); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 var instanceTokenReader = rand.Reader
@@ -61,52 +234,72 @@ func NewProviderWithConfig(cfg Config) *Provider {
 // detection, command launch verification, permission warning dismissal,
 // and runtime readiness polling. Steps are conditional on Config fields
 // being set; an agent with no startup hints gets fire-and-forget.
-func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
-	var err error
-	cfg.Env, err = ensureInstanceToken(cfg.Env)
+func prepareStartConfig(cfg runtime.Config) (runtime.Config, error) {
+	env, err := ensureInstanceToken(cfg.Env)
 	if err != nil {
-		return fmt.Errorf("ensuring instance token: %w", err)
+		return runtime.Config{}, fmt.Errorf("ensuring instance token: %w", err)
 	}
-	cfg.Env = injectSessionRuntimeHintsEnv(cfg.Env, cfg)
+	cfg.Env = injectSessionRuntimeHintsEnv(env, cfg)
+	return cfg, nil
+}
 
-	// Store workDir for CopyTo.
-	if cfg.WorkDir != "" {
-		p.mu.Lock()
-		p.workDirs[name] = cfg.WorkDir
-		p.mu.Unlock()
+func (p *Provider) rememberStartWorkDir(name string, cfg runtime.Config) {
+	if cfg.WorkDir == "" {
+		return
 	}
+	p.mu.Lock()
+	p.workDirs[name] = cfg.WorkDir
+	p.mu.Unlock()
+}
 
-	// Copy overlays and CopyFiles before creating the tmux session.
-	// Local provider: files are on the same filesystem.
-	// V2 per-provider overlay support: CopyDirForProviders copies universal
-	// files then per-provider/<provider>/ slots for ProviderName plus any
-	// InstallAgentHooks entries (flattened).
-	overlayProviders := append([]string{cfg.ProviderName}, cfg.InstallAgentHooks...)
+func (p *Provider) stageStartFiles(cfg runtime.Config) error {
+	providers := append([]string{cfg.ProviderName}, cfg.InstallAgentHooks...)
 	if cfg.WorkDir != "" {
-		for _, od := range cfg.PackOverlayDirs {
-			if err := overlay.CopyDirForProviders(od, cfg.WorkDir, overlayProviders, io.Discard); err != nil {
-				return fmt.Errorf("copying pack overlay %s: %w", od, err)
+		for _, overlayDir := range cfg.PackOverlayDirs {
+			if err := overlay.CopyDirForProviders(overlayDir, cfg.WorkDir, providers, io.Discard); err != nil {
+				return fmt.Errorf("copying pack overlay %s: %w", overlayDir, err)
 			}
 		}
 	}
-	// Agent-level overlay (highest priority; merges known settings files, overwrites others).
 	if cfg.OverlayDir != "" && cfg.WorkDir != "" {
-		if err := overlay.CopyDirForProviders(cfg.OverlayDir, cfg.WorkDir, overlayProviders, io.Discard); err != nil {
+		if err := overlay.CopyDirForProviders(cfg.OverlayDir, cfg.WorkDir, providers, io.Discard); err != nil {
 			return fmt.Errorf("copying overlay %s: %w", cfg.OverlayDir, err)
 		}
 	}
-	for _, cf := range cfg.CopyFiles {
-		dst := cfg.WorkDir
-		if cf.RelDst != "" {
-			dst = filepath.Join(cfg.WorkDir, cf.RelDst)
-		}
-		// Skip if src and dst are the same path.
-		if absSrc, err := filepath.Abs(cf.Src); err == nil {
-			if absDst, err := filepath.Abs(dst); err == nil && absSrc == absDst {
-				continue
-			}
-		}
-		_ = overlay.CopyFileOrDir(cf.Src, dst, io.Discard)
+	for _, copyFile := range cfg.CopyFiles {
+		stageStartFile(cfg.WorkDir, copyFile)
+	}
+	return nil
+}
+
+func stageStartFile(workDir string, copyFile runtime.CopyEntry) {
+	dst := workDir
+	if copyFile.RelDst != "" {
+		dst = filepath.Join(workDir, copyFile.RelDst)
+	}
+	if samePath(copyFile.Src, dst) {
+		return
+	}
+	_ = overlay.CopyFileOrDir(copyFile.Src, dst, io.Discard)
+}
+
+func samePath(source, destination string) bool {
+	absSource, err := filepath.Abs(source)
+	if err != nil {
+		return false
+	}
+	absDestination, err := filepath.Abs(destination)
+	return err == nil && absSource == absDestination
+}
+
+func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
+	cfg, err := prepareStartConfig(cfg)
+	if err != nil {
+		return err
+	}
+	p.rememberStartWorkDir(name, cfg)
+	if err := p.stageStartFiles(cfg); err != nil {
+		return err
 	}
 
 	err = doStartSession(ctx, &tmuxStartOps{tm: p.tm}, name, cfg, p.cfg.SetupTimeout)
@@ -270,50 +463,73 @@ func (p *Provider) WaitForInterruptBoundary(ctx context.Context, name string, si
 
 // ResetInterruptedTurn discards the just-interrupted Gemini user turn without
 // restarting the session.
-func (p *Provider) ResetInterruptedTurn(ctx context.Context, name string) error {
-	if p.tm.requiresHiddenAttachedInterrupt(name) && !p.tm.IsSessionAttached(name) {
-		if err := p.tm.ensureHiddenAttachedClient(name); err != nil {
-			return fmt.Errorf("preparing detached gemini rewind: %w", err)
+func (p *Provider) prepareInterruptedTurn(name string) error {
+	if !p.tm.requiresHiddenAttachedInterrupt(name) || p.tm.IsSessionAttached(name) {
+		return nil
+	}
+	if err := p.tm.ensureHiddenAttachedClient(name); err != nil {
+		return fmt.Errorf("preparing detached gemini rewind: %w", err)
+	}
+	return nil
+}
+
+type interruptedTurnStep struct {
+	label string
+	run   func() error
+}
+
+func runInterruptedTurnSteps(steps []interruptedTurnStep) error {
+	for _, step := range steps {
+		if err := step.run(); err != nil {
+			if step.label == "" {
+				return err
+			}
+			return fmt.Errorf("%s: %w", step.label, err)
 		}
 	}
-	if err := p.NudgeNow(name, runtime.TextContent("/rewind")); err != nil {
-		return fmt.Errorf("opening gemini rewind: %w", err)
-	}
-	if err := p.waitForPane(ctx, name, geminiRewindDialogVisible); err != nil {
-		return fmt.Errorf("waiting for gemini rewind picker: %w", err)
-	}
-	if err := p.SendKeys(name, "Up"); err != nil {
-		return fmt.Errorf("selecting interrupted gemini turn: %w", err)
-	}
-	if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
-		return err
-	}
-	if err := p.SendKeys(name, "Enter"); err != nil {
-		return fmt.Errorf("opening gemini rewind confirmation: %w", err)
-	}
-	if err := p.waitForPane(ctx, name, geminiRewindConfirmationVisible); err != nil {
-		return fmt.Errorf("waiting for gemini rewind confirmation: %w", err)
-	}
+	return nil
+}
+
+func (p *Provider) captureInterruptedTurnConfirmation(name string) (string, error) {
 	pane, err := p.tm.CapturePane(name, 80)
 	if err != nil {
-		return fmt.Errorf("capturing gemini rewind confirmation: %w", err)
+		return "", fmt.Errorf("capturing gemini rewind confirmation: %w", err)
+	}
+	return pane, nil
+}
+
+func (p *Provider) ResetInterruptedTurn(ctx context.Context, name string) error {
+	if err := p.prepareInterruptedTurn(name); err != nil {
+		return err
+	}
+	if err := runInterruptedTurnSteps([]interruptedTurnStep{
+		{"opening gemini rewind", func() error { return p.NudgeNow(name, runtime.TextContent("/rewind")) }},
+		{"waiting for gemini rewind picker", func() error { return p.waitForPane(ctx, name, geminiRewindDialogVisible) }},
+		{"selecting interrupted gemini turn", func() error { return p.SendKeys(name, "Up") }},
+		{"", func() error { return sleepWithContext(ctx, 100*time.Millisecond) }},
+		{"opening gemini rewind confirmation", func() error { return p.SendKeys(name, "Enter") }},
+		{"waiting for gemini rewind confirmation", func() error { return p.waitForPane(ctx, name, geminiRewindConfirmationVisible) }},
+	}); err != nil {
+		return err
+	}
+	pane, err := p.captureInterruptedTurnConfirmation(name)
+	if err != nil {
+		return err
 	}
 	if !strings.Contains(pane, "No code changes to revert.") {
-		if err := p.SendKeys(name, "Down"); err != nil {
-			return fmt.Errorf("choosing gemini rewind-only action: %w", err)
-		}
-		if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
+		if err := runInterruptedTurnSteps([]interruptedTurnStep{
+			{"choosing gemini rewind-only action", func() error { return p.SendKeys(name, "Down") }},
+			{"", func() error { return sleepWithContext(ctx, 100*time.Millisecond) }},
+		}); err != nil {
 			return err
 		}
 	}
-	if err := p.SendKeys(name, "Enter"); err != nil {
-		return fmt.Errorf("confirming gemini rewind: %w", err)
-	}
-	if err := p.waitForPane(ctx, name, geminiRewindComplete); err != nil {
-		return fmt.Errorf("waiting for gemini rewind completion: %w", err)
-	}
-	if err := p.tm.WaitForIdle(ctx, name, 10*time.Second); err != nil {
-		return fmt.Errorf("waiting for gemini prompt after rewind: %w", err)
+	if err := runInterruptedTurnSteps([]interruptedTurnStep{
+		{"confirming gemini rewind", func() error { return p.SendKeys(name, "Enter") }},
+		{"waiting for gemini rewind completion", func() error { return p.waitForPane(ctx, name, geminiRewindComplete) }},
+		{"waiting for gemini prompt after rewind", func() error { return p.tm.WaitForIdle(ctx, name, 10*time.Second) }},
+	}); err != nil {
+		return err
 	}
 	return nil
 }
@@ -346,32 +562,38 @@ func (p *Provider) Nudge(name string, content []runtime.ContentBlock) error {
 }
 
 // NudgeNow sends a message immediately without performing a wait-idle check.
-func (p *Provider) NudgeNow(name string, content []runtime.ContentBlock) error {
-	var parts []string
-	for _, b := range content {
-		switch b.Type {
-		case "file_path":
-			if b.Path != "" {
-				base := filepath.Base(b.Path)
-				if _, err := os.Stat(b.Path); err != nil {
-					parts = append(parts, "[File not found: ./"+base+"]")
-				} else if err := p.CopyTo(name, b.Path, base); err != nil {
-					parts = append(parts, "[File staging failed: ./"+base+": "+err.Error()+"]")
-				} else {
-					parts = append(parts, "[File staged: ./"+base+"]")
-				}
-			}
-		default: // "text"
-			if b.Text != "" {
-				parts = append(parts, b.Text)
-			}
+
+func (p *Provider) nudgeContentPart(name string, block runtime.ContentBlock) (string, bool) {
+	if block.Type != "file_path" {
+		if block.Text == "" {
+			return "", false
+		}
+		return block.Text, true
+	}
+	if block.Path == "" {
+		return "", false
+	}
+	base := filepath.Base(block.Path)
+	if _, err := os.Stat(block.Path); err != nil {
+		return "[File not found: ./" + base + "]", true
+	}
+	if err := p.CopyTo(name, block.Path, base); err != nil {
+		return "[File staging failed: ./" + base + ": " + err.Error() + "]", true
+	}
+	return "[File staged: ./" + base + "]", true
+}
+
+func (p *Provider) nudgeMessage(name string, content []runtime.ContentBlock) string {
+	parts := make([]string, 0, len(content))
+	for _, block := range content {
+		if part, ok := p.nudgeContentPart(name, block); ok {
+			parts = append(parts, part)
 		}
 	}
-	message := strings.Join(parts, "\n")
-	if message == "" {
-		return nil
-	}
+	return strings.Join(parts, "\n")
+}
 
+func (p *Provider) sendNudgeMessage(name, message string) error {
 	if used, err := p.tm.sendHiddenAttachedText(name, message); used {
 		if err != nil {
 			return err
@@ -384,6 +606,14 @@ func (p *Provider) NudgeNow(name string, content []runtime.ContentBlock) error {
 		return nil
 	}
 	return err
+}
+
+func (p *Provider) NudgeNow(name string, content []runtime.ContentBlock) error {
+	message := p.nudgeMessage(name, content)
+	if message == "" {
+		return nil
+	}
+	return p.sendNudgeMessage(name, message)
 }
 
 // SetMeta stores a key-value pair in the named session's tmux environment.
@@ -559,18 +789,18 @@ func (p *Provider) Tmux() *Tmux {
 // startOps abstracts tmux operations needed by the startup sequence.
 // This enables unit testing without a real tmux server.
 type startOps interface {
-	createSession(name, workDir, command string, env map[string]string) error
-	isSessionRunning(name string) bool
-	isRuntimeRunning(name string, processNames []string) bool
-	killSession(name string) error
-	waitForCommand(ctx context.Context, name string, timeout time.Duration) error
-	acceptStartupDialogs(ctx context.Context, name string) error
-	waitForReady(ctx context.Context, name string, rc *RuntimeConfig, timeout time.Duration) error
-	hasSession(name string) (bool, error)
-	sendKeys(name, text string) error
-	setRemainOnExit(name string) error
-	setAutoRespawnHook(name string) error
-	runSetupCommand(ctx context.Context, cmd string, env map[string]string, timeout time.Duration) error
+	createSession(_ string, _ string, _ string, _ map[string]string) error
+	isSessionRunning(_ string) bool
+	isRuntimeRunning(_ string, _ []string) bool
+	killSession(_ string) error
+	waitForCommand(_ context.Context, _ string, _ time.Duration) error
+	acceptStartupDialogs(_ context.Context, _ string) error
+	waitForReady(_ context.Context, _ string, _ *RuntimeConfig, _ time.Duration) error
+	hasSession(_ string) (bool, error)
+	sendKeys(_ string, _ string) error
+	setRemainOnExit(_ string) error
+	setAutoRespawnHook(_ string) error
+	runSetupCommand(_ context.Context, _ string, _ map[string]string, _ time.Duration) error
 }
 
 // tmuxStartOps adapts [*Tmux] to the [startOps] interface.
@@ -646,12 +876,10 @@ func (o *tmuxStartOps) runSetupCommand(ctx context.Context, cmd string, env map[
 // Testable via fakeStartOps without a real tmux server.
 // The setupTimeout parameter controls the per-command timeout for
 // session_setup, session_setup_script, and pre_start commands.
-func doStartSession(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
+func prepareStartSession(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	// Step 0: Run pre-start commands (directory/worktree preparation).
 	if err := runPreStart(ctx, ops, name, cfg, setupTimeout); err != nil {
 		return fmt.Errorf("running pre_start: %w", err)
 	}
@@ -659,79 +887,74 @@ func doStartSession(ctx context.Context, ops startOps, name string, cfg runtime.
 		return err
 	}
 
-	// Step 1: Ensure fresh session (zombie detection).
 	if err := ensureFreshSession(ops, name, cfg); err != nil {
 		return err
 	}
-
-	// Enable remain-on-exit for crash forensics. Best-effort.
 	_ = ops.setRemainOnExit(name)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	// Enable auto-respawn on crash. Best-effort.
 	_ = ops.setAutoRespawnHook(name)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	hasHints := cfg.ReadyPromptPrefix != "" || cfg.ReadyDelayMs > 0 ||
+	return nil
+}
+
+func startSessionHasHints(cfg runtime.Config) bool {
+	return cfg.ReadyPromptPrefix != "" || cfg.ReadyDelayMs > 0 ||
 		len(cfg.ProcessNames) > 0 || cfg.EmitsPermissionWarning ||
 		cfg.Nudge != "" || len(cfg.PreStart) > 0 || len(cfg.SessionSetup) > 0 || cfg.SessionSetupScript != "" ||
 		len(cfg.SessionLive) > 0
+}
 
-	if !hasHints {
-		// Fire-and-forget: caller may SendImmediate before the agent is
-		// fully interactive. This is an accepted narrow race — it only
-		// occurs when no readiness hints are configured, and the message
-		// lands in tmux scrollback where the agent picks it up at its
-		// next turn boundary.
+func waitForStartCommand(ctx context.Context, ops startOps, name string, cfg runtime.Config) error {
+	if len(cfg.ProcessNames) == 0 {
 		return nil
 	}
+	_ = ops.waitForCommand(ctx, name, 30*time.Second)
+	return ctx.Err()
+}
 
-	// Step 2: Wait for agent command to appear (not still in shell).
-	if len(cfg.ProcessNames) > 0 {
-		_ = ops.waitForCommand(ctx, name, 30*time.Second) // best-effort, non-fatal
-		if err := ctx.Err(); err != nil {
+func acceptStartDialogs(ctx context.Context, ops startOps, name string, cfg runtime.Config) error {
+	if len(cfg.ProcessNames) == 0 && !cfg.EmitsPermissionWarning {
+		return nil
+	}
+	_ = ops.acceptStartupDialogs(ctx, name)
+	return ctx.Err()
+}
+
+func waitForStartReady(ctx context.Context, ops startOps, name string, cfg runtime.Config) error {
+	if cfg.ReadyPromptPrefix == "" && cfg.ReadyDelayMs <= 0 {
+		return nil
+	}
+	rc := &RuntimeConfig{Tmux: &RuntimeTmuxConfig{
+		ReadyPromptPrefix: cfg.ReadyPromptPrefix,
+		ReadyDelayMs:      cfg.ReadyDelayMs,
+		ProcessNames:      cfg.ProcessNames,
+	}}
+	_ = ops.waitForReady(ctx, name, rc, 60*time.Second)
+	return ctx.Err()
+}
+
+func runStartReadiness(ctx context.Context, ops startOps, name string, cfg runtime.Config) error {
+	steps := []func() error{
+		func() error { return waitForStartCommand(ctx, ops, name, cfg) },
+		func() error { return acceptStartDialogs(ctx, ops, name, cfg) },
+		func() error { return waitForStartReady(ctx, ops, name, cfg) },
+		func() error { return acceptStartDialogs(ctx, ops, name, cfg) },
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	// Step 3: Accept startup dialogs (workspace trust + bypass permissions).
-	// Always attempted when process names are set, since any Claude-like
-	// agent may show a trust dialog regardless of EmitsPermissionWarning.
-	if len(cfg.ProcessNames) > 0 || cfg.EmitsPermissionWarning {
-		_ = ops.acceptStartupDialogs(ctx, name) // best-effort
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	// Step 4: Wait for runtime readiness.
-	if cfg.ReadyPromptPrefix != "" || cfg.ReadyDelayMs > 0 {
-		rc := &RuntimeConfig{Tmux: &RuntimeTmuxConfig{
-			ReadyPromptPrefix: cfg.ReadyPromptPrefix,
-			ReadyDelayMs:      cfg.ReadyDelayMs,
-			ProcessNames:      cfg.ProcessNames,
-		}}
-		_ = ops.waitForReady(ctx, name, rc, 60*time.Second) // best-effort
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	// Some CLIs surface trust or permissions dialogs only after their initial
-	// ready screen. Re-run dialog acceptance after readiness so late dialogs do
-	// not strand the session in an unusable startup state.
-	if len(cfg.ProcessNames) > 0 || cfg.EmitsPermissionWarning {
-		_ = ops.acceptStartupDialogs(ctx, name) // best-effort
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
-	// Step 5: Verify session survived startup.
+func verifyStartSession(ops startOps, name string) error {
 	alive, err := ops.hasSession(name)
 	if err != nil {
 		return fmt.Errorf("verifying session: %w", err)
@@ -739,14 +962,18 @@ func doStartSession(ctx context.Context, ops startOps, name string, cfg runtime.
 	if !alive {
 		return fmt.Errorf("session %q died during startup", name)
 	}
+	return nil
+}
 
-	// Step 5.5: Run session setup commands and script.
+func runStartSetup(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	runSessionSetup(ctx, ops, name, cfg, os.Stderr, setupTimeout)
+	return nil
+}
 
-	// Step 6: Send nudge text if configured.
+func runStartFinalization(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -754,13 +981,31 @@ func doStartSession(ctx context.Context, ops startOps, name string, cfg runtime.
 		_ = ops.sendKeys(name, cfg.Nudge) // best-effort
 	}
 
-	// Step 6.5: Run session_live commands (idempotent, re-applicable).
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	runSessionLive(ctx, ops, name, cfg, os.Stderr, setupTimeout)
 
 	return nil
+}
+
+func doStartSession(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
+	if err := prepareStartSession(ctx, ops, name, cfg, setupTimeout); err != nil {
+		return err
+	}
+	if !startSessionHasHints(cfg) {
+		return nil
+	}
+	if err := runStartReadiness(ctx, ops, name, cfg); err != nil {
+		return err
+	}
+	if err := verifyStartSession(ops, name); err != nil {
+		return err
+	}
+	if err := runStartSetup(ctx, ops, name, cfg, setupTimeout); err != nil {
+		return err
+	}
+	return runStartFinalization(ctx, ops, name, cfg, setupTimeout)
 }
 
 // runSessionSetup runs session_setup commands then session_setup_script.
@@ -847,80 +1092,83 @@ func runPreStart(ctx context.Context, ops startOps, _ string, cfg runtime.Config
 // (~2KB) so large prompts cause "command too long" errors.
 const maxInlinePromptLen = 1024
 
-func ensureFreshSession(ops startOps, name string, cfg runtime.Config) error {
+func buildSessionCommand(cfg runtime.Config, name string) (string, string, error) {
 	fullCommand := cfg.Command
 	promptFile := ""
-	if cfg.PromptSuffix != "" {
-		if len(cfg.PromptSuffix) > maxInlinePromptLen {
-			// Large prompt — write to temp file and use $(cat ...) expansion
-			// inside the tmux session's shell to avoid the protocol limit and
-			// prevent the quoted prompt from leaking into the exec command
-			// line (which triggers ENAMETOOLONG / exit 126 when the total
-			// command overflows kernel argv/exec buffers).
-			var err error
-			promptFile, err = writePromptFile(cfg.WorkDir, name, cfg.PromptSuffix)
-			if err != nil {
-				// No silent fallback: the inline path would produce the
-				// "File name too long" tmux pane death that this helper
-				// exists to prevent. Surface the failure so the reconciler
-				// records it and the operator can diagnose the cause.
-				return fmt.Errorf("writing prompt temp file for session %q: %w", name, err)
-			}
-			fullCommand = longPromptCommand(cfg.Command, cfg.PromptFlag, promptFile)
-		} else {
-			if cfg.PromptFlag != "" {
-				fullCommand = fullCommand + " " + cfg.PromptFlag + " " + cfg.PromptSuffix
-			} else {
-				fullCommand = fullCommand + " " + cfg.PromptSuffix
-			}
+	if cfg.PromptSuffix == "" {
+		return fullCommand, promptFile, nil
+	}
+	if len(cfg.PromptSuffix) > maxInlinePromptLen {
+		var err error
+		promptFile, err = writePromptFile(cfg.WorkDir, name, cfg.PromptSuffix)
+		if err != nil {
+			return "", "", fmt.Errorf("writing prompt temp file for session %q: %w", name, err)
 		}
+		return longPromptCommand(cfg.Command, cfg.PromptFlag, promptFile), promptFile, nil
 	}
-	err := ops.createSession(name, cfg.WorkDir, fullCommand, cfg.Env)
-	if err == nil {
-		return nil // created successfully
+	if cfg.PromptFlag != "" {
+		fullCommand += " " + cfg.PromptFlag + " " + cfg.PromptSuffix
+	} else {
+		fullCommand += " " + cfg.PromptSuffix
 	}
+	return fullCommand, promptFile, nil
+}
+
+func createSessionWithRetry(ops startOps, name, command string, cfg runtime.Config) error {
+	err := ops.createSession(name, cfg.WorkDir, command, cfg.Env)
 	if errors.Is(err, ErrNoServer) {
 		time.Sleep(50 * time.Millisecond)
-		err = ops.createSession(name, cfg.WorkDir, fullCommand, cfg.Env)
-		if err == nil {
-			return nil
-		}
+		err = ops.createSession(name, cfg.WorkDir, command, cfg.Env)
+	}
+	return err
+}
+
+func recycleDeadSession(ops startOps, name, command, promptFile string, cfg runtime.Config) (bool, error) {
+	if ops.isSessionRunning(name) {
+		return false, nil
+	}
+	if err := ops.killSession(name); err != nil {
+		return true, fmt.Errorf("killing dead session: %w", err)
+	}
+	if err := recreateSessionAfterCleanup(ops, name, cfg.WorkDir, command, cfg.Env, promptFile); err != nil {
+		return true, fmt.Errorf("creating session after dead-session cleanup: %w", err)
+	}
+	return true, nil
+}
+
+func recycleZombieSession(ops startOps, name, command, promptFile string, cfg runtime.Config) error {
+	if err := ops.killSession(name); err != nil {
+		return fmt.Errorf("killing zombie session: %w", err)
+	}
+	if err := recreateSessionAfterCleanup(ops, name, cfg.WorkDir, command, cfg.Env, promptFile); err != nil {
+		return fmt.Errorf("creating session after zombie cleanup: %w", err)
+	}
+	return nil
+}
+
+func handleExistingSession(ops startOps, name, command, promptFile string, cfg runtime.Config) error {
+	if recycled, err := recycleDeadSession(ops, name, command, promptFile, cfg); recycled {
+		return err
+	}
+	if len(cfg.ProcessNames) == 0 || ops.isRuntimeRunning(name, cfg.ProcessNames) {
+		return fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name)
+	}
+	return recycleZombieSession(ops, name, command, promptFile, cfg)
+}
+
+func ensureFreshSession(ops startOps, name string, cfg runtime.Config) error {
+	fullCommand, promptFile, err := buildSessionCommand(cfg, name)
+	if err != nil {
+		return err
+	}
+	err = createSessionWithRetry(ops, name, fullCommand, cfg)
+	if err == nil {
+		return nil
 	}
 	if !errors.Is(err, ErrSessionExists) {
 		return cleanupPromptFileOnError(promptFile, fmt.Errorf("creating session: %w", err))
 	}
-
-	// Session exists but the pane is already dead (e.g. remain-on-exit corpse).
-	// Safe to recycle even when ProcessNames are unavailable.
-	if !ops.isSessionRunning(name) {
-		if err := ops.killSession(name); err != nil {
-			return cleanupPromptFileOnError(promptFile, fmt.Errorf("killing dead session: %w", err))
-		}
-		if err := recreateSessionAfterCleanup(ops, name, cfg.WorkDir, fullCommand, cfg.Env, promptFile); err != nil {
-			return cleanupPromptFileOnError(promptFile, fmt.Errorf("creating session after dead-session cleanup: %w", err))
-		}
-		return nil
-	}
-
-	// Session exists — without process names we can't distinguish a zombie
-	// from a healthy session, so treat it as a duplicate.
-	if len(cfg.ProcessNames) == 0 {
-		return cleanupPromptFileOnError(promptFile, fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name))
-	}
-
-	// We have process names — check if the agent is alive.
-	if ops.isRuntimeRunning(name, cfg.ProcessNames) {
-		return cleanupPromptFileOnError(promptFile, fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name))
-	}
-
-	// Zombie: tmux alive but agent dead. Kill and recreate.
-	if err := ops.killSession(name); err != nil {
-		return cleanupPromptFileOnError(promptFile, fmt.Errorf("killing zombie session: %w", err))
-	}
-	if err := recreateSessionAfterCleanup(ops, name, cfg.WorkDir, fullCommand, cfg.Env, promptFile); err != nil {
-		return cleanupPromptFileOnError(promptFile, fmt.Errorf("creating session after zombie cleanup: %w", err))
-	}
-	return nil
+	return cleanupPromptFileOnError(promptFile, handleExistingSession(ops, name, fullCommand, promptFile, cfg))
 }
 
 func longPromptCommand(command, promptFlag, promptFile string) string {

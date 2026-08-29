@@ -10,6 +10,29 @@ import (
 	"time"
 )
 
+type cacheIndexState struct {
+	beads       map[string]Bead
+	deps        map[string][]Dep
+	dirty       map[string]struct{}
+	beadSeq     map[string]uint64
+	deletedSeq  map[string]uint64
+	mutationSeq uint64
+}
+
+type cacheHealthState struct {
+	state        cacheState
+	lastFreshAt  time.Time
+	reconciling  atomic.Bool
+	syncFailures int
+	stats        CacheStats
+}
+
+type cacheHookState struct {
+	onChange func(eventType, beadID string, payload json.RawMessage)
+	cancelFn context.CancelFunc
+	problemf func(string)
+}
+
 // CachingStore wraps a BdStore with an in-memory cache.
 // Reads are served from memory when the cache is live. Writes pass
 // through to the backing store and update the cache on success.
@@ -23,23 +46,18 @@ import (
 // Only wraps BdStore because the event hook path requires dolt/bd.
 type CachingStore struct {
 	backing Store // runtime: always *BdStore; tests may use MemStore
+	mu      sync.RWMutex
+	cacheIndexState
+	cacheHealthState
+	cacheHookState
+}
 
-	mu          sync.RWMutex
-	beads       map[string]Bead
-	deps        map[string][]Dep
-	dirty       map[string]struct{}
-	beadSeq     map[string]uint64
-	deletedSeq  map[string]uint64
-	state       cacheState
-	lastFreshAt time.Time
-	mutationSeq uint64
-
-	reconciling  atomic.Bool
-	syncFailures int
-	stats        CacheStats
-	onChange     func(eventType, beadID string, payload json.RawMessage)
-	cancelFn     context.CancelFunc
-	problemf     func(string)
+var _ = (*CachingStore).noteMutationLocked
+var _ = func(c *CachingStore) bool { return c.reconciling.Load() }
+var _ = func(c *CachingStore) {
+	_ = c.cacheIndexState
+	_ = c.cacheHealthState
+	_ = c.cacheHookState
 }
 
 type cacheState int
@@ -95,15 +113,19 @@ func NewCachingStoreForTest(backing Store, onChange func(eventType, beadID strin
 
 func newCachingStore(backing Store, onChange func(eventType, beadID string, payload json.RawMessage)) *CachingStore {
 	return &CachingStore{
-		backing:    backing,
-		beads:      make(map[string]Bead),
-		deps:       make(map[string][]Dep),
-		dirty:      make(map[string]struct{}),
-		beadSeq:    make(map[string]uint64),
-		deletedSeq: make(map[string]uint64),
-		onChange:   onChange,
-		problemf: func(msg string) {
-			log.Printf("beads cache: %s", msg)
+		backing: backing,
+		cacheIndexState: cacheIndexState{
+			beads:      make(map[string]Bead),
+			deps:       make(map[string][]Dep),
+			dirty:      make(map[string]struct{}),
+			beadSeq:    make(map[string]uint64),
+			deletedSeq: make(map[string]uint64),
+		},
+		cacheHookState: cacheHookState{
+			onChange: onChange,
+			problemf: func(msg string) {
+				log.Printf("beads cache: %s", msg)
+			},
 		},
 	}
 }
@@ -169,30 +191,9 @@ func (c *CachingStore) Prime(_ context.Context) error {
 	startSeq := c.mutationSeq
 	c.mu.RUnlock()
 
-	var all []Bead
-	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		all, err = c.backing.List(ListQuery{AllowScan: true}) // active beads only (default)
-		if err == nil {
-			break
-		}
-		c.recordProblem(fmt.Sprintf("prime cache attempt %d/3", attempt), err)
-		if attempt < 3 {
-			time.Sleep(time.Duration(attempt*5) * time.Second)
-		}
-	}
+	beadMap, depMap, err := c.primeSnapshot()
 	if err != nil {
-		return fmt.Errorf("prime list: %w", err)
-	}
-
-	beadMap := make(map[string]Bead, len(all))
-	for _, b := range all {
-		beadMap[b.ID] = cloneBead(b)
-	}
-
-	depMap, depErr := c.fetchDepsForIDs(beadIDs(beadMap))
-	if depErr != nil {
-		c.recordProblem("prime dep cache", depErr)
+		return err
 	}
 
 	now := time.Now()
@@ -226,6 +227,35 @@ func (c *CachingStore) Prime(_ context.Context) error {
 	c.markFreshLocked(now)
 	c.updateStatsLocked()
 	return nil
+}
+
+func (c *CachingStore) primeSnapshot() (map[string]Bead, map[string][]Dep, error) {
+	var all []Bead
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		all, err = c.backing.List(ListQuery{AllowScan: true}) // active beads only (default)
+		if err == nil {
+			break
+		}
+		c.recordProblem(fmt.Sprintf("prime cache attempt %d/3", attempt), err)
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt*5) * time.Second)
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("prime list: %w", err)
+	}
+
+	beadMap := make(map[string]Bead, len(all))
+	for _, b := range all {
+		beadMap[b.ID] = cloneBead(b)
+	}
+
+	depMap, depErr := c.fetchDepsForIDs(beadIDs(beadMap))
+	if depErr != nil {
+		c.recordProblem("prime dep cache", depErr)
+	}
+	return beadMap, depMap, nil
 }
 
 // StartReconciler launches watchdog reconciliation. Cancel ctx to stop.

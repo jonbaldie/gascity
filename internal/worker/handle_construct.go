@@ -13,7 +13,28 @@ func NewSessionHandle(cfg SessionHandleConfig) (*SessionHandle, error) {
 		return nil, fmt.Errorf("%w: manager is required", ErrHandleConfig)
 	}
 
-	spec := cloneSessionSpec(cfg.Session)
+	spec := normalizeSessionHandleSpec(cfg.Session)
+	if err := validateSessionHandleSpec(spec); err != nil {
+		return nil, err
+	}
+	searchPaths := append([]string(nil), cfg.SearchPaths...)
+	adapter := sessionHandleAdapter(cfg.Adapter, searchPaths)
+	recorder := sessionHandleRecorder(cfg.Recorder)
+
+	handle := &SessionHandle{
+		manager:     cfg.Manager,
+		adapter:     adapter,
+		recorder:    recorder,
+		searchPaths: searchPaths,
+		session:     spec,
+		sessionID:   strings.TrimSpace(spec.ID),
+	}
+	markSessionHandleFields(handle)
+	return handle, nil
+}
+
+func normalizeSessionHandleSpec(input SessionSpec) SessionSpec {
+	spec := cloneSessionSpec(input)
 	if spec.Provider == "" {
 		spec.Provider = profileFamily(spec.Profile)
 	}
@@ -23,47 +44,53 @@ func NewSessionHandle(cfg SessionHandleConfig) (*SessionHandle, error) {
 	if spec.Title == "" {
 		spec.Title = spec.Template
 	}
-	if spec.Metadata == nil {
-		spec.Metadata = map[string]string{}
-	} else {
-		spec.Metadata = cloneStringMap(spec.Metadata)
-	}
-	if strings.TrimSpace(spec.Metadata["session_origin"]) == "" {
-		spec.Metadata["session_origin"] = "worker"
-	}
-	if spec.Profile != "" && strings.TrimSpace(spec.Metadata["worker_profile"]) == "" {
-		spec.Metadata["worker_profile"] = string(spec.Profile)
-	}
-	applyCanonicalProfileIdentityMetadata(spec.Profile, spec.Metadata)
-	if spec.ID == "" {
-		switch {
-		case strings.TrimSpace(spec.Template) == "":
-			return nil, fmt.Errorf("%w: template is required", ErrHandleConfig)
-		case strings.TrimSpace(spec.WorkDir) == "":
-			return nil, fmt.Errorf("%w: work_dir is required", ErrHandleConfig)
-		case strings.TrimSpace(spec.Provider) == "":
-			return nil, fmt.Errorf("%w: provider is required", ErrHandleConfig)
-		}
-	}
+	spec.Metadata = normalizeSessionHandleMetadata(spec)
+	return spec
+}
 
-	adapter := cfg.Adapter
-	searchPaths := append([]string(nil), cfg.SearchPaths...)
+func normalizeSessionHandleMetadata(spec SessionSpec) map[string]string {
+	metadata := cloneStringMap(spec.Metadata)
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
+	if strings.TrimSpace(metadata["session_origin"]) == "" {
+		metadata["session_origin"] = "worker"
+	}
+	if spec.Profile != "" && strings.TrimSpace(metadata["worker_profile"]) == "" {
+		metadata["worker_profile"] = string(spec.Profile)
+	}
+	applyCanonicalProfileIdentityMetadata(spec.Profile, metadata)
+	return metadata
+}
+
+func validateSessionHandleSpec(spec SessionSpec) error {
+	if spec.ID != "" {
+		return nil
+	}
+	switch {
+	case strings.TrimSpace(spec.Template) == "":
+		return fmt.Errorf("%w: template is required", ErrHandleConfig)
+	case strings.TrimSpace(spec.WorkDir) == "":
+		return fmt.Errorf("%w: work_dir is required", ErrHandleConfig)
+	case strings.TrimSpace(spec.Provider) == "":
+		return fmt.Errorf("%w: provider is required", ErrHandleConfig)
+	default:
+		return nil
+	}
+}
+
+func sessionHandleAdapter(adapter SessionLogAdapter, searchPaths []string) SessionLogAdapter {
 	if len(adapter.SearchPaths) == 0 {
 		adapter.SearchPaths = append([]string(nil), searchPaths...)
 	}
-	recorder := cfg.Recorder
-	if recorder == nil {
-		recorder = events.Discard
-	}
+	return adapter
+}
 
-	return &SessionHandle{
-		manager:     cfg.Manager,
-		adapter:     adapter,
-		recorder:    recorder,
-		searchPaths: searchPaths,
-		session:     spec,
-		sessionID:   strings.TrimSpace(spec.ID),
-	}, nil
+func sessionHandleRecorder(recorder events.Recorder) events.Recorder {
+	if recorder == nil {
+		return events.Discard
+	}
+	return recorder
 }
 
 func applyCanonicalProfileIdentityMetadata(profile Profile, metadata map[string]string) {

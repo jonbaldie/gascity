@@ -75,80 +75,83 @@ func ApplyAdvice(steps []*Step, advice []*AdviceRule) []*Step {
 // steps they themselves inserted.
 func applyAdviceWithGuard(steps []*Step, advice []*AdviceRule, originalIDs map[string]bool) []*Step {
 	result := make([]*Step, 0, len(steps)*2) // Pre-allocate for insertions
-
 	for _, step := range steps {
-		// Skip steps not in original set
 		if !originalIDs[step.ID] {
 			result = append(result, step)
 			continue
 		}
-		// Find matching advice rules for this step
-		var beforeSteps []*Step
-		var afterSteps []*Step
+		result = append(result, adviceStepsForTarget(step, advice)...)
+	}
+	return result
+}
 
-		for _, rule := range advice {
-			if !MatchGlob(rule.Target, step.ID) {
-				continue
-			}
+func adviceStepsForTarget(step *Step, advice []*AdviceRule) []*Step {
+	beforeSteps, afterSteps := collectAdviceSteps(step, advice)
+	chainBeforeAdviceSteps(beforeSteps)
+	clonedStep := cloneStep(step)
+	if len(beforeSteps) > 0 {
+		clonedStep.Needs = appendUnique(clonedStep.Needs, beforeSteps[len(beforeSteps)-1].ID)
+	}
+	if len(step.Children) > 0 {
+		clonedStep.Children = ApplyAdvice(step.Children, advice)
+	}
+	result := append([]*Step{}, beforeSteps...)
+	result = append(result, clonedStep)
+	return appendAfterAdviceSteps(result, afterSteps, step.ID)
+}
 
-			// Collect before steps
-			if rule.Before != nil {
-				beforeSteps = append(beforeSteps, adviceStepToStep(rule.Before, step))
-			}
-			if rule.Around != nil {
-				for _, as := range rule.Around.Before {
-					beforeSteps = append(beforeSteps, adviceStepToStep(as, step))
-				}
-			}
-
-			// Collect after steps
-			if rule.After != nil {
-				afterSteps = append(afterSteps, adviceStepToStep(rule.After, step))
-			}
-			if rule.Around != nil {
-				for _, as := range rule.Around.After {
-					afterSteps = append(afterSteps, adviceStepToStep(as, step))
-				}
-			}
+func collectAdviceSteps(step *Step, advice []*AdviceRule) ([]*Step, []*Step) {
+	var beforeSteps, afterSteps []*Step
+	for _, rule := range advice {
+		if !MatchGlob(rule.Target, step.ID) {
+			continue
 		}
+		beforeSteps = appendAdviceBefore(beforeSteps, rule, step)
+		afterSteps = appendAdviceAfter(afterSteps, rule, step)
+	}
+	return beforeSteps, afterSteps
+}
 
-		// Insert before steps
-		result = append(result, beforeSteps...)
-
-		// Clone the original step and update its dependencies
-		clonedStep := cloneStep(step)
-
-		// If there are before steps, the original step needs to depend on the last before step
-		if len(beforeSteps) > 0 {
-			lastBefore := beforeSteps[len(beforeSteps)-1]
-			clonedStep.Needs = appendUnique(clonedStep.Needs, lastBefore.ID)
-		}
-
-		// Chain before steps together
-		for i := 1; i < len(beforeSteps); i++ {
-			beforeSteps[i].Needs = appendUnique(beforeSteps[i].Needs, beforeSteps[i-1].ID)
-		}
-
-		result = append(result, clonedStep)
-
-		// Insert after steps and chain them
-		for i, as := range afterSteps {
-			if i == 0 {
-				// First after step depends on the original step
-				as.Needs = appendUnique(as.Needs, step.ID)
-			} else {
-				// Subsequent after steps chain to previous
-				as.Needs = appendUnique(as.Needs, afterSteps[i-1].ID)
-			}
-			result = append(result, as)
-		}
-
-		// Recursively apply advice to children
-		if len(step.Children) > 0 {
-			clonedStep.Children = ApplyAdvice(step.Children, advice)
+func appendAdviceBefore(steps []*Step, rule *AdviceRule, target *Step) []*Step {
+	if rule.Before != nil {
+		steps = append(steps, adviceStepToStep(rule.Before, target))
+	}
+	if rule.Around != nil {
+		for _, adviceStep := range rule.Around.Before {
+			steps = append(steps, adviceStepToStep(adviceStep, target))
 		}
 	}
+	return steps
+}
 
+func appendAdviceAfter(steps []*Step, rule *AdviceRule, target *Step) []*Step {
+	if rule.After != nil {
+		steps = append(steps, adviceStepToStep(rule.After, target))
+	}
+	if rule.Around != nil {
+		for _, adviceStep := range rule.Around.After {
+			steps = append(steps, adviceStepToStep(adviceStep, target))
+		}
+	}
+	return steps
+}
+
+func chainBeforeAdviceSteps(steps []*Step) {
+	stepCount := len(steps)
+	for i := 1; i < stepCount; i++ {
+		steps[i].Needs = appendUnique(steps[i].Needs, steps[i-1].ID)
+	}
+}
+
+func appendAfterAdviceSteps(result, steps []*Step, originalID string) []*Step {
+	for i, step := range steps {
+		dependencyID := originalID
+		if i > 0 {
+			dependencyID = steps[i-1].ID
+		}
+		step.Needs = appendUnique(step.Needs, dependencyID)
+		result = append(result, step)
+	}
 	return result
 }
 
@@ -164,13 +167,15 @@ func adviceStepToStep(as *AdviceStep, target *Step) *Step {
 	desc := substituteStepRef(as.Description, target)
 
 	return &Step{
-		ID:            id,
-		Title:         title,
-		Description:   desc,
-		Type:          as.Type,
-		SourceFormula: target.SourceFormula, // Inherit source formula from target
-		// SourceLocation will be "advice" to indicate this came from advice transformation
-		SourceLocation: "advice",
+		ID:          id,
+		Title:       title,
+		Description: desc,
+		Type:        as.Type,
+		stepAdvanced: stepAdvanced{
+			SourceFormula: target.SourceFormula, // Inherit source formula from target
+			// SourceLocation will be "advice" to indicate this came from advice transformation
+			SourceLocation: "advice",
+		},
 	}
 }
 
@@ -184,49 +189,43 @@ func substituteStepRef(s string, target *Step) string {
 // cloneStep creates a shallow copy of a step.
 func cloneStep(s *Step) *Step {
 	clone := *s
-	// Deep copy slices
-	if len(s.DependsOn) > 0 {
-		clone.DependsOn = make([]string, len(s.DependsOn))
-		copy(clone.DependsOn, s.DependsOn)
-	}
-	if len(s.Needs) > 0 {
-		clone.Needs = make([]string, len(s.Needs))
-		copy(clone.Needs, s.Needs)
-	}
-	if len(s.Labels) > 0 {
-		clone.Labels = make([]string, len(s.Labels))
-		copy(clone.Labels, s.Labels)
-	}
-	if len(s.Metadata) > 0 {
-		clone.Metadata = make(map[string]string, len(s.Metadata))
-		for k, v := range s.Metadata {
-			clone.Metadata[k] = v
-		}
-	}
-	if len(s.ExpandVars) > 0 {
-		clone.ExpandVars = make(map[string]string, len(s.ExpandVars))
-		for k, v := range s.ExpandVars {
-			clone.ExpandVars[k] = v
-		}
-	}
-	if s.Gate != nil {
-		gateClone := *s.Gate
-		clone.Gate = &gateClone
-	}
-	if s.Loop != nil {
-		clone.Loop = cloneLoopSpec(s.Loop)
-	}
-	// Deep copy OnComplete if present
-	if s.OnComplete != nil {
-		clone.OnComplete = cloneOnComplete(s.OnComplete)
-	}
-	if s.Ralph != nil {
-		clone.Ralph = cloneRalphSpec(s.Ralph)
-	}
-	if s.Retry != nil {
-		clone.Retry = cloneRetrySpec(s.Retry)
-	}
+	clone.DependsOn = cloneStrings(s.DependsOn)
+	clone.Needs = cloneStrings(s.Needs)
+	clone.Labels = cloneStrings(s.Labels)
+	clone.Metadata = cloneStringMap(s.Metadata)
+	clone.ExpandVars = cloneStringMap(s.ExpandVars)
+	clone.Gate = cloneGateSpec(s.Gate)
+	clone.Loop = cloneLoopSpec(s.Loop)
+	clone.OnComplete = cloneOnComplete(s.OnComplete)
+	clone.Ralph = cloneRalphSpec(s.Ralph)
+	clone.Retry = cloneRetrySpec(s.Retry)
 	// Don't deep copy children here - ApplyAdvice handles that recursively
+	return &clone
+}
+
+func cloneStrings(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	return append([]string(nil), values...)
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return values
+	}
+	clone := make(map[string]string, len(values))
+	for key, value := range values {
+		clone[key] = value
+	}
+	return clone
+}
+
+func cloneGateSpec(spec *Gate) *Gate {
+	if spec == nil {
+		return nil
+	}
+	clone := *spec
 	return &clone
 }
 

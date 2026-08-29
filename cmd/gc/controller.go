@@ -64,6 +64,7 @@ func (e controllerCommandError) Unwrap() error {
 }
 
 func (e controllerCommandError) Is(target error) bool {
+	_ = e.Unwrap()
 	return (target == errControllerUnavailable && e.unavailable) ||
 		(target == errControllerUnresponsive && e.unresponsive)
 }
@@ -154,106 +155,153 @@ func handleControllerConn(
 	scanner := bufio.NewScanner(conn)
 	// Increase scanner buffer for convergence commands which may carry large payloads.
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	if scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case line == "stop":
-			cancelFn()
-			conn.Write([]byte("ok\n")) //nolint:errcheck // best-effort ack
-		case line == "ping":
-			fmt.Fprintf(conn, "%d\n", os.Getpid()) //nolint:errcheck // best-effort
-		case line == "poke":
-			// Non-blocking send: triggers immediate reconciler tick for
-			// event-driven wake after sling assigns work.
-			select {
-			case pokeCh <- struct{}{}:
-			default: // poke already pending
-			}
-			conn.Write([]byte("ok\n")) //nolint:errcheck // best-effort ack
-		case line == "reload":
-			if dirty != nil {
-				dirty.Store(true)
-			}
-			select {
-			case pokeCh <- struct{}{}:
-			default:
-			}
-			conn.Write([]byte("ok\n")) //nolint:errcheck // best-effort ack
-		case strings.HasPrefix(line, "reload:"):
-			handleReloadSocketCmd(conn, line[len("reload:"):], reloadReqCh)
-		case line == "control-dispatcher":
-			select {
-			case controlDispatcherCh <- struct{}{}:
-			default:
-			}
-			conn.Write([]byte("ok\n")) //nolint:errcheck // best-effort ack
-		case strings.HasPrefix(line, "converge:"):
-			handleConvergeSocketCmd(conn, line[len("converge:"):], convergenceReqCh)
-		case strings.HasPrefix(line, "trace-arm:"):
-			if handleTraceSocketCmd(conn, cityPath, "start", line[len("trace-arm:"):]) {
-				select {
-				case pokeCh <- struct{}{}:
-				default:
-				}
-			}
-		case strings.HasPrefix(line, "trace-stop:"):
-			if handleTraceSocketCmd(conn, cityPath, "stop", line[len("trace-stop:"):]) {
-				select {
-				case pokeCh <- struct{}{}:
-				default:
-				}
-			}
-		case line == "trace-status":
-			handleTraceStatusSocketCmd(conn, cityPath)
+	if !scanner.Scan() {
+		return
+	}
+	ctx := controllerConnContext{
+		conn: conn, cityPath: cityPath, cancelFn: cancelFn, dirty: dirty,
+		reloadReqCh: reloadReqCh, convergenceReqCh: convergenceReqCh,
+		pokeCh: pokeCh, controlDispatcherCh: controlDispatcherCh,
+	}
+	dispatchControllerCommand(ctx, scanner.Text())
+}
+
+type controllerConnContext struct {
+	conn                net.Conn
+	cityPath            string
+	cancelFn            context.CancelFunc
+	dirty               *atomic.Bool
+	reloadReqCh         chan reloadRequest
+	convergenceReqCh    chan convergenceRequest
+	pokeCh              chan struct{}
+	controlDispatcherCh chan struct{}
+}
+
+type controllerCommandKind uint8
+
+const (
+	controllerCommandUnknown controllerCommandKind = iota
+	controllerCommandStop
+	controllerCommandPing
+	controllerCommandPoke
+	controllerCommandReload
+	controllerCommandReloadRequest
+	controllerCommandControlDispatcher
+	controllerCommandConverge
+	controllerCommandTraceArm
+	controllerCommandTraceStop
+	controllerCommandTraceStatus
+)
+
+type controllerCommandPrefix struct {
+	prefix string
+	kind   controllerCommandKind
+}
+
+func controllerCommandParts(line string) (controllerCommandKind, string) {
+	switch line {
+	case "stop":
+		return controllerCommandStop, ""
+	case "ping":
+		return controllerCommandPing, ""
+	case "poke":
+		return controllerCommandPoke, ""
+	case "reload":
+		return controllerCommandReload, ""
+	case "control-dispatcher":
+		return controllerCommandControlDispatcher, ""
+	case "trace-status":
+		return controllerCommandTraceStatus, ""
+	}
+	for _, command := range []controllerCommandPrefix{
+		{prefix: "reload:", kind: controllerCommandReloadRequest},
+		{prefix: "converge:", kind: controllerCommandConverge},
+		{prefix: "trace-arm:", kind: controllerCommandTraceArm},
+		{prefix: "trace-stop:", kind: controllerCommandTraceStop},
+	} {
+		if strings.HasPrefix(line, command.prefix) {
+			return command.kind, line[len(command.prefix):]
 		}
+	}
+	return controllerCommandUnknown, ""
+}
+
+func dispatchControllerCommand(ctx controllerConnContext, line string) {
+	kind, payload := controllerCommandParts(line)
+	if dispatchControllerPayload(ctx, kind, payload) {
+		return
+	}
+	switch kind {
+	case controllerCommandStop:
+		ctx.cancelFn()
+		writeControllerOK(ctx.conn)
+	case controllerCommandPing:
+		fmt.Fprintf(ctx.conn, "%d\n", os.Getpid()) //nolint:errcheck // best-effort
+	case controllerCommandPoke:
+		sendControllerPoke(ctx.pokeCh)
+		writeControllerOK(ctx.conn)
+	case controllerCommandReload:
+		if ctx.dirty != nil {
+			ctx.dirty.Store(true)
+		}
+		sendControllerPoke(ctx.pokeCh)
+		writeControllerOK(ctx.conn)
+	case controllerCommandControlDispatcher:
+		sendControllerPoke(ctx.controlDispatcherCh)
+		writeControllerOK(ctx.conn)
+	case controllerCommandTraceStatus:
+		handleTraceStatusSocketCmd(ctx.conn, ctx.cityPath)
+	}
+}
+
+func dispatchControllerPayload(ctx controllerConnContext, kind controllerCommandKind, payload string) bool {
+	switch kind {
+	case controllerCommandReloadRequest:
+		handleReloadSocketCmd(ctx.conn, payload, ctx.reloadReqCh)
+	case controllerCommandConverge:
+		handleConvergeSocketCmd(ctx.conn, payload, ctx.convergenceReqCh)
+	case controllerCommandTraceArm, controllerCommandTraceStop:
+		handleTraceControllerCommand(ctx, kind, payload)
+	default:
+		return false
+	}
+	return true
+}
+
+func writeControllerOK(conn net.Conn) {
+	conn.Write([]byte("ok\n")) //nolint:errcheck // best-effort ack
+}
+
+func sendControllerPoke(ch chan struct{}) {
+	// Non-blocking send: a pending poke already covers the next tick.
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func handleTraceControllerCommand(ctx controllerConnContext, kind controllerCommandKind, payload string) {
+	action := "start"
+	if kind == controllerCommandTraceStop {
+		action = "stop"
+	}
+	if handleTraceSocketCmd(ctx.conn, ctx.cityPath, action, payload) {
+		sendControllerPoke(ctx.pokeCh)
 	}
 }
 
 func handleReloadSocketCmd(conn net.Conn, payload string, ch chan reloadRequest) {
 	if ch == nil {
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeFailed,
-			Error:   "reload control unavailable",
-		})
+		writeReloadSocketFailure(conn, "reload control unavailable")
 		return
 	}
 
-	var wire reloadControlRequest
-	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeFailed,
-			Error:   fmt.Sprintf("invalid reload request: %v", err),
-		})
+	wire, timeout, err := parseReloadSocketRequest(payload)
+	if err != nil {
+		writeReloadSocketFailure(conn, err.Error())
 		return
 	}
-
-	var timeout time.Duration
-	if wire.Wait {
-		if wire.Timeout != "" {
-			parsed, err := time.ParseDuration(wire.Timeout)
-			if err != nil {
-				writeJSONLine(conn, reloadControlReply{
-					Outcome: reloadOutcomeFailed,
-					Error:   fmt.Sprintf("invalid reload timeout %q: %v", wire.Timeout, err),
-				})
-				return
-			}
-			timeout = parsed
-		}
-		if timeout <= 0 {
-			writeJSONLine(conn, reloadControlReply{
-				Outcome: reloadOutcomeFailed,
-				Error:   "reload timeout must be greater than 0",
-			})
-			return
-		}
-	}
-
-	totalDeadline := 2*controllerReloadAcceptTimeout + 5*time.Second
-	if wire.Wait {
-		totalDeadline += timeout
-	}
-	conn.SetDeadline(time.Now().Add(totalDeadline)) //nolint:errcheck // command-specific override
+	setReloadSocketDeadline(conn, wire.Wait, timeout)
 
 	req := reloadRequest{
 		wait:       wire.Wait,
@@ -261,56 +309,13 @@ func handleReloadSocketCmd(conn net.Conn, payload string, ch chan reloadRequest)
 		acceptedCh: make(chan reloadControlReply, 1),
 		doneCh:     make(chan reloadControlReply, 1),
 	}
-
-	deadline := time.Now().Add(controllerReloadAcceptTimeout)
-	remaining := func() time.Duration {
-		d := time.Until(deadline)
-		if d < 0 {
-			return 0
-		}
-		return d
-	}
-
-	waitFor := func(ch <-chan reloadControlReply, timeout time.Duration) (reloadControlReply, bool) {
-		if timeout <= 0 {
-			return reloadControlReply{}, false
-		}
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case reply := <-ch:
-			return reply, true
-		case <-timer.C:
-			return reloadControlReply{}, false
-		}
-	}
-
-	acceptTimeout := remaining()
-	if acceptTimeout <= 0 {
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeBusy,
-			Message: "Reload request could not be accepted because the controller is busy.",
-		})
-		return
-	}
-	timer := time.NewTimer(acceptTimeout)
-	defer timer.Stop()
-	select {
-	case ch <- req:
-	case <-timer.C:
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeBusy,
-			Message: "Reload request could not be accepted because the controller is busy.",
-		})
+	if !enqueueReloadSocketRequest(conn, ch, req) {
 		return
 	}
 
-	reply, ok := waitFor(req.acceptedCh, controllerReloadAcceptTimeout)
+	reply, ok := waitReloadSocketReply(req.acceptedCh, controllerReloadAcceptTimeout)
 	if !ok {
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeFailed,
-			Message: "Reload request was handed to the controller but was not acknowledged in time.",
-		})
+		writeReloadSocketMessage(conn, reloadOutcomeFailed, "Reload request was handed to the controller but was not acknowledged in time.")
 		return
 	}
 	if reply.Outcome != reloadOutcomeAccepted {
@@ -322,15 +327,79 @@ func handleReloadSocketCmd(conn net.Conn, payload string, ch chan reloadRequest)
 		return
 	}
 
-	finalReply, ok := waitFor(req.doneCh, req.timeout)
+	finalReply, ok := waitReloadSocketReply(req.doneCh, req.timeout)
 	if !ok {
-		writeJSONLine(conn, reloadControlReply{
-			Outcome: reloadOutcomeTimeout,
-			Message: "Reload did not finish before timeout; it may still complete later.",
-		})
+		writeReloadSocketMessage(conn, reloadOutcomeTimeout, "Reload did not finish before timeout; it may still complete later.")
 		return
 	}
 	writeJSONLine(conn, finalReply)
+}
+
+func parseReloadSocketRequest(payload string) (reloadControlRequest, time.Duration, error) {
+	var wire reloadControlRequest
+	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
+		return reloadControlRequest{}, 0, fmt.Errorf("invalid reload request: %v", err)
+	}
+	if !wire.Wait {
+		return wire, 0, nil
+	}
+	var timeout time.Duration
+	if wire.Timeout != "" {
+		parsed, err := time.ParseDuration(wire.Timeout)
+		if err != nil {
+			return reloadControlRequest{}, 0, fmt.Errorf("invalid reload timeout %q: %v", wire.Timeout, err)
+		}
+		timeout = parsed
+	}
+	if timeout <= 0 {
+		return reloadControlRequest{}, 0, errors.New("reload timeout must be greater than 0")
+	}
+	return wire, timeout, nil
+}
+
+func setReloadSocketDeadline(conn net.Conn, wait bool, timeout time.Duration) {
+	total := 2*controllerReloadAcceptTimeout + 5*time.Second
+	if wait {
+		total += timeout
+	}
+	conn.SetDeadline(time.Now().Add(total)) //nolint:errcheck // command-specific override
+}
+
+func enqueueReloadSocketRequest(conn net.Conn, ch chan reloadRequest, req reloadRequest) bool {
+	timer := time.NewTimer(controllerReloadAcceptTimeout)
+	defer timer.Stop()
+	select {
+	case ch <- req:
+		return true
+	case <-timer.C:
+		writeJSONLine(conn, reloadControlReply{
+			Outcome: reloadOutcomeBusy,
+			Message: "Reload request could not be accepted because the controller is busy.",
+		})
+		return false
+	}
+}
+
+func waitReloadSocketReply(ch <-chan reloadControlReply, timeout time.Duration) (reloadControlReply, bool) {
+	if timeout <= 0 {
+		return reloadControlReply{}, false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case reply := <-ch:
+		return reply, true
+	case <-timer.C:
+		return reloadControlReply{}, false
+	}
+}
+
+func writeReloadSocketFailure(conn net.Conn, message string) {
+	writeJSONLine(conn, reloadControlReply{Outcome: reloadOutcomeFailed, Error: message})
+}
+
+func writeReloadSocketMessage(conn net.Conn, outcome reloadOutcome, message string) {
+	writeJSONLine(conn, reloadControlReply{Outcome: outcome, Message: message})
 }
 
 // handleConvergeSocketCmd parses a convergence JSON request, enqueues it
@@ -458,10 +527,8 @@ func newConfigWatchRegistrar(watcher *fsnotify.Watcher, stderr io.Writer) *confi
 }
 
 func (r *configWatchRegistrar) addPath(root string, recursive bool, done <-chan struct{}) bool {
-	select {
-	case <-done:
+	if watchRegistrationStopped(done) {
 		return false
-	default:
 	}
 	info, err := os.Stat(root)
 	if err != nil {
@@ -471,42 +538,51 @@ func (r *configWatchRegistrar) addPath(root string, recursive bool, done <-chan 
 	if !r.addOne(root, done) {
 		return false
 	}
-	if !info.IsDir() {
-		return true
+	if info.IsDir() && recursive {
+		return r.addRecursivePath(root, done)
 	}
-	if !recursive {
+	return true
+}
+
+func watchRegistrationStopped(done <-chan struct{}) bool {
+	select {
+	case <-done:
 		return true
+	default:
+		return false
 	}
+}
+
+func (r *configWatchRegistrar) addRecursivePath(root string, done <-chan struct{}) bool {
 	walkRoot := root
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		walkRoot = resolved
 	}
 	walkErr := filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, walkErr error) error {
-		select {
-		case <-done:
-			return filepath.SkipAll
-		default:
-		}
-		if walkErr != nil {
-			fmt.Fprintf(r.stderr, "config watcher: walk %s: %v\n", path, walkErr) //nolint:errcheck // best-effort stderr
-			return nil
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		if samePath(path, root) {
-			return nil
-		}
-		if path != root && shouldIgnoreConfigWatchEvent(path) {
-			return filepath.SkipDir
-		}
-		r.addOne(path, done)
-		return nil
+		return r.handleWatchWalkEntry(root, done, path, d, walkErr)
 	})
 	if walkErr != nil {
 		fmt.Fprintf(r.stderr, "config watcher: walk %s: %v\n", walkRoot, walkErr) //nolint:errcheck // best-effort stderr
 	}
 	return true
+}
+
+func (r *configWatchRegistrar) handleWatchWalkEntry(root string, done <-chan struct{}, path string, d os.DirEntry, walkErr error) error {
+	if watchRegistrationStopped(done) {
+		return filepath.SkipAll
+	}
+	if walkErr != nil {
+		fmt.Fprintf(r.stderr, "config watcher: walk %s: %v\n", path, walkErr) //nolint:errcheck // best-effort stderr
+		return nil
+	}
+	if !d.IsDir() || samePath(path, root) {
+		return nil
+	}
+	if shouldIgnoreConfigWatchEvent(path) {
+		return filepath.SkipDir
+	}
+	r.addOne(path, done)
+	return nil
 }
 
 func (r *configWatchRegistrar) addOne(path string, done <-chan struct{}) bool {
@@ -515,6 +591,8 @@ func (r *configWatchRegistrar) addOne(path string, done <-chan struct{}) bool {
 		return false
 	default:
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err := r.watcher.Add(path); err != nil {
 		if errors.Is(err, syscall.ENOSPC) {
 			fmt.Fprintf(r.stderr, "config watcher: cannot watch %s: inotify watch limit reached; increase fs.inotify.max_user_watches or reduce watched pack size: %v\n", path, err) //nolint:errcheck // best-effort stderr
@@ -600,42 +678,59 @@ func watchConfigTargets(targets []config.WatchTarget, dirty *atomic.Bool, pokeCh
 		return func() {}
 	}
 	registrar := newConfigWatchRegistrar(watcher, stderr)
-
-	markDirty := func() {
-		dirty.Store(true)
-		if pokeCh != nil {
-			select {
-			case pokeCh <- struct{}{}:
-			default:
-			}
-		}
-	}
-
 	done := make(chan struct{})
 	eventLoopDone := make(chan struct{})
 	var registrationWG sync.WaitGroup
 	var enqueueMu sync.Mutex
-	enqueueRecursiveWatch := func(root string, trackRoot bool) {
-		enqueueMu.Lock()
+	registration := configWatchRegistration{
+		registrar: registrar, done: done, wg: &registrationWG, mu: &enqueueMu,
+	}
+	registerConfigWatchTargets(targets, registrar, done)
+	go runConfigWatchEventLoop(watcher, registrar, eventLoopDone, registration.enqueue, func() {
+		markConfigDirty(dirty, pokeCh)
+	})
+	return configWatchCleanup(watcher, done, eventLoopDone, &registrationWG, &enqueueMu)
+}
+
+type configWatchRegistration struct {
+	registrar *configWatchRegistrar
+	done      <-chan struct{}
+	wg        *sync.WaitGroup
+	mu        *sync.Mutex
+}
+
+func (r configWatchRegistration) enqueue(root string, trackRoot bool) {
+	r.mu.Lock()
+	select {
+	case <-r.done:
+		r.mu.Unlock()
+		return
+	default:
+	}
+	if trackRoot {
+		r.registrar.markRecursiveRoot(root)
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	go func() {
+		defer r.wg.Done()
+		if ok := r.registrar.addPath(root, true, r.done); !ok && trackRoot {
+			r.registrar.unmarkRecursiveRoot(root)
+		}
+	}()
+}
+
+func markConfigDirty(dirty *atomic.Bool, pokeCh chan struct{}) {
+	dirty.Store(true)
+	if pokeCh != nil {
 		select {
-		case <-done:
-			enqueueMu.Unlock()
-			return
+		case pokeCh <- struct{}{}:
 		default:
 		}
-		if trackRoot {
-			registrar.markRecursiveRoot(root)
-		}
-		registrationWG.Add(1)
-		enqueueMu.Unlock()
-		go func() {
-			defer registrationWG.Done()
-			if ok := registrar.addPath(root, true, done); !ok && trackRoot {
-				registrar.unmarkRecursiveRoot(root)
-			}
-		}()
 	}
+}
 
+func registerConfigWatchTargets(targets []config.WatchTarget, registrar *configWatchRegistrar, done <-chan struct{}) {
 	// fsnotify is non-recursive. Watch config source directories shallowly,
 	// but recurse through pack and convention roots where config-bearing
 	// files live below pre-existing subdirectories. Regression guard:
@@ -651,49 +746,64 @@ func watchConfigTargets(targets []config.WatchTarget, dirty *atomic.Bool, pokeCh
 			registrar.unmarkRecursiveRoot(target.Path)
 		}
 	}
-	go func() {
-		defer close(eventLoopDone)
-		var debounce *time.Timer
-		defer func() {
-			if debounce != nil {
-				debounce.Stop()
-			}
-		}()
-		for {
-			select {
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
-				if shouldIgnoreConfigWatchEvent(event.Name) {
-					continue
-				}
-				if event.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						// Convention roots may appear after startup, and nested
-						// dirs inside recursive roots may be pre-populated. Queue
-						// the walk so fsnotify consumption stays fast.
-						if registrar.isConventionRootCreate(event.Name) {
-							enqueueRecursiveWatch(event.Name, true)
-						} else if registrar.watchesRecursively(event.Name) {
-							enqueueRecursiveWatch(event.Name, false)
-						}
-					}
-				}
-				// Debounce: reset timer on each event, fire after quiet period.
-				if debounce != nil {
-					debounce.Stop()
-				}
-				debounce = time.AfterFunc(debounceDelay, func() {
-					markDirty()
-				})
-			case _, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-			}
+}
+
+func runConfigWatchEventLoop(watcher *fsnotify.Watcher, registrar *configWatchRegistrar, eventLoopDone chan<- struct{}, enqueue func(string, bool), markDirty func()) {
+	defer close(eventLoopDone)
+	var debounce *time.Timer
+	defer func() {
+		if debounce != nil {
+			debounce.Stop()
 		}
 	}()
+	for {
+		select {
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			if !handleConfigWatchEvent(event, registrar, enqueue) {
+				continue
+			}
+			debounce = resetConfigWatchDebounce(debounce, markDirty)
+		case _, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
+		}
+	}
+}
+
+func handleConfigWatchEvent(event fsnotify.Event, registrar *configWatchRegistrar, enqueue func(string, bool)) bool {
+	if shouldIgnoreConfigWatchEvent(event.Name) {
+		return false
+	}
+	if event.Op&(fsnotify.Create|fsnotify.Rename) == 0 {
+		return true
+	}
+	info, err := os.Stat(event.Name)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	// Convention roots may appear after startup, and nested dirs inside
+	// recursive roots may be pre-populated. Queue the walk so fsnotify
+	// consumption stays fast.
+	if registrar.isConventionRootCreate(event.Name) {
+		enqueue(event.Name, true)
+	} else if registrar.watchesRecursively(event.Name) {
+		enqueue(event.Name, false)
+	}
+	return true
+}
+
+func resetConfigWatchDebounce(previous *time.Timer, markDirty func()) *time.Timer {
+	if previous != nil {
+		previous.Stop()
+	}
+	return time.AfterFunc(debounceDelay, markDirty)
+}
+
+func configWatchCleanup(watcher *fsnotify.Watcher, done chan struct{}, eventLoopDone <-chan struct{}, registrationWG *sync.WaitGroup, enqueueMu *sync.Mutex) func() {
 	var cleanupOnce sync.Once
 	return func() {
 		cleanupOnce.Do(func() {
@@ -744,6 +854,9 @@ func (e reloadWarningError) Unwrap() error {
 }
 
 func (e reloadWarningError) ReloadWarnings() []string {
+	if e.err == nil {
+		return nil
+	}
 	return append([]string(nil), e.warnings...)
 }
 
@@ -772,53 +885,75 @@ func tryReloadConfig(tomlPath, lockedWorkspaceName, cityRoot string) (*reloadRes
 	if err := ensureLegacyNamedPacksCached(cityRoot); err != nil {
 		return nil, fmt.Errorf("fetching packs: %w", err)
 	}
-
-	newCfg, prov, err := config.LoadWithIncludes(fsys.OSFS{}, tomlPath, extraConfigFiles...)
+	state, err := loadReloadConfig(tomlPath)
 	if err != nil {
-		return nil, fmt.Errorf("parsing city.toml: %w", err)
+		return nil, err
 	}
-	applyFeatureFlags(newCfg)
-	reloadWarnings := append([]string(nil), prov.Warnings...)
-	resultWithWarnings := func(warnings []string) *reloadResult {
-		return &reloadResult{
-			Cfg:      newCfg,
-			Prov:     prov,
-			Warnings: append([]string(nil), warnings...),
-		}
+	if result, err, handled := state.strictFailure(); handled {
+		return result, err
 	}
-	failWithWarnings := func(err error) (*reloadResult, error) {
-		if len(reloadWarnings) == 0 {
-			return nil, err
-		}
-		return resultWithWarnings(reloadWarnings), reloadWarningError{
-			err:      err,
-			warnings: reloadWarnings,
-		}
+	if err := validateReloadConfig(state.cfg, lockedWorkspaceName, filepath.Dir(tomlPath)); err != nil {
+		return state.fail(err)
 	}
-	fatalWarnings, _ := splitStrictConfigWarnings(reloadWarnings)
-	if strictMode && len(fatalWarnings) > 0 {
-		warnings := append(append([]string(nil), reloadWarnings...), reloadStrictWarningHint)
-		result := resultWithWarnings(warnings)
-		return result, reloadWarningError{
-			err:      fmt.Errorf("strict mode: %d collision warning(s)", len(fatalWarnings)),
-			warnings: warnings,
-		}
+	rev := config.Revision(fsys.OSFS{}, state.prov, state.cfg, cityRoot)
+	result := state.result(state.warnings)
+	result.Revision = rev
+	return result, nil
+}
+
+type reloadConfigState struct {
+	cfg      *config.City
+	prov     *config.Provenance
+	warnings []string
+}
+
+func loadReloadConfig(tomlPath string) (reloadConfigState, error) {
+	cfg, prov, err := config.LoadWithIncludes(fsys.OSFS{}, tomlPath, extraConfigFiles.Slice()...)
+	if err != nil {
+		return reloadConfigState{}, fmt.Errorf("parsing city.toml: %w", err)
 	}
-	if err := config.ValidateAgents(newCfg.Agents); err != nil {
-		return failWithWarnings(fmt.Errorf("validating agents: %w", err))
+	applyFeatureFlags(cfg)
+	return reloadConfigState{cfg: cfg, prov: prov, warnings: append([]string(nil), prov.Warnings...)}, nil
+}
+
+func (s reloadConfigState) result(warnings []string) *reloadResult {
+	return &reloadResult{
+		Cfg: s.cfg, Prov: s.prov, Warnings: append([]string(nil), warnings...),
 	}
-	if err := config.ValidateServices(newCfg.Services); err != nil {
-		return failWithWarnings(fmt.Errorf("validating services: %w", err))
+}
+
+func (s reloadConfigState) fail(err error) (*reloadResult, error) {
+	if len(s.warnings) == 0 {
+		return nil, err
 	}
-	if err := workspacesvc.ValidateRuntimeSupport(newCfg.Services); err != nil {
-		return failWithWarnings(fmt.Errorf("validating services: %w", err))
+	return s.result(s.warnings), reloadWarningError{err: err, warnings: s.warnings}
+}
+
+func (s reloadConfigState) strictFailure() (*reloadResult, error, bool) {
+	fatalWarnings, _ := splitStrictConfigWarnings(s.warnings)
+	if !strictMode.Get() || len(fatalWarnings) == 0 {
+		return nil, nil, false
 	}
-	newName := loadedCityName(newCfg, filepath.Dir(tomlPath))
-	if newName != lockedWorkspaceName {
-		return failWithWarnings(fmt.Errorf("workspace.name changed from %q to %q (restart controller to apply)", lockedWorkspaceName, newName))
+	warnings := append(append([]string(nil), s.warnings...), reloadStrictWarningHint)
+	return s.result(warnings), reloadWarningError{
+		err: fmt.Errorf("strict mode: %d collision warning(s)", len(fatalWarnings)), warnings: warnings,
+	}, true
+}
+
+func validateReloadConfig(cfg *config.City, lockedWorkspaceName, cityRoot string) error {
+	if err := config.ValidateAgents(cfg.Agents); err != nil {
+		return fmt.Errorf("validating agents: %w", err)
 	}
-	rev := config.Revision(fsys.OSFS{}, prov, newCfg, cityRoot)
-	return &reloadResult{Cfg: newCfg, Prov: prov, Revision: rev, Warnings: reloadWarnings}, nil
+	if err := config.ValidateServices(cfg.Services); err != nil {
+		return fmt.Errorf("validating services: %w", err)
+	}
+	if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
+		return fmt.Errorf("validating services: %w", err)
+	}
+	if newName := loadedCityName(cfg, cityRoot); newName != lockedWorkspaceName {
+		return fmt.Errorf("workspace.name changed from %q to %q (restart controller to apply)", lockedWorkspaceName, newName)
+	}
+	return nil
 }
 
 // gracefulStopAll performs two-pass graceful shutdown:
@@ -835,80 +970,104 @@ func gracefulStopAll(
 	stdout, stderr io.Writer,
 ) {
 	if timeout <= 0 || len(names) == 0 {
-		// Immediate kill (no grace period).
 		stopTargetsBounded(stopTargetsForNames(names, cfg, store, stderr), cfg, store, sp, rec, "gc", stdout, stderr)
 		return
 	}
+	state := newGracefulStopState(names, sp, timeout, rec, cfg, store, stdout, stderr)
+	sent := interruptTargetsBounded(state.targets, cfg, store, sp, stderr)
+	fmt.Fprintf(stdout, "Sent interrupt to %d/%d agent(s), waiting %s...\n", //nolint:errcheck // best-effort stdout
+		sent, len(names), timeout)
+	waitForGracefulStop(state)
+	survivors := collectGracefulStopSurvivors(state)
+	stopTargetsBounded(filterStopTargets(state.targets, survivors), cfg, store, sp, rec, "gc", stdout, stderr)
+}
+
+type gracefulStopState struct {
+	names        []string
+	targets      []stopTarget
+	targetByName map[string]stopTarget
+	sp           runtime.Provider
+	timeout      time.Duration
+	rec          events.Recorder
+	cfg          *config.City
+	store        beads.Store
+	stdout       io.Writer
+	stderr       io.Writer
+}
+
+func newGracefulStopState(names []string, sp runtime.Provider, timeout time.Duration, rec events.Recorder, cfg *config.City, store beads.Store, stdout, stderr io.Writer) gracefulStopState {
 	targets := stopTargetsForNames(names, cfg, store, stderr)
 	targetByName := make(map[string]stopTarget, len(targets))
 	for _, target := range targets {
 		targetByName[target.name] = target
 	}
+	return gracefulStopState{
+		names: names, targets: targets, targetByName: targetByName, sp: sp,
+		timeout: timeout, rec: rec, cfg: cfg, store: store, stdout: stdout, stderr: stderr,
+	}
+}
 
-	// Pass 1: interrupt all in a single bounded broadcast wave.
-	// This is intentionally flat: interrupts are a best-effort graceful hint,
-	// while pass 2 keeps reverse dependency ordering for any survivors.
-	// The configured timeout is the post-dispatch grace window; dispatch
-	// latency is intentionally outside that budget so every interrupted
-	// session still gets the full graceful-exit wait once nudged.
-	sent := interruptTargetsBounded(targets, cfg, store, sp, stderr)
-	fmt.Fprintf(stdout, "Sent interrupt to %d/%d agent(s), waiting %s...\n", //nolint:errcheck // best-effort stdout
-		sent, len(names), timeout)
-
-	// Poll until all agents exit or timeout expires (avoid sleeping full duration).
-	pollInterval := 500 * time.Millisecond
-	deadline := time.Now().Add(timeout)
+func waitForGracefulStop(state gracefulStopState) {
+	deadline := time.Now().Add(state.timeout)
+	const pollInterval = 500 * time.Millisecond
 	for time.Now().Before(deadline) {
-		allExited := true
-		if runningSet, ok := runningSessionSet(sp, names); ok {
-			allExited = len(runningSet) == 0
-		} else {
-			for _, name := range names {
-				running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, name)
-				if err == nil && running {
-					allExited = false
-					break
-				}
-			}
-		}
-		if allExited {
-			break
+		if gracefulStopComplete(state.sp, state.names) {
+			return
 		}
 		remaining := time.Until(deadline)
 		if remaining < pollInterval {
 			time.Sleep(remaining)
-		} else {
-			time.Sleep(pollInterval)
-		}
-	}
-
-	// Pass 2: kill survivors.
-	var survivors []string
-	runningSet, listed := runningSessionSet(sp, names)
-	for _, name := range names {
-		running := false
-		if listed {
-			running = runningSet[name]
-		} else {
-			running, _ = workerSessionTargetRunningWithConfig("", nil, sp, nil, name)
-		}
-		if !running {
-			fmt.Fprintf(stdout, "Agent '%s' exited gracefully\n", name) //nolint:errcheck // best-effort stdout
-			subject := name
-			if target, ok := targetByName[name]; ok && target.subject != "" {
-				subject = target.subject
-			}
-			if target, ok := targetByName[name]; ok && cityStopSessionMarked(store, target.sessionID) {
-				markCityStopSessionAsAsleep(store, target.sessionID, stderr)
-			}
-			rec.Record(events.Event{
-				Type: events.SessionStopped, Actor: "gc", Subject: subject,
-			})
 			continue
 		}
-		survivors = append(survivors, name)
+		time.Sleep(pollInterval)
 	}
-	stopTargetsBounded(filterStopTargets(targets, survivors), cfg, store, sp, rec, "gc", stdout, stderr)
+}
+
+func gracefulStopComplete(sp runtime.Provider, names []string) bool {
+	if runningSet, ok := runningSessionSet(sp, names); ok {
+		return len(runningSet) == 0
+	}
+	for _, name := range names {
+		running, err := workerSessionTargetRunningWithConfig("", nil, sp, nil, name)
+		if err == nil && running {
+			return false
+		}
+	}
+	return true
+}
+
+func collectGracefulStopSurvivors(state gracefulStopState) []string {
+	runningSet, listed := runningSessionSet(state.sp, state.names)
+	var survivors []string
+	for _, name := range state.names {
+		if gracefulTargetRunning(state.sp, name, runningSet, listed) {
+			survivors = append(survivors, name)
+			continue
+		}
+		recordGracefulStop(state, name)
+	}
+	return survivors
+}
+
+func gracefulTargetRunning(sp runtime.Provider, name string, runningSet map[string]bool, listed bool) bool {
+	if listed {
+		return runningSet[name]
+	}
+	running, _ := workerSessionTargetRunningWithConfig("", nil, sp, nil, name)
+	return running
+}
+
+func recordGracefulStop(state gracefulStopState, name string) {
+	fmt.Fprintf(state.stdout, "Agent '%s' exited gracefully\n", name) //nolint:errcheck // best-effort stdout
+	subject := name
+	target, ok := state.targetByName[name]
+	if ok && target.subject != "" {
+		subject = target.subject
+	}
+	if ok && cityStopSessionMarked(state.store, target.sessionID) {
+		markCityStopSessionAsAsleep(state.store, target.sessionID, state.stderr)
+	}
+	state.rec.Record(events.Event{Type: events.SessionStopped, Actor: "gc", Subject: subject})
 }
 
 func runningSessionSet(sp runtime.Provider, names []string) (map[string]bool, bool) {
@@ -933,72 +1092,6 @@ func runningSessionSet(sp runtime.Provider, names []string) (map[string]bool, bo
 		}
 	}
 	return result, true
-}
-
-// controllerLoop is a compatibility shim that wraps CityRuntime.run().
-// Tests and runController use this entry point to preserve the existing
-// call signature during the Phase 0 extraction. It will be removed once
-// callers migrate to CityRuntime directly.
-//
-//nolint:unparam // compatibility shim — many params are nil in tests but varied in runController
-func controllerLoop(
-	ctx context.Context,
-	interval time.Duration, // overrides cfg patrol interval when non-zero (used by tests)
-	cfg *config.City,
-	cityName string,
-	tomlPath string,
-	watchTargets []config.WatchTarget,
-	buildFn func(*config.City, runtime.Provider, beads.Store) DesiredStateResult,
-	sp runtime.Provider,
-	dops drainOps,
-	ct crashTracker,
-	it idleTracker,
-	wg wispGC,
-	od orderDispatcher,
-	rec events.Recorder,
-	poolSessions map[string]time.Duration,
-	poolDeathHandlers map[string]poolDeathInfo,
-	suspendedNames map[string]bool,
-	cs *controllerState, // nil when API disabled
-	stdout, stderr io.Writer,
-) {
-	var cityPath string
-	if tomlPath != "" {
-		cityPath = filepath.Dir(tomlPath)
-	}
-	// Allow callers (tests) to override the patrol interval without
-	// mutating the caller's config.
-	loopCfg := cfg
-	if interval > 0 {
-		cfgCopy := *cfg
-		cfgCopy.Daemon.PatrolInterval = interval.String()
-		loopCfg = &cfgCopy
-	}
-	cr := &CityRuntime{
-		cityPath:            cityPath,
-		cityName:            cityName,
-		tomlPath:            tomlPath,
-		watchTargets:        watchTargets,
-		cfg:                 loopCfg,
-		sp:                  sp,
-		buildFn:             buildFn,
-		dops:                dops,
-		ct:                  ct,
-		it:                  it,
-		wg:                  wg,
-		od:                  od,
-		rec:                 rec,
-		cs:                  cs,
-		poolSessions:        poolSessions,
-		poolDeathHandlers:   poolDeathHandlers,
-		suspendedNames:      suspendedNames,
-		pokeCh:              make(chan struct{}, 1),
-		controlDispatcherCh: make(chan struct{}, 1),
-		logPrefix:           "gc start",
-		stdout:              stdout,
-		stderr:              stderr,
-	}
-	cr.run(ctx)
 }
 
 // shortRev returns the first 12 characters of a revision hash.
@@ -1032,160 +1125,190 @@ func configReloadSummary(oldAgents, oldRigs, newAgents, newRigs int) string {
 	return strings.Join(parts, ", ")
 }
 
-// runController runs the persistent controller loop. It acquires a lock,
-// opens a control socket, runs the reconciliation loop, and on shutdown
-// stops all agents. Returns an exit code. initialWatchTargets is the set of
-// paths to watch for config changes (from initial provenance).
-func runController(
-	cityPath string,
-	tomlPath string,
-	cfg *config.City,
-	configRev string,
-	buildFn func(*config.City, runtime.Provider, beads.Store) DesiredStateResult,
-	buildFnWithSessionBeads func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult,
-	sp runtime.Provider,
-	dops drainOps,
-	poolSessions map[string]time.Duration,
-	poolDeathHandlers map[string]poolDeathInfo,
-	initialWatchTargets []config.WatchTarget,
-	rec events.Recorder,
-	eventProv events.Provider,
-	stdout, stderr io.Writer,
-) int {
-	lock, err := acquireControllerLock(cityPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
+// controllerRunBuild groups the two desired-state builders used by the
+// standalone controller.
+type controllerRunBuild struct {
+	buildFn                 func(*config.City, runtime.Provider, beads.Store) DesiredStateResult
+	buildFnWithSessionBeads func(*config.City, runtime.Provider, beads.Store, map[string]beads.Store, *sessionBeadSnapshot, *sessionReconcilerTraceCycle) DesiredStateResult
+}
+
+// controllerRunRuntime groups runtime and event dependencies for a controller.
+type controllerRunRuntime struct {
+	sp                runtime.Provider
+	dops              drainOps
+	poolSessions      map[string]time.Duration
+	poolDeathHandlers map[string]poolDeathInfo
+	watchTargets      []config.WatchTarget
+	rec               events.Recorder
+	eventProv         events.Provider
+}
+
+// controllerRunOutput groups the controller's output streams.
+type controllerRunOutput struct {
+	stdout io.Writer
+	stderr io.Writer
+}
+
+// controllerRunParams contains the standalone controller dependencies.
+type controllerRunParams struct {
+	cityPath  string
+	tomlPath  string
+	cfg       *config.City
+	configRev string
+	build     controllerRunBuild
+	runtime   controllerRunRuntime
+	output    controllerRunOutput
+}
+
+type controllerRunChannels struct {
+	convergenceReqCh    chan convergenceRequest
+	reloadReqCh         chan reloadRequest
+	pokeCh              chan struct{}
+	controlDispatcherCh chan struct{}
+	configDirty         *atomic.Bool
+}
+
+func newControllerRunChannels() controllerRunChannels {
+	return controllerRunChannels{
+		convergenceReqCh:    make(chan convergenceRequest, 16),
+		reloadReqCh:         make(chan reloadRequest),
+		pokeCh:              make(chan struct{}, 1),
+		controlDispatcherCh: make(chan struct{}, 1),
+		configDirty:         &atomic.Bool{},
 	}
-	defer lock.Close() //nolint:errcheck // best-effort cleanup
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Signal handler: SIGINT/SIGTERM → cancel.
+func startControllerSignalHandler(cancel context.CancelFunc) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
 		cancel()
 	}()
+}
 
-	convergenceReqCh := make(chan convergenceRequest, 16)
-	reloadReqCh := make(chan reloadRequest)
-	pokeCh := make(chan struct{}, 1)
-	controlDispatcherCh := make(chan struct{}, 1)
-	configDirty := &atomic.Bool{}
-
-	sockPath := controllerSocketPath(cityPath)
-	lis, err := startControllerSocket(cityPath, cancel, configDirty, reloadReqCh, convergenceReqCh, pokeCh, controlDispatcherCh)
+func writeControllerToken(cityPath string) error {
+	controllerToken, err := convergence.GenerateToken()
 	if err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
+		return err
+	}
+	if err := convergence.WriteToken(cityPath, controllerToken); err != nil {
+		return err
+	}
+	return nil
+}
+
+func newControllerCityRuntime(params controllerRunParams, channels controllerRunChannels, cityName string) *CityRuntime {
+	return newCityRuntime(func() CityRuntimeParams {
+		p := CityRuntimeParams{}
+		p.CityPath = params.cityPath
+		p.CityName = cityName
+		p.TomlPath = params.tomlPath
+		p.WatchTargets = params.runtime.watchTargets
+		p.ConfigRev = params.configRev
+		p.ConfigDirty = channels.configDirty
+		p.Cfg = params.cfg
+		p.SP = params.runtime.sp
+		p.Publication = supervisor.PublicationConfig{}
+		p.BuildFn = params.build.buildFn
+		p.BuildFnWithSessionBeads = params.build.buildFnWithSessionBeads
+		p.Dops = params.runtime.dops
+		p.Rec = params.runtime.rec
+		p.PoolSessions = params.runtime.poolSessions
+		p.PoolDeathHandlers = params.runtime.poolDeathHandlers
+		p.ReloadReqCh = channels.reloadReqCh
+		p.ConvergenceReqCh = channels.convergenceReqCh
+		p.PokeCh = channels.pokeCh
+		p.ControlDispatcherCh = channels.controlDispatcherCh
+		p.Stdout = params.output.stdout
+		p.Stderr = params.output.stderr
+		return p
+	}())
+}
+
+func attachControllerState(ctx context.Context, params controllerRunParams, channels controllerRunChannels, cityName string, cr *CityRuntime) *controllerState {
+	cs := newControllerState(ctx, params.cfg, params.runtime.sp, params.runtime.eventProv, cityName, params.cityPath)
+	cs.ct = cr.crashTrack()
+	cs.pokeCh = channels.pokeCh
+	cs.configDirty = channels.configDirty
+	cs.services = cr.svc
+	cs.startBeadEventWatcher(ctx)
+	cr.setControllerState(cs)
+	return cs
+}
+
+func startControllerAPI(cfg *config.City, cs *controllerState, stdout, stderr io.Writer) func() {
+	if cfg.API.Port <= 0 {
+		return func() {}
+	}
+	bind := cfg.API.BindOrDefault()
+	nonLocal := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
+	readOnly := nonLocal && !cfg.API.AllowMutations
+	if readOnly {
+		fmt.Fprintf(stderr, "api: binding to %s — mutation endpoints disabled (non-localhost)\n", bind) //nolint:errcheck
+	}
+	apiMux := api.NewSupervisorMux(&singleCityStateResolver{state: cs}, nil, readOnly, "controller", time.Now())
+	addr := net.JoinHostPort(bind, strconv.Itoa(cfg.API.Port))
+	apiLis, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "api: WARNING: listen %s failed: %v — continuing without API server\n", addr, err) //nolint:errcheck // best-effort stderr
+		return func() {}
+	}
+	go serveControllerAPI(apiMux, apiLis, stderr)
+	fmt.Fprintf(stdout, "API server listening on http://%s\n", addr) //nolint:errcheck // best-effort stdout
+	return func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		apiMux.Shutdown(shutCtx) //nolint:errcheck // best-effort cleanup
+	}
+}
+
+func serveControllerAPI(apiMux *api.SupervisorMux, apiLis net.Listener, stderr io.Writer) {
+	if err := apiMux.Serve(apiLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(stderr, "api: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+}
+
+// runControllerWithParams runs the persistent standalone controller loop.
+func runControllerWithParams(params controllerRunParams) int {
+	lock, err := acquireControllerLock(params.cityPath)
+	if err != nil {
+		fmt.Fprintf(params.output.stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	defer lock.Close() //nolint:errcheck // best-effort cleanup
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startControllerSignalHandler(cancel)
+	channels := newControllerRunChannels()
+	sockPath := controllerSocketPath(params.cityPath)
+	lis, err := startControllerSocket(params.cityPath, cancel, channels.configDirty, channels.reloadReqCh, channels.convergenceReqCh, channels.pokeCh, channels.controlDispatcherCh)
+	if err != nil {
+		fmt.Fprintf(params.output.stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	defer lis.Close()         //nolint:errcheck // best-effort cleanup
 	defer os.Remove(sockPath) //nolint:errcheck // best-effort cleanup
-
-	// Generate and write the controller token for convergence loop ACL.
-	// The token is written to .gc/controller.token and kept in memory only.
-	// It is NOT set in os.Environ() to prevent leaking to child processes
-	// (exec scripts, git commands, order hooks). Future waves that need
-	// the token from controller code use convergence.ReadToken() or pass it
-	// explicitly through function parameters.
-	controllerToken, err := convergence.GenerateToken()
-	if err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
+	if err := writeControllerToken(params.cityPath); err != nil {
+		fmt.Fprintf(params.output.stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	_ = controllerToken // available for future waves via function parameters
-	if err := convergence.WriteToken(cityPath, controllerToken); err != nil {
-		fmt.Fprintf(stderr, "gc start: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	defer convergence.RemoveToken(cityPath) //nolint:errcheck // best-effort cleanup
+	defer convergence.RemoveToken(params.cityPath) //nolint:errcheck // best-effort cleanup
 
-	cityName := loadedCityName(cfg, cityPath)
-	rec.Record(events.Event{Type: events.ControllerStarted, Actor: "gc"})
+	cityName := loadedCityName(params.cfg, params.cityPath)
+	params.runtime.rec.Record(events.Event{Type: events.ControllerStarted, Actor: "gc"})
 	telemetry.RecordControllerLifecycle(context.Background(), "started")
-	fmt.Fprintln(stdout, "Controller started.") //nolint:errcheck // best-effort stdout
-
-	cr := newCityRuntime(CityRuntimeParams{
-		CityPath:                cityPath,
-		CityName:                cityName,
-		TomlPath:                tomlPath,
-		WatchTargets:            initialWatchTargets,
-		ConfigRev:               configRev,
-		ConfigDirty:             configDirty,
-		Cfg:                     cfg,
-		SP:                      sp,
-		Publication:             supervisor.PublicationConfig{},
-		BuildFn:                 buildFn,
-		BuildFnWithSessionBeads: buildFnWithSessionBeads,
-		Dops:                    dops,
-		Rec:                     rec,
-		PoolSessions:            poolSessions,
-		PoolDeathHandlers:       poolDeathHandlers,
-		ReloadReqCh:             reloadReqCh,
-		ConvergenceReqCh:        convergenceReqCh,
-		PokeCh:                  pokeCh,
-		ControlDispatcherCh:     controlDispatcherCh,
-		Stdout:                  stdout,
-		Stderr:                  stderr,
-	})
-
-	// Install controller-managed bead stores even when the HTTP API is
-	// disabled. Standalone runtime still needs cached city/rig stores for
-	// session-bead sync and rig-scoped wake decisions.
-	cs := newControllerState(ctx, cfg, sp, eventProv, cityName, cityPath)
-	cs.ct = cr.crashTrack()
-	cs.pokeCh = pokeCh
-	cs.configDirty = configDirty
-	cs.services = cr.svc
-	cs.startBeadEventWatcher(ctx)
-	cr.setControllerState(cs)
-
-	// Start API server if configured. Standalone city mode wraps the
-	// single city in a SupervisorMux so every endpoint is served at its
-	// real scoped path (/v0/city/{cityName}/...) — matching the
-	// published OpenAPI contract. Clients should use NewCityScopedClient
-	// with the city name (accessible via the supervisor's /v0/cities).
-	if cfg.API.Port > 0 {
-		bind := cfg.API.BindOrDefault()
-		nonLocal := bind != "127.0.0.1" && bind != "localhost" && bind != "::1"
-		readOnly := nonLocal && !cfg.API.AllowMutations
-		if readOnly {
-			fmt.Fprintf(stderr, "api: binding to %s — mutation endpoints disabled (non-localhost)\n", bind) //nolint:errcheck
-		}
-		// Standalone controller mode serves one existing city. It does
-		// not own the supervisor registry/reconciler path required by
-		// async POST /v0/city, so leave the initializer nil and let the
-		// handler return 501 for create/unregister routes.
-		apiMux := api.NewSupervisorMux(&singleCityStateResolver{state: cs}, nil, readOnly, "controller", time.Now())
-		addr := net.JoinHostPort(bind, strconv.Itoa(cfg.API.Port))
-		apiLis, apiErr := net.Listen("tcp", addr)
-		if apiErr != nil {
-			fmt.Fprintf(stderr, "api: WARNING: listen %s failed: %v — continuing without API server\n", addr, apiErr) //nolint:errcheck // best-effort stderr
-		} else {
-			go func() {
-				if err := apiMux.Serve(apiLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					fmt.Fprintf(stderr, "api: %v\n", err) //nolint:errcheck // best-effort stderr
-				}
-			}()
-			defer func() {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				apiMux.Shutdown(shutCtx) //nolint:errcheck // best-effort cleanup
-			}()
-			fmt.Fprintf(stdout, "API server listening on http://%s\n", addr) //nolint:errcheck // best-effort stdout
-		}
-	}
-
-	runPoolOnBoot(cfg, cityPath, shellRunHook, stderr)
+	fmt.Fprintln(params.output.stdout, "Controller started.") //nolint:errcheck // best-effort stdout
+	cr := newControllerCityRuntime(params, channels, cityName)
+	cs := attachControllerState(ctx, params, channels, cityName, cr)
+	defer startControllerAPI(params.cfg, cs, params.output.stdout, params.output.stderr)()
+	runPoolOnBoot(params.cfg, params.cityPath, shellRunHook, params.output.stderr)
 	cr.run(ctx)
 	cr.shutdown()
-
-	rec.Record(events.Event{Type: events.ControllerStopped, Actor: "gc"})
+	params.runtime.rec.Record(events.Event{Type: events.ControllerStopped, Actor: "gc"})
 	telemetry.RecordControllerLifecycle(context.Background(), "stopped")
-	fmt.Fprintln(stdout, "Controller stopped.") //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(params.output.stdout, "Controller stopped.") //nolint:errcheck // best-effort stdout
 	return 0
 }
 

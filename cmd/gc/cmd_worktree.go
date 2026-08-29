@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gastownhall/gascity/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +22,7 @@ func newWorktreeCmd(stdout, stderr io.Writer) *cobra.Command {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			fmt.Fprintf(stderr, "gc worktree: unknown subcommand %q\n", args[0])
+			_, _ = fmt.Fprintf(stderr, "gc worktree: unknown subcommand %q\n", args[0])
 			return errExit
 		},
 	}
@@ -40,7 +41,7 @@ func newWorktreeAddCmd(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "add <target-rig>",
 		Short: "Add a cross-rig worktree",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, args []string) error {
 			return doWorktreeAdd(args[0], agentFlag, sourceRigFlag, stdout, stderr)
 		},
 	}
@@ -56,7 +57,7 @@ func newWorktreeRemoveCmd(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "remove <target-rig>",
 		Short: "Remove a cross-rig worktree",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, args []string) error {
 			return doWorktreeRemove(args[0], agentFlag, sourceRigFlag, stdout, stderr)
 		},
 	}
@@ -71,14 +72,13 @@ func newWorktreeListCmd(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "list",
 		Short: "List cross-rig worktrees",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, _ []string) error {
 			return doWorktreeList(targetRigFlag, stdout, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&targetRigFlag, "target-rig", "", "Filter by target rig")
 	return cmd
 }
-
 
 func currentAgentAndRig(agentFlag, sourceRigFlag string) (string, string) {
 	agent := agentFlag
@@ -100,152 +100,176 @@ func currentAgentAndRig(agentFlag, sourceRigFlag string) (string, string) {
 	return agent, sourceRig
 }
 
-func doWorktreeAdd(targetRig, agentFlag, sourceRigFlag string, stdout, stderr io.Writer) error {
+func resolveWorktreeIdentity(agentFlag, sourceRigFlag, command string, stderr io.Writer) (string, string, bool) {
 	agent, sourceRig := currentAgentAndRig(agentFlag, sourceRigFlag)
 	if agent == "" || sourceRig == "" {
-		fmt.Fprintln(stderr, "gc worktree add: must specify agent and source-rig (or run within agent context)")
-		return errExit
+		_, _ = fmt.Fprintf(stderr, "gc worktree %s: must specify agent and source-rig (or run within agent context)\n", command)
+		return "", "", false
 	}
+	return agent, sourceRig, true
+}
 
+func resolveWorktreeCity(stderr io.Writer, command string) (string, *config.City, bool) {
 	cityPath, err := resolveCity()
 	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree add: %v\n", err)
-		return errExit
+		_, _ = fmt.Fprintf(stderr, "gc worktree %s: %v\n", command, err)
+		return "", nil, false
 	}
 
 	cfg, err := loadCityConfig(cityPath, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree add: %v\n", err)
-		return errExit
+		_, _ = fmt.Fprintf(stderr, "gc worktree %s: %v\n", command, err)
+		return "", nil, false
 	}
+	return cityPath, cfg, true
+}
 
-	var targetPath string
-	for _, r := range cfg.Rigs {
-		if r.Name == targetRig {
-			targetPath = r.Path
-			if !filepath.IsAbs(targetPath) {
-				targetPath = filepath.Join(cityPath, targetPath)
-			}
-			break
+func resolveWorktreeTarget(targetRig string, stderr io.Writer, command string) (string, string, bool) {
+	cityPath, cfg, ok := resolveWorktreeCity(stderr, command)
+	if !ok {
+		return "", "", false
+	}
+	targetPath, found := findWorktreeTargetPath(cityPath, cfg, targetRig)
+	if !found {
+		_, _ = fmt.Fprintf(stderr, "gc worktree %s: rig %q not found\n", command, targetRig)
+		return "", "", false
+	}
+	return cityPath, targetPath, true
+}
+
+func findWorktreeTargetPath(cityPath string, cfg *config.City, targetRig string) (string, bool) {
+	for _, rig := range cfg.Rigs {
+		if rig.Name != targetRig {
+			continue
 		}
+		targetPath := rig.Path
+		if !filepath.IsAbs(targetPath) {
+			targetPath = filepath.Join(cityPath, targetPath)
+		}
+		return targetPath, true
 	}
-	if targetPath == "" {
-		fmt.Fprintf(stderr, "gc worktree add: rig %q not found\n", targetRig)
-		return errExit
-	}
+	return "", false
+}
 
+func worktreePathFor(cityPath, targetRig, agent, sourceRig string) string {
 	worktreeName := fmt.Sprintf("%s-from-%s", agent, sourceRig)
-	worktreePath := filepath.Join(cityPath, ".gc", "worktrees", targetRig, "crew", worktreeName)
-	branchName := fmt.Sprintf("%s-%s", targetRig, agent)
+	return filepath.Join(cityPath, ".gc", "worktrees", targetRig, "crew", worktreeName)
+}
 
-	if _, err := os.Stat(worktreePath); err == nil {
-		fmt.Fprintf(stderr, "gc worktree add: worktree already exists at %s\n", worktreePath)
-		return errExit
-	}
-
+func addGitWorktree(targetPath, worktreePath, branchName string, stdout, stderr io.Writer) error {
 	cmd := exec.Command("git", "-C", targetPath, "worktree", "add", worktreePath, "-b", branchName)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		// It's possible the branch already exists. Try checking it out instead of creating it.
-		cmd = exec.Command("git", "-C", targetPath, "worktree", "add", worktreePath, branchName)
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-		if err2 := cmd.Run(); err2 != nil {
-			fmt.Fprintf(stderr, "gc worktree add: failed to add worktree: %v\n", err)
-			return errExit
-		}
+	if err := cmd.Run(); err == nil {
+		return nil
 	}
+	return addGitWorktreeExistingBranch(targetPath, worktreePath, branchName, stdout, stderr)
+}
 
-	fmt.Fprintf(stdout, "Added worktree at %s\n", worktreePath)
+func addGitWorktreeExistingBranch(targetPath, worktreePath, branchName string, stdout, stderr io.Writer) error {
+	cmd := exec.Command("git", "-C", targetPath, "worktree", "add", worktreePath, branchName)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func doWorktreeAdd(targetRig, agentFlag, sourceRigFlag string, stdout, stderr io.Writer) error {
+	agent, sourceRig, ok := resolveWorktreeIdentity(agentFlag, sourceRigFlag, "add", stderr)
+	if !ok {
+		return errExit
+	}
+	cityPath, targetPath, ok := resolveWorktreeTarget(targetRig, stderr, "add")
+	if !ok {
+		return errExit
+	}
+	worktreePath := worktreePathFor(cityPath, targetRig, agent, sourceRig)
+	if worktreePathExists(worktreePath, stderr, "add") {
+		return errExit
+	}
+	branchName := fmt.Sprintf("%s-%s", targetRig, agent)
+	if err := addGitWorktree(targetPath, worktreePath, branchName, stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "gc worktree add: failed to add worktree: %v\n", err)
+		return errExit
+	}
+	_, _ = fmt.Fprintf(stdout, "Added worktree at %s\n", worktreePath)
 	return nil
 }
 
 func doWorktreeRemove(targetRig, agentFlag, sourceRigFlag string, stdout, stderr io.Writer) error {
-	agent, sourceRig := currentAgentAndRig(agentFlag, sourceRigFlag)
-	if agent == "" || sourceRig == "" {
-		fmt.Fprintln(stderr, "gc worktree remove: must specify agent and source-rig (or run within agent context)")
+	agent, sourceRig, ok := resolveWorktreeIdentity(agentFlag, sourceRigFlag, "remove", stderr)
+	if !ok {
+		return errExit
+	}
+	cityPath, targetPath, ok := resolveWorktreeTarget(targetRig, stderr, "remove")
+	if !ok {
+		return errExit
+	}
+	worktreePath := worktreePathFor(cityPath, targetRig, agent, sourceRig)
+	if !worktreePathExistsForRemove(worktreePath) {
+		_, _ = fmt.Fprintf(stderr, "gc worktree remove: worktree not found at %s\n", worktreePath)
 		return errExit
 	}
 
-	cityPath, err := resolveCity()
-	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree remove: %v\n", err)
+	if err := removeGitWorktree(targetPath, worktreePath, stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "gc worktree remove: failed to remove worktree: %v\n", err)
 		return errExit
 	}
 
-	cfg, err := loadCityConfig(cityPath, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree remove: %v\n", err)
-		return errExit
-	}
-
-	var targetPath string
-	for _, r := range cfg.Rigs {
-		if r.Name == targetRig {
-			targetPath = r.Path
-			if !filepath.IsAbs(targetPath) {
-				targetPath = filepath.Join(cityPath, targetPath)
-			}
-			break
-		}
-	}
-	if targetPath == "" {
-		fmt.Fprintf(stderr, "gc worktree remove: rig %q not found\n", targetRig)
-		return errExit
-	}
-
-	worktreeName := fmt.Sprintf("%s-from-%s", agent, sourceRig)
-	worktreePath := filepath.Join(cityPath, ".gc", "worktrees", targetRig, "crew", worktreeName)
-
-	if _, err := os.Stat(worktreePath); os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "gc worktree remove: worktree not found at %s\n", worktreePath)
-		return errExit
-	}
-
-	cmd := exec.Command("git", "-C", targetPath, "worktree", "remove", "--force", worktreePath)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(stderr, "gc worktree remove: failed to remove worktree: %v\n", err)
-		return errExit
-	}
-
-	fmt.Fprintf(stdout, "Removed worktree at %s\n", worktreePath)
+	_, _ = fmt.Fprintf(stdout, "Removed worktree at %s\n", worktreePath)
 	return nil
 }
 
+func worktreePathExists(path string, stderr io.Writer, command string) bool {
+	if _, err := os.Stat(path); err == nil {
+		_, _ = fmt.Fprintf(stderr, "gc worktree %s: worktree already exists at %s\n", command, path)
+		return true
+	}
+	return false
+}
+
+func worktreePathExistsForRemove(path string) bool {
+	_, err := os.Stat(path)
+	return !os.IsNotExist(err)
+}
+
+func removeGitWorktree(targetPath, worktreePath string, stdout, stderr io.Writer) error {
+	cmd := exec.Command("git", "-C", targetPath, "worktree", "remove", "--force", worktreePath)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
 func doWorktreeList(targetRigFlag string, stdout, stderr io.Writer) error {
-	cityPath, err := resolveCity()
-	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree list: %v\n", err)
+	cityPath, cfg, ok := resolveWorktreeCity(stderr, "list")
+	if !ok {
 		return errExit
 	}
 
-	cfg, err := loadCityConfig(cityPath, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc worktree list: %v\n", err)
-		return errExit
-	}
-
-	for _, r := range cfg.Rigs {
-		if targetRigFlag != "" && r.Name != targetRigFlag {
+	for _, rig := range cfg.Rigs {
+		if targetRigFlag != "" && rig.Name != targetRigFlag {
 			continue
 		}
-		crewDir := filepath.Join(cityPath, ".gc", "worktrees", r.Name, "crew")
-		entries, err := os.ReadDir(crewDir)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				fmt.Fprintf(stderr, "gc worktree list: error reading %s: %v\n", crewDir, err)
-			}
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				fmt.Fprintf(stdout, "%s\t%s\n", r.Name, filepath.Join(crewDir, entry.Name()))
-			}
-		}
+		listWorktreeRig(cityPath, rig.Name, stdout, stderr)
 	}
 
 	return nil
+}
+
+func listWorktreeRig(cityPath, rigName string, stdout, stderr io.Writer) {
+	crewDir := filepath.Join(cityPath, ".gc", "worktrees", rigName, "crew")
+	entries, err := os.ReadDir(crewDir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			_, _ = fmt.Fprintf(stderr, "gc worktree list: error reading %s: %v\n", crewDir, err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			_, _ = fmt.Fprintf(stdout, "%s\t%s\n", rigName, filepath.Join(crewDir, entry.Name()))
+		}
+	}
 }

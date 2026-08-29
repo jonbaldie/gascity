@@ -212,68 +212,92 @@ func (s *scaffoldRollbackState) restore() error {
 	if err != nil {
 		return err
 	}
-
-	var errs []error
-	var createdDirs []string
-	for rel, after := range s.after {
-		before, hadBefore := s.before[rel]
-		currentEntry, existsNow := current.entries[rel]
-		switch {
-		case !hadBefore:
-			if after.mode.IsDir() {
-				createdDirs = append(createdDirs, rel)
-				continue
-			}
-			if existsNow && rollbackEntryEqual(currentEntry, after) {
-				if err := os.Remove(filepath.Join(s.root, rel)); err != nil && !os.IsNotExist(err) {
-					errs = append(errs, fmt.Errorf("remove %q: %w", filepath.Join(s.root, rel), err))
-				}
-			}
-		case rollbackEntryEqual(before, after):
-			continue
-		default:
-			if after.mode.IsDir() {
-				continue
-			}
-			if existsNow && rollbackEntryEqual(currentEntry, after) {
-				if err := restoreRollbackEntry(filepath.Join(s.root, rel), before); err != nil {
-					errs = append(errs, fmt.Errorf("restore %q: %w", filepath.Join(s.root, rel), err))
-				}
-			}
-		}
-	}
-
-	for rel, before := range s.before {
-		if _, hadAfter := s.after[rel]; hadAfter {
-			continue
-		}
-		if before.mode.IsDir() {
-			continue
-		}
-		if _, existsNow := current.entries[rel]; existsNow {
-			continue
-		}
-		if err := restoreRollbackEntry(filepath.Join(s.root, rel), before); err != nil {
-			errs = append(errs, fmt.Errorf("restore %q: %w", filepath.Join(s.root, rel), err))
-		}
-	}
-
-	sort.Slice(createdDirs, func(i, j int) bool {
-		return len(createdDirs[i]) > len(createdDirs[j])
-	})
-	for _, rel := range createdDirs {
-		if err := os.Remove(filepath.Join(s.root, rel)); err != nil && !os.IsNotExist(err) {
-			if errors.Is(err, syscall.ENOTEMPTY) {
-				continue
-			}
-			errs = append(errs, fmt.Errorf("remove %q: %w", filepath.Join(s.root, rel), err))
-		}
-	}
-
+	errs, createdDirs := restoreScaffoldAfterEntries(s.root, s.before, s.after, current.entries)
+	errs = append(errs, restoreScaffoldMissingEntries(s.root, s.before, s.after, current.entries)...)
+	errs = append(errs, removeScaffoldCreatedDirs(s.root, createdDirs)...)
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
 	return nil
+}
+
+func restoreScaffoldAfterEntries(root string, before, after, current map[string]scaffoldRollbackEntry) ([]error, []string) {
+	var errs []error
+	var createdDirs []string
+	for rel, afterEntry := range after {
+		created, err := restoreScaffoldAfterEntry(root, before, current, rel, afterEntry)
+		if created {
+			createdDirs = append(createdDirs, rel)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs, createdDirs
+}
+
+func restoreScaffoldAfterEntry(root string, before, current map[string]scaffoldRollbackEntry, rel string, after scaffoldRollbackEntry) (bool, error) {
+	beforeEntry, hadBefore := before[rel]
+	currentEntry, existsNow := current[rel]
+	if !hadBefore {
+		return restoreAddedScaffoldEntry(root, rel, after, currentEntry, existsNow)
+	}
+	if rollbackEntryEqual(beforeEntry, after) || after.mode.IsDir() {
+		return false, nil
+	}
+	if existsNow && rollbackEntryEqual(currentEntry, after) {
+		if err := restoreRollbackEntry(filepath.Join(root, rel), beforeEntry); err != nil {
+			return false, fmt.Errorf("restore %q: %w", filepath.Join(root, rel), err)
+		}
+	}
+	return false, nil
+}
+
+func restoreAddedScaffoldEntry(root, rel string, after, current scaffoldRollbackEntry, existsNow bool) (bool, error) {
+	if after.mode.IsDir() {
+		return true, nil
+	}
+	if existsNow && rollbackEntryEqual(current, after) {
+		if err := os.Remove(filepath.Join(root, rel)); err != nil && !os.IsNotExist(err) {
+			return false, fmt.Errorf("remove %q: %w", filepath.Join(root, rel), err)
+		}
+	}
+	return false, nil
+}
+
+func restoreScaffoldMissingEntries(root string, before, after, current map[string]scaffoldRollbackEntry) []error {
+	var errs []error
+	for rel, beforeEntry := range before {
+		if _, hadAfter := after[rel]; hadAfter {
+			continue
+		}
+		if beforeEntry.mode.IsDir() {
+			continue
+		}
+		if _, existsNow := current[rel]; existsNow {
+			continue
+		}
+		if err := restoreRollbackEntry(filepath.Join(root, rel), beforeEntry); err != nil {
+			errs = append(errs, fmt.Errorf("restore %q: %w", filepath.Join(root, rel), err))
+		}
+	}
+	return errs
+}
+
+func removeScaffoldCreatedDirs(root string, createdDirs []string) []error {
+	var errs []error
+	sort.Slice(createdDirs, func(i, j int) bool {
+		return len(createdDirs[i]) > len(createdDirs[j])
+	})
+	for _, rel := range createdDirs {
+		if err := os.Remove(filepath.Join(root, rel)); err != nil && !os.IsNotExist(err) {
+			if errors.Is(err, syscall.ENOTEMPTY) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("remove %q: %w", filepath.Join(root, rel), err))
+		}
+	}
+	return errs
 }
 
 // Scaffold runs the fast portion of city creation so the HTTP API
@@ -287,51 +311,15 @@ func (localInitializer) Scaffold(_ context.Context, req cityinit.InitRequest) (*
 	if err := validateInitRequest(&req); err != nil {
 		return nil, err
 	}
-	dir := req.Dir
-	dirExisted := false
-	var rollbackState *scaffoldRollbackState
-	if _, err := os.Stat(dir); err == nil {
-		dirExisted = true
-		rollbackState, err = newScaffoldRollbackState(dir)
-		if err != nil {
-			return nil, fmt.Errorf("snapshot rollback state for %q: %w", dir, err)
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("stat directory %q: %w", dir, err)
+	dirExisted, rollbackState, wiz, err := prepareScaffold(&req)
+	if err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating directory %q: %w", dir, err)
+	if err := runScaffoldInit(req.Dir, wiz, req.NameOverride, dirExisted, rollbackState); err != nil {
+		return nil, err
 	}
 
-	wiz := wizardConfig{
-		configName:       req.ConfigName,
-		provider:         req.Provider,
-		startCommand:     req.StartCommand,
-		bootstrapProfile: req.BootstrapProfile,
-	}
-	if wiz.configName == "" {
-		wiz.configName = "tutorial"
-	}
-
-	if cityHasScaffoldFS(fsys.OSFS{}, dir) {
-		return nil, cityinit.ErrAlreadyInitialized
-	}
-	if code := doInit(fsys.OSFS{}, dir, wiz, req.NameOverride, io.Discard, io.Discard); code != 0 {
-		if dirExisted && rollbackState != nil {
-			if markErr := rollbackState.markScaffoldState(); markErr != nil {
-				return nil, errors.Join(fmt.Errorf("scaffold failed (exit %d)", code), fmt.Errorf("snapshot scaffold state for rollback: %w", markErr))
-			}
-			if cleanupErr := rollbackState.restore(); cleanupErr != nil {
-				return nil, errors.Join(fmt.Errorf("scaffold failed (exit %d)", code), fmt.Errorf("restoring existing directory after scaffold failure: %w", cleanupErr))
-			}
-		}
-		if code == initExitAlreadyInitialized {
-			return nil, cityinit.ErrAlreadyInitialized
-		}
-		return nil, fmt.Errorf("scaffold failed (exit %d)", code)
-	}
-
-	cityName := resolveCityName(req.NameOverride, "", dir)
+	cityName := resolveCityName(req.NameOverride, "", req.Dir)
 
 	// Create .gc/events.jsonl immediately before registration. Two reasons:
 	//
@@ -352,11 +340,8 @@ func (localInitializer) Scaffold(_ context.Context, req cityinit.InitRequest) (*
 	// The file creation is best-effort. city.created itself is emitted
 	// only after registration succeeds so synchronous failures do not
 	// leak a "created" event for a city the supervisor never adopted.
-	ensureCityEventLog(dir)
-	if dirExisted && rollbackState != nil {
-		if err := rollbackState.markScaffoldState(); err != nil {
-			return nil, fmt.Errorf("snapshot scaffold state for %q: %w", dir, err)
-		}
+	if err := prepareScaffoldRegistration(req.Dir, dirExisted, rollbackState); err != nil {
+		return nil, err
 	}
 
 	// Register the city with the supervisor without blocking on the
@@ -364,26 +349,94 @@ func (localInitializer) Scaffold(_ context.Context, req cityinit.InitRequest) (*
 	// waits for prepareCityForSupervisor to complete, which is the
 	// very blocking behavior the async POST /v0/city contract
 	// exists to avoid.
-	if err := registerCityForAPI(dir, req.NameOverride); err != nil {
-		if dirExisted {
-			if rollbackState != nil {
-				if cleanupErr := rollbackState.restore(); cleanupErr != nil {
-					return nil, errors.Join(fmt.Errorf("register with supervisor: %w", err), fmt.Errorf("restoring existing directory after failed registration: %w", cleanupErr))
-				}
-			}
-		} else if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
-			return nil, errors.Join(fmt.Errorf("register with supervisor: %w", err), fmt.Errorf("cleaning scaffold after failed registration: %w", cleanupErr))
-		}
-		return nil, fmt.Errorf("register with supervisor: %w", err)
+	if err := registerScaffoldCity(req.Dir, req.NameOverride, dirExisted, rollbackState); err != nil {
+		return nil, err
 	}
-	recordCityEvent(dir, events.CityCreated, cityName, api.CityCreatedPayload{Name: cityName, Path: dir})
+	recordCityEvent(req.Dir, events.CityCreated, cityName, api.CityCreatedPayload{Name: cityName, Path: req.Dir})
 	reloadSupervisorNoWaitHook()
 
 	return &cityinit.InitResult{
 		CityName:     cityName,
-		CityPath:     dir,
+		CityPath:     req.Dir,
 		ProviderUsed: req.Provider,
 	}, nil
+}
+
+func prepareScaffold(req *cityinit.InitRequest) (bool, *scaffoldRollbackState, wizardConfig, error) {
+	dirExisted := false
+	var rollbackState *scaffoldRollbackState
+	if _, err := os.Stat(req.Dir); err == nil {
+		dirExisted = true
+		var snapshotErr error
+		rollbackState, snapshotErr = newScaffoldRollbackState(req.Dir)
+		if snapshotErr != nil {
+			return false, nil, wizardConfig{}, fmt.Errorf("snapshot rollback state for %q: %w", req.Dir, snapshotErr)
+		}
+	} else if !os.IsNotExist(err) {
+		return false, nil, wizardConfig{}, fmt.Errorf("stat directory %q: %w", req.Dir, err)
+	}
+	if err := os.MkdirAll(req.Dir, 0o755); err != nil {
+		return false, nil, wizardConfig{}, fmt.Errorf("creating directory %q: %w", req.Dir, err)
+	}
+	if cityHasScaffoldFS(fsys.OSFS{}, req.Dir) {
+		return false, nil, wizardConfig{}, cityinit.ErrAlreadyInitialized
+	}
+	wiz := wizardConfig{
+		configName:       req.ConfigName,
+		provider:         req.Provider,
+		startCommand:     req.StartCommand,
+		bootstrapProfile: req.BootstrapProfile,
+	}
+	if wiz.configName == "" {
+		wiz.configName = "tutorial"
+	}
+	return dirExisted, rollbackState, wiz, nil
+}
+
+func runScaffoldInit(dir string, wiz wizardConfig, nameOverride string, dirExisted bool, rollbackState *scaffoldRollbackState) error {
+	code := doInit(fsys.OSFS{}, dir, wiz, nameOverride, io.Discard, io.Discard)
+	if code == 0 {
+		return nil
+	}
+	if dirExisted && rollbackState != nil {
+		if markErr := rollbackState.markScaffoldState(); markErr != nil {
+			return errors.Join(fmt.Errorf("scaffold failed (exit %d)", code), fmt.Errorf("snapshot scaffold state for rollback: %w", markErr))
+		}
+		if cleanupErr := rollbackState.restore(); cleanupErr != nil {
+			return errors.Join(fmt.Errorf("scaffold failed (exit %d)", code), fmt.Errorf("restoring existing directory after scaffold failure: %w", cleanupErr))
+		}
+	}
+	if code == initExitAlreadyInitialized {
+		return cityinit.ErrAlreadyInitialized
+	}
+	return fmt.Errorf("scaffold failed (exit %d)", code)
+}
+
+func prepareScaffoldRegistration(dir string, dirExisted bool, rollbackState *scaffoldRollbackState) error {
+	ensureCityEventLog(dir)
+	if dirExisted && rollbackState != nil {
+		if err := rollbackState.markScaffoldState(); err != nil {
+			return fmt.Errorf("snapshot scaffold state for %q: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+func registerScaffoldCity(dir, nameOverride string, dirExisted bool, rollbackState *scaffoldRollbackState) error {
+	if err := registerCityForAPI(dir, nameOverride); err == nil {
+		return nil
+	} else {
+		if dirExisted {
+			if rollbackState != nil {
+				if cleanupErr := rollbackState.restore(); cleanupErr != nil {
+					return errors.Join(fmt.Errorf("register with supervisor: %w", err), fmt.Errorf("restoring existing directory after failed registration: %w", cleanupErr))
+				}
+			}
+		} else if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+			return errors.Join(fmt.Errorf("register with supervisor: %w", err), fmt.Errorf("cleaning scaffold after failed registration: %w", cleanupErr))
+		}
+		return fmt.Errorf("register with supervisor: %w", err)
+	}
 }
 
 // Init scaffolds + finalizes a new city. Errors are mapped to the
@@ -523,6 +576,14 @@ func (localInitializer) Unregister(_ context.Context, req cityinit.UnregisterReq
 // the bridge means the CLI also benefits from the same validation
 // when its call site moves (follow-up).
 func validateInitRequest(req *cityinit.InitRequest) error {
+	if err := validateInitProviderRequest(req); err != nil {
+		return err
+	}
+	return validateInitBootstrapProfile(req.BootstrapProfile)
+}
+
+// validateInitProviderRequest validates the city directory and provider input.
+func validateInitProviderRequest(req *cityinit.InitRequest) error {
 	if req.Dir == "" {
 		return fmt.Errorf("%w: dir is required", cityinit.ErrInvalidProvider)
 	}
@@ -540,13 +601,18 @@ func validateInitRequest(req *cityinit.InitRequest) error {
 			return fmt.Errorf("%w: unknown provider %q", cityinit.ErrInvalidProvider, req.Provider)
 		}
 	}
-	if req.BootstrapProfile != "" {
-		// normalizeBootstrapProfile accepts every spelling the CLI
-		// and HTTP API currently support; reuse it here so the two
-		// projections can't disagree.
-		if _, err := normalizeBootstrapProfile(req.BootstrapProfile); err != nil {
-			return fmt.Errorf("%w: %w", cityinit.ErrInvalidBootstrapProfile, err)
-		}
+	return nil
+}
+
+// validateInitBootstrapProfile validates an optional bootstrap profile.
+func validateInitBootstrapProfile(profile string) error {
+	if profile == "" {
+		return nil
+	}
+	// normalizeBootstrapProfile accepts every spelling the CLI and HTTP API
+	// support; reuse it here so the two projections cannot disagree.
+	if _, err := normalizeBootstrapProfile(profile); err != nil {
+		return fmt.Errorf("%w: %w", cityinit.ErrInvalidBootstrapProfile, err)
 	}
 	return nil
 }

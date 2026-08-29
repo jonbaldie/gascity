@@ -3284,6 +3284,29 @@ func TestParseDoltVersion(t *testing.T) {
 	}
 }
 
+func TestIsManagedDoltUserDatabase(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		want bool
+	}{
+		{name: "city", want: true},
+		{name: "city-2", want: true},
+		{name: "_city", want: true},
+		{name: "information_schema", want: false},
+		{name: "-city", want: false},
+		{name: "city.name", want: false},
+		{name: "", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isManagedDoltUserDatabase(tt.name); got != tt.want {
+				t.Fatalf("isManagedDoltUserDatabase(%q) = %t, want %t", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCompareDoltVersion(t *testing.T) {
 	cases := []struct {
 		a, b string

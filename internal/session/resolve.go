@@ -58,43 +58,55 @@ func resolveSessionID(store beads.Store, identifier string, allowClosed bool) (s
 		return "", err
 	}
 
-	openSessionNameMatches, err := ExactMetadataSessionCandidates(store, false, map[string]string{"session_name": identifier})
+	openMatches, err := sessionIdentifierCandidates(store, "", identifier)
 	if err != nil {
 		return "", fmt.Errorf("listing sessions: %w", err)
 	}
-	openAliasMatches, err := ExactMetadataSessionCandidates(store, false, map[string]string{"alias": identifier})
-	if err != nil {
-		return "", fmt.Errorf("listing sessions: %w", err)
-	}
-
-	for _, matches := range [][]beads.Bead{
-		openSessionNameMatches,
-		openAliasMatches,
-	} {
-		if len(matches) > 0 {
-			return chooseSessionMatch(identifier, matches)
-		}
+	if id, found, err := firstSessionMatch(identifier, openMatches); found {
+		return id, err
 	}
 	if !allowClosed {
 		return "", fmt.Errorf("%w: %q", ErrSessionNotFound, identifier)
 	}
-	closedSessionNameMatches, err := ExactMetadataSessionCandidatesWithStatus(store, "closed", map[string]string{"session_name": identifier})
+	closedMatches, err := sessionIdentifierCandidates(store, "closed", identifier)
 	if err != nil {
 		return "", fmt.Errorf("listing sessions: %w", err)
 	}
-	closedAliasMatches, err := ExactMetadataSessionCandidatesWithStatus(store, "closed", map[string]string{"alias": identifier})
-	if err != nil {
-		return "", fmt.Errorf("listing sessions: %w", err)
-	}
-	for _, matches := range [][]beads.Bead{
-		closedSessionNameMatches,
-		closedAliasMatches,
-	} {
-		if len(matches) > 0 {
-			return chooseSessionMatch(identifier, matches)
-		}
+	if id, found, err := firstSessionMatch(identifier, closedMatches); found {
+		return id, err
 	}
 	return "", fmt.Errorf("%w: %q", ErrSessionNotFound, identifier)
+}
+
+func sessionIdentifierCandidates(store beads.Store, status, identifier string) ([][]beads.Bead, error) {
+	filters := []map[string]string{{"session_name": identifier}, {"alias": identifier}}
+	matches := make([][]beads.Bead, 0, len(filters))
+	for _, filter := range filters {
+		var (
+			items []beads.Bead
+			err   error
+		)
+		if status == "" {
+			items, err = ExactMetadataSessionCandidates(store, false, filter)
+		} else {
+			items, err = ExactMetadataSessionCandidatesWithStatus(store, status, filter)
+		}
+		if err != nil {
+			return nil, err
+		}
+		matches = append(matches, items)
+	}
+	return matches, nil
+}
+
+func firstSessionMatch(identifier string, candidateSets [][]beads.Bead) (string, bool, error) {
+	for _, matches := range candidateSets {
+		if len(matches) > 0 {
+			id, err := chooseSessionMatch(identifier, matches)
+			return id, true, err
+		}
+	}
+	return "", false, nil
 }
 
 func chooseSessionMatch(identifier string, matches []beads.Bead) (string, error) {

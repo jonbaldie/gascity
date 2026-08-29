@@ -19,11 +19,11 @@ import (
 // Same pattern as tmux provider's startOps: separates API calls from
 // provider logic so unit tests use a fake implementation.
 type k8sOps interface {
-	createPod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error)
-	getPod(ctx context.Context, name string) (*corev1.Pod, error)
-	deletePod(ctx context.Context, name string, grace int64) error
-	listPods(ctx context.Context, selector string, fieldSelector string) ([]corev1.Pod, error)
-	execInPod(ctx context.Context, pod, container string, cmd []string, stdin io.Reader) (string, error)
+	CreatePod(_ context.Context, _ *corev1.Pod) (*corev1.Pod, error)
+	GetPod(_ context.Context, _ string) (*corev1.Pod, error)
+	DeletePod(_ context.Context, _ string, _ int64) error
+	ListPods(_ context.Context, _ string, _ string) ([]corev1.Pod, error)
+	ExecInPod(_ context.Context, _ string, _ string, _ []string, _ io.Reader) (string, error)
 }
 
 // realK8sOps wraps a Kubernetes clientset and REST config for real API calls.
@@ -33,21 +33,21 @@ type realK8sOps struct {
 	namespace  string
 }
 
-func (r *realK8sOps) createPod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+func (r *realK8sOps) CreatePod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
 	return r.clientset.CoreV1().Pods(r.namespace).Create(ctx, pod, metav1.CreateOptions{})
 }
 
-func (r *realK8sOps) getPod(ctx context.Context, name string) (*corev1.Pod, error) {
+func (r *realK8sOps) GetPod(ctx context.Context, name string) (*corev1.Pod, error) {
 	return r.clientset.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
 }
 
-func (r *realK8sOps) deletePod(ctx context.Context, name string, grace int64) error {
+func (r *realK8sOps) DeletePod(ctx context.Context, name string, grace int64) error {
 	return r.clientset.CoreV1().Pods(r.namespace).Delete(ctx, name, metav1.DeleteOptions{
 		GracePeriodSeconds: &grace,
 	})
 }
 
-func (r *realK8sOps) listPods(ctx context.Context, selector string, fieldSelector string) ([]corev1.Pod, error) {
+func (r *realK8sOps) ListPods(ctx context.Context, selector string, fieldSelector string) ([]corev1.Pod, error) {
 	opts := metav1.ListOptions{LabelSelector: selector}
 	if fieldSelector != "" {
 		opts.FieldSelector = fieldSelector
@@ -59,7 +59,7 @@ func (r *realK8sOps) listPods(ctx context.Context, selector string, fieldSelecto
 	return list.Items, nil
 }
 
-func (r *realK8sOps) execInPod(ctx context.Context, pod, container string, cmd []string, stdin io.Reader) (string, error) {
+func (r *realK8sOps) ExecInPod(ctx context.Context, pod, container string, cmd []string, stdin io.Reader) (string, error) {
 	req := r.clientset.CoreV1().RESTClient().
 		Post().
 		Resource("pods").
@@ -134,7 +134,7 @@ func (f *fakeK8sOps) record(method, pod string, cmd []string) {
 	f.calls = append(f.calls, fakeCall{method: method, pod: pod, cmd: cmd})
 }
 
-func (f *fakeK8sOps) createPod(_ context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+func (f *fakeK8sOps) CreatePod(_ context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
 	f.record("createPod", pod.Name, nil)
 	if f.createErr != nil {
 		return nil, f.createErr
@@ -145,7 +145,7 @@ func (f *fakeK8sOps) createPod(_ context.Context, pod *corev1.Pod) (*corev1.Pod,
 	return p, nil
 }
 
-func (f *fakeK8sOps) getPod(_ context.Context, name string) (*corev1.Pod, error) {
+func (f *fakeK8sOps) GetPod(_ context.Context, name string) (*corev1.Pod, error) {
 	f.record("getPod", name, nil)
 	if f.getErr != nil {
 		return nil, f.getErr
@@ -157,7 +157,7 @@ func (f *fakeK8sOps) getPod(_ context.Context, name string) (*corev1.Pod, error)
 	return p.DeepCopy(), nil
 }
 
-func (f *fakeK8sOps) deletePod(_ context.Context, name string, _ int64) error {
+func (f *fakeK8sOps) DeletePod(_ context.Context, name string, _ int64) error {
 	f.record("deletePod", name, nil)
 	if f.deleteErr != nil {
 		return f.deleteErr
@@ -166,7 +166,7 @@ func (f *fakeK8sOps) deletePod(_ context.Context, name string, _ int64) error {
 	return nil
 }
 
-func (f *fakeK8sOps) listPods(_ context.Context, selector string, fieldSelector string) ([]corev1.Pod, error) {
+func (f *fakeK8sOps) ListPods(_ context.Context, selector string, fieldSelector string) ([]corev1.Pod, error) {
 	f.calls = append(f.calls, fakeCall{method: "listPods", selector: selector})
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -182,7 +182,7 @@ func (f *fakeK8sOps) listPods(_ context.Context, selector string, fieldSelector 
 	return result, nil
 }
 
-func (f *fakeK8sOps) execInPod(_ context.Context, pod, container string, cmd []string, _ io.Reader) (string, error) {
+func (f *fakeK8sOps) ExecInPod(_ context.Context, pod, container string, cmd []string, _ io.Reader) (string, error) {
 	f.calls = append(f.calls, fakeCall{method: "execInPod", pod: pod, container: container, cmd: cmd})
 	if f.execFunc != nil {
 		return f.execFunc(pod, cmd)
@@ -199,7 +199,7 @@ func (f *fakeK8sOps) execInPod(_ context.Context, pod, container string, cmd []s
 
 // setExecResult configures the fake to return specific output for a pod+cmd combo.
 // Clears any conflicting entry in the other map.
-func (f *fakeK8sOps) setExecResult(pod string, cmd []string, output string, err error) { //nolint:unparam // pod varies by caller context
+func (f *fakeK8sOps) SetExecResult(pod string, cmd []string, output string, err error) { //nolint:unparam // pod varies by caller context
 	key := execKey(pod, cmd)
 	if err != nil {
 		f.execErr[key] = err

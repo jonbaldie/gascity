@@ -26,20 +26,25 @@ type RunReport struct {
 
 // ReportSummary carries aggregate counts and top-level status.
 type ReportSummary struct {
-	Status              ResultStatus      `json:"status"`
-	Total               int               `json:"total"`
-	Passed              int               `json:"passed"`
-	Failed              int               `json:"failed"`
-	Unsupported         int               `json:"unsupported"`
-	EnvironmentErrors   int               `json:"environment_errors,omitempty"`
-	ProviderIncidents   int               `json:"provider_incidents,omitempty"`
-	FlakyLive           int               `json:"flaky_live,omitempty"`
-	NotCertifiableLive  int               `json:"not_certifiable_live,omitempty"`
-	TopEvidence         []EvidenceDigest  `json:"top_evidence,omitempty"`
-	SuiteFailed         bool              `json:"suite_failed,omitempty"`
-	FailureDetail       string            `json:"failure_detail,omitempty"`
-	Profiles            int               `json:"profiles"`
-	Requirements        int               `json:"requirements"`
+	Status             ResultStatus     `json:"status"`
+	Total              int              `json:"total"`
+	Passed             int              `json:"passed"`
+	Failed             int              `json:"failed"`
+	Unsupported        int              `json:"unsupported"`
+	EnvironmentErrors  int              `json:"environment_errors,omitempty"`
+	ProviderIncidents  int              `json:"provider_incidents,omitempty"`
+	FlakyLive          int              `json:"flaky_live,omitempty"`
+	NotCertifiableLive int              `json:"not_certifiable_live,omitempty"`
+	TopEvidence        []EvidenceDigest `json:"top_evidence,omitempty"`
+	SuiteFailed        bool             `json:"suite_failed,omitempty"`
+	FailureDetail      string           `json:"failure_detail,omitempty"`
+	Profiles           int              `json:"profiles"`
+	Requirements       int              `json:"requirements"`
+	ReportFailureSet
+}
+
+// ReportFailureSet contains the profiles and requirements that failed.
+type ReportFailureSet struct {
 	FailingProfiles     []ProfileID       `json:"failing_profiles,omitempty"`
 	FailingRequirements []RequirementCode `json:"failing_requirements,omitempty"`
 }
@@ -77,43 +82,8 @@ type ReportInput struct {
 
 // NewRunReport builds a stable machine-readable report from conformance results.
 func NewRunReport(input ReportInput) RunReport {
-	results := make([]ReportedResult, 0, len(input.Results))
-	failingProfiles := make(map[ProfileID]struct{})
-	failingRequirements := make(map[RequirementCode]struct{})
-	profiles := make(map[ProfileID]struct{})
-	requirements := make(map[RequirementCode]struct{})
-
-	summary := ReportSummary{}
-	for _, result := range input.Results {
-		results = append(results, ReportedResult{
-			Requirement: result.Requirement,
-			Profile:     result.Profile,
-			Status:      result.Status,
-			Detail:      result.Detail,
-			Evidence:    copyMetadata(result.Evidence),
-		})
-		summary.Total++
-		profiles[result.Profile] = struct{}{}
-		requirements[result.Requirement] = struct{}{}
-		switch result.Status {
-		case ResultPass:
-			summary.Passed++
-		case ResultFail:
-			summary.Failed++
-			failingProfiles[result.Profile] = struct{}{}
-			failingRequirements[result.Requirement] = struct{}{}
-		case ResultUnsupported:
-			summary.Unsupported++
-		case ResultEnvironmentErr:
-			summary.EnvironmentErrors++
-		case ResultProviderIssue:
-			summary.ProviderIncidents++
-		case ResultFlakyLive:
-			summary.FlakyLive++
-		case ResultNotCertifiable:
-			summary.NotCertifiableLive++
-		}
-	}
+	acc := collectReportResults(input.Results)
+	results := acc.results
 
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].Profile != results[j].Profile {
@@ -122,19 +92,16 @@ func NewRunReport(input ReportInput) RunReport {
 		return results[i].Requirement < results[j].Requirement
 	})
 
+	summary := acc.summary
 	summary.Status = summaryStatus(summary)
 	summary.TopEvidence = topEvidence(input.Results, 5)
-	if input.SuiteFailed {
-		summary.SuiteFailed = true
-		summary.FailureDetail = strings.TrimSpace(input.FailureDetail)
-		if summary.Status != ResultFail {
-			summary.Status = ResultFail
-		}
+	applySuiteFailure(&summary, input)
+	summary.Profiles = len(acc.profiles)
+	summary.Requirements = len(acc.requirements)
+	summary.ReportFailureSet = ReportFailureSet{
+		FailingProfiles:     sortedProfileIDs(acc.failingProfiles),
+		FailingRequirements: sortedRequirementCodes(acc.failingRequirements),
 	}
-	summary.Profiles = len(profiles)
-	summary.Requirements = len(requirements)
-	summary.FailingProfiles = sortedProfileIDs(failingProfiles)
-	summary.FailingRequirements = sortedRequirementCodes(failingRequirements)
 
 	report := RunReport{
 		SchemaVersion: ReportSchemaVersion,
@@ -146,10 +113,80 @@ func NewRunReport(input ReportInput) RunReport {
 		Summary:       summary,
 		Results:       results,
 	}
-	if !input.StartedAt.IsZero() && !input.CompletedAt.IsZero() && input.CompletedAt.After(input.StartedAt) {
-		report.Elapsed = input.CompletedAt.Sub(input.StartedAt).String()
-	}
+	report.Elapsed = reportElapsed(input)
 	return report
+}
+
+type reportAccumulation struct {
+	results             []ReportedResult
+	summary             ReportSummary
+	profiles            map[ProfileID]struct{}
+	requirements        map[RequirementCode]struct{}
+	failingProfiles     map[ProfileID]struct{}
+	failingRequirements map[RequirementCode]struct{}
+}
+
+func collectReportResults(results []Result) reportAccumulation {
+	acc := reportAccumulation{
+		results:             make([]ReportedResult, 0, len(results)),
+		profiles:            make(map[ProfileID]struct{}),
+		requirements:        make(map[RequirementCode]struct{}),
+		failingProfiles:     make(map[ProfileID]struct{}),
+		failingRequirements: make(map[RequirementCode]struct{}),
+	}
+	for _, result := range results {
+		accumulateReportResult(&acc, result)
+	}
+	return acc
+}
+
+func accumulateReportResult(acc *reportAccumulation, result Result) {
+	acc.results = append(acc.results, ReportedResult{
+		Requirement: result.Requirement,
+		Profile:     result.Profile,
+		Status:      result.Status,
+		Detail:      result.Detail,
+		Evidence:    copyMetadata(result.Evidence),
+	})
+	acc.summary.Total++
+	acc.profiles[result.Profile] = struct{}{}
+	acc.requirements[result.Requirement] = struct{}{}
+	switch result.Status {
+	case ResultPass:
+		acc.summary.Passed++
+	case ResultFail:
+		acc.summary.Failed++
+		acc.failingProfiles[result.Profile] = struct{}{}
+		acc.failingRequirements[result.Requirement] = struct{}{}
+	case ResultUnsupported:
+		acc.summary.Unsupported++
+	case ResultEnvironmentErr:
+		acc.summary.EnvironmentErrors++
+	case ResultProviderIssue:
+		acc.summary.ProviderIncidents++
+	case ResultFlakyLive:
+		acc.summary.FlakyLive++
+	case ResultNotCertifiable:
+		acc.summary.NotCertifiableLive++
+	}
+}
+
+func applySuiteFailure(summary *ReportSummary, input ReportInput) {
+	if !input.SuiteFailed {
+		return
+	}
+	summary.SuiteFailed = true
+	summary.FailureDetail = strings.TrimSpace(input.FailureDetail)
+	if summary.Status != ResultFail {
+		summary.Status = ResultFail
+	}
+}
+
+func reportElapsed(input ReportInput) string {
+	if input.StartedAt.IsZero() || input.CompletedAt.IsZero() || !input.CompletedAt.After(input.StartedAt) {
+		return ""
+	}
+	return input.CompletedAt.Sub(input.StartedAt).String()
 }
 
 // MarshalJSON returns a stable indented JSON encoding for artifact writing.

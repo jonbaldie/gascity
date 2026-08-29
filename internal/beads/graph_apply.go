@@ -9,7 +9,7 @@ import (
 // GraphApplyStore is an optional store capability for atomically creating a
 // precomputed graph of beads, dependency edges, and post-create assignments.
 type GraphApplyStore interface {
-	ApplyGraphPlan(ctx context.Context, plan *GraphApplyPlan) (*GraphApplyResult, error)
+	ApplyGraphPlan(_ context.Context, _ *GraphApplyPlan) (*GraphApplyResult, error)
 }
 
 // GraphApplyPlan describes a symbolic bead graph to create atomically.

@@ -132,33 +132,42 @@ func LoadMCPDir(dir, label string, templateData map[string]string) ([]MCPServer,
 	seen := make(map[string]string, len(entries))
 	servers := make([]MCPServer, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-			continue
-		}
-		identity, ok := MCPIdentityForFilename(name)
-		if !ok {
-			continue
-		}
-		if prev, dup := seen[identity]; dup {
-			return nil, fmt.Errorf("mcp directory %q: duplicate logical server %q via %q and %q", dir, identity, prev, name)
-		}
-		seen[identity] = name
-
-		server, err := loadMCPFile(filepath.Join(dir, name), label, templateData)
+		server, included, err := loadMCPDirEntry(dir, label, templateData, seen, entry)
 		if err != nil {
 			return nil, err
 		}
-		if label != "" {
-			server.Origin = label
+		if included {
+			servers = append(servers, server)
 		}
-		servers = append(servers, server)
 	}
 	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
 	return servers, nil
+}
+
+func loadMCPDirEntry(dir, label string, templateData map[string]string, seen map[string]string, entry os.DirEntry) (MCPServer, bool, error) {
+	if entry.IsDir() {
+		return MCPServer{}, false, nil
+	}
+	name := entry.Name()
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return MCPServer{}, false, nil
+	}
+	identity, ok := MCPIdentityForFilename(name)
+	if !ok {
+		return MCPServer{}, false, nil
+	}
+	if previous, duplicate := seen[identity]; duplicate {
+		return MCPServer{}, false, fmt.Errorf("mcp directory %q: duplicate logical server %q via %q and %q", dir, identity, previous, name)
+	}
+	seen[identity] = name
+	server, err := loadMCPFile(filepath.Join(dir, name), label, templateData)
+	if err != nil {
+		return MCPServer{}, false, err
+	}
+	if label != "" {
+		server.Origin = label
+	}
+	return server, true, nil
 }
 
 // MergeMCPDirs loads and overlays MCP definitions from low to high precedence.
@@ -169,51 +178,69 @@ func MergeMCPDirs(sources []MCPDirSource, templateData map[string]string) (MCPCa
 		ByLayer: make(map[string][]MCPServer),
 	}
 	for _, source := range sources {
-		servers, err := LoadMCPDir(source.Dir, source.Label, templateData)
-		if err != nil {
+		if err := mergeMCPSource(&out, source, templateData); err != nil {
 			return MCPCatalog{}, err
 		}
-		for i := range servers {
-			if strings.TrimSpace(source.Origin) != "" {
-				servers[i].Origin = source.Origin
-			}
-		}
-		for _, server := range servers {
-			if prior, exists := out.ByName[server.Name]; exists {
-				out.Shadows = append(out.Shadows, MCPShadow{
-					Name:       server.Name,
-					Winner:     shadowOrigin(server),
-					Loser:      shadowOrigin(prior),
-					WinnerFile: server.SourceFile,
-					LoserFile:  prior.SourceFile,
-				})
-			}
-			out.ByName[server.Name] = server
-			out.RawOrder = append(out.RawOrder, server.Name)
+	}
+	finalizeMCPCatalog(&out)
+	return out, nil
+}
+
+func mergeMCPSource(catalog *MCPCatalog, source MCPDirSource, templateData map[string]string) error {
+	servers, err := LoadMCPDir(source.Dir, source.Label, templateData)
+	if err != nil {
+		return err
+	}
+	for i := range servers {
+		if strings.TrimSpace(source.Origin) != "" {
+			servers[i].Origin = source.Origin
 		}
 	}
+	for _, server := range servers {
+		addMCPServer(catalog, server)
+	}
+	return nil
+}
 
-	names := make([]string, 0, len(out.ByName))
-	for name := range out.ByName {
+func addMCPServer(catalog *MCPCatalog, server MCPServer) {
+	if prior, exists := catalog.ByName[server.Name]; exists {
+		catalog.Shadows = append(catalog.Shadows, MCPShadow{
+			Name:       server.Name,
+			Winner:     shadowOrigin(server),
+			Loser:      shadowOrigin(prior),
+			WinnerFile: server.SourceFile,
+			LoserFile:  prior.SourceFile,
+		})
+	}
+	catalog.ByName[server.Name] = server
+	catalog.RawOrder = append(catalog.RawOrder, server.Name)
+}
+
+func finalizeMCPCatalog(catalog *MCPCatalog) {
+	names := make([]string, 0, len(catalog.ByName))
+	for name := range catalog.ByName {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	out.Servers = make([]MCPServer, 0, len(names))
+	catalog.Servers = make([]MCPServer, 0, len(names))
 	for _, name := range names {
-		server := out.ByName[name]
-		out.Servers = append(out.Servers, server)
-		out.ByLayer[server.Layer] = append(out.ByLayer[server.Layer], server)
+		server := catalog.ByName[name]
+		catalog.Servers = append(catalog.Servers, server)
+		catalog.ByLayer[server.Layer] = append(catalog.ByLayer[server.Layer], server)
 	}
-	sort.Slice(out.Shadows, func(i, j int) bool {
-		if out.Shadows[i].Name != out.Shadows[j].Name {
-			return out.Shadows[i].Name < out.Shadows[j].Name
-		}
-		if out.Shadows[i].Winner != out.Shadows[j].Winner {
-			return out.Shadows[i].Winner < out.Shadows[j].Winner
-		}
-		return out.Shadows[i].Loser < out.Shadows[j].Loser
+	sort.Slice(catalog.Shadows, func(i, j int) bool {
+		return compareMCPShadows(catalog.Shadows[i], catalog.Shadows[j])
 	})
-	return out, nil
+}
+
+func compareMCPShadows(left, right MCPShadow) bool {
+	if left.Name != right.Name {
+		return left.Name < right.Name
+	}
+	if left.Winner != right.Winner {
+		return left.Winner < right.Winner
+	}
+	return left.Loser < right.Loser
 }
 
 // NormalizeMCPServer returns the deterministic behavioral representation used
@@ -245,44 +272,88 @@ func shadowOrigin(server MCPServer) string {
 }
 
 func loadMCPFile(path, label string, templateData map[string]string) (MCPServer, error) {
+	data, isTemplate, err := loadMCPFileData(path, templateData)
+	if err != nil {
+		return MCPServer{}, err
+	}
+	raw, identity, err := decodeMCPDefinition(path, data)
+	if err != nil {
+		return MCPServer{}, err
+	}
+	command, url, err := validatedMCPTransport(path, raw)
+	if err != nil {
+		return MCPServer{}, err
+	}
+	return materializedMCPServer(path, label, isTemplate, raw, identity, command, url)
+}
+
+func loadMCPFileData(path string, templateData map[string]string) ([]byte, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return MCPServer{}, fmt.Errorf("reading %s: %w", path, err)
+		return nil, false, fmt.Errorf("reading %s: %w", path, err)
 	}
-
 	isTemplate := strings.HasSuffix(path, ".template.toml")
-	if isTemplate {
-		data, err = expandMCPTemplate(data, templateData)
-		if err != nil {
-			return MCPServer{}, fmt.Errorf("expanding %s: %w", path, err)
-		}
+	if !isTemplate {
+		return data, false, nil
 	}
+	data, err = expandMCPTemplate(data, templateData)
+	if err != nil {
+		return nil, false, fmt.Errorf("expanding %s: %w", path, err)
+	}
+	return data, true, nil
+}
 
+func decodeMCPDefinition(path string, data []byte) (rawMCPServer, string, error) {
 	var raw rawMCPServer
 	if _, err := toml.Decode(string(data), &raw); err != nil {
-		return MCPServer{}, fmt.Errorf("parsing %s: %w", path, err)
+		return rawMCPServer{}, "", fmt.Errorf("parsing %s: %w", path, err)
 	}
-
 	identity, ok := MCPIdentityForFilename(filepath.Base(path))
 	if !ok {
-		return MCPServer{}, fmt.Errorf("unsupported MCP filename %q", path)
+		return rawMCPServer{}, "", fmt.Errorf("unsupported MCP filename %q", path)
 	}
 	if strings.TrimSpace(raw.Name) != identity {
-		return MCPServer{}, fmt.Errorf("%s: name %q must match filename stem %q", path, raw.Name, identity)
+		return rawMCPServer{}, "", fmt.Errorf("%s: name %q must match filename stem %q", path, raw.Name, identity)
 	}
 	if !validMCPServerName.MatchString(identity) {
-		return MCPServer{}, fmt.Errorf("%s: invalid server name %q", path, identity)
+		return rawMCPServer{}, "", fmt.Errorf("%s: invalid server name %q", path, identity)
 	}
+	return raw, identity, nil
+}
 
+func validatedMCPTransport(path string, raw rawMCPServer) (string, string, error) {
 	command := strings.TrimSpace(raw.Command)
 	url := strings.TrimSpace(raw.URL)
-	switch {
-	case command == "" && url == "":
-		return MCPServer{}, fmt.Errorf("%s: exactly one of command or url must be set", path)
-	case command != "" && url != "":
-		return MCPServer{}, fmt.Errorf("%s: command and url are mutually exclusive", path)
+	if err := validateMCPTransportValues(path, command, url); err != nil {
+		return "", "", err
 	}
+	if err := validateMCPTransportFields(path, raw, command, url); err != nil {
+		return "", "", err
+	}
+	return command, url, nil
+}
 
+func validateMCPTransportValues(path, command, url string) error {
+	if command == "" && url == "" {
+		return fmt.Errorf("%s: exactly one of command or url must be set", path)
+	}
+	if command != "" && url != "" {
+		return fmt.Errorf("%s: command and url are mutually exclusive", path)
+	}
+	return nil
+}
+
+func validateMCPTransportFields(path string, raw rawMCPServer, command, url string) error {
+	if command != "" && len(raw.Headers) > 0 {
+		return fmt.Errorf("%s: stdio server may not set headers", path)
+	}
+	if url != "" && (len(raw.Args) > 0 || len(raw.Env) > 0) {
+		return fmt.Errorf("%s: http server may not set args or env", path)
+	}
+	return nil
+}
+
+func materializedMCPServer(path, label string, isTemplate bool, raw rawMCPServer, identity, command, url string) (MCPServer, error) {
 	server := MCPServer{
 		Name:        identity,
 		Description: strings.TrimSpace(raw.Description),
@@ -296,18 +367,12 @@ func loadMCPFile(path, label string, templateData map[string]string) (MCPServer,
 		Origin:      label,
 	}
 	if command != "" {
-		if len(raw.Headers) > 0 {
-			return MCPServer{}, fmt.Errorf("%s: stdio server may not set headers", path)
-		}
 		server.Transport = MCPTransportStdio
 		server.Command = resolveMCPCommand(command, filepath.Dir(path))
-	} else {
-		if len(raw.Args) > 0 || len(raw.Env) > 0 {
-			return MCPServer{}, fmt.Errorf("%s: http server may not set args or env", path)
-		}
-		server.Transport = MCPTransportHTTP
-		server.URL = url
+		return server, nil
 	}
+	server.Transport = MCPTransportHTTP
+	server.URL = url
 	return server, nil
 }
 

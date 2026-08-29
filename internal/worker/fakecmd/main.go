@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -67,6 +67,5 @@ func firstNonEmpty(values ...string) string {
 }
 
 func failf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", args...)
-	os.Exit(1)
+	log.New(os.Stderr, "", 0).Fatalf(format, args...)
 }

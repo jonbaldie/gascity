@@ -82,129 +82,140 @@ func computePoolDesiredStates(
 	scaleCheckCounts map[string]int,
 	trace *sessionReconcilerTraceCycle,
 ) []PoolDesiredState {
-	// Build reverse lookup: any identifier → session bead ID.
-	// Assignee on work beads may be a bead ID, session name, or alias.
-	assigneeToSessionBeadID := make(map[string]string)
-	sessionBeadTemplate := make(map[string]string)
+	index := indexOpenSessionBeads(sessionBeads)
+	resumeRequests := collectResumeRequests(cfg, assignedWorkBeads, index)
+	limits := newNestedCapLimits(cfg)
+	usage := acceptedNestedCapUsage(limits, resumeRequests)
+	allRequests := append([]SessionRequest(nil), resumeRequests...)
+	allRequests = appendScaleCheckRequests(allRequests, cfg, scaleCheckCounts, limits, usage)
+	return applyNestedCaps(cfg, allRequests, trace)
+}
+
+type sessionBeadIndex struct {
+	assigneeToID map[string]string
+	templateByID map[string]string
+}
+
+func indexOpenSessionBeads(sessionBeads []beads.Bead) sessionBeadIndex {
+	index := sessionBeadIndex{
+		assigneeToID: make(map[string]string),
+		templateByID: make(map[string]string),
+	}
 	for _, sb := range sessionBeads {
 		if sb.Status == "closed" {
 			continue
 		}
-		template := strings.TrimSpace(sb.Metadata["template"])
-		if template != "" {
-			sessionBeadTemplate[sb.ID] = template
+		if template := strings.TrimSpace(sb.Metadata["template"]); template != "" {
+			index.templateByID[sb.ID] = template
 		}
-		assigneeToSessionBeadID[sb.ID] = sb.ID
-		if sn := strings.TrimSpace(sb.Metadata["session_name"]); sn != "" {
-			assigneeToSessionBeadID[sn] = sb.ID
-		}
-		if ni := strings.TrimSpace(sb.Metadata["configured_named_identity"]); ni != "" {
-			assigneeToSessionBeadID[ni] = sb.ID
-		}
+		index.assigneeToID[sb.ID] = sb.ID
+		index.assigneeToID[strings.TrimSpace(sb.Metadata["session_name"])] = sb.ID
+		index.assigneeToID[strings.TrimSpace(sb.Metadata["configured_named_identity"])] = sb.ID
 	}
+	delete(index.assigneeToID, "")
+	return index
+}
 
-	var resumeRequests []SessionRequest
+func collectResumeRequests(cfg *config.City, workBeads []beads.Bead, index sessionBeadIndex) []SessionRequest {
+	var requests []SessionRequest
+	for i := range cfg.Agents {
+		agent := &cfg.Agents[i]
+		if agent.Suspended || !agent.SupportsGenericEphemeralSessions() {
+			continue
+		}
+		requests = append(requests, resumeRequestsForAgent(cfg, agent, workBeads, index)...)
+	}
+	return requests
+}
 
+func resumeRequestsForAgent(cfg *config.City, agent *config.Agent, workBeads []beads.Bead, index sessionBeadIndex) []SessionRequest {
+	template := agent.QualifiedName()
+	var requests []SessionRequest
+	for _, wb := range workBeads {
+		if wb.Status != "in_progress" && wb.Status != "open" {
+			continue
+		}
+		assignee := strings.TrimSpace(wb.Assignee)
+		if assignee == "" {
+			continue
+		}
+		sessionBeadID := index.assigneeToID[assignee]
+		routedTo := resumeRoute(template, wb, sessionBeadID, index, cfg)
+		if routedTo != template || sessionBeadID == "" {
+			continue
+		}
+		requests = append(requests, SessionRequest{
+			Template:      template,
+			BeadPriority:  beadPriority(wb),
+			Tier:          "resume",
+			SessionBeadID: sessionBeadID,
+			WorkBeadID:    wb.ID,
+		})
+	}
+	return requests
+}
+
+func resumeRoute(template string, wb beads.Bead, sessionBeadID string, index sessionBeadIndex, cfg *config.City) string {
+	routedTo := wb.Metadata["gc.routed_to"]
+	if routedTo != "" || sessionBeadID == "" {
+		return routedTo
+	}
+	routedTo = index.templateByID[sessionBeadID]
+	if routedTo == "" && len(cfg.Agents) == 1 {
+		return template
+	}
+	return routedTo
+}
+
+func appendScaleCheckRequests(requests []SessionRequest, cfg *config.City, counts map[string]int, limits nestedCapLimits, usage nestedCapUsage) []SessionRequest {
+	if len(counts) == 0 {
+		return requests
+	}
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
 		if agent.Suspended {
 			continue
 		}
-		if !agent.SupportsGenericEphemeralSessions() {
+		template := agent.QualifiedName()
+		scaleCount, ok := counts[template]
+		if !ok {
 			continue
 		}
-		template := agent.QualifiedName()
-
-		// Resume tier: actionable assigned work beads whose assignee resolves
-		// to a non-closed session bead. These sessions must stay alive.
-		for _, wb := range assignedWorkBeads {
-			routedTo := wb.Metadata["gc.routed_to"]
-			if wb.Status != "in_progress" && wb.Status != "open" {
-				continue
-			}
-			assignee := strings.TrimSpace(wb.Assignee)
-			if assignee == "" {
-				continue
-			}
-			sessionBeadID := assigneeToSessionBeadID[assignee]
-			if routedTo == "" && sessionBeadID != "" {
-				routedTo = sessionBeadTemplate[sessionBeadID]
-				if routedTo == "" && len(cfg.Agents) == 1 {
-					routedTo = cfg.Agents[0].QualifiedName()
-				}
-			}
-			if routedTo != template {
-				continue
-			}
-			if sessionBeadID != "" {
-				resumeRequests = append(resumeRequests, SessionRequest{
-					Template:      template,
-					BeadPriority:  beadPriority(wb),
-					Tier:          "resume",
-					SessionBeadID: sessionBeadID,
-					WorkBeadID:    wb.ID,
-				})
-			}
-			// Else: assignee set but session closed/unknown — orphaned
-			// work, not our job to respawn.
+		newCount := capNewDemandCount(limits, usage, agent, scaleCount)
+		for j := 0; j < newCount; j++ {
+			req := SessionRequest{Template: template, Tier: "new"}
+			requests = append(requests, req)
+			usage.accept(req, limits)
 		}
 	}
-
-	limits := newNestedCapLimits(cfg)
-	usage := acceptedNestedCapUsage(limits, resumeRequests)
-	allRequests := append([]SessionRequest(nil), resumeRequests...)
-
-	// Merge scale_check demand. In bead-backed reconciliation, scale_check is
-	// the authoritative signal for new unassigned demand only; resume requests
-	// are calculated independently from assigned work and must not be deducted
-	// from that count.
-	if len(scaleCheckCounts) > 0 {
-		for i := range cfg.Agents {
-			agent := &cfg.Agents[i]
-			if agent.Suspended {
-				continue
-			}
-			template := agent.QualifiedName()
-			scaleCount, ok := scaleCheckCounts[template]
-			if !ok {
-				continue
-			}
-			newCount := capNewDemandCount(limits, usage, agent, scaleCount)
-			for j := 0; j < newCount; j++ {
-				req := SessionRequest{
-					Template: template,
-					Tier:     "new",
-				}
-				allRequests = append(allRequests, req)
-				usage.accept(req, limits)
-			}
-		}
-	}
-
-	return applyNestedCaps(cfg, allRequests, trace)
+	return requests
 }
 
 // applyNestedCaps enforces workspace, rig, and agent max_active_sessions caps.
 // Accepts requests in priority order, rejecting any that would exceed a cap.
 func applyNestedCaps(cfg *config.City, requests []SessionRequest, trace *sessionReconcilerTraceCycle) []PoolDesiredState {
-	// Sort by priority DESC, resume tier first within same priority.
+	sortPoolRequests(requests)
+	limits := newNestedCapLimits(cfg)
+	usage := newNestedCapUsage()
+	accepted := make(map[string][]SessionRequest) // template → accepted requests
+	acceptNestedPoolRequests(requests, accepted, usage, limits, trace)
+	fillNestedAgentMinimums(cfg, accepted, usage, limits, trace)
+	return buildNestedPoolStates(accepted)
+}
+
+func sortPoolRequests(requests []SessionRequest) {
 	sort.SliceStable(requests, func(i, j int) bool {
 		if requests[i].BeadPriority != requests[j].BeadPriority {
 			return requests[i].BeadPriority > requests[j].BeadPriority
 		}
-		// Resume tier before new tier at same priority.
 		if requests[i].Tier != requests[j].Tier {
 			return requests[i].Tier == "resume"
 		}
 		return false
 	})
+}
 
-	limits := newNestedCapLimits(cfg)
-	usage := newNestedCapUsage()
-
-	// Walk sorted requests, accepting each if all caps have room.
-	accepted := make(map[string][]SessionRequest) // template → accepted requests
-
+func acceptNestedPoolRequests(requests []SessionRequest, accepted map[string][]SessionRequest, usage nestedCapUsage, limits nestedCapLimits, trace *sessionReconcilerTraceCycle) {
 	for _, req := range requests {
 		template := req.Template
 		if usage.isDuplicateResume(req) {
@@ -216,8 +227,6 @@ func applyNestedCaps(cfg *config.City, requests []SessionRequest, trace *session
 			}
 			continue
 		}
-
-		// Accept.
 		accepted[template] = append(accepted[template], req)
 		if trace != nil {
 			trace.recordDecision("reconciler.pool.accept", template, "", "cap", "accepted", traceRecordPayload{
@@ -226,8 +235,9 @@ func applyNestedCaps(cfg *config.City, requests []SessionRequest, trace *session
 		}
 		usage.accept(req, limits)
 	}
+}
 
-	// Fill agent mins (if caps allow).
+func fillNestedAgentMinimums(cfg *config.City, accepted map[string][]SessionRequest, usage nestedCapUsage, limits nestedCapLimits, trace *sessionReconcilerTraceCycle) {
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
 		if agent.Suspended {
@@ -254,8 +264,9 @@ func applyNestedCaps(cfg *config.City, requests []SessionRequest, trace *session
 			usage.accept(req, limits)
 		}
 	}
+}
 
-	// Build output.
+func buildNestedPoolStates(accepted map[string][]SessionRequest) []PoolDesiredState {
 	var result []PoolDesiredState
 	for template, reqs := range accepted {
 		result = append(result, PoolDesiredState{

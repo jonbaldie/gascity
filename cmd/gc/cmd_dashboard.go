@@ -91,7 +91,7 @@ func runDashboardServe(commandName string, port int, apiURLOverride string, stde
 func resolveDashboardContext(warningWriter ...io.Writer) (cityPath string, cfg *config.City, err error) {
 	cityPath, err = resolveCity()
 	if err != nil {
-		if strings.TrimSpace(cityFlag) == "" && strings.Contains(err.Error(), "not in a city directory") {
+		if strings.TrimSpace(cityFlag.String()) == "" && strings.Contains(err.Error(), "not in a city directory") {
 			return "", nil, nil
 		}
 		return "", nil, err

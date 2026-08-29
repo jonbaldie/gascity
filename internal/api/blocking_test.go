@@ -31,7 +31,7 @@ func TestParseBlockingParamsDefaults(t *testing.T) {
 	if bp.Wait != defaultWait {
 		t.Errorf("Wait = %v, want %v", bp.Wait, defaultWait)
 	}
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		t.Error("isBlocking() = true, want false")
 	}
 }
@@ -52,7 +52,7 @@ func TestParseBlockingParamsInvalidIndexDoesNotBlock(t *testing.T) {
 	if bp.HasIndex {
 		t.Error("HasIndex = true, want false for malformed index")
 	}
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		t.Error("isBlocking() = true, want false for malformed index")
 	}
 	if bp.Index != 0 {

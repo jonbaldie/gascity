@@ -23,7 +23,7 @@ func jsonEncoder(w io.Writer) *json.Encoder {
 }
 
 func loadConfigCommandCityConfig(cityPath string) (*config.City, *config.Provenance, error) {
-	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles...)
+	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles.Slice()...)
 }
 
 func loadCityConfigWithBuiltinPacks(cityPath string, includes ...string) (*config.City, *config.Provenance, error) {
@@ -81,7 +81,7 @@ config element. Use -f to layer additional config files.`,
 	}
 	cmd.Flags().BoolVar(&validate, "validate", false, "validate config and exit (0 = valid, 1 = errors)")
 	cmd.Flags().BoolVar(&showProvenance, "provenance", false, "show where each config element originated")
-	cmd.Flags().StringArrayVarP(&extraConfigFiles, "file", "f", nil,
+	cmd.Flags().VarP(extraConfigFiles, "file", "f",
 		"additional config files to layer (can be repeated)")
 	return cmd
 }
@@ -106,12 +106,14 @@ func doConfigShow(validate, showProvenance bool, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Composition warnings.
-	for _, w := range prov.Warnings {
-		fmt.Fprintf(stderr, "gc config show: warning: %s\n", w) //nolint:errcheck // best-effort stderr
+	for _, warning := range prov.Warnings {
+		fmt.Fprintf(stderr, "gc config show: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
 	}
+	validationErrors, validationWarnings := configShowValidation(cfg)
+	return renderConfigShow(validate, showProvenance, cfg, prov, validationErrors, validationWarnings, stdout, stderr)
+}
 
-	// Run validation.
+func configShowValidation(cfg *config.City) ([]string, []string) {
 	var validationErrors []string
 	if err := config.ValidateAgents(cfg.Agents); err != nil {
 		validationErrors = append(validationErrors, err.Error())
@@ -119,50 +121,60 @@ func doConfigShow(validate, showProvenance bool, stdout, stderr io.Writer) int {
 	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
 		validationErrors = append(validationErrors, err.Error())
 	}
-	if err := config.ValidateServices(cfg.Services); err != nil {
-		validationErrors = append(validationErrors, err.Error())
-	} else if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
-		validationErrors = append(validationErrors, err.Error())
-	}
+	validationErrors = append(validationErrors, validateConfigServices(cfg.Services)...)
 	validationErrors = append(validationErrors, validateLegacyFormulaConfigRoutes(cfg)...)
-	validationWarnings := singletonSessionMigrationWarnings(cfg)
+	return validationErrors, singletonSessionMigrationWarnings(cfg)
+}
 
+func validateConfigServices(services []config.Service) []string {
+	if err := config.ValidateServices(services); err != nil {
+		return []string{err.Error()}
+	}
+	if err := workspacesvc.ValidateRuntimeSupport(services); err != nil {
+		return []string{err.Error()}
+	}
+	return nil
+}
+
+func renderConfigShow(validate, showProvenance bool, cfg *config.City, prov *config.Provenance, validationErrors, validationWarnings []string, stdout, stderr io.Writer) int {
 	if validate {
-		for _, w := range validationWarnings {
-			fmt.Fprintf(stderr, "gc config show: warning: %s\n", w) //nolint:errcheck // best-effort stderr
-		}
+		printConfigShowWarnings(validationWarnings, stderr)
 		if len(validationErrors) > 0 {
-			for _, e := range validationErrors {
-				fmt.Fprintf(stderr, "gc config show: %s\n", e) //nolint:errcheck // best-effort stderr
-			}
+			printConfigShowErrors(validationErrors, stderr)
 			return 1
 		}
 		fmt.Fprintln(stdout, "Config valid.") //nolint:errcheck // best-effort stdout
 		return 0
 	}
-
-	// Print validation warnings even in show mode.
-	for _, w := range validationWarnings {
-		fmt.Fprintf(stderr, "gc config show: warning: %s\n", w) //nolint:errcheck // best-effort stderr
+	printConfigShowWarnings(validationWarnings, stderr)
+	for _, errText := range validationErrors {
+		fmt.Fprintf(stderr, "gc config show: warning: %s\n", errText) //nolint:errcheck // best-effort stderr
 	}
-	for _, e := range validationErrors {
-		fmt.Fprintf(stderr, "gc config show: warning: %s\n", e) //nolint:errcheck // best-effort stderr
-	}
-
 	if showProvenance {
 		printProvenance(prov, stdout)
 		return 0
 	}
+	return printConfigShowTOML(cfg, stdout, stderr)
+}
 
+func printConfigShowWarnings(warnings []string, stderr io.Writer) {
+	for _, warning := range warnings {
+		fmt.Fprintf(stderr, "gc config show: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func printConfigShowErrors(errors []string, stderr io.Writer) {
+	for _, errText := range errors {
+		fmt.Fprintf(stderr, "gc config show: %s\n", errText) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func printConfigShowTOML(cfg *config.City, stdout, stderr io.Writer) int {
 	data, err := configForDisplay(cfg).Marshal()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc config show: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	// Emit provider inheritance chain annotations as a comment block
-	// preceding the marshaled TOML. `cfg.Marshal()` strips comments, so
-	// we can't annotate per-block — instead we produce an up-front
-	// summary that operators can diff / grep against.
 	if annotations := renderProviderChainAnnotations(cfg); annotations != "" {
 		fmt.Fprint(stdout, annotations) //nolint:errcheck // best-effort stdout
 	}
@@ -212,25 +224,30 @@ func renderProviderChainAnnotations(cfg *config.City) string {
 		b.WriteString("#   ")
 		b.WriteString(padRight(name, 20))
 		b.WriteString(" ")
-		if len(r.Chain) <= 1 {
-			b.WriteString("(no inheritance)")
-		} else {
-			for i, hop := range r.Chain {
-				if i > 0 {
-					b.WriteString(" → ")
-				}
-				if hop.Kind == "builtin" {
-					b.WriteString(config.BasePrefixBuiltin)
-				}
-				b.WriteString(hop.Name)
-			}
-			if r.BuiltinAncestor == "" && len(r.Chain) > 1 {
-				b.WriteString(" (no built-in ancestor)")
-			}
-		}
+		b.WriteString(providerChainAnnotation(r))
 		b.WriteString("\n")
 	}
 	b.WriteString("#\n")
+	return b.String()
+}
+
+func providerChainAnnotation(provider config.ResolvedProvider) string {
+	if len(provider.Chain) <= 1 {
+		return "(no inheritance)"
+	}
+	var b strings.Builder
+	for index, hop := range provider.Chain {
+		if index > 0 {
+			b.WriteString(" → ")
+		}
+		if hop.Kind == "builtin" {
+			b.WriteString(config.BasePrefixBuiltin)
+		}
+		b.WriteString(hop.Name)
+	}
+	if provider.BuiltinAncestor == "" {
+		b.WriteString(" (no built-in ancestor)")
+	}
 	return b.String()
 }
 
@@ -289,7 +306,7 @@ Use --json to emit machine-readable output (providers only).`,
 	cmd.Flags().StringVar(&agentFilter, "agent", "", "filter to a specific agent name")
 	cmd.Flags().StringVar(&providerFilter, "provider", "", "explain a provider's resolved chain instead of agents")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON (requires --provider)")
-	cmd.Flags().StringArrayVarP(&extraConfigFiles, "file", "f", nil,
+	cmd.Flags().VarP(extraConfigFiles, "file", "f",
 		"additional config files to layer (can be repeated)")
 	return cmd
 }
@@ -462,34 +479,46 @@ func doConfigExplain(rigFilter, agentFilter string, stdout, stderr io.Writer) in
 		return 1
 	}
 
-	// Filter agents.
-	var agents []config.Agent
-	for _, a := range cfg.Agents {
-		if rigFilter != "" && a.Dir != rigFilter {
-			continue
-		}
-		if agentFilter != "" && a.Name != agentFilter {
-			continue
-		}
-		agents = append(agents, a)
-	}
+	agents := filteredConfigExplainAgents(cfg.Agents, rigFilter, agentFilter)
 
 	if len(agents) == 0 {
-		if rigFilter != "" || agentFilter != "" {
-			fmt.Fprintf(stderr, "gc config explain: no agents match filters (rig=%q agent=%q)\n", rigFilter, agentFilter) //nolint:errcheck // best-effort stderr
-		} else {
-			fmt.Fprintf(stderr, "gc config explain: no agents configured\n") //nolint:errcheck // best-effort stderr
-		}
+		printConfigExplainNoAgents(rigFilter, agentFilter, stderr)
 		return 1
 	}
 
-	for i, a := range agents {
+	printConfigExplainAgents(agents, prov, stdout)
+	return 0
+}
+
+func filteredConfigExplainAgents(agents []config.Agent, rigFilter, agentFilter string) []config.Agent {
+	filtered := make([]config.Agent, 0, len(agents))
+	for _, agent := range agents {
+		if rigFilter != "" && agent.Dir != rigFilter {
+			continue
+		}
+		if agentFilter != "" && agent.Name != agentFilter {
+			continue
+		}
+		filtered = append(filtered, agent)
+	}
+	return filtered
+}
+
+func printConfigExplainNoAgents(rigFilter, agentFilter string, stderr io.Writer) {
+	if rigFilter != "" || agentFilter != "" {
+		fmt.Fprintf(stderr, "gc config explain: no agents match filters (rig=%q agent=%q)\n", rigFilter, agentFilter) //nolint:errcheck // best-effort stderr
+		return
+	}
+	fmt.Fprintln(stderr, "gc config explain: no agents configured") //nolint:errcheck // best-effort stderr
+}
+
+func printConfigExplainAgents(agents []config.Agent, prov *config.Provenance, stdout io.Writer) {
+	for i := range agents {
 		if i > 0 {
 			fmt.Fprintln(stdout) //nolint:errcheck // best-effort
 		}
-		explainAgent(stdout, &a, prov)
+		explainAgent(stdout, &agents[i], prov)
 	}
-	return 0
 }
 
 // explainAgent prints the resolved config for a single agent with
@@ -504,7 +533,18 @@ func explainAgent(w io.Writer, a *config.Agent, prov *config.Provenance) {
 	fmt.Fprintf(w, "Agent: %s\n", qn)        //nolint:errcheck // best-effort
 	fmt.Fprintf(w, "  source: %s\n", source) //nolint:errcheck // best-effort
 
-	// Core fields.
+	explainAgentCoreFields(w, a, source)
+	explainAgentEnvironment(w, a, source)
+	explainAgentScaling(w, a, source)
+}
+
+func explainAgentCoreFields(w io.Writer, a *config.Agent, source string) {
+	explainAgentIdentityFields(w, a, source)
+	explainAgentRuntimeFields(w, a, source)
+	explainAgentPromptFields(w, a, source)
+}
+
+func explainAgentIdentityFields(w io.Writer, a *config.Agent, source string) {
 	explainField(w, "name", a.Name, source)
 	if a.Dir != "" {
 		explainField(w, "dir", a.Dir, source)
@@ -518,6 +558,9 @@ func explainAgent(w io.Writer, a *config.Agent, prov *config.Provenance) {
 	if len(a.PreStart) > 0 {
 		explainField(w, "pre_start", fmt.Sprintf("[%d commands]", len(a.PreStart)), source)
 	}
+}
+
+func explainAgentRuntimeFields(w io.Writer, a *config.Agent, source string) {
 	if a.PromptTemplate != "" {
 		explainField(w, "prompt_template", a.PromptTemplate, source)
 	}
@@ -533,21 +576,26 @@ func explainAgent(w io.Writer, a *config.Agent, prov *config.Provenance) {
 	if a.Nudge != "" {
 		explainField(w, "nudge", a.Nudge, source)
 	}
+}
+
+func explainAgentPromptFields(w io.Writer, a *config.Agent, source string) {
 	if a.PromptMode != "" {
 		explainField(w, "prompt_mode", a.PromptMode, source)
 	}
 	if a.PromptFlag != "" {
 		explainField(w, "prompt_flag", a.PromptFlag, source)
 	}
+}
 
-	// Env.
+func explainAgentEnvironment(w io.Writer, a *config.Agent, source string) {
 	if len(a.Env) > 0 {
 		for k, v := range a.Env {
 			explainField(w, "env."+k, v, source)
 		}
 	}
+}
 
-	// Scaling.
+func explainAgentScaling(w io.Writer, a *config.Agent, source string) {
 	if a.MinActiveSessions != nil || a.MaxActiveSessions != nil || a.ScaleCheck != "" || a.DrainTimeout != "" {
 		sp := scaleParamsFor(a)
 		explainField(w, "min_active_sessions", fmt.Sprintf("%d", sp.Min), source)
@@ -781,28 +829,24 @@ func printProvenance(prov *config.Provenance, w io.Writer) {
 		}
 		fmt.Fprintf(w, "  %s%s\n", label, s) //nolint:errcheck // best-effort
 	}
-	if len(prov.Agents) > 0 {
-		fmt.Fprintln(w, "\nAgents:") //nolint:errcheck // best-effort
-		for name, src := range prov.Agents {
-			fmt.Fprintf(w, "  %-30s ← %s\n", name, src) //nolint:errcheck // best-effort
-		}
-	}
-	if len(prov.Rigs) > 0 {
-		fmt.Fprintln(w, "\nRigs:") //nolint:errcheck // best-effort
-		for name, src := range prov.Rigs {
-			fmt.Fprintf(w, "  %-30s ← %s\n", name, src) //nolint:errcheck // best-effort
-		}
-	}
-	if len(prov.Workspace) > 0 {
-		fmt.Fprintln(w, "\nWorkspace:") //nolint:errcheck // best-effort
-		for field, src := range prov.Workspace {
-			fmt.Fprintf(w, "  %-30s ← %s\n", field, src) //nolint:errcheck // best-effort
-		}
-	}
+	printProvenanceFields(w, "Agents", prov.Agents)
+	printProvenanceFields(w, "Rigs", prov.Rigs)
+	printProvenanceFields(w, "Workspace", prov.Workspace)
 	if len(prov.Warnings) > 0 {
 		fmt.Fprintln(w, "\nWarnings:") //nolint:errcheck // best-effort
 		for _, w2 := range prov.Warnings {
 			fmt.Fprintf(w, "  %s\n", w2) //nolint:errcheck // best-effort
 		}
+	}
+}
+
+// printProvenanceFields writes a named group of provenance fields.
+func printProvenanceFields(w io.Writer, heading string, fields map[string]string) {
+	if len(fields) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%s:\n", heading) //nolint:errcheck // best-effort
+	for field, src := range fields {
+		fmt.Fprintf(w, "  %-30s ← %s\n", field, src) //nolint:errcheck // best-effort
 	}
 }

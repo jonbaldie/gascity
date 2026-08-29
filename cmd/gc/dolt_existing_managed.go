@@ -40,6 +40,11 @@ func assessExistingManagedDolt(cityPath, host, port, user string, timeout time.D
 	if report.ManagedPID <= 0 || !report.ManagedOwned || report.StatePort <= 0 || report.DeletedInodes || timeout <= 0 {
 		return report, nil
 	}
+	err = assessExistingManagedDoltReadiness(&report, cityPath, host, user, layout, timeout)
+	return report, err
+}
+
+func assessExistingManagedDoltReadiness(report *managedDoltExistingReport, cityPath, host, user string, layout managedDoltRuntimeLayout, timeout time.Duration) error {
 	readyReport, err := waitForManagedDoltReady(cityPath, host, strconv.Itoa(report.StatePort), user, report.ManagedPID, timeout, true)
 	report.Ready = readyReport.Ready
 	if readyReport.DeletedInodes || processHasDeletedDataInodesWithin(report.ManagedPID, layout.DataDir, 300*time.Millisecond) {
@@ -48,7 +53,7 @@ func assessExistingManagedDolt(cityPath, host, port, user string, timeout time.D
 	if err == nil && report.Ready && !report.DeletedInodes {
 		report.Reusable = true
 	}
-	return report, nil
+	return err
 }
 
 func managedDoltExistingStatePort(cityPath string, layout managedDoltRuntimeLayout, managedPID int) int {

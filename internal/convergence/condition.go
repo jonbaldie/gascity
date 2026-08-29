@@ -76,11 +76,19 @@ func (ce ConditionEnv) Environ() []string {
 	if home == "" {
 		home = os.TempDir()
 	}
+	env := ce.requiredEnviron(home)
+	env = append(env, citylayout.CityRuntimeEnv(ce.CityPath)...)
+	env = appendOptionalEnvironment(env, ce.optionalEnvironment()...)
+	env = appendIntegrationEnvironment(env)
+	return appendInheritedDoltEnvironment(env)
+}
+
+func (ce ConditionEnv) requiredEnviron(home string) []string {
 	storePath := ce.StorePath
 	if storePath == "" {
 		storePath = ce.CityPath
 	}
-	env := []string{
+	return []string{
 		"PATH=" + conditionPATH(),
 		"HOME=" + home,
 		"TMPDIR=" + os.TempDir(),
@@ -93,30 +101,36 @@ func (ce ConditionEnv) Environ() []string {
 		"GC_CUMULATIVE_DURATION_MS=" + strconv.FormatInt(ce.CumulativeDurationMs, 10),
 		"GC_MAX_ITERATIONS=" + strconv.Itoa(ce.MaxIterations),
 	}
-	env = append(env, citylayout.CityRuntimeEnv(ce.CityPath)...)
+}
 
-	// Optional fields: only include if non-empty.
-	if ce.DocPath != "" {
-		env = append(env, "GC_DOC_PATH="+ce.DocPath)
+func (ce ConditionEnv) optionalEnvironment() []string {
+	return []string{
+		"GC_DOC_PATH=" + ce.DocPath,
+		"GC_AGENT_VERDICT=" + ce.AgentVerdict,
+		"GC_AGENT_PROVIDER=" + ce.AgentProvider,
+		"GC_AGENT_MODEL=" + ce.AgentModel,
+		"GC_WORK_DIR=" + ce.WorkDir,
+		"GC_STORE_PATH=" + ce.StorePath,
 	}
-	if ce.AgentVerdict != "" {
-		env = append(env, "GC_AGENT_VERDICT="+ce.AgentVerdict)
+}
+
+func appendOptionalEnvironment(env []string, values ...string) []string {
+	for _, value := range values {
+		if key, fieldValue, found := strings.Cut(value, "="); found && fieldValue != "" {
+			env = append(env, key+"="+fieldValue)
+		}
 	}
-	if ce.AgentProvider != "" {
-		env = append(env, "GC_AGENT_PROVIDER="+ce.AgentProvider)
-	}
-	if ce.AgentModel != "" {
-		env = append(env, "GC_AGENT_MODEL="+ce.AgentModel)
-	}
-	if ce.WorkDir != "" {
-		env = append(env, "GC_WORK_DIR="+ce.WorkDir)
-	}
-	if ce.StorePath != "" {
-		env = append(env, "GC_STORE_PATH="+ce.StorePath)
-	}
+	return env
+}
+
+func appendIntegrationEnvironment(env []string) []string {
 	if realBD := os.Getenv("GC_INTEGRATION_REAL_BD"); realBD != "" {
 		env = append(env, "GC_INTEGRATION_REAL_BD="+realBD)
 	}
+	return env
+}
+
+func appendInheritedDoltEnvironment(env []string) []string {
 	for _, key := range []string{
 		"BEADS_DOLT_AUTO_START",
 		"BEADS_DOLT_SERVER_HOST",
@@ -133,7 +147,6 @@ func (ce ConditionEnv) Environ() []string {
 			env = append(env, key+"="+value)
 		}
 	}
-
 	return env
 }
 
@@ -145,28 +158,10 @@ func ResolveConditionPath(cityPath, conditionPath string) (string, error) {
 	if conditionPath == "" {
 		return "", fmt.Errorf("resolving gate condition path: empty path")
 	}
-
-	// Canonicalize cityPath first so that symlinked workspace roots
-	// (e.g., /tmp → /private/tmp on macOS) don't cause false rejections.
-	canonCity, err := filepath.EvalSymlinks(cityPath)
+	canonCity := canonicalCityPath(cityPath)
+	absPath, err := conditionAbsolutePath(canonCity, conditionPath)
 	if err != nil {
-		canonCity = filepath.Clean(cityPath) // best-effort if city doesn't exist yet
-	}
-
-	var absPath string
-	if filepath.IsAbs(conditionPath) {
-		absPath = filepath.Clean(conditionPath)
-	} else {
-		absPath = filepath.Clean(filepath.Join(canonCity, conditionPath))
-	}
-
-	// Reject path traversal: the resolved path must be under cityPath
-	// for relative paths.
-	if !filepath.IsAbs(conditionPath) {
-		rel, err := filepath.Rel(canonCity, absPath)
-		if err != nil || isOutsideDir(rel) {
-			return "", fmt.Errorf("resolving gate condition path: path traversal not allowed: %s", conditionPath)
-		}
+		return "", err
 	}
 
 	// Resolve symlinks to the real path. Scripts may be symlinked from
@@ -176,7 +171,30 @@ func ResolveConditionPath(cityPath, conditionPath string) (string, error) {
 		return "", fmt.Errorf("resolving gate condition path: %w", err)
 	}
 
-	// Check the resolved file exists and is a regular executable.
+	return executableConditionPath(resolved)
+}
+
+func canonicalCityPath(cityPath string) string {
+	canonCity, err := filepath.EvalSymlinks(cityPath)
+	if err != nil {
+		return filepath.Clean(cityPath)
+	}
+	return canonCity
+}
+
+func conditionAbsolutePath(canonCity, conditionPath string) (string, error) {
+	if filepath.IsAbs(conditionPath) {
+		return filepath.Clean(conditionPath), nil
+	}
+	absPath := filepath.Clean(filepath.Join(canonCity, conditionPath))
+	rel, err := filepath.Rel(canonCity, absPath)
+	if err != nil || isOutsideDir(rel) {
+		return "", fmt.Errorf("resolving gate condition path: path traversal not allowed: %s", conditionPath)
+	}
+	return absPath, nil
+}
+
+func executableConditionPath(resolved string) (string, error) {
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return "", fmt.Errorf("resolving gate condition path: %w", err)
@@ -187,7 +205,6 @@ func ResolveConditionPath(cityPath, conditionPath string) (string, error) {
 	if info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("resolving gate condition path: file is not executable: %s", resolved)
 	}
-
 	return resolved, nil
 }
 
@@ -220,25 +237,7 @@ func runOnce(ctx context.Context, scriptPath string, env ConditionEnv, timeout t
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(execCtx, scriptPath)
-	cmd.Dir = env.CityPath
-	if env.StorePath != "" {
-		cmd.Dir = env.StorePath
-	}
-	if env.WorkDir != "" {
-		cmd.Dir = env.WorkDir
-	}
-	cmd.Env = env.Environ()
-	// WaitDelay ensures cmd.Wait returns promptly after the context
-	// cancels and SIGKILL is sent, even if child I/O pipes are still open.
-	cmd.WaitDelay = time.Second
-
-	// Capture slightly more than MaxOutputBytes so that TruncateOutput
-	// can detect overflow and properly trim to a UTF-8 rune boundary.
-	stdout := newBoundedBuffer(MaxOutputBytes + utf8.UTFMax)
-	stderr := newBoundedBuffer(MaxOutputBytes + utf8.UTFMax)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd, stdout, stderr := conditionCommand(execCtx, scriptPath, env)
 
 	start := time.Now()
 	err := cmd.Run()
@@ -248,28 +247,8 @@ func runOnce(ctx context.Context, scriptPath string, env ConditionEnv, timeout t
 	errStr, errTrunc := TruncateOutput(stderr.Bytes(), MaxOutputBytes)
 	truncated := outTrunc || errTrunc || stdout.Overflowed() || stderr.Overflowed()
 
-	// Check parent context first — if the parent is done, don't
-	// misclassify as a gate-level timeout (which would trigger retries
-	// against an already-canceled parent).
-	if ctx.Err() != nil {
-		return GateResult{
-			Outcome:   GateError,
-			Stdout:    outStr,
-			Stderr:    errStr,
-			Duration:  duration,
-			Truncated: truncated,
-		}
-	}
-
-	// Check for gate-level timeout (per-script deadline).
-	if execCtx.Err() != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-		return GateResult{
-			Outcome:   GateTimeout,
-			Stdout:    outStr,
-			Stderr:    errStr,
-			Duration:  duration,
-			Truncated: truncated,
-		}
+	if result, handled := conditionContextResult(ctx, execCtx, outStr, errStr, duration, truncated); handled {
+		return result
 	}
 
 	if err != nil {
@@ -305,4 +284,32 @@ func runOnce(ctx context.Context, scriptPath string, env ConditionEnv, timeout t
 		Duration:  duration,
 		Truncated: truncated,
 	}
+}
+
+func conditionCommand(ctx context.Context, scriptPath string, env ConditionEnv) (*exec.Cmd, *boundedBuffer, *boundedBuffer) {
+	cmd := exec.CommandContext(ctx, scriptPath)
+	cmd.Dir = env.CityPath
+	if env.StorePath != "" {
+		cmd.Dir = env.StorePath
+	}
+	if env.WorkDir != "" {
+		cmd.Dir = env.WorkDir
+	}
+	cmd.Env = env.Environ()
+	cmd.WaitDelay = time.Second
+	stdout := newBoundedBuffer(MaxOutputBytes + utf8.UTFMax)
+	stderr := newBoundedBuffer(MaxOutputBytes + utf8.UTFMax)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd, stdout, stderr
+}
+
+func conditionContextResult(ctx, execCtx context.Context, stdout, stderr string, duration time.Duration, truncated bool) (GateResult, bool) {
+	if ctx.Err() != nil {
+		return GateResult{Outcome: GateError, Stdout: stdout, Stderr: stderr, Duration: duration, Truncated: truncated}, true
+	}
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		return GateResult{Outcome: GateTimeout, Stdout: stdout, Stderr: stderr, Duration: duration, Truncated: truncated}, true
+	}
+	return GateResult{}, false
 }

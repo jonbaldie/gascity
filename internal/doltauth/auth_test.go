@@ -30,6 +30,31 @@ func TestAuthScopeRoot(t *testing.T) {
 	}
 }
 
+func TestReadCredentialsPassword(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "credentials")
+	if err := os.WriteFile(path, []byte(`# credentials
+[localhost:3306]
+user = "beads"
+password = first-secret # comment
+
+[localhost:3307]
+password = second-secret
+`), 0o600); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+	if got := ReadCredentialsPassword(path, "localhost", 3306); got != "first-secret" {
+		t.Fatalf("ReadCredentialsPassword(first) = %q, want first-secret", got)
+	}
+	if got := ReadCredentialsPassword(path, "localhost", 3307); got != "second-secret" {
+		t.Fatalf("ReadCredentialsPassword(second) = %q, want second-secret", got)
+	}
+	if got := ReadCredentialsPassword(path, "localhost", 3308); got != "" {
+		t.Fatalf("ReadCredentialsPassword(missing) = %q, want empty", got)
+	}
+}
+
 func TestResolvePrefersProcessOverrides(t *testing.T) {
 	scopeRoot := t.TempDir()
 	writeStorePassword(t, scopeRoot, "store-secret")

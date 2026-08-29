@@ -34,13 +34,20 @@ type NoPayload struct{}
 // IsEventPayload marks NoPayload as an events.Payload variant.
 func (NoPayload) IsEventPayload() {}
 
-// payloadRegistry holds the event-type → sample Payload mapping used
+// payloadRegistryState holds the event-type → sample Payload mapping used
 // by the SSE projection to decode bytes back into typed Go values.
 // It is populated at init time by callers of RegisterPayload.
-var (
-	payloadRegistryMu sync.RWMutex
-	payloadRegistry   = map[string]Payload{}
-)
+type payloadRegistryState struct {
+	mu      sync.RWMutex
+	entries map[string]Payload
+}
+
+// payloadRegistry lazily creates the process-wide registry. The closure owns
+// the mutable map while the package-level value remains a function, so callers
+// cannot replace the registry after package initialization.
+var payloadRegistry = sync.OnceValue(func() *payloadRegistryState {
+	return &payloadRegistryState{entries: make(map[string]Payload)}
+})
 
 // RegisterPayload associates an event-type constant with a sample
 // Payload value. The sample's Go type is used to JSON-decode every
@@ -49,16 +56,17 @@ var (
 // (sameness by reflect.Type) — the registry is a compile-visible
 // schema and conflicting entries are a bug, not a runtime condition.
 func RegisterPayload(eventType string, sample Payload) {
-	payloadRegistryMu.Lock()
-	defer payloadRegistryMu.Unlock()
-	if existing, ok := payloadRegistry[eventType]; ok {
+	registry := payloadRegistry()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if existing, ok := registry.entries[eventType]; ok {
 		if reflect.TypeOf(existing) != reflect.TypeOf(sample) {
 			panic(fmt.Sprintf("events: payload for %q already registered as %T, cannot re-register as %T",
 				eventType, existing, sample))
 		}
 		return
 	}
-	payloadRegistry[eventType] = sample
+	registry.entries[eventType] = sample
 }
 
 // LookupPayload returns the registered sample Payload for eventType,
@@ -66,9 +74,10 @@ func RegisterPayload(eventType string, sample Payload) {
 // yet. The sample is a zero value of the Go type; use reflect.New on
 // reflect.TypeOf(sample) to allocate a fresh instance for decoding.
 func LookupPayload(eventType string) (Payload, bool) {
-	payloadRegistryMu.RLock()
-	defer payloadRegistryMu.RUnlock()
-	p, ok := payloadRegistry[eventType]
+	registry := payloadRegistry()
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	p, ok := registry.entries[eventType]
 	return p, ok
 }
 
@@ -77,10 +86,11 @@ func LookupPayload(eventType string) (Payload, bool) {
 // Huma eventTypeMap so the OpenAPI spec emits a oneOf of typed
 // variants for /v0/events/stream and /v0/city/{cityName}/events/stream.
 func RegisteredPayloadTypes() map[string]Payload {
-	payloadRegistryMu.RLock()
-	defer payloadRegistryMu.RUnlock()
-	out := make(map[string]Payload, len(payloadRegistry))
-	for k, v := range payloadRegistry {
+	registry := payloadRegistry()
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	out := make(map[string]Payload, len(registry.entries))
+	for k, v := range registry.entries {
 		out[k] = v
 	}
 	return out

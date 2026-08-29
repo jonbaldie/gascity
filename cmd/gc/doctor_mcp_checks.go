@@ -28,6 +28,10 @@ type mcpTargetConflict struct {
 	Agents   []string
 }
 
+type mcpProjectionTargetState struct {
+	hashes map[string][]string
+}
+
 func newMCPConfigDoctorCheck(cityPath string, cfg *config.City, lookPath config.LookPathFunc) *mcpConfigDoctorCheck {
 	return &mcpConfigDoctorCheck{cityPath: cityPath, cfg: cfg, lookPath: lookPath}
 }
@@ -85,14 +89,14 @@ func inspectMCPProjectionHealth(cityPath string, cfg *config.City, lookPath conf
 	if cfg == nil || len(cfg.Agents) == 0 {
 		return nil, nil
 	}
+	targets, issues := collectMCPProjectionTargets(cityPath, cfg, lookPath)
+	sort.Strings(issues)
+	return issues, mcpProjectionConflicts(targets)
+}
 
-	type targetState struct {
-		hashes map[string][]string
-	}
-
-	targets := make(map[string]*targetState)
+func collectMCPProjectionTargets(cityPath string, cfg *config.City, lookPath config.LookPathFunc) (map[string]*mcpProjectionTargetState, []string) {
+	targets := make(map[string]*mcpProjectionTargetState)
 	var issues []string
-
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
 		view, err := resolveConfiguredAgentMCPProjection(cityPath, cfg, agent, lookPath)
@@ -106,15 +110,16 @@ func inspectMCPProjectionHealth(cityPath string, cfg *config.City, lookPath conf
 		key := view.Projection.Provider + "|" + filepath.Clean(view.Projection.Target)
 		state := targets[key]
 		if state == nil {
-			state = &targetState{hashes: make(map[string][]string)}
+			state = &mcpProjectionTargetState{hashes: make(map[string][]string)}
 			targets[key] = state
 		}
 		hash := view.Projection.Hash()
 		state.hashes[hash] = append(state.hashes[hash], agent.QualifiedName())
 	}
+	return targets, issues
+}
 
-	sort.Strings(issues)
-
+func mcpProjectionConflicts(targets map[string]*mcpProjectionTargetState) []mcpTargetConflict {
 	conflicts := make([]mcpTargetConflict, 0, len(targets))
 	for key, state := range targets {
 		if len(state.hashes) < 2 {
@@ -139,7 +144,7 @@ func inspectMCPProjectionHealth(cityPath string, cfg *config.City, lookPath conf
 		}
 		return conflicts[i].Provider < conflicts[j].Provider
 	})
-	return issues, conflicts
+	return conflicts
 }
 
 func summarizeMCPIssues(items []string) string {

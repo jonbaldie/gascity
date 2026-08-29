@@ -139,74 +139,61 @@ type handoffOutcome struct {
 	restartRequested bool
 }
 
-// doHandoff sends a handoff mail to self and requests restart when the
-// controller can restart the current session. Testable: does not block.
-func doHandoff(store beads.Store, rec events.Recorder, dops drainOps, persistRestart func() error,
-	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
-) int {
-	return doHandoffWithOutcome(store, rec, dops, persistRestart, sessionAddress, sessionName, args, stdout, stderr).code
+type handoffMail struct {
+	bead beads.Bead
 }
 
-func doHandoffWithOutcome(store beads.Store, rec events.Recorder, dops drainOps, persistRestart func() error,
-	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
-) handoffOutcome {
+func handoffMessage(args []string) (string, string) {
 	subject := args[0]
-	var message string
-	if len(args) > 1 {
-		message = args[1]
+	if len(args) == 1 {
+		return subject, ""
 	}
-	metadata, err := mailSenderRouteMetadata(store, sessionAddress)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: resolving sender route: %v\n", err) //nolint:errcheck // best-effort stderr
-		return handoffOutcome{code: 1}
-	}
-	senderDisplay := mailSenderDisplayFromMetadata(sessionAddress, metadata)
+	return subject, args[1]
+}
 
+func sendHandoffMail(store beads.Store, rec events.Recorder, recipient, sender string, args []string) (handoffMail, error) {
+	subject, message := handoffMessage(args)
+	metadata, err := mailSenderRouteMetadata(store, sender)
+	if err != nil {
+		return handoffMail{}, fmt.Errorf("resolving sender route: %w", err)
+	}
+	senderDisplay := mailSenderDisplayFromMetadata(sender, metadata)
 	b, err := store.Create(beads.Bead{
 		Title:       subject,
 		Description: message,
 		Type:        "message",
-		Assignee:    sessionAddress,
+		Assignee:    recipient,
 		From:        senderDisplay,
 		Labels:      []string{"thread:" + handoffThreadID()},
 		Metadata:    metadata,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: creating mail: %v\n", err) //nolint:errcheck // best-effort stderr
-		return handoffOutcome{code: 1}
+		return handoffMail{}, fmt.Errorf("creating mail: %w", err)
 	}
 	rec.Record(events.Event{
 		Type:    events.MailSent,
 		Actor:   senderDisplay,
 		Subject: b.ID,
-		Message: sessionAddress,
+		Message: recipient,
 		Payload: mailEventPayload(nil),
 	})
+	return handoffMail{bead: b}, nil
+}
 
-	restartable, err := sessionRestartableByController(store, sessionName)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: checking session type: %v\n", err) //nolint:errcheck // best-effort stderr
+func completeNamedHandoff(store beads.Store, dops drainOps, sessionName string, mail handoffMail, stdout, stderr io.Writer) handoffOutcome {
+	if err := clearRestartRequest(store, dops, sessionName); err != nil {
+		fmt.Fprintf(stderr, "gc handoff: clearing stale restart request: %v\n", err) //nolint:errcheck // best-effort stderr
 		return handoffOutcome{code: 1}
 	}
-	// On-demand named sessions are human-attended and the controller cannot
-	// respawn their process after a restart request. Preserve the handoff
-	// mail so context survives, but skip both restart flags. Regression
-	// guard: gastownhall/gascity#744.
-	if !restartable {
-		if err := clearRestartRequest(store, dops, sessionName); err != nil {
-			fmt.Fprintf(stderr, "gc handoff: clearing stale restart request: %v\n", err) //nolint:errcheck // best-effort stderr
-			return handoffOutcome{code: 1, restartRequested: false}
-		}
-		fmt.Fprintf(stdout, "Handoff: sent mail %s (named session; restart skipped).\n", b.ID) //nolint:errcheck // best-effort stdout
-		return handoffOutcome{code: 0, restartRequested: false}
-	}
+	fmt.Fprintf(stdout, "Handoff: sent mail %s (named session; restart skipped).\n", mail.bead.ID) //nolint:errcheck // best-effort stdout
+	return handoffOutcome{}
+}
 
+func requestHandoffRestart(rec events.Recorder, dops drainOps, persistRestart func() error, sessionAddress, sessionName string, mail handoffMail, stdout, stderr io.Writer) handoffOutcome {
 	if err := dops.setRestartRequested(sessionName); err != nil {
 		fmt.Fprintf(stderr, "gc handoff: setting restart flag: %v\n", err) //nolint:errcheck // best-effort stderr
 		return handoffOutcome{code: 1}
 	}
-	// Also persist the request through the worker boundary so it survives
-	// tmux session death. Non-fatal: the runtime flag above is primary.
 	if persistRestart != nil {
 		if err := persistRestart(); err != nil {
 			fmt.Fprintf(stderr, "gc handoff: setting bead restart flag: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -218,9 +205,40 @@ func doHandoffWithOutcome(store beads.Store, rec events.Recorder, dops drainOps,
 		Subject: sessionAddress,
 		Message: "handoff",
 	})
+	fmt.Fprintf(stdout, "Handoff: sent mail %s, requesting restart...\n", mail.bead.ID) //nolint:errcheck // best-effort stdout
+	return handoffOutcome{restartRequested: true}
+}
 
-	fmt.Fprintf(stdout, "Handoff: sent mail %s, requesting restart...\n", b.ID) //nolint:errcheck // best-effort stdout
-	return handoffOutcome{code: 0, restartRequested: true}
+// doHandoff sends a handoff mail to self and requests restart when the
+// controller can restart the current session. Testable: does not block.
+func doHandoff(store beads.Store, rec events.Recorder, dops drainOps, persistRestart func() error,
+	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
+) int {
+	return doHandoffWithOutcome(store, rec, dops, persistRestart, sessionAddress, sessionName, args, stdout, stderr).code
+}
+
+func doHandoffWithOutcome(store beads.Store, rec events.Recorder, dops drainOps, persistRestart func() error,
+	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
+) handoffOutcome {
+	mail, err := sendHandoffMail(store, rec, sessionAddress, sessionAddress, args)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc handoff: %v\n", err) //nolint:errcheck // best-effort stderr
+		return handoffOutcome{code: 1}
+	}
+
+	restartable, err := sessionRestartableByController(store, sessionName)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc handoff: checking session type: %v\n", err) //nolint:errcheck // best-effort stderr
+		return handoffOutcome{code: 1}
+	}
+	// On-demand named sessions are human-attended and the controller cannot
+	// respawn their process after a restart request. Preserve the handoff
+	// mail so context survives, but skip both restart flags. Regression
+	// guard: gastownhall/gascity#744.
+	if !restartable {
+		return completeNamedHandoff(store, dops, sessionName, mail, stdout, stderr)
+	}
+	return requestHandoffRestart(rec, dops, persistRestart, sessionAddress, sessionName, mail, stdout, stderr)
 }
 
 func sessionRestartableByController(store beads.Store, sessionName string) (bool, error) {
@@ -250,7 +268,7 @@ func clearRestartRequest(store beads.Store, dops drainOps, sessionName string) e
 	}
 	var errs []error
 	if dops != nil {
-		if err := dops.clearRestartRequested(sessionName); err != nil {
+		if err := clearRuntimeRestartRequest(dops, sessionName); err != nil {
 			errs = append(errs, fmt.Errorf("clearing runtime restart flag: %w", err))
 		}
 	}
@@ -279,39 +297,11 @@ func clearRestartRequest(store beads.Store, dops drainOps, sessionName string) e
 func doHandoffRemote(store beads.Store, rec events.Recorder, sp runtime.Provider,
 	sessionName, targetAddress, sender string, args []string, stdout, stderr io.Writer,
 ) int {
-	subject := args[0]
-	var message string
-	if len(args) > 1 {
-		message = args[1]
-	}
-	metadata, err := mailSenderRouteMetadata(store, sender)
+	mail, err := sendHandoffMail(store, rec, targetAddress, sender, args)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: resolving sender route: %v\n", err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(stderr, "gc handoff: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	senderDisplay := mailSenderDisplayFromMetadata(sender, metadata)
-
-	// Send mail to target.
-	b, err := store.Create(beads.Bead{
-		Title:       subject,
-		Description: message,
-		Type:        "message",
-		Assignee:    targetAddress,
-		From:        senderDisplay,
-		Labels:      []string{"thread:" + handoffThreadID()},
-		Metadata:    metadata,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: creating mail: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	rec.Record(events.Event{
-		Type:    events.MailSent,
-		Actor:   senderDisplay,
-		Subject: b.ID,
-		Message: targetAddress,
-		Payload: mailEventPayload(nil),
-	})
 
 	restartable, err := sessionRestartableByController(store, sessionName)
 	if err != nil {
@@ -319,37 +309,47 @@ func doHandoffRemote(store beads.Store, rec events.Recorder, sp runtime.Provider
 		return 1
 	}
 	if !restartable {
-		if err := clearRestartRequest(store, newDrainOps(sp), sessionName); err != nil {
-			fmt.Fprintf(stderr, "gc handoff: clearing stale restart request: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		fmt.Fprintf(stdout, "Handoff: sent mail %s to %s (named session; kill skipped because the controller cannot restart it)\n", b.ID, targetAddress) //nolint:errcheck // best-effort stdout
-		return 0
+		return completeRemoteNamedHandoff(store, sp, sessionName, targetAddress, mail, stdout, stderr)
 	}
 
-	// Kill target session (reconciler restarts it).
 	running, err := workerSessionTargetRunningWithConfig("", store, sp, nil, sessionName)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc handoff: observing %s: %v\n", targetAddress, err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	if !running {
-		fmt.Fprintf(stdout, "Handoff: sent mail %s to %s (session not running; will be delivered on next start)\n", b.ID, targetAddress) //nolint:errcheck // best-effort stdout
-		return 0
+		return completeRemoteNotRunning(targetAddress, mail, stdout)
 	}
 	if err := workerKillSessionTargetWithConfig("", store, sp, nil, sessionName); err != nil {
 		fmt.Fprintf(stderr, "gc handoff: killing %s: %v\n", targetAddress, err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	recordRemoteHandoffStop(rec, sender, targetAddress)
+	fmt.Fprintf(stdout, "Handoff: sent mail %s to %s, killed session (reconciler will restart)\n", mail.bead.ID, targetAddress) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+func completeRemoteNamedHandoff(store beads.Store, sp runtime.Provider, sessionName, targetAddress string, mail handoffMail, stdout, stderr io.Writer) int {
+	if err := clearRestartRequest(store, newDrainOps(sp), sessionName); err != nil {
+		fmt.Fprintf(stderr, "gc handoff: clearing stale restart request: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	fmt.Fprintf(stdout, "Handoff: sent mail %s to %s (named session; kill skipped because the controller cannot restart it)\n", mail.bead.ID, targetAddress) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+func completeRemoteNotRunning(targetAddress string, mail handoffMail, stdout io.Writer) int {
+	fmt.Fprintf(stdout, "Handoff: sent mail %s to %s (session not running; will be delivered on next start)\n", mail.bead.ID, targetAddress) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+func recordRemoteHandoffStop(rec events.Recorder, sender, targetAddress string) {
 	rec.Record(events.Event{
 		Type:    events.SessionStopped,
 		Actor:   sender,
 		Subject: targetAddress,
 		Message: "handoff",
 	})
-
-	fmt.Fprintf(stdout, "Handoff: sent mail %s to %s, killed session (reconciler will restart)\n", b.ID, targetAddress) //nolint:errcheck // best-effort stdout
-	return 0
 }
 
 // handoffThreadID generates a unique thread ID for handoff messages.

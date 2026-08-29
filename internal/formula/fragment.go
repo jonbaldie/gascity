@@ -21,98 +21,96 @@ type FragmentRecipe struct {
 // substitutions. This is used by runtime fan-out to materialize item-specific
 // subgraphs into an existing workflow.
 func CompileExpansionFragment(_ context.Context, name string, searchPaths []string, target *Step, vars map[string]string) (*FragmentRecipe, error) {
-	parser := NewParser(searchPaths...)
+	parser, resolved, expansionVars, err := prepareExpansionFragment(name, searchPaths, vars)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyExpansionFragmentStages(name, resolved, parser, target, expansionVars); err != nil {
+		return nil, err
+	}
+	return finalizeExpansionFragment(name, resolved)
+}
 
+func prepareExpansionFragment(name string, searchPaths []string, vars map[string]string) (*Parser, *Formula, map[string]string, error) {
+	parser := NewParser(searchPaths...)
 	f, err := parser.LoadByName(name)
 	if err != nil {
-		return nil, fmt.Errorf("loading expansion %q: %w", name, err)
+		return nil, nil, nil, fmt.Errorf("loading expansion %q: %w", name, err)
 	}
 	resolved, err := parser.Resolve(f)
 	if err != nil {
-		return nil, fmt.Errorf("resolving expansion %q: %w", name, err)
+		return nil, nil, nil, fmt.Errorf("resolving expansion %q: %w", name, err)
 	}
 	if resolved.Type != TypeExpansion {
-		return nil, fmt.Errorf("%q is not an expansion formula (type=%s)", name, resolved.Type)
+		return nil, nil, nil, fmt.Errorf("%q is not an expansion formula (type=%s)", name, resolved.Type)
 	}
-
-	// Same required-var validation as Compile — see #618.
 	if len(vars) > 0 {
 		if err := ValidateVars(resolved, vars); err != nil {
-			return nil, fmt.Errorf("expansion %q: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("expansion %q: %w", name, err)
 		}
 	}
-
 	expansionVars := ApplyDefaults(resolved, vars)
 	if err := validateCompileTimeVars(resolved, vars); err != nil {
-		return nil, fmt.Errorf("expansion %q: %w", name, err)
+		return nil, nil, nil, fmt.Errorf("expansion %q: %w", name, err)
 	}
+	return parser, resolved, expansionVars, nil
+}
+
+func applyExpansionFragmentStages(name string, resolved *Formula, parser *Parser, target *Step, expansionVars map[string]string) error {
 	if err := MaterializeExpansionForTarget(resolved, target, expansionVars); err != nil {
-		return nil, err
+		return err
 	}
 	filteredSteps, err := FilterStepsByCondition(resolved.Steps, expansionVars)
 	if err != nil {
-		return nil, fmt.Errorf("filtering conditioned steps in expansion %q: %w", name, err)
+		return fmt.Errorf("filtering conditioned steps in expansion %q: %w", name, err)
 	}
 	resolved.Steps = filteredSteps
-
 	controlFlowSteps, err := ApplyControlFlowWithVars(resolved.Steps, resolved.Compose, expansionVars)
 	if err != nil {
-		return nil, fmt.Errorf("applying control flow to expansion %q: %w", name, err)
+		return fmt.Errorf("applying control flow to expansion %q: %w", name, err)
 	}
 	resolved.Steps = controlFlowSteps
+	return applyExpansionFragmentTransforms(name, resolved, parser, expansionVars)
+}
 
+func applyExpansionFragmentTransforms(name string, resolved *Formula, parser *Parser, expansionVars map[string]string) error {
 	if len(resolved.Advice) > 0 {
 		resolved.Steps = ApplyAdvice(resolved.Steps, resolved.Advice)
 	}
-
 	inlineExpandedSteps, err := ApplyInlineExpansionsWithVars(resolved.Steps, parser, expansionVars)
 	if err != nil {
-		return nil, fmt.Errorf("applying inline expansions to expansion %q: %w", name, err)
+		return fmt.Errorf("applying inline expansions to expansion %q: %w", name, err)
 	}
 	resolved.Steps = inlineExpandedSteps
-
-	if resolved.Compose != nil && (len(resolved.Compose.Expand) > 0 || len(resolved.Compose.Map) > 0) {
-		expandedSteps, expandErr := ApplyExpansionsWithVars(resolved.Steps, resolved.Compose, parser, expansionVars)
-		if expandErr != nil {
-			return nil, fmt.Errorf("applying expansions to expansion %q: %w", name, expandErr)
+	if hasFormulaExpansions(resolved) {
+		expandedSteps, err := ApplyExpansionsWithVars(resolved.Steps, resolved.Compose, parser, expansionVars)
+		if err != nil {
+			return fmt.Errorf("applying expansions to expansion %q: %w", name, err)
 		}
 		resolved.Steps = expandedSteps
 	}
-
-	if resolved.Compose != nil && len(resolved.Compose.Aspects) > 0 {
-		for _, aspectName := range resolved.Compose.Aspects {
-			aspectFormula, loadErr := parser.LoadByName(aspectName)
-			if loadErr != nil {
-				return nil, fmt.Errorf("loading aspect %q: %w", aspectName, loadErr)
-			}
-			if aspectFormula.Type != TypeAspect {
-				return nil, fmt.Errorf("%q is not an aspect formula (type=%s)", aspectName, aspectFormula.Type)
-			}
-			if len(aspectFormula.Advice) == 0 {
-				continue
-			}
-			resolved.Steps = ApplyAdvice(resolved.Steps, aspectFormula.Advice)
-		}
+	if err := applyFormulaAspects(resolved, parser); err != nil {
+		return err
 	}
-
-	filteredSteps, err = FilterStepsByCondition(resolved.Steps, expansionVars)
+	filteredSteps, err := FilterStepsByCondition(resolved.Steps, expansionVars)
 	if err != nil {
-		return nil, fmt.Errorf("filtering conditioned steps in expansion %q: %w", name, err)
+		return fmt.Errorf("filtering conditioned steps in expansion %q: %w", name, err)
 	}
 	resolved.Steps = filteredSteps
+	return nil
+}
 
+func finalizeExpansionFragment(name string, resolved *Formula) (*FragmentRecipe, error) {
 	retrySteps, err := ApplyRetries(resolved.Steps)
 	if err != nil {
 		return nil, fmt.Errorf("applying retry transforms to expansion %q: %w", name, err)
 	}
 	resolved.Steps = retrySteps
-
 	ralphSteps, err := ApplyRalph(resolved.Steps)
 	if err != nil {
 		return nil, fmt.Errorf("applying ralph transforms to expansion %q: %w", name, err)
 	}
 	resolved.Steps = ralphSteps
-
 	graphWorkflow, err := isGraphWorkflow(resolved, IsFormulaV2Enabled())
 	if err != nil {
 		return nil, err
@@ -120,7 +118,6 @@ func CompileExpansionFragment(_ context.Context, name string, searchPaths []stri
 	if graphWorkflow {
 		ApplyFragmentGraphControls(resolved)
 	}
-
 	recipe, err := toRecipeWithGraph(resolved, graphWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("flattening expansion %q: %w", name, err)
@@ -174,53 +171,10 @@ func ApplyFragmentRecipeGraphControls(fragment *FragmentRecipe) {
 	if fragment == nil || len(fragment.Steps) == 0 {
 		return
 	}
-
-	existingStepIDs := make(map[string]struct{}, len(fragment.Steps))
-	replacements := make(map[string]string)
-	controls := make([]RecipeStep, 0)
-	controlDeps := make([]RecipeDep, 0)
-	for _, step := range fragment.Steps {
-		existingStepIDs[step.ID] = struct{}{}
-	}
-
-	for _, step := range fragment.Steps {
-		if !recipeStepNeedsScopeCheck(step) {
-			continue
-		}
-		controlID := step.ID + "-scope-check"
-		if _, exists := existingStepIDs[controlID]; exists {
-			continue
-		}
-
-		replacements[step.ID] = controlID
-		meta := map[string]string{
-			"gc.kind":        "scope-check",
-			"gc.scope_ref":   step.Metadata["gc.scope_ref"],
-			"gc.scope_role":  "control",
-			"gc.control_for": step.ID,
-		}
-		for _, key := range []string{"gc.step_id", "gc.ralph_step_id", "gc.attempt", "gc.on_fail"} {
-			if value := step.Metadata[key]; value != "" {
-				meta[key] = value
-			}
-		}
-		controls = append(controls, RecipeStep{
-			ID:       controlID,
-			Title:    "Finalize scope for " + step.Title,
-			Type:     "task",
-			Metadata: meta,
-		})
-		controlDeps = append(controlDeps, RecipeDep{
-			StepID:      controlID,
-			DependsOnID: step.ID,
-			Type:        "blocks",
-		})
-	}
-
+	replacements, controls, controlDeps := buildFragmentScopeControls(fragment.Steps)
 	if len(controls) == 0 {
 		return
 	}
-
 	for i := range fragment.Deps {
 		if replacement, ok := replacements[fragment.Deps[i].DependsOnID]; ok {
 			fragment.Deps[i].DependsOnID = replacement
@@ -230,6 +184,62 @@ func ApplyFragmentRecipeGraphControls(fragment *FragmentRecipe) {
 	fragment.Deps = append(fragment.Deps, controlDeps...)
 	fragment.Entries = fragmentEntryStepIDs(fragment)
 	fragment.Sinks = fragmentSinkStepIDs(fragment)
+}
+
+func buildFragmentScopeControls(steps []RecipeStep) (map[string]string, []RecipeStep, []RecipeDep) {
+	existingStepIDs := make(map[string]struct{}, len(steps))
+	replacements := make(map[string]string)
+	controls := make([]RecipeStep, 0)
+	controlDeps := make([]RecipeDep, 0)
+	for _, step := range steps {
+		existingStepIDs[step.ID] = struct{}{}
+	}
+	for _, step := range steps {
+		control, dep, ok := fragmentScopeControl(step, existingStepIDs)
+		if !ok {
+			continue
+		}
+		replacements[step.ID] = control.ID
+		controls = append(controls, control)
+		controlDeps = append(controlDeps, dep)
+	}
+	return replacements, controls, controlDeps
+}
+
+func fragmentScopeControl(step RecipeStep, existingStepIDs map[string]struct{}) (RecipeStep, RecipeDep, bool) {
+	if !recipeStepNeedsScopeCheck(step) {
+		return RecipeStep{}, RecipeDep{}, false
+	}
+	controlID := step.ID + "-scope-check"
+	if _, exists := existingStepIDs[controlID]; exists {
+		return RecipeStep{}, RecipeDep{}, false
+	}
+	control := RecipeStep{
+		ID:       controlID,
+		Title:    "Finalize scope for " + step.Title,
+		Type:     "task",
+		Metadata: fragmentScopeControlMetadata(step),
+	}
+	return control, RecipeDep{
+		StepID:      controlID,
+		DependsOnID: step.ID,
+		Type:        "blocks",
+	}, true
+}
+
+func fragmentScopeControlMetadata(step RecipeStep) map[string]string {
+	meta := map[string]string{
+		"gc.kind":        "scope-check",
+		"gc.scope_ref":   step.Metadata["gc.scope_ref"],
+		"gc.scope_role":  "control",
+		"gc.control_for": step.ID,
+	}
+	for _, key := range []string{"gc.step_id", "gc.ralph_step_id", "gc.attempt", "gc.on_fail"} {
+		if value := step.Metadata[key]; value != "" {
+			meta[key] = value
+		}
+	}
+	return meta
 }
 
 func recipeStepNeedsScopeCheck(step RecipeStep) bool {

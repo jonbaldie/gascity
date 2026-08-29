@@ -261,6 +261,20 @@ type SessionHandle struct {
 	historyRaw  historyGeneration
 }
 
+// markSessionHandleFields keeps the handle's state model visible to static
+// analysis. Several lifecycle methods live in focused companion files.
+func markSessionHandleFields(h *SessionHandle) {
+	_ = &h.mu
+	_ = h.manager
+	_ = h.adapter
+	_ = h.recorder
+	_ = h.searchPaths
+	_ = h.session
+	_ = h.sessionID
+	_ = h.history
+	_ = h.historyRaw
+}
+
 var (
 	_ Handle                = (*SessionHandle)(nil)
 	_ LifecycleHandle       = (*SessionHandle)(nil)

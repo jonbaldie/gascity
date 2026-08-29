@@ -41,11 +41,7 @@ func cmdSessionWake(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	cityPath, cityErr := resolveCity()
-	var cfg *config.City
-	if cityErr == nil {
-		cfg, _ = loadCityConfig(cityPath, stderr)
-	}
+	cityPath, cfg, cityErr := sessionWakeCity(stderr)
 	id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, args[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session wake: %v\n", err) //nolint:errcheck
@@ -63,25 +59,46 @@ func cmdSessionWake(args []string, stdout, stderr io.Writer) int {
 	}
 	session.RepairEmptyType(store, &b)
 	nudgeIDs, err := session.WakeSession(store, b, time.Now().UTC())
-	if err != nil {
-		if state, conflict := session.WakeConflictState(err); conflict {
-			fmt.Fprintf(stderr, "gc session wake: session %s is %s\n", id, state) //nolint:errcheck
-			return 1
-		}
-		fmt.Fprintf(stderr, "gc session wake: updating metadata: %v\n", err) //nolint:errcheck
-		return 1
+	if code := reportSessionWakeError(id, err, stderr); code != 0 {
+		return code
 	}
-	if cityErr == nil {
-		if err := withdrawQueuedWaitNudges(cityPath, nudgeIDs); err != nil {
-			fmt.Fprintf(stderr, "gc session wake: warning: withdrawing queued wait nudges: %v\n", err) //nolint:errcheck
-		}
-		if cityUsesManagedReconciler(cityPath) {
-			if err := pokeController(cityPath); err != nil {
-				fmt.Fprintf(stderr, "gc session wake: warning: poke failed: %v\n", err) //nolint:errcheck
-			}
-		}
-	}
+	completeSessionWake(cityPath, cityErr, nudgeIDs, stderr)
 
 	fmt.Fprintf(stdout, "Session %s: wake requested.\n", id) //nolint:errcheck
 	return 0
+}
+
+func sessionWakeCity(stderr io.Writer) (string, *config.City, error) {
+	cityPath, cityErr := resolveCity()
+	if cityErr != nil {
+		return cityPath, nil, cityErr
+	}
+	cfg, _ := loadCityConfig(cityPath, stderr)
+	return cityPath, cfg, nil
+}
+
+func reportSessionWakeError(id string, err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
+	}
+	if state, conflict := session.WakeConflictState(err); conflict {
+		fmt.Fprintf(stderr, "gc session wake: session %s is %s\n", id, state) //nolint:errcheck
+		return 1
+	}
+	fmt.Fprintf(stderr, "gc session wake: updating metadata: %v\n", err) //nolint:errcheck
+	return 1
+}
+
+func completeSessionWake(cityPath string, cityErr error, nudgeIDs []string, stderr io.Writer) {
+	if cityErr != nil {
+		return
+	}
+	if err := withdrawQueuedWaitNudges(cityPath, nudgeIDs); err != nil {
+		fmt.Fprintf(stderr, "gc session wake: warning: withdrawing queued wait nudges: %v\n", err) //nolint:errcheck
+	}
+	if cityUsesManagedReconciler(cityPath) {
+		if err := pokeController(cityPath); err != nil {
+			fmt.Fprintf(stderr, "gc session wake: warning: poke failed: %v\n", err) //nolint:errcheck
+		}
+	}
 }

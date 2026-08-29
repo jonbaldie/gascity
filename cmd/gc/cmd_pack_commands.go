@@ -116,18 +116,18 @@ func expandScriptTemplate(script, cityPath, cityName, packDir string) string {
 // tryPackCommandFallback is a lazy fallback for the root command's RunE.
 // If eager discovery missed a pack command (e.g. config changed), try
 // one more time. Returns true if a pack command was found and executed.
-func tryPackCommandFallback(args []string, stdout, stderr io.Writer) bool {
+func tryPackCommandFallback(args []string, stdout, stderr io.Writer) (bool, error) {
 	if len(args) == 0 {
-		return false
+		return false, nil
 	}
 
 	cityPath, err := resolveCity()
 	if err != nil {
-		return false
+		return false, nil
 	}
 	cfg, err := quietLoadCityConfig(cityPath)
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	return tryDiscoveredCommandFallback(args, cfg, cityPath, stdout, stderr)

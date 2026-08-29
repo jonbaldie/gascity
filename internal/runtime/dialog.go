@@ -69,62 +69,15 @@ func AcceptStartupDialogsFromStreamWithStatus(
 	sendKeys func(keys ...string) error,
 ) (bool, error) {
 	stream := newReplayableSnapshotCursor(snapshots)
-	observed := false
 	handledDialog := false
 	trackingSendKeys := func(keys ...string) error {
 		handledDialog = true
 		return sendKeys(keys...)
 	}
-
-	phaseObserved, err := acceptCodexUpdateDialogFromStream(ctx, timeout, stream, trackingSendKeys)
+	observed, err := runStartupDialogStreamPhases(ctx, timeout, stream, trackingSendKeys)
 	if err != nil {
-		return observed, fmt.Errorf("codex update dialog: %w", err)
-	}
-	observed = observed || phaseObserved
-	if !phaseObserved && !observed {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
 		return observed, err
 	}
-	phaseObserved, err = acceptWorkspaceTrustDialogFromStream(ctx, timeout, stream, trackingSendKeys)
-	if err != nil {
-		return observed, fmt.Errorf("workspace trust dialog: %w", err)
-	}
-	observed = observed || phaseObserved
-	if !phaseObserved && !observed {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return observed, err
-	}
-	phaseObserved, err = acceptBypassPermissionsWarningFromStream(ctx, timeout, stream, trackingSendKeys)
-	if err != nil {
-		return observed, fmt.Errorf("bypass permissions warning: %w", err)
-	}
-	observed = observed || phaseObserved
-	if !phaseObserved && !observed {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return observed, err
-	}
-	phaseObserved, err = acceptCustomAPIKeyDialogFromStream(ctx, timeout, stream, trackingSendKeys)
-	if err != nil {
-		return observed, fmt.Errorf("custom API key dialog: %w", err)
-	}
-	observed = observed || phaseObserved
-	if !phaseObserved && !observed {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return observed, err
-	}
-	phaseObserved, err = dismissRateLimitDialogFromStream(ctx, timeout, stream, trackingSendKeys)
-	if err != nil {
-		return observed, fmt.Errorf("rate limit dialog: %w", err)
-	}
-	observed = observed || phaseObserved
 	if handledDialog {
 		promptObserved, err := acceptDialogFromStream(ctx, startupDialogStreamReadyGrace, stream, nil, streamDialogSpec{
 			ready: containsPromptIndicator,
@@ -140,6 +93,47 @@ func AcceptStartupDialogsFromStreamWithStatus(
 	return observed, nil
 }
 
+type startupStreamPhase struct {
+	name         string
+	checkContext bool
+	accept       func(context.Context, time.Duration, *replayableSnapshotCursor, func(...string) error) (bool, error)
+}
+
+func startupDialogStreamPhases() []startupStreamPhase {
+	return []startupStreamPhase{
+		{name: "codex update dialog", checkContext: true, accept: acceptCodexUpdateDialogFromStream},
+		{name: "workspace trust dialog", checkContext: true, accept: acceptWorkspaceTrustDialogFromStream},
+		{name: "bypass permissions warning", checkContext: true, accept: acceptBypassPermissionsWarningFromStream},
+		{name: "custom API key dialog", checkContext: true, accept: acceptCustomAPIKeyDialogFromStream},
+		{name: "rate limit dialog", accept: dismissRateLimitDialogFromStream},
+	}
+}
+
+func runStartupDialogStreamPhases(
+	ctx context.Context,
+	timeout time.Duration,
+	stream *replayableSnapshotCursor,
+	sendKeys func(...string) error,
+) (bool, error) {
+	observed := false
+	for _, phase := range startupDialogStreamPhases() {
+		phaseObserved, err := phase.accept(ctx, timeout, stream, sendKeys)
+		if err != nil {
+			return observed, fmt.Errorf("%s: %w", phase.name, err)
+		}
+		observed = observed || phaseObserved
+		if !phaseObserved && !observed {
+			return false, nil
+		}
+		if phase.checkContext {
+			if err := ctx.Err(); err != nil {
+				return observed, err
+			}
+		}
+	}
+	return observed, nil
+}
+
 // AcceptStartupDialogsWithTimeout dismisses known startup dialogs using the
 // provided timeout budget for each dialog class.
 func AcceptStartupDialogsWithTimeout(
@@ -148,34 +142,30 @@ func AcceptStartupDialogsWithTimeout(
 	peek func(lines int) (string, error),
 	sendKeys func(keys ...string) error,
 ) error {
-	if err := acceptCodexUpdateDialog(ctx, timeout, peek, sendKeys); err != nil {
-		return fmt.Errorf("codex update dialog: %w", err)
+	dialogs := []startupDialog{
+		{name: "codex update dialog", dismiss: acceptCodexUpdateDialog, checkContext: true},
+		{name: "workspace trust dialog", dismiss: acceptWorkspaceTrustDialog, checkContext: true},
+		{name: "bypass permissions warning", dismiss: acceptBypassPermissionsWarning, checkContext: true},
+		{name: "custom API key dialog", dismiss: acceptCustomAPIKeyDialog, checkContext: true},
+		{name: "rate limit dialog", dismiss: dismissRateLimitDialog},
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := acceptWorkspaceTrustDialog(ctx, timeout, peek, sendKeys); err != nil {
-		return fmt.Errorf("workspace trust dialog: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := acceptBypassPermissionsWarning(ctx, timeout, peek, sendKeys); err != nil {
-		return fmt.Errorf("bypass permissions warning: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := acceptCustomAPIKeyDialog(ctx, timeout, peek, sendKeys); err != nil {
-		return fmt.Errorf("custom API key dialog: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := dismissRateLimitDialog(ctx, timeout, peek, sendKeys); err != nil {
-		return fmt.Errorf("rate limit dialog: %w", err)
+	for _, dialog := range dialogs {
+		if err := dialog.dismiss(ctx, timeout, peek, sendKeys); err != nil {
+			return fmt.Errorf("%s: %w", dialog.name, err)
+		}
+		if dialog.checkContext {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+type startupDialog struct {
+	name         string
+	dismiss      func(context.Context, time.Duration, func(int) (string, error), func(...string) error) error
+	checkContext bool
 }
 
 // acceptCodexUpdateDialog skips Codex's interactive update prompt. The default
@@ -205,11 +195,7 @@ func acceptCodexUpdateDialog(
 			return sendKeys("Enter")
 		}
 
-		if containsPromptIndicator(content) ||
-			containsWorkspaceTrustDialog(content) ||
-			strings.Contains(content, "Bypass Permissions mode") ||
-			containsCustomAPIKeyDialog(content) ||
-			containsRateLimitDialog(content) {
+		if codexUpdateDialogComplete(content) {
 			return nil
 		}
 
@@ -244,6 +230,10 @@ func containsPostUpdateStartupDialog(content string) bool {
 		strings.Contains(content, "Bypass Permissions mode") ||
 		containsCustomAPIKeyDialog(content) ||
 		containsRateLimitDialog(content)
+}
+
+func codexUpdateDialogComplete(content string) bool {
+	return containsPromptIndicator(content) || containsPostUpdateStartupDialog(content)
 }
 
 // acceptWorkspaceTrustDialog dismisses workspace trust dialogs for supported
@@ -586,102 +576,200 @@ func acceptDialogFromStream(
 ) (bool, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-
-	var (
-		readySeen     bool
-		latestReady   string
-		readyTimer    *time.Timer
-		readyDeadline <-chan time.Time
-		idleTimer     *time.Timer
-		idleDeadline  <-chan time.Time
-	)
-	stopTimer := func(timer *time.Timer) {
-		if timer == nil {
-			return
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-	}
-	resetIdleTimer := func() {
-		if startupDialogStreamIdleGrace <= 0 {
-			return
-		}
-		if idleTimer == nil {
-			idleTimer = time.NewTimer(startupDialogStreamIdleGrace)
-			idleDeadline = idleTimer.C
-			return
-		}
-		stopTimer(idleTimer)
-		idleTimer.Reset(startupDialogStreamIdleGrace)
-		idleDeadline = idleTimer.C
-	}
-	defer stopTimer(readyTimer)
-	defer stopTimer(idleTimer)
+	state := &streamDialogState{}
+	defer state.stopTimers()
 
 	for {
 		history, closed, updated := snapshots.nextBatch()
-		if len(history) > 0 {
-			for idx, content := range history {
-				if spec.match != nil && spec.match(content) {
-					snapshots.replay(history[idx+1:])
-					return true, sendDialogKeys(ctx, sendKeys, spec.matchKeys, spec.matchDelay)
-				}
-				if spec.readyOrNext != nil && spec.readyOrNext(content) {
-					snapshots.replay(history[idx:])
-					return true, nil
-				}
-				if spec.ready != nil && spec.ready(content) {
-					latestReady = content
-					if !readySeen {
-						readySeen = true
-						stopTimer(idleTimer)
-						idleDeadline = nil
-						if startupDialogStreamReadyGrace <= 0 {
-							snapshots.replay([]string{latestReady})
-							return true, nil
-						}
-						readyTimer = time.NewTimer(startupDialogStreamReadyGrace)
-						readyDeadline = readyTimer.C
-					}
-				}
-			}
-			if !readySeen {
-				resetIdleTimer()
-			}
+		done, err := processStreamDialogBatch(ctx, snapshots, history, sendKeys, spec, state)
+		if done {
+			return true, err
+		}
+		if err != nil {
+			return false, err
 		}
 		if closed {
-			if readySeen {
-				snapshots.replay([]string{latestReady})
-			}
-			return readySeen, nil
+			return finishClosedStreamDialog(snapshots, state)
 		}
-		if readySeen {
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-timer.C:
-				snapshots.replay([]string{latestReady})
-				return true, nil
-			case <-readyDeadline:
-				snapshots.replay([]string{latestReady})
-				return true, nil
-			case <-updated:
-			}
-			continue
+		done, err = waitForStreamDialog(ctx, timer, updated, snapshots, state)
+		if err != nil {
+			return false, err
 		}
+		if done {
+			return state.readySeen, nil
+		}
+	}
+}
+
+type streamDialogState struct {
+	readySeen     bool
+	latestReady   string
+	readyTimer    *time.Timer
+	readyDeadline <-chan time.Time
+	idleTimer     *time.Timer
+	idleDeadline  <-chan time.Time
+}
+
+func stopStreamDialogTimer(timer *time.Timer) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
 		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
 		case <-timer.C:
-			return false, nil
-		case <-idleDeadline:
-			return false, nil
-		case <-updated:
+		default:
 		}
+	}
+}
+
+func (s *streamDialogState) stopTimers() {
+	stopStreamDialogTimer(s.readyTimer)
+	stopStreamDialogTimer(s.idleTimer)
+}
+
+func (s *streamDialogState) resetIdleTimer() {
+	if startupDialogStreamIdleGrace <= 0 {
+		return
+	}
+	if s.idleTimer == nil {
+		s.idleTimer = time.NewTimer(startupDialogStreamIdleGrace)
+		s.idleDeadline = s.idleTimer.C
+		return
+	}
+	stopStreamDialogTimer(s.idleTimer)
+	s.idleTimer.Reset(startupDialogStreamIdleGrace)
+	s.idleDeadline = s.idleTimer.C
+}
+
+func (s *streamDialogState) observeReadySnapshot(snapshots *replayableSnapshotCursor, content string) bool {
+	s.latestReady = content
+	if s.readySeen {
+		return false
+	}
+	s.readySeen = true
+	stopStreamDialogTimer(s.idleTimer)
+	s.idleDeadline = nil
+	if startupDialogStreamReadyGrace <= 0 {
+		snapshots.replay([]string{s.latestReady})
+		return true
+	}
+	s.readyTimer = time.NewTimer(startupDialogStreamReadyGrace)
+	s.readyDeadline = s.readyTimer.C
+	return false
+}
+
+func processStreamDialogHistory(
+	ctx context.Context,
+	snapshots *replayableSnapshotCursor,
+	history []string,
+	sendKeys func(...string) error,
+	spec streamDialogSpec,
+	state *streamDialogState,
+) (bool, error) {
+	for idx, content := range history {
+		done, err := processStreamDialogContent(ctx, snapshots, history, idx, content, sendKeys, spec, state)
+		if done {
+			return true, err
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if !state.readySeen {
+		state.resetIdleTimer()
+	}
+	return false, nil
+}
+
+func processStreamDialogBatch(
+	ctx context.Context,
+	snapshots *replayableSnapshotCursor,
+	history []string,
+	sendKeys func(...string) error,
+	spec streamDialogSpec,
+	state *streamDialogState,
+) (bool, error) {
+	if len(history) == 0 {
+		return false, nil
+	}
+	return processStreamDialogHistory(ctx, snapshots, history, sendKeys, spec, state)
+}
+
+func processStreamDialogContent(
+	ctx context.Context,
+	snapshots *replayableSnapshotCursor,
+	history []string,
+	index int,
+	content string,
+	sendKeys func(...string) error,
+	spec streamDialogSpec,
+	state *streamDialogState,
+) (bool, error) {
+	if spec.match != nil && spec.match(content) {
+		snapshots.replay(history[index+1:])
+		return true, sendDialogKeys(ctx, sendKeys, spec.matchKeys, spec.matchDelay)
+	}
+	if spec.readyOrNext != nil && spec.readyOrNext(content) {
+		snapshots.replay(history[index:])
+		return true, nil
+	}
+	if spec.ready != nil && spec.ready(content) && state.observeReadySnapshot(snapshots, content) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func finishClosedStreamDialog(snapshots *replayableSnapshotCursor, state *streamDialogState) (bool, error) {
+	if state.readySeen {
+		snapshots.replay([]string{state.latestReady})
+	}
+	return state.readySeen, nil
+}
+
+func waitForReadyStreamDialog(
+	ctx context.Context,
+	timer *time.Timer,
+	updated <-chan struct{},
+	snapshots *replayableSnapshotCursor,
+	state *streamDialogState,
+) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-timer.C:
+		snapshots.replay([]string{state.latestReady})
+		return true, nil
+	case <-state.readyDeadline:
+		snapshots.replay([]string{state.latestReady})
+		return true, nil
+	case <-updated:
+		return false, nil
+	}
+}
+
+func waitForStreamDialog(
+	ctx context.Context,
+	timer *time.Timer,
+	updated <-chan struct{},
+	snapshots *replayableSnapshotCursor,
+	state *streamDialogState,
+) (bool, error) {
+	if state.readySeen {
+		return waitForReadyStreamDialog(ctx, timer, updated, snapshots, state)
+	}
+	return waitForInitialStreamDialog(ctx, timer, updated, state)
+}
+
+func waitForInitialStreamDialog(ctx context.Context, timer *time.Timer, updated <-chan struct{}, state *streamDialogState) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-timer.C:
+		return true, nil
+	case <-state.idleDeadline:
+		return true, nil
+	case <-updated:
+		return false, nil
 	}
 }
 
@@ -752,10 +840,11 @@ func containsPromptIndicator(content string) bool {
 
 func isNumberedMenuRow(content string) bool {
 	digits := 0
-	for digits < len(content) && content[digits] >= '0' && content[digits] <= '9' {
+	contentLength := len(content)
+	for digits < contentLength && content[digits] >= '0' && content[digits] <= '9' {
 		digits++
 	}
-	return digits > 0 && digits < len(content) && content[digits] == '.'
+	return digits > 0 && digits < contentLength && content[digits] == '.'
 }
 
 // sleep waits for the given duration or until ctx is canceled.

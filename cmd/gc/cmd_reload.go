@@ -57,6 +57,13 @@ type reloadRequest struct {
 	doneCh     chan reloadControlReply
 }
 
+var _ = func(req *reloadRequest) {
+	_ = req.wait
+	_ = req.timeout
+	_ = req.acceptedCh
+	_ = req.doneCh
+}
+
 func newReloadCmd(stdout, stderr io.Writer) *cobra.Command {
 	var async bool
 	var timeoutValue string
@@ -83,6 +90,84 @@ drift rules require them.`,
 	return cmd
 }
 
+func parseReloadControlRequest(async bool, timeoutValue string, timeoutChanged bool) (reloadControlRequest, error) {
+	if async {
+		if timeoutChanged {
+			return reloadControlRequest{}, errors.New("--async and --timeout cannot be used together")
+		}
+		return reloadControlRequest{}, nil
+	}
+	timeout, err := time.ParseDuration(timeoutValue)
+	if err != nil {
+		return reloadControlRequest{}, fmt.Errorf("invalid --timeout %q: %w", timeoutValue, err)
+	}
+	if timeout <= 0 {
+		return reloadControlRequest{}, errors.New("--timeout must be greater than 0")
+	}
+	return reloadControlRequest{Wait: true, Timeout: timeout.String()}, nil
+}
+
+func reportReloadRequestError(cityPath string, err error, stderr io.Writer) int {
+	if isControllerUnavailableError(err) {
+		if msg := reloadUnavailableMessageHook(cityPath); msg != "" {
+			fmt.Fprintf(stderr, "gc reload: %s: %v\n", msg, err) //nolint:errcheck // best-effort stderr
+			return 1
+		}
+	}
+	fmt.Fprintf(stderr, "gc reload: %v\n", err) //nolint:errcheck // best-effort stderr
+	return 1
+}
+
+func writeReloadWarnings(warnings []string, stderr io.Writer) {
+	for _, warning := range warnings {
+		fmt.Fprintf(stderr, "gc reload: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func reportReloadSuccess(reply reloadControlReply, stdout, stderr io.Writer) int {
+	if message := strings.TrimSpace(reply.Message); message != "" {
+		fmt.Fprintln(stdout, message) //nolint:errcheck // best-effort stdout
+	}
+	writeReloadWarnings(reply.Warnings, stderr)
+	return 0
+}
+
+func reportReloadFailure(reply reloadControlReply, stderr io.Writer) int {
+	writeReloadWarnings(reply.Warnings, stderr)
+	switch {
+	case strings.TrimSpace(reply.Error) != "":
+		fmt.Fprintln(stderr, strings.TrimSpace(reply.Error)) //nolint:errcheck // best-effort stderr
+	case strings.TrimSpace(reply.Message) != "":
+		fmt.Fprintln(stderr, strings.TrimSpace(reply.Message)) //nolint:errcheck // best-effort stderr
+	default:
+		fmt.Fprintln(stderr, "gc reload: reload failed") //nolint:errcheck // best-effort stderr
+	}
+	return 1
+}
+
+func reportReloadBusy(reply reloadControlReply, stderr io.Writer) int {
+	if message := strings.TrimSpace(reply.Message); message != "" {
+		fmt.Fprintln(stderr, message) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	fmt.Fprintf(stderr, "gc reload: %s\n", reply.Outcome) //nolint:errcheck // best-effort stderr
+	return 1
+}
+
+func reportReloadReply(reply reloadControlReply, stdout, stderr io.Writer) int {
+	switch reply.Outcome {
+	case reloadOutcomeAccepted, reloadOutcomeApplied, reloadOutcomeNoChange:
+		return reportReloadSuccess(reply, stdout, stderr)
+	case reloadOutcomeFailed:
+		return reportReloadFailure(reply, stderr)
+	case reloadOutcomeBusy, reloadOutcomeTimeout:
+		return reportReloadBusy(reply, stderr)
+	default:
+		fmt.Fprintf(stderr, "gc reload: unexpected controller outcome %q\n", reply.Outcome) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+}
+
 func cmdReload(args []string, async bool, timeoutValue string, timeoutChanged bool, stdout, stderr io.Writer) int {
 	cityPath, err := resolveCommandCity(args)
 	if err != nil {
@@ -90,70 +175,17 @@ func cmdReload(args []string, async bool, timeoutValue string, timeoutChanged bo
 		return 1
 	}
 
-	if async && timeoutChanged {
-		fmt.Fprintln(stderr, "gc reload: --async and --timeout cannot be used together") //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	req := reloadControlRequest{Wait: !async}
-	if !async {
-		timeout, err := time.ParseDuration(timeoutValue)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc reload: invalid --timeout %q: %v\n", timeoutValue, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if timeout <= 0 {
-			fmt.Fprintln(stderr, "gc reload: --timeout must be greater than 0") //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		req.Timeout = timeout.String()
-	}
-
-	reply, err := sendReloadControlRequestHook(cityPath, req)
+	req, err := parseReloadControlRequest(async, timeoutValue, timeoutChanged)
 	if err != nil {
-		if isControllerUnavailableError(err) {
-			if msg := reloadUnavailableMessageHook(cityPath); msg != "" {
-				fmt.Fprintf(stderr, "gc reload: %s: %v\n", msg, err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-		}
 		fmt.Fprintf(stderr, "gc reload: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
-	switch reply.Outcome {
-	case reloadOutcomeAccepted, reloadOutcomeApplied, reloadOutcomeNoChange:
-		if strings.TrimSpace(reply.Message) != "" {
-			fmt.Fprintln(stdout, strings.TrimSpace(reply.Message)) //nolint:errcheck // best-effort stdout
-		}
-		for _, warning := range reply.Warnings {
-			fmt.Fprintf(stderr, "gc reload: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
-		}
-		return 0
-	case reloadOutcomeFailed:
-		for _, warning := range reply.Warnings {
-			fmt.Fprintf(stderr, "gc reload: warning: %s\n", warning) //nolint:errcheck // best-effort stderr
-		}
-		switch {
-		case strings.TrimSpace(reply.Error) != "":
-			fmt.Fprintln(stderr, strings.TrimSpace(reply.Error)) //nolint:errcheck // best-effort stderr
-		case strings.TrimSpace(reply.Message) != "":
-			fmt.Fprintln(stderr, strings.TrimSpace(reply.Message)) //nolint:errcheck // best-effort stderr
-		default:
-			fmt.Fprintln(stderr, "gc reload: reload failed") //nolint:errcheck // best-effort stderr
-		}
-		return 1
-	case reloadOutcomeBusy, reloadOutcomeTimeout:
-		if strings.TrimSpace(reply.Message) != "" {
-			fmt.Fprintln(stderr, strings.TrimSpace(reply.Message)) //nolint:errcheck // best-effort stderr
-		} else {
-			fmt.Fprintf(stderr, "gc reload: %s\n", reply.Outcome) //nolint:errcheck // best-effort stderr
-		}
-		return 1
-	default:
-		fmt.Fprintf(stderr, "gc reload: unexpected controller outcome %q\n", reply.Outcome) //nolint:errcheck // best-effort stderr
-		return 1
+	reply, err := sendReloadControlRequestHook(cityPath, req)
+	if err != nil {
+		return reportReloadRequestError(cityPath, err, stderr)
 	}
+	return reportReloadReply(reply, stdout, stderr)
 }
 
 func isControllerUnavailableError(err error) bool {

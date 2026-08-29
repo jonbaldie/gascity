@@ -131,38 +131,69 @@ func newWaitReadyCmd(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func cmdSessionWait(args, depIDs []string, matchAny bool, note string, sleep bool, stdout, stderr io.Writer) int {
-	if len(depIDs) == 0 {
-		fmt.Fprintln(stderr, "gc session wait: at least one --on-beads value is required") //nolint:errcheck
-		return 1
-	}
-	if strings.TrimSpace(note) == "" {
-		fmt.Fprintln(stderr, "gc session wait: --note is required") //nolint:errcheck
+	if !validSessionWaitInput(depIDs, note, stderr) {
 		return 1
 	}
 	store, code := openCityStore(stderr, "gc session wait")
 	if store == nil {
 		return code
 	}
-	target := ""
-	if len(args) > 0 {
-		target = args[0]
-	} else {
-		target = os.Getenv("GC_SESSION_ID")
-	}
+	target := sessionWaitTarget(args)
 	if target == "" {
 		fmt.Fprintln(stderr, "gc session wait: session not specified (pass an ID/name or set $GC_SESSION_ID)") //nolint:errcheck
 		return 1
 	}
-	if err := waitLifecycleEnabled(); err != nil {
-		fmt.Fprintf(stderr, "gc session wait: %v\n", err) //nolint:errcheck
+	ctx, code := prepareSessionWaitContext(store, target, sleep, stdout, stderr)
+	if code != 0 {
+		return code
+	}
+	if !validateSessionWaitDependencies(ctx.cityPath, store, depIDs, stderr) {
 		return 1
 	}
-	if sleep {
-		cityPath, err := resolveCity()
-		if err != nil || !cityUsesManagedReconciler(cityPath) {
-			fmt.Fprintln(stderr, "gc session wait: a managed controller must be running when --sleep is used") //nolint:errcheck
-			return 1
-		}
+	waitBead, err := createSessionWaitBead(ctx, depIDs, matchAny, note)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc session wait: creating wait: %v\n", err) //nolint:errcheck
+		return 1
+	}
+	return completeSessionWait(ctx, waitBead)
+}
+
+func validSessionWaitInput(depIDs []string, note string, stderr io.Writer) bool {
+	if len(depIDs) == 0 {
+		fmt.Fprintln(stderr, "gc session wait: at least one --on-beads value is required") //nolint:errcheck
+		return false
+	}
+	if strings.TrimSpace(note) == "" {
+		fmt.Fprintln(stderr, "gc session wait: --note is required") //nolint:errcheck
+		return false
+	}
+	return true
+}
+
+func sessionWaitTarget(args []string) string {
+	if len(args) > 0 {
+		return args[0]
+	}
+	return os.Getenv("GC_SESSION_ID")
+}
+
+type sessionWaitContext struct {
+	cityPath  string
+	store     beads.Store
+	sessionID string
+	session   beads.Bead
+	sleep     bool
+	stdout    io.Writer
+	stderr    io.Writer
+}
+
+func prepareSessionWaitContext(store beads.Store, target string, sleep bool, stdout, stderr io.Writer) (sessionWaitContext, int) {
+	if err := waitLifecycleEnabled(); err != nil {
+		fmt.Fprintf(stderr, "gc session wait: %v\n", err) //nolint:errcheck
+		return sessionWaitContext{}, 1
+	}
+	if sleep && !sessionWaitControllerReady(stderr) {
+		return sessionWaitContext{}, 1
 	}
 	cityPath, cityErr := resolveCity()
 	var cfg *config.City
@@ -172,29 +203,54 @@ func cmdSessionWait(args, depIDs []string, matchAny bool, note string, sleep boo
 	sessionID, err := resolveSessionIDWithConfig(cityPath, cfg, store, target)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session wait: %v\n", err) //nolint:errcheck
-		return 1
+		return sessionWaitContext{}, 1
 	}
-	sb, err := store.Get(sessionID)
+	session, err := store.Get(sessionID)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc session wait: %v\n", err) //nolint:errcheck
-		return 1
+		return sessionWaitContext{}, 1
 	}
+	return sessionWaitContext{
+		cityPath:  cityPath,
+		store:     store,
+		sessionID: sessionID,
+		session:   session,
+		sleep:     sleep,
+		stdout:    stdout,
+		stderr:    stderr,
+	}, 0
+}
+
+func sessionWaitControllerReady(stderr io.Writer) bool {
+	cityPath, err := resolveCity()
+	if err == nil && cityUsesManagedReconciler(cityPath) {
+		return true
+	}
+	fmt.Fprintln(stderr, "gc session wait: a managed controller must be running when --sleep is used") //nolint:errcheck
+	return false
+}
+
+func validateSessionWaitDependencies(cityPath string, store beads.Store, depIDs []string, stderr io.Writer) bool {
 	for _, depID := range depIDs {
 		if _, err := loadWaitDependencyBead(cityPath, store, depID); err != nil {
 			fmt.Fprintf(stderr, "gc session wait: dependency %s: %v\n", depID, err) //nolint:errcheck
-			return 1
+			return false
 		}
 	}
+	return true
+}
+
+func createSessionWaitBead(ctx sessionWaitContext, depIDs []string, matchAny bool, note string) (beads.Bead, error) {
 	state := waitStatePending
 	now := time.Now().UTC()
 	meta := map[string]string{
-		"session_id":         sessionID,
-		"session_name":       sb.Metadata["session_name"],
+		"session_id":         ctx.sessionID,
+		"session_name":       ctx.session.Metadata["session_name"],
 		"kind":               "deps",
 		"state":              state,
 		"dep_ids":            strings.Join(depIDs, ","),
 		"dep_mode":           "all",
-		"registered_epoch":   sb.Metadata["continuation_epoch"],
+		"registered_epoch":   ctx.session.Metadata["continuation_epoch"],
 		"delivery_attempt":   "1",
 		"created_by_session": os.Getenv("GC_SESSION_ID"),
 		"created_at":         now.Format(time.RFC3339),
@@ -202,61 +258,62 @@ func cmdSessionWait(args, depIDs []string, matchAny bool, note string, sleep boo
 	if matchAny {
 		meta["dep_mode"] = "any"
 	}
-	waitBead, err := store.Create(beads.Bead{
-		Title:       "wait:" + sb.Title,
+	waitBead, err := ctx.store.Create(beads.Bead{
+		Title:       "wait:" + ctx.session.Title,
 		Type:        waitBeadType,
 		Description: note,
 		Labels: []string{
 			waitBeadLabel,
-			"session:" + sessionID,
+			"session:" + ctx.sessionID,
 		},
 		Metadata: meta,
 	})
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session wait: creating wait: %v\n", err) //nolint:errcheck
-		return 1
-	}
-	ready, depErr := depsWaitReadyDetailedForCity(cityPath, store, waitBead)
+	return waitBead, err
+}
+
+func completeSessionWait(ctx sessionWaitContext, waitBead beads.Bead) int {
+	now := time.Now().UTC()
+	ready, depErr := depsWaitReadyDetailedForCity(ctx.cityPath, ctx.store, waitBead)
 	if depErr != nil {
-		if err := setWaitTerminalState(store, waitBead.ID, map[string]string{
+		if err := setWaitTerminalState(ctx.store, waitBead.ID, map[string]string{
 			"state":      waitStateFailed,
 			"failed_at":  now.Format(time.RFC3339),
 			"last_error": depErr.Error(),
 		}); err != nil {
-			fmt.Fprintf(stderr, "gc session wait: setting failed state: %v\n", err) //nolint:errcheck
+			fmt.Fprintf(ctx.stderr, "gc session wait: setting failed state: %v\n", err) //nolint:errcheck
 		}
-		fmt.Fprintf(stderr, "gc session wait: dependency state check: %v\n", depErr) //nolint:errcheck
+		fmt.Fprintf(ctx.stderr, "gc session wait: dependency state check: %v\n", depErr) //nolint:errcheck
 		return 1
 	}
 	if ready {
-		if err := store.SetMetadataBatch(waitBead.ID, map[string]string{
+		if err := ctx.store.SetMetadataBatch(waitBead.ID, map[string]string{
 			"state":    waitStateReady,
 			"ready_at": now.Format(time.RFC3339),
 		}); err != nil {
-			fmt.Fprintf(stderr, "gc session wait: setting ready state: %v\n", err) //nolint:errcheck
+			fmt.Fprintf(ctx.stderr, "gc session wait: setting ready state: %v\n", err) //nolint:errcheck
 			return 1
 		}
-		fmt.Fprintf(stdout, "Registered wait %s for session %s (already ready).\n", waitBead.ID, sessionID) //nolint:errcheck
+		fmt.Fprintf(ctx.stdout, "Registered wait %s for session %s (already ready).\n", waitBead.ID, ctx.sessionID) //nolint:errcheck
 		return 0
 	}
-	if sleep {
-		if err := store.SetMetadataBatch(sessionID, map[string]string{
+	if ctx.sleep {
+		if err := ctx.store.SetMetadataBatch(ctx.sessionID, map[string]string{
 			"wait_hold":    "true",
 			"sleep_intent": "wait-hold",
 		}); err != nil {
-			fmt.Fprintf(stderr, "gc session wait: setting wait hold: %v\n", err) //nolint:errcheck
+			fmt.Fprintf(ctx.stderr, "gc session wait: setting wait hold: %v\n", err) //nolint:errcheck
 			return 1
 		}
 		if cityPath, err := resolveCity(); err == nil {
 			if err := pokeController(cityPath); err != nil {
-				fmt.Fprintf(stderr, "gc session wait: poking controller: %v\n", err) //nolint:errcheck
+				fmt.Fprintf(ctx.stderr, "gc session wait: poking controller: %v\n", err) //nolint:errcheck
 				return 1
 			}
 		}
-		fmt.Fprintf(stdout, "Registered wait %s for session %s.\nSession %s draining to sleep.\n", waitBead.ID, sessionID, sessionID) //nolint:errcheck
+		fmt.Fprintf(ctx.stdout, "Registered wait %s for session %s.\nSession %s draining to sleep.\n", waitBead.ID, ctx.sessionID, ctx.sessionID) //nolint:errcheck
 		return 0
 	}
-	fmt.Fprintf(stdout, "Registered wait %s for session %s.\n", waitBead.ID, sessionID) //nolint:errcheck
+	fmt.Fprintf(ctx.stdout, "Registered wait %s for session %s.\n", waitBead.ID, ctx.sessionID) //nolint:errcheck
 	return 0
 }
 
@@ -321,77 +378,121 @@ func cmdWaitSetState(waitID, state string, stdout, stderr io.Writer) int {
 	if store == nil {
 		return code
 	}
-	b, err := store.Get(waitID)
+	b, ok := loadWaitForState(store, waitID, stderr)
+	if !ok {
+		return 1
+	}
+	if !validateWaitStateLifecycle(state, stderr) {
+		return 1
+	}
+	return runWaitStateCommand(store, b, waitID, state, stdout, stderr)
+}
+
+func runWaitStateCommand(store beads.Store, wait beads.Bead, waitID, state string, stdout, stderr io.Writer) int {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if state == waitStateReady && wait.Status == "closed" {
+		return retryClosedWaitCommand(store, wait, waitID, now, stdout, stderr)
+	}
+	batch, err := waitStateUpdateBatch(store, wait, state, now)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	if !sessionpkg.IsWaitBead(b) {
-		fmt.Fprintf(stderr, "gc wait: %s is not a wait\n", waitID) //nolint:errcheck
-		return 1
-	}
-	if state == waitStateReady {
-		if err := waitLifecycleEnabled(); err != nil {
-			fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
-			return 1
-		}
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	if state == waitStateReady && b.Status == "closed" {
-		retried, err := retryClosedWait(store, b, now)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
-			return 1
-		}
-		fmt.Fprintf(stdout, "Retried wait %s as %s.\n", waitID, retried.ID) //nolint:errcheck
-		return 0
-	}
-	batch := map[string]string{"state": state}
-	switch state {
-	case waitStateReady:
-		batch["ready_at"] = now
-		nextAttempt, err := nextWaitDeliveryAttempt(store, b)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
-			return 1
-		}
-		if nextAttempt != "" {
-			batch["delivery_attempt"] = nextAttempt
-			batch["nudge_id"] = ""
-			batch["commit_boundary"] = ""
-			batch["last_error"] = ""
-			batch["closed_at"] = ""
-			batch["failed_at"] = ""
-			batch["expired_at"] = ""
-			batch["canceled_at"] = ""
-		}
-	case waitStateCanceled:
-		batch["canceled_at"] = now
-	}
-	apply := store.SetMetadataBatch
-	if state == waitStateCanceled {
-		apply = func(id string, kv map[string]string) error {
-			return setWaitTerminalState(store, id, kv)
-		}
-	}
-	if err := apply(waitID, batch); err != nil {
+	if err := applyWaitStateUpdate(store, waitID, state, batch); err != nil {
 		fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
 		return 1
 	}
 	if state == waitStateCanceled {
-		if cityPath, err := resolveCity(); err == nil {
-			if err := withdrawQueuedWaitNudges(cityPath, []string{b.Metadata["nudge_id"]}); err != nil {
-				fmt.Fprintf(stderr, "gc wait: withdrawing queued nudge: %v\n", err) //nolint:errcheck
-				return 1
-			}
-		}
-		if err := clearSessionWaitHoldIfIdle(store, b.Metadata["session_id"]); err != nil {
-			fmt.Fprintf(stderr, "gc wait: clearing session wait hold: %v\n", err) //nolint:errcheck
+		if !cleanupCanceledWait(store, wait, stderr) {
 			return 1
 		}
 	}
 	fmt.Fprintf(stdout, "Updated wait %s to %s.\n", waitID, state) //nolint:errcheck
 	return 0
+}
+
+func loadWaitForState(store beads.Store, waitID string, stderr io.Writer) (beads.Bead, bool) {
+	b, err := store.Get(waitID)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
+		return beads.Bead{}, false
+	}
+	if !sessionpkg.IsWaitBead(b) {
+		fmt.Fprintf(stderr, "gc wait: %s is not a wait\n", waitID) //nolint:errcheck
+		return beads.Bead{}, false
+	}
+	return b, true
+}
+
+func validateWaitStateLifecycle(state string, stderr io.Writer) bool {
+	if state != waitStateReady {
+		return true
+	}
+	if err := waitLifecycleEnabled(); err != nil {
+		fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
+		return false
+	}
+	return true
+}
+
+func retryClosedWaitCommand(store beads.Store, wait beads.Bead, waitID, now string, stdout, stderr io.Writer) int {
+	retried, err := retryClosedWait(store, wait, now)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc wait: %v\n", err) //nolint:errcheck
+		return 1
+	}
+	fmt.Fprintf(stdout, "Retried wait %s as %s.\n", waitID, retried.ID) //nolint:errcheck
+	return 0
+}
+
+func waitStateUpdateBatch(store beads.Store, wait beads.Bead, state, now string) (map[string]string, error) {
+	batch := map[string]string{"state": state}
+	switch state {
+	case waitStateReady:
+		batch["ready_at"] = now
+		nextAttempt, err := nextWaitDeliveryAttempt(store, wait)
+		if err != nil {
+			return nil, err
+		}
+		if nextAttempt != "" {
+			resetWaitDeliveryMetadata(batch, nextAttempt)
+		}
+	case waitStateCanceled:
+		batch["canceled_at"] = now
+	}
+	return batch, nil
+}
+
+func resetWaitDeliveryMetadata(batch map[string]string, nextAttempt string) {
+	batch["delivery_attempt"] = nextAttempt
+	batch["nudge_id"] = ""
+	batch["commit_boundary"] = ""
+	batch["last_error"] = ""
+	batch["closed_at"] = ""
+	batch["failed_at"] = ""
+	batch["expired_at"] = ""
+	batch["canceled_at"] = ""
+}
+
+func applyWaitStateUpdate(store beads.Store, waitID, state string, batch map[string]string) error {
+	if state == waitStateCanceled {
+		return setWaitTerminalState(store, waitID, batch)
+	}
+	return store.SetMetadataBatch(waitID, batch)
+}
+
+func cleanupCanceledWait(store beads.Store, wait beads.Bead, stderr io.Writer) bool {
+	if cityPath, err := resolveCity(); err == nil {
+		if err := withdrawQueuedWaitNudges(cityPath, []string{wait.Metadata["nudge_id"]}); err != nil {
+			fmt.Fprintf(stderr, "gc wait: withdrawing queued nudge: %v\n", err) //nolint:errcheck
+			return false
+		}
+	}
+	if err := clearSessionWaitHoldIfIdle(store, wait.Metadata["session_id"]); err != nil {
+		fmt.Fprintf(stderr, "gc wait: clearing session wait hold: %v\n", err) //nolint:errcheck
+		return false
+	}
+	return true
 }
 
 func loadWaitBeads(store beads.Store) ([]beads.Bead, error) {
@@ -440,58 +541,96 @@ func depsWaitReadyDetailed(store beads.Store, wait beads.Bead) (bool, error) {
 }
 
 func depsWaitReadyDetailedForCity(cityPath string, store beads.Store, wait beads.Bead) (bool, error) {
-	rawDepIDs := strings.Split(wait.Metadata["dep_ids"], ",")
-	depIDs := make([]string, 0, len(rawDepIDs))
-	for _, depID := range rawDepIDs {
-		depID = strings.TrimSpace(depID)
-		if depID != "" {
-			depIDs = append(depIDs, depID)
-		}
-	}
+	depIDs := parseWaitDependencyIDs(wait.Metadata["dep_ids"])
 	if len(depIDs) == 0 {
 		return false, nil
 	}
-	mode := wait.Metadata["dep_mode"]
-	closedCount := 0
-	foundAny := false
-	var missingErr error
-	for _, depID := range depIDs {
-		dep, err := loadWaitDependencyBead(cityPath, store, depID)
-		if err != nil {
-			if errors.Is(err, beads.ErrNotFound) {
-				if mode != "any" {
-					return false, fmt.Errorf("dependency %s: %w", depID, err)
-				}
-				if missingErr == nil {
-					missingErr = fmt.Errorf("dependency %s: %w", depID, err)
-				}
-				continue
-			}
-			return false, fmt.Errorf("dependency %s: %w", depID, err)
-		}
-		foundAny = true
-		if dep.Status == "closed" {
-			closedCount++
-			if mode == "any" {
-				return true, nil
-			}
+	return evaluateWaitDependencies(cityPath, store, depIDs, wait.Metadata["dep_mode"])
+}
+
+func parseWaitDependencyIDs(raw string) []string {
+	rawDepIDs := strings.Split(raw, ",")
+	depIDs := make([]string, 0, len(rawDepIDs))
+	for _, depID := range rawDepIDs {
+		if depID = strings.TrimSpace(depID); depID != "" {
+			depIDs = append(depIDs, depID)
 		}
 	}
-	if mode == "any" {
-		if !foundAny && missingErr != nil {
-			return false, missingErr
+	return depIDs
+}
+
+type waitDependencyCheck struct {
+	found      bool
+	closed     bool
+	missingErr error
+}
+
+func evaluateWaitDependencies(cityPath string, store beads.Store, depIDs []string, mode string) (bool, error) {
+	progress := waitDependencyProgress{total: len(depIDs)}
+	for _, depID := range depIDs {
+		check, err := checkWaitDependency(cityPath, store, depID, mode)
+		if err != nil {
+			return false, err
+		}
+		ready, err := progress.add(check, mode)
+		if err != nil {
+			return false, err
+		}
+		if ready {
+			return true, nil
+		}
+	}
+	return progress.ready(mode)
+}
+
+type waitDependencyProgress struct {
+	total      int
+	closed     int
+	found      bool
+	missingErr error
+}
+
+func (p *waitDependencyProgress) add(check waitDependencyCheck, mode string) (bool, error) {
+	if check.missingErr != nil {
+		if p.missingErr == nil {
+			p.missingErr = check.missingErr
 		}
 		return false, nil
 	}
-	return closedCount == len(depIDs), nil
+	p.found = p.found || check.found
+	if !check.closed {
+		return false, nil
+	}
+	p.closed++
+	return mode == "any", nil
+}
+
+func (p waitDependencyProgress) ready(mode string) (bool, error) {
+	if mode == "any" {
+		if !p.found && p.missingErr != nil {
+			return false, p.missingErr
+		}
+		return false, nil
+	}
+	return p.closed == p.total, nil
+}
+
+func checkWaitDependency(cityPath string, store beads.Store, depID, mode string) (waitDependencyCheck, error) {
+	dep, err := loadWaitDependencyBead(cityPath, store, depID)
+	if err == nil {
+		return waitDependencyCheck{found: true, closed: dep.Status == "closed"}, nil
+	}
+	if !errors.Is(err, beads.ErrNotFound) || mode != "any" {
+		return waitDependencyCheck{}, fmt.Errorf("dependency %s: %w", depID, err)
+	}
+	return waitDependencyCheck{
+		missingErr: fmt.Errorf("dependency %s: %w", depID, err),
+	}, nil
 }
 
 func loadWaitDependencyBead(cityPath string, cityStore beads.Store, depID string) (beads.Bead, error) {
 	if strings.TrimSpace(cityPath) == "" {
-		if cityStore == nil {
-			return beads.Bead{}, beads.ErrNotFound
-		}
-		return cityStore.Get(depID)
+		return loadWaitDependencyFromStore(cityStore, depID)
 	}
 	cfg, err := loadCityConfig(cityPath, io.Discard)
 	if err != nil {
@@ -500,29 +639,41 @@ func loadWaitDependencyBead(cityPath string, cityStore beads.Store, depID string
 	cityRoot := filepath.Clean(cityPath)
 	for _, scopeRoot := range convoyStoreCandidates(cfg, cityPath, depID) {
 		scopeRoot = resolveStoreScopeRoot(cityPath, scopeRoot)
-		if scopeRoot == cityRoot && cityStore != nil {
-			dep, err := cityStore.Get(depID)
-			if err == nil {
-				return dep, nil
-			}
-			if !errors.Is(err, beads.ErrNotFound) {
-				return beads.Bead{}, err
-			}
-			continue
-		}
-		scopeStore, err := openStoreAtForCity(scopeRoot, cityPath)
+		dep, found, err := loadWaitDependencyFromScope(cityRoot, cityPath, scopeRoot, cityStore, depID)
 		if err != nil {
-			continue
-		}
-		dep, err := scopeStore.Get(depID)
-		if err == nil {
-			return dep, nil
-		}
-		if !errors.Is(err, beads.ErrNotFound) {
 			return beads.Bead{}, err
+		}
+		if found {
+			return dep, nil
 		}
 	}
 	return beads.Bead{}, beads.ErrNotFound
+}
+
+func loadWaitDependencyFromStore(store beads.Store, depID string) (beads.Bead, error) {
+	if store == nil {
+		return beads.Bead{}, beads.ErrNotFound
+	}
+	return store.Get(depID)
+}
+
+func loadWaitDependencyFromScope(cityRoot, cityPath, scopeRoot string, cityStore beads.Store, depID string) (beads.Bead, bool, error) {
+	if scopeRoot == cityRoot && cityStore != nil {
+		dep, err := cityStore.Get(depID)
+		if errors.Is(err, beads.ErrNotFound) {
+			return beads.Bead{}, false, nil
+		}
+		return dep, err == nil, err
+	}
+	scopeStore, err := openStoreAtForCity(scopeRoot, cityPath)
+	if err != nil {
+		return beads.Bead{}, false, nil
+	}
+	dep, err := scopeStore.Get(depID)
+	if errors.Is(err, beads.ErrNotFound) {
+		return beads.Bead{}, false, nil
+	}
+	return dep, err == nil, err
 }
 
 func retryableWaitMetadata(src map[string]string) map[string]string {
@@ -568,106 +719,161 @@ func prepareWaitWakeStateForCityWithSnapshot(cityPath string, store beads.Store,
 	if err != nil {
 		return nil, err
 	}
-	if sessionBeads == nil {
-		var err error
-		sessionBeads, err = loadSessionBeadSnapshot(store)
-		if err != nil {
-			return nil, err
-		}
+	sessionBeads, err = ensureWaitSessionSnapshot(store, sessionBeads)
+	if err != nil {
+		return nil, err
 	}
 	readyWaitSet := make(map[string]bool)
 	for _, wait := range waits {
-		state := wait.Metadata["state"]
-		sessionID := wait.Metadata["session_id"]
-		if sessionID == "" {
-			continue
-		}
-		if isWaitTerminal(state) {
-			continue
-		}
-		sessionBead, ok := sessionBeads.FindByID(sessionID)
-		if !ok {
-			if anySessionBead, found := sessionBeads.findByIDIncludingClosed(sessionID); found {
-				sessionBead = anySessionBead
-			} else {
-				continue
-			}
-		}
-		if epoch := wait.Metadata["registered_epoch"]; epoch != "" && sessionBead.Metadata["continuation_epoch"] != "" && epoch != sessionBead.Metadata["continuation_epoch"] {
-			if err := setWaitTerminalState(store, wait.ID, map[string]string{
-				"state":       waitStateCanceled,
-				"canceled_at": now.UTC().Format(time.RFC3339),
-				"last_error":  "continuation-stale",
-			}); err != nil {
-				return nil, err
-			}
-			if err := clearSessionWaitHoldIfIdle(store, sessionID); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if !ok {
-			continue
-		}
-		if expiresAt := wait.Metadata["expires_at"]; expiresAt != "" {
-			if ts, err := time.Parse(time.RFC3339, expiresAt); err == nil && !ts.After(now) {
-				if err := setWaitTerminalState(store, wait.ID, map[string]string{
-					"state":      waitStateExpired,
-					"expired_at": now.UTC().Format(time.RFC3339),
-				}); err != nil {
-					return nil, err
-				}
-				if err := clearSessionWaitHoldIfIdle(store, sessionID); err != nil {
-					return nil, err
-				}
-				continue
-			}
-		}
-		if state == waitStateReady {
-			done, err := finalizeReadyWaitFromNudge(store, wait, now)
-			if err != nil {
-				return nil, err
-			}
-			if done {
-				if err := clearSessionWaitHoldIfIdle(store, sessionID); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			readyWaitSet[sessionID] = true
-			continue
-		}
-		if wait.Metadata["kind"] != "deps" {
-			continue
-		}
-		ready, depErr := depsWaitReadyDetailedForCity(cityPath, store, wait)
-		if depErr != nil {
-			if errors.Is(depErr, beads.ErrNotFound) {
-				if err := setWaitTerminalState(store, wait.ID, map[string]string{
-					"state":      waitStateFailed,
-					"failed_at":  now.UTC().Format(time.RFC3339),
-					"last_error": depErr.Error(),
-				}); err != nil {
-					return nil, err
-				}
-				if err := clearSessionWaitHoldIfIdle(store, sessionID); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, depErr
+		sessionID, ready, err := processWaitWakeState(cityPath, store, sessionBeads, wait, now)
+		if err != nil {
+			return nil, err
 		}
 		if ready {
-			if err := store.SetMetadataBatch(wait.ID, map[string]string{
-				"state":    waitStateReady,
-				"ready_at": now.UTC().Format(time.RFC3339),
-			}); err != nil {
-				return nil, err
-			}
 			readyWaitSet[sessionID] = true
 		}
 	}
 	return readyWaitSet, nil
+}
+
+func ensureWaitSessionSnapshot(store beads.Store, snapshot *sessionBeadSnapshot) (*sessionBeadSnapshot, error) {
+	if snapshot != nil {
+		return snapshot, nil
+	}
+	return loadSessionBeadSnapshot(store)
+}
+
+func processWaitWakeState(cityPath string, store beads.Store, sessions *sessionBeadSnapshot, wait beads.Bead, now time.Time) (string, bool, error) {
+	wake, proceed, err := prepareWaitWakeSession(store, sessions, wait, now)
+	if err != nil || !proceed || !wake.active {
+		return "", false, err
+	}
+	if wake.state == waitStateReady {
+		ready, err := processReadyWaitWake(store, wait, wake.sessionID, now)
+		return wake.sessionID, ready, err
+	}
+	if wait.Metadata["kind"] != "deps" {
+		return "", false, nil
+	}
+	ready, err := processDependencyWaitWake(cityPath, store, wait, wake.sessionID, now)
+	return wake.sessionID, ready, err
+}
+
+type waitWakeSession struct {
+	state     string
+	sessionID string
+	active    bool
+}
+
+func prepareWaitWakeSession(store beads.Store, sessions *sessionBeadSnapshot, wait beads.Bead, now time.Time) (waitWakeSession, bool, error) {
+	state, sessionID, ok := waitWakeIdentity(wait)
+	if !ok {
+		return waitWakeSession{}, false, nil
+	}
+	session, active, found := resolveWaitSession(sessions, sessionID)
+	if !found {
+		return waitWakeSession{}, false, nil
+	}
+	handled, err := cancelStaleWaitIfNeeded(store, wait, sessionID, session, now)
+	if err != nil || handled {
+		return waitWakeSession{}, false, err
+	}
+	if !active {
+		return waitWakeSession{}, false, nil
+	}
+	handled, err = expireWaitIfNeeded(store, wait, sessionID, now)
+	if err != nil || handled {
+		return waitWakeSession{}, false, err
+	}
+	return waitWakeSession{state: state, sessionID: sessionID, active: true}, true, nil
+}
+
+func waitWakeIdentity(wait beads.Bead) (string, string, bool) {
+	state := wait.Metadata["state"]
+	sessionID := wait.Metadata["session_id"]
+	return state, sessionID, sessionID != "" && !isWaitTerminal(state)
+}
+
+func resolveWaitSession(sessions *sessionBeadSnapshot, sessionID string) (beads.Bead, bool, bool) {
+	if session, ok := sessions.FindByID(sessionID); ok {
+		return session, true, true
+	}
+	if session, ok := sessions.findByIDIncludingClosed(sessionID); ok {
+		return session, false, true
+	}
+	return beads.Bead{}, false, false
+}
+
+func cancelStaleWaitIfNeeded(store beads.Store, wait beads.Bead, sessionID string, session beads.Bead, now time.Time) (bool, error) {
+	epoch := wait.Metadata["registered_epoch"]
+	currentEpoch := session.Metadata["continuation_epoch"]
+	if epoch == "" || currentEpoch == "" || epoch == currentEpoch {
+		return false, nil
+	}
+	if err := setWaitTerminalState(store, wait.ID, map[string]string{
+		"state":       waitStateCanceled,
+		"canceled_at": now.UTC().Format(time.RFC3339),
+		"last_error":  "continuation-stale",
+	}); err != nil {
+		return false, err
+	}
+	return true, clearSessionWaitHoldIfIdle(store, sessionID)
+}
+
+func expireWaitIfNeeded(store beads.Store, wait beads.Bead, sessionID string, now time.Time) (bool, error) {
+	expiresAt := wait.Metadata["expires_at"]
+	if expiresAt == "" {
+		return false, nil
+	}
+	ts, err := time.Parse(time.RFC3339, expiresAt)
+	if err != nil || ts.After(now) {
+		return false, nil
+	}
+	if err := setWaitTerminalState(store, wait.ID, map[string]string{
+		"state":      waitStateExpired,
+		"expired_at": now.UTC().Format(time.RFC3339),
+	}); err != nil {
+		return false, err
+	}
+	return true, clearSessionWaitHoldIfIdle(store, sessionID)
+}
+
+func processReadyWaitWake(store beads.Store, wait beads.Bead, sessionID string, now time.Time) (bool, error) {
+	done, err := finalizeReadyWaitFromNudge(store, wait, now)
+	if err != nil {
+		return false, err
+	}
+	if done {
+		return false, clearSessionWaitHoldIfIdle(store, sessionID)
+	}
+	return true, nil
+}
+
+func processDependencyWaitWake(cityPath string, store beads.Store, wait beads.Bead, sessionID string, now time.Time) (bool, error) {
+	ready, depErr := depsWaitReadyDetailedForCity(cityPath, store, wait)
+	if depErr != nil {
+		if !errors.Is(depErr, beads.ErrNotFound) {
+			return false, depErr
+		}
+		if err := setWaitTerminalState(store, wait.ID, map[string]string{
+			"state":      waitStateFailed,
+			"failed_at":  now.UTC().Format(time.RFC3339),
+			"last_error": depErr.Error(),
+		}); err != nil {
+			return false, err
+		}
+		return false, clearSessionWaitHoldIfIdle(store, sessionID)
+	}
+	if !ready {
+		return false, nil
+	}
+	if err := store.SetMetadataBatch(wait.ID, map[string]string{
+		"state":    waitStateReady,
+		"ready_at": now.UTC().Format(time.RFC3339),
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func dispatchReadyWaitNudges(cityPath string, store beads.Store, _ runtime.Provider, now time.Time) error {
@@ -679,62 +885,76 @@ func dispatchReadyWaitNudgesWithSnapshot(cityPath string, store beads.Store, now
 	if err != nil {
 		return err
 	}
-	if sessionBeads == nil {
-		var err error
-		sessionBeads, err = loadSessionBeadSnapshot(store)
-		if err != nil {
+	sessionBeads, err = ensureWaitSessionSnapshot(store, sessionBeads)
+	if err != nil {
+		return err
+	}
+	for _, wait := range waits {
+		if err := dispatchReadyWaitNudge(cityPath, store, sessionBeads, wait, now); err != nil {
 			return err
 		}
 	}
-	for _, wait := range waits {
-		if wait.Metadata["state"] != waitStateReady {
-			continue
-		}
-		sessionID := wait.Metadata["session_id"]
-		if sessionID == "" {
-			continue
-		}
-		sessionBead, ok := sessionBeads.FindByID(sessionID)
-		if !ok {
-			continue
-		}
-		if !cachedSessionCanReceiveWaitNudge(sessionBead) {
-			continue
-		}
-		nudgeID := waitNudgeID(wait)
-		if nudgeID == "" {
-			continue
-		}
-		if _, ok, err := findQueuedNudgeBead(store, nudgeID); err == nil && ok {
-			continue
-		}
-		message := strings.TrimSpace(wait.Description)
-		if message == "" {
-			message = "Wait satisfied."
-		}
-		message = fmt.Sprintf("Wait satisfied (%s): %s", wait.ID, message)
-		item := newQueuedNudgeWithOptions(waitNudgeAgent(sessionBead), message, "wait", now, queuedNudgeOptions{
-			ID:                nudgeID,
-			SessionID:         sessionID,
-			ContinuationEpoch: wait.Metadata["registered_epoch"],
-			Reference:         &nudgeReference{Kind: "bead", ID: wait.ID},
-		})
-		if err := enqueueQueuedNudgeWithStore(cityPath, store, item); err != nil {
-			return err
-		}
-		if err := store.SetMetadata(wait.ID, "nudge_id", nudgeID); err != nil {
-			return fmt.Errorf("setting wait nudge_id: %w", err)
-		}
-		// provider_kind is stamped from ResolvedProvider.Kind /
-		// BuiltinAncestor at session-bead creation, so wrapped codex
-		// aliases (e.g. [providers.my-wrapped-codex] base = "builtin:codex")
-		// already surface as "codex" here. The provider fallback covers
-		// sessions created before provider_kind was stamped.
-		if sessionProviderFamily(sessionBead) == "codex" {
-			if err := startNudgePoller(cityPath, waitNudgeAgent(sessionBead), sessionBead.Metadata["session_name"]); err != nil {
-				return fmt.Errorf("starting wait nudge poller: %w", err)
-			}
-		}
+	return nil
+}
+
+func dispatchReadyWaitNudge(cityPath string, store beads.Store, sessions *sessionBeadSnapshot, wait beads.Bead, now time.Time) error {
+	if wait.Metadata["state"] != waitStateReady {
+		return nil
+	}
+	sessionID := wait.Metadata["session_id"]
+	if sessionID == "" {
+		return nil
+	}
+	sessionBead, ok := sessions.FindByID(sessionID)
+	if !ok || !cachedSessionCanReceiveWaitNudge(sessionBead) {
+		return nil
+	}
+	nudgeID := waitNudgeID(wait)
+	if nudgeID == "" {
+		return nil
+	}
+	if queuedWaitNudgeExists(store, nudgeID) {
+		return nil
+	}
+	item := buildReadyWaitNudge(wait, sessionBead, sessionID, nudgeID, now)
+	return enqueueQueuedWaitNudge(cityPath, store, wait, sessionBead, item)
+}
+
+func queuedWaitNudgeExists(store beads.Store, nudgeID string) bool {
+	_, ok, err := findQueuedNudgeBead(store, nudgeID)
+	return err == nil && ok
+}
+
+func buildReadyWaitNudge(wait beads.Bead, session beads.Bead, sessionID, nudgeID string, now time.Time) queuedNudge {
+	message := strings.TrimSpace(wait.Description)
+	if message == "" {
+		message = "Wait satisfied."
+	}
+	message = fmt.Sprintf("Wait satisfied (%s): %s", wait.ID, message)
+	return newQueuedNudgeWithOptions(waitNudgeAgent(session), message, "wait", now, queuedNudgeOptions{
+		ID:                nudgeID,
+		SessionID:         sessionID,
+		ContinuationEpoch: wait.Metadata["registered_epoch"],
+		Reference:         &nudgeReference{Kind: "bead", ID: wait.ID},
+	})
+}
+
+func enqueueQueuedWaitNudge(cityPath string, store beads.Store, wait, session beads.Bead, item queuedNudge) error {
+	if err := enqueueQueuedNudgeWithStore(cityPath, store, item); err != nil {
+		return err
+	}
+	if err := store.SetMetadata(wait.ID, "nudge_id", item.ID); err != nil {
+		return fmt.Errorf("setting wait nudge_id: %w", err)
+	}
+	// provider_kind is stamped from ResolvedProvider.Kind /
+	// BuiltinAncestor at session-bead creation, so wrapped codex
+	// aliases already surface as "codex" here. The provider fallback
+	// covers sessions created before provider_kind was stamped.
+	if sessionProviderFamily(session) != "codex" {
+		return nil
+	}
+	if err := startNudgePoller(cityPath, waitNudgeAgent(session), session.Metadata["session_name"]); err != nil {
+		return fmt.Errorf("starting wait nudge poller: %w", err)
 	}
 	return nil
 }
@@ -789,27 +1009,31 @@ func cancelWaitsForSession(store beads.Store, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	nudgeIDs := make([]string, 0, len(waits))
-	for _, wait := range waits {
-		if wait.Metadata["session_id"] != sessionID {
-			continue
-		}
-		if isWaitTerminal(wait.Metadata["state"]) {
-			continue
-		}
-		if nudgeID := wait.Metadata["nudge_id"]; nudgeID != "" {
-			nudgeIDs = append(nudgeIDs, nudgeID)
-		}
-	}
+	nudgeIDs := openWaitNudgeIDs(waits, sessionID)
 	if err := sessionpkg.CancelWaits(store, sessionID, time.Now().UTC()); err != nil {
 		return err
 	}
-	if cityPath, err := resolveCity(); err == nil {
-		if err := withdrawQueuedWaitNudges(cityPath, nudgeIDs); err != nil {
-			return err
+	return withdrawSessionWaitNudges(nudgeIDs)
+}
+
+func openWaitNudgeIDs(waits []beads.Bead, sessionID string) []string {
+	nudgeIDs := make([]string, 0, len(waits))
+	for _, wait := range waits {
+		if wait.Metadata["session_id"] == sessionID && !isWaitTerminal(wait.Metadata["state"]) {
+			if nudgeID := wait.Metadata["nudge_id"]; nudgeID != "" {
+				nudgeIDs = append(nudgeIDs, nudgeID)
+			}
 		}
 	}
-	return nil
+	return nudgeIDs
+}
+
+func withdrawSessionWaitNudges(nudgeIDs []string) error {
+	cityPath, err := resolveCity()
+	if err != nil {
+		return nil
+	}
+	return withdrawQueuedWaitNudges(cityPath, nudgeIDs)
 }
 
 func clearSessionWaitHold(store beads.Store, sessionID string) error {
@@ -949,14 +1173,10 @@ func retryClosedWait(store beads.Store, wait beads.Bead, now string) (beads.Bead
 }
 
 func nextWaitDeliveryAttempt(store beads.Store, wait beads.Bead) (string, error) {
-	state := wait.Metadata["state"]
-	if state == waitStatePending || state == waitStateReady {
+	if waitDeliveryAttemptUnchanged(wait.Metadata["state"]) {
 		return "", nil
 	}
-	attempt, err := strconv.Atoi(wait.Metadata["delivery_attempt"])
-	if err != nil || attempt <= 0 {
-		attempt = 1
-	}
+	attempt := waitDeliveryAttemptNumber(wait.Metadata["delivery_attempt"])
 	nudgeID := wait.Metadata["nudge_id"]
 	if nudgeID == "" {
 		nudgeID = waitNudgeID(wait)
@@ -964,6 +1184,22 @@ func nextWaitDeliveryAttempt(store beads.Store, wait beads.Bead) (string, error)
 	if nudgeID == "" || store == nil {
 		return strconv.Itoa(attempt + 1), nil
 	}
+	return nextWaitAttemptFromNudge(store, nudgeID, attempt)
+}
+
+func waitDeliveryAttemptUnchanged(state string) bool {
+	return state == waitStatePending || state == waitStateReady
+}
+
+func waitDeliveryAttemptNumber(raw string) int {
+	attempt, err := strconv.Atoi(raw)
+	if err != nil || attempt <= 0 {
+		return 1
+	}
+	return attempt
+}
+
+func nextWaitAttemptFromNudge(store beads.Store, nudgeID string, attempt int) (string, error) {
 	nudge, ok, err := findAnyQueuedNudgeBead(store, nudgeID)
 	if err != nil {
 		return "", err

@@ -17,15 +17,17 @@ import (
 
 func TestPhase0RuntimeEnv_TemplateResolutionSetsOriginAndPublicHandle(t *testing.T) {
 	params := &agentBuildParams{
-		cityName:   "phase0-city",
-		cityPath:   t.TempDir(),
-		workspace:  &config.Workspace{Provider: "test-agent"},
-		providers:  map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
-		lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "phase0-city",
+		cityPath:  t.TempDir(),
+		workspace: &config.Workspace{Provider: "test-agent"},
+		providers: map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		stderr: io.Discard,
 	}
 	agentCfg := &config.Agent{
 		Name:     "worker",
@@ -52,15 +54,17 @@ func TestPhase0RuntimeEnv_TemplateResolutionDoesNotPublishLifecycleBeadsWrapper(
 	t.Setenv("GC_BEADS", "bd")
 
 	params := &agentBuildParams{
-		cityName:   "phase0-city",
-		cityPath:   t.TempDir(),
-		workspace:  &config.Workspace{Provider: "test-agent"},
-		providers:  map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
-		lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "phase0-city",
+		cityPath:  t.TempDir(),
+		workspace: &config.Workspace{Provider: "test-agent"},
+		providers: map[string]config.ProviderSpec{"test-agent": {DisplayName: "Test Agent", Command: "true"}},
+		agentBuildState: agentBuildState{
+			lookPath:   func(string) (string, error) { return filepath.Join("/usr/bin", "true"), nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		stderr: io.Discard,
 	}
 	agentCfg := &config.Agent{
 		Name:     "mayor",

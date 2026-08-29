@@ -36,8 +36,44 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
+type processOps struct {
+	owner *Provider
+}
+
+type pathOps struct {
+	owner *Provider
+}
+
+type socketOps struct {
+	owner *Provider
+}
+
+type lifecycleOps struct {
+	owner *Provider
+}
+
+type interactionOps struct {
+	owner *Provider
+}
+
+type metadataOps struct {
+	owner *Provider
+}
+
+type inspectionOps struct {
+	owner *Provider
+}
+
 // Provider manages agent sessions as child processes.
 type Provider struct {
+	processOps
+	pathOps
+	socketOps
+	lifecycleOps
+	interactionOps
+	metadataOps
+	inspectionOps
+
 	mu       sync.Mutex
 	dir      string                  // socket/meta file directory
 	procs    map[string]*sessionConn // in-process tracking
@@ -61,55 +97,103 @@ var _ runtime.Provider = (*Provider)(nil)
 func NewProvider() *Provider {
 	dir := filepath.Join(os.TempDir(), "gc-subprocess")
 	_ = os.MkdirAll(dir, 0o755)
-	return &Provider{dir: dir, procs: make(map[string]*sessionConn), workDirs: make(map[string]string)}
+	return newProvider(dir)
 }
 
 // NewProviderWithDir returns a subprocess [Provider] that stores socket files
 // in the given directory. Useful for tests that need isolated state.
 func NewProviderWithDir(dir string) *Provider {
 	_ = os.MkdirAll(dir, 0o755)
-	return &Provider{dir: dir, procs: make(map[string]*sessionConn), workDirs: make(map[string]string)}
+	return newProvider(dir)
+}
+
+func newProvider(dir string) *Provider {
+	p := &Provider{dir: dir, procs: make(map[string]*sessionConn), workDirs: make(map[string]string)}
+	p.processOps.owner = p
+	p.pathOps.owner = p
+	p.socketOps.owner = p
+	p.lifecycleOps.owner = p
+	p.interactionOps.owner = p
+	p.metadataOps.owner = p
+	p.inspectionOps.owner = p
+	return p
 }
 
 // Start spawns a child process for the given session name and config.
 // Returns an error if a session with that name is already running.
 // Startup hints (ReadyPromptPrefix, ProcessNames, etc.) are ignored —
 // all sessions are fire-and-forget.
-func (p *Provider) Start(_ context.Context, name string, cfg runtime.Config) error {
+func (o *lifecycleOps) Start(_ context.Context, name string, cfg runtime.Config) error {
+	p := o.owner
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Check in-memory tracking first.
+	if err := p.checkStartAllowed(name); err != nil {
+		return err
+	}
+	if err := p.stageStartWorkDir(name, cfg); err != nil {
+		return err
+	}
+	cmd, err := startSubprocessCommand(name, cfg)
+	if err != nil {
+		p.clearStartWorkDir(name, cfg)
+		return err
+	}
+
+	// Create control socket for cross-process discovery.
+	done := make(chan struct{})
+	lis, err := p.startControlSocket(name, cmd, done)
+	if err != nil {
+		// Socket creation failed — kill the process and bail.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		p.clearStartWorkDir(name, cfg)
+		return fmt.Errorf("creating control socket for %q: %w", name, err)
+	}
+
+	p.watchSubprocess(name, cmd, lis, done)
+	p.procs[name] = &sessionConn{cmd: cmd, done: done, listener: lis}
+	return nil
+}
+
+func (o *processOps) checkStartAllowed(name string) error {
+	p := o.owner
 	if existing, ok := p.procs[name]; ok {
 		if existing.alive() {
 			return fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name)
 		}
 		delete(p.procs, name)
 	}
-
-	// Check socket for cross-process case.
 	if p.socketAlive(name) {
 		return fmt.Errorf("%w: session %q", runtime.ErrSessionExists, name)
 	}
+	return nil
+}
 
-	// Store workDir for CopyTo.
+func (o *processOps) stageStartWorkDir(name string, cfg runtime.Config) error {
+	p := o.owner
 	if cfg.WorkDir != "" {
 		p.workDirs[name] = cfg.WorkDir
 	}
-	clearWorkDir := func() {
-		delete(p.workDirs, name)
-	}
-
 	if err := runtime.StageWorkDir(cfg.WorkDir, cfg.OverlayDir, cfg.CopyFiles); err != nil {
-		clearWorkDir()
+		p.clearStartWorkDir(name, cfg)
 		return fmt.Errorf("staging workdir for %q: %w", name, err)
 	}
+	return nil
+}
 
+func (o *processOps) clearStartWorkDir(name string, cfg runtime.Config) {
+	p := o.owner
+	if cfg.WorkDir != "" {
+		delete(p.workDirs, name)
+	}
+}
+
+func startSubprocessCommand(name string, cfg runtime.Config) (*exec.Cmd, error) {
 	command := cfg.Command
 	if command == "" {
 		command = "sh"
 	}
-
 	cmd := exec.Command("sh", "-c", command)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if cfg.WorkDir != "" {
@@ -122,44 +206,37 @@ func (p *Provider) Start(_ context.Context, name string, cfg runtime.Config) err
 	// that can block on grandchildren inheriting the pipe.
 	nullFile, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		clearWorkDir()
-		return fmt.Errorf("opening %s for %q: %w", os.DevNull, name, err)
+		return nil, fmt.Errorf("opening %s for %q: %w", os.DevNull, name, err)
 	}
 	cmd.Stdout = nullFile
 	cmd.Stderr = nullFile
-
-	// Build environment: inherit parent env + apply overrides.
-	env := os.Environ()
-	if len(cfg.Env) > 0 {
-		keys := make([]string, 0, len(cfg.Env))
-		for k := range cfg.Env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			env = append(env, k+"="+cfg.Env[k])
-		}
-	}
-	cmd.Env = env
-
+	cmd.Env = subprocessEnvironment(cfg.Env)
 	if err := cmd.Start(); err != nil {
 		_ = nullFile.Close()
-		clearWorkDir()
-		return fmt.Errorf("starting session %q: %w", name, err)
+		return nil, fmt.Errorf("starting session %q: %w", name, err)
 	}
 	_ = nullFile.Close()
+	return cmd, nil
+}
 
-	// Create control socket for cross-process discovery.
-	done := make(chan struct{})
-	lis, err := p.startControlSocket(name, cmd, done)
-	if err != nil {
-		// Socket creation failed — kill the process and bail.
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		clearWorkDir()
-		return fmt.Errorf("creating control socket for %q: %w", name, err)
+func subprocessEnvironment(overrides map[string]string) []string {
+	env := os.Environ()
+	if len(overrides) == 0 {
+		return env
 	}
+	keys := make([]string, 0, len(overrides))
+	for key := range overrides {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		env = append(env, key+"="+overrides[key])
+	}
+	return env
+}
 
+func (o *processOps) watchSubprocess(name string, cmd *exec.Cmd, lis net.Listener, done chan struct{}) {
+	p := o.owner
 	go func() {
 		_ = cmd.Wait()
 		// Clean up socket before signaling done so ListRunning
@@ -169,14 +246,12 @@ func (p *Provider) Start(_ context.Context, name string, cfg runtime.Config) err
 		_ = os.Remove(p.sockNamePath(name))
 		close(done)
 	}()
-
-	p.procs[name] = &sessionConn{cmd: cmd, done: done, listener: lis}
-	return nil
 }
 
 // Stop terminates the named session. Returns nil if it doesn't exist
 // (idempotent). Sends SIGTERM first, then SIGKILL after a grace period.
-func (p *Provider) Stop(name string) error {
+func (o *lifecycleOps) Stop(name string) error {
+	p := o.owner
 	p.mu.Lock()
 	sc, ok := p.procs[name]
 	if ok {
@@ -198,7 +273,8 @@ func (p *Provider) Stop(name string) error {
 
 // Interrupt sends SIGINT to the named session's process.
 // Best-effort: returns nil if the session doesn't exist.
-func (p *Provider) Interrupt(name string) error {
+func (o *lifecycleOps) Interrupt(name string) error {
+	p := o.owner
 	p.mu.Lock()
 	sc, ok := p.procs[name]
 	p.mu.Unlock()
@@ -217,7 +293,8 @@ func (p *Provider) Interrupt(name string) error {
 }
 
 // IsRunning reports whether the named session has a live process.
-func (p *Provider) IsRunning(name string) bool {
+func (o *lifecycleOps) IsRunning(name string) bool {
+	p := o.owner
 	p.mu.Lock()
 	sc, ok := p.procs[name]
 	p.mu.Unlock()
@@ -231,10 +308,10 @@ func (p *Provider) IsRunning(name string) bool {
 }
 
 // IsAttached always returns false — subprocess has no terminal concept.
-func (p *Provider) IsAttached(_ string) bool { return false }
+func (o *lifecycleOps) IsAttached(_ string) bool { return false }
 
 // Attach is not supported by the subprocess provider.
-func (p *Provider) Attach(_ string) error {
+func (o *lifecycleOps) Attach(_ string) error {
 	return fmt.Errorf("subprocess provider does not support attach")
 }
 
@@ -243,7 +320,8 @@ func (p *Provider) Attach(_ string) error {
 // delegates to IsRunning: if the session is alive, the agent process
 // is assumed alive. Returns true when processNames is empty (per
 // the Provider contract).
-func (p *Provider) ProcessAlive(name string, processNames []string) bool {
+func (o *lifecycleOps) ProcessAlive(name string, processNames []string) bool {
+	p := o.owner
 	if len(processNames) == 0 {
 		return true
 	}
@@ -252,35 +330,37 @@ func (p *Provider) ProcessAlive(name string, processNames []string) bool {
 
 // Nudge is not supported by the subprocess provider — there is no
 // interactive terminal to send messages to. Returns nil (best-effort).
-func (p *Provider) Nudge(_ string, _ []runtime.ContentBlock) error {
+func (o *interactionOps) Nudge(_ string, _ []runtime.ContentBlock) error {
 	return nil
 }
 
 // SendKeys is not supported by the subprocess provider — there is no
 // interactive terminal to send keystrokes to. Returns nil (best-effort).
-func (p *Provider) SendKeys(_ string, _ ...string) error {
+func (o *interactionOps) SendKeys(_ string, _ ...string) error {
 	return nil
 }
 
 // RunLive is not supported by the subprocess provider. Returns nil.
-func (p *Provider) RunLive(_ string, _ runtime.Config) error {
+func (o *lifecycleOps) RunLive(_ string, _ runtime.Config) error {
 	return nil
 }
 
 // Peek is not supported by the subprocess provider — there is no
 // terminal with scrollback to capture. Returns an empty string.
-func (p *Provider) Peek(_ string, _ int) (string, error) {
+func (o *interactionOps) Peek(_ string, _ int) (string, error) {
 	return "", nil
 }
 
 // SetMeta stores a key-value pair for the named session in a sidecar file.
-func (p *Provider) SetMeta(name, key, value string) error {
+func (o *metadataOps) SetMeta(name, key, value string) error {
+	p := o.owner
 	return os.WriteFile(p.metaPath(name, key), []byte(value), 0o644)
 }
 
 // GetMeta retrieves a metadata value from a sidecar file.
 // Returns ("", nil) if the key is not set.
-func (p *Provider) GetMeta(name, key string) (string, error) {
+func (o *metadataOps) GetMeta(name, key string) (string, error) {
+	p := o.owner
 	data, err := os.ReadFile(p.metaPath(name, key))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -292,7 +372,8 @@ func (p *Provider) GetMeta(name, key string) (string, error) {
 }
 
 // RemoveMeta removes a metadata sidecar file.
-func (p *Provider) RemoveMeta(name, key string) error {
+func (o *metadataOps) RemoveMeta(name, key string) error {
+	p := o.owner
 	err := os.Remove(p.metaPath(name, key))
 	if os.IsNotExist(err) {
 		return nil
@@ -302,18 +383,19 @@ func (p *Provider) RemoveMeta(name, key string) error {
 
 // GetLastActivity returns zero time — subprocess provider does not
 // support activity tracking.
-func (p *Provider) GetLastActivity(_ string) (time.Time, error) {
+func (o *inspectionOps) GetLastActivity(_ string) (time.Time, error) {
 	return time.Time{}, nil
 }
 
 // ClearScrollback is a no-op for subprocess sessions (no scrollback buffer).
-func (p *Provider) ClearScrollback(_ string) error {
+func (o *interactionOps) ClearScrollback(_ string) error {
 	return nil
 }
 
 // CopyTo copies src into the named session's working directory at relDst.
 // Best-effort: returns nil if session unknown or src missing.
-func (p *Provider) CopyTo(name, src, relDst string) error {
+func (o *interactionOps) CopyTo(name, src, relDst string) error {
+	p := o.owner
 	p.mu.Lock()
 	wd := p.workDirs[name]
 	p.mu.Unlock()
@@ -332,7 +414,8 @@ func (p *Provider) CopyTo(name, src, relDst string) error {
 
 // ListRunning returns the names of all running sessions whose names
 // match the given prefix, discovered via socket files.
-func (p *Provider) ListRunning(prefix string) ([]string, error) {
+func (o *inspectionOps) ListRunning(prefix string) ([]string, error) {
+	p := o.owner
 	dirs := []string{p.dir}
 	if fallback := p.fallbackDir(); fallback != p.dir {
 		dirs = append(dirs, fallback)
@@ -340,32 +423,50 @@ func (p *Provider) ListRunning(prefix string) ([]string, error) {
 	seen := make(map[string]bool)
 	var names []string
 	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
+		dirNames, err := p.listRunningInDir(dir, prefix, seen)
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
 			return nil, err
 		}
-		for _, e := range entries {
-			n := e.Name()
-			if !strings.HasSuffix(n, ".sock") {
-				continue
-			}
-			sn := p.socketNameForEntry(dir, strings.TrimSuffix(n, ".sock"))
-			if !strings.HasPrefix(sn, prefix) || seen[sn] {
-				continue
-			}
-			if p.socketAlive(sn) {
-				seen[sn] = true
-				names = append(names, sn)
-			}
-		}
+		names = append(names, dirNames...)
 	}
 	return names, nil
 }
 
-func (p *Provider) metaPath(name, key string) string {
+func (o *pathOps) listRunningInDir(dir, prefix string, seen map[string]bool) ([]string, error) {
+	p := o.owner
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name, ok := p.runningSocketName(dir, entry.Name(), prefix, seen)
+		if !ok {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func (o *pathOps) runningSocketName(dir, entryName, prefix string, seen map[string]bool) (string, bool) {
+	p := o.owner
+	if !strings.HasSuffix(entryName, ".sock") {
+		return "", false
+	}
+	name := p.socketNameForEntry(dir, strings.TrimSuffix(entryName, ".sock"))
+	if !strings.HasPrefix(name, prefix) || seen[name] || !p.socketAlive(name) {
+		return "", false
+	}
+	return name, true
+}
+
+func (o *pathOps) metaPath(name, key string) string {
+	p := o.owner
 	return filepath.Join(p.dir, metaFilePrefix(name)+".meta."+metaFileKey(key))
 }
 
@@ -380,21 +481,24 @@ func metaFileKey(value string) string {
 
 // --- Unix socket helpers ---
 
-func (p *Provider) legacySockPath(name string) string {
+func (o *pathOps) legacySockPath(name string) string {
+	p := o.owner
 	return filepath.Join(p.dir, name+".sock")
 }
 
-func (p *Provider) sockKey(name string) string {
+func (o *pathOps) sockKey(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return "s" + hex.EncodeToString(sum[:4])
 }
 
-func (p *Provider) fallbackDir() string {
+func (o *pathOps) fallbackDir() string {
+	p := o.owner
 	sum := sha256.Sum256([]byte(filepath.Clean(p.dir)))
 	return filepath.Join(os.TempDir(), "gascity-subprocess", hex.EncodeToString(sum[:8]))
 }
 
-func (p *Provider) socketDir() string {
+func (o *pathOps) socketDir() string {
+	p := o.owner
 	candidate := filepath.Join(p.dir, p.sockKey("probe")+".sock")
 	if len(candidate) <= socketPathLimit {
 		return p.dir
@@ -402,15 +506,17 @@ func (p *Provider) socketDir() string {
 	return p.fallbackDir()
 }
 
-func (p *Provider) sockPath(name string) string {
+func (o *pathOps) sockPath(name string) string {
+	p := o.owner
 	return filepath.Join(p.socketDir(), p.sockKey(name)+".sock")
 }
 
-func (p *Provider) sockNamePath(name string) string {
+func (o *pathOps) sockNamePath(name string) string {
+	p := o.owner
 	return filepath.Join(p.socketDir(), p.sockKey(name)+".name")
 }
 
-func (p *Provider) socketNameForEntry(dir, key string) string {
+func (o *pathOps) socketNameForEntry(dir, key string) string {
 	data, err := os.ReadFile(filepath.Join(dir, key+".name"))
 	if err != nil {
 		return key
@@ -428,7 +534,8 @@ func (p *Provider) socketNameForEntry(dir, key string) string {
 //   - "interrupt" — SIGINT to the whole session process group; replies "ok"
 //   - "ping" — replies "ok"
 //   - "pid" — replies with the PID (diagnostics)
-func (p *Provider) startControlSocket(name string, cmd *exec.Cmd, done <-chan struct{}) (net.Listener, error) {
+func (o *socketOps) startControlSocket(name string, cmd *exec.Cmd, done <-chan struct{}) (net.Listener, error) {
+	p := o.owner
 	sp := p.sockPath(name)
 	namePath := p.sockNamePath(name)
 	if err := os.MkdirAll(filepath.Dir(sp), 0o755); err != nil {
@@ -480,37 +587,21 @@ func handleSessionConn(conn net.Conn, cmd *exec.Cmd, done <-chan struct{}) {
 }
 
 // socketAlive checks if a session is alive by pinging its control socket.
-func (p *Provider) socketAlive(name string) bool {
+func (o *socketOps) socketAlive(name string) bool {
+	p := o.owner
 	return p.sendSocketCommand(name, "ping", 500*time.Millisecond) == nil
 }
 
 // sendSocketCommand connects to the session's control socket, sends a
 // command, and waits for "ok". Returns nil on success.
-func (p *Provider) sendSocketCommand(name, command string, timeout time.Duration) error {
+func (o *socketOps) sendSocketCommand(name, command string, timeout time.Duration) error {
+	p := o.owner
 	var (
 		lastErr            error
 		firstActionableErr error
 	)
 	for _, sp := range []string{p.sockPath(name), p.legacySockPath(name)} {
-		err := func(sockPath string) error {
-			conn, err := net.DialTimeout("unix", sockPath, timeout)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()                        //nolint:errcheck
-			conn.SetDeadline(time.Now().Add(timeout)) //nolint:errcheck
-			if _, err := fmt.Fprintf(conn, "%s\n", command); err != nil {
-				return err
-			}
-			scanner := bufio.NewScanner(conn)
-			if scanner.Scan() && scanner.Text() == "ok" {
-				return nil
-			}
-			if err := scanner.Err(); err != nil {
-				return err
-			}
-			return fmt.Errorf("unexpected response from socket")
-		}(sp)
+		err := sendSocketRequest(sp, command, timeout)
 		if err == nil {
 			return nil
 		}
@@ -525,8 +616,29 @@ func (p *Provider) sendSocketCommand(name, command string, timeout time.Duration
 	return lastErr
 }
 
+func sendSocketRequest(sockPath, command string, timeout time.Duration) error {
+	conn, err := net.DialTimeout("unix", sockPath, timeout)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()                        //nolint:errcheck
+	conn.SetDeadline(time.Now().Add(timeout)) //nolint:errcheck
+	if _, err := fmt.Fprintf(conn, "%s\n", command); err != nil {
+		return err
+	}
+	scanner := bufio.NewScanner(conn)
+	if scanner.Scan() && scanner.Text() == "ok" {
+		return nil
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("unexpected response from socket")
+}
+
 // stopBySocket connects to a session's control socket and asks it to stop.
-func (p *Provider) stopBySocket(name string) error {
+func (o *socketOps) stopBySocket(name string) error {
+	p := o.owner
 	err := p.sendSocketCommand(name, "stop", 7*time.Second)
 	if err != nil {
 		if isUnavailableSocketError(err) {
@@ -556,13 +668,13 @@ func terminateSessionConn(sc *sessionConn) error {
 
 // Capabilities reports subprocess provider capabilities. The subprocess
 // provider has no terminal and no activity tracking.
-func (p *Provider) Capabilities() runtime.ProviderCapabilities {
+func (o *inspectionOps) Capabilities() runtime.ProviderCapabilities {
 	return runtime.ProviderCapabilities{}
 }
 
 // SleepCapability reports that subprocess sessions support timed-only idle
 // sleep. They are headless and cannot provide prompt-boundary guarantees.
-func (p *Provider) SleepCapability(string) runtime.SessionSleepCapability {
+func (o *inspectionOps) SleepCapability(string) runtime.SessionSleepCapability {
 	return runtime.SessionSleepCapabilityTimedOnly
 }
 

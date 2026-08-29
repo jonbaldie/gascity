@@ -14,10 +14,23 @@ import (
 // humaHandleMailList is the Huma-typed handler for GET /v0/mail.
 func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (*MailListOutput, error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
+	pp := mailListPageParams(input)
+	agents := s.resolveMailQueryRecipientsWithContext(ctx, input.Agent)
+	index := s.latestIndex()
+	if !validMailStatus(input.Status) {
+		return nil, huma.Error400BadRequest("unsupported status filter: " + input.Status + "; supported: unread, all")
+	}
+	if input.Rig != "" {
+		return s.mailListForRig(index, input.Rig, agents, input.Status, pp)
+	}
+	return s.mailListForProviders(index, agents, input.Status, pp)
+}
+
+func mailListPageParams(input *MailListInput) pageParams {
 	pp := pageParams{Limit: 50}
 	if input.Limit > 0 {
 		pp.Limit = input.Limit
@@ -29,163 +42,82 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 		pp.Offset = decodeCursor(input.Cursor)
 		pp.IsPaging = true
 	}
+	return pp
+}
 
-	agents := s.resolveMailQueryRecipientsWithContext(ctx, input.Agent)
-	status := input.Status
-	rig := input.Rig
-	index := s.latestIndex()
-
+func validMailStatus(status string) bool {
 	switch status {
-	case "", "unread":
-		if rig != "" {
-			mp := s.state.MailProvider(rig)
-			if mp == nil {
-				return &MailListOutput{
-					Index: index,
-					Body:  MailListBody{Items: []mail.Message{}, Total: 0},
-				}, nil
-			}
-			msgs, err := mailInboxForRecipients(mp, agents)
-			if err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
-			if msgs == nil {
-				msgs = []mail.Message{}
-			}
-			msgs = tagRig(msgs, rig)
-			if !pp.IsPaging {
-				total := len(msgs)
-				if pp.Limit < len(msgs) {
-					msgs = msgs[:pp.Limit]
-				}
-				return &MailListOutput{
-					Index: index,
-					Body:  MailListBody{Items: msgs, Total: total},
-				}, nil
-			}
-			page, total, nextCursor := paginate(msgs, pp)
-			if page == nil {
-				page = []mail.Message{}
-			}
-			return &MailListOutput{
-				Index: index,
-				Body:  MailListBody{Items: page, Total: total, NextCursor: nextCursor},
-			}, nil
-		}
-
-		providers := s.state.MailProviders()
-		var allMsgs []mail.Message
-		var partialErrs []string
-		for _, name := range sortedProviderNames(providers) {
-			msgs, err := mailInboxForRecipients(providers[name], agents)
-			if err != nil {
-				partialErrs = append(partialErrs, "mail provider "+name+": "+err.Error())
-				continue
-			}
-			allMsgs = append(allMsgs, tagRig(msgs, name)...)
-		}
-		if len(partialErrs) == len(providers) && len(providers) > 0 {
-			return nil, huma.Error503ServiceUnavailable("all mail providers failed: " + strings.Join(partialErrs, "; "))
-		}
-		if allMsgs == nil {
-			allMsgs = []mail.Message{}
-		}
-		partial := len(partialErrs) > 0
-		if !pp.IsPaging {
-			total := len(allMsgs)
-			if pp.Limit < len(allMsgs) {
-				allMsgs = allMsgs[:pp.Limit]
-			}
-			return &MailListOutput{
-				Index: index,
-				Body:  MailListBody{Items: allMsgs, Total: total, Partial: partial, PartialErrors: partialErrs},
-			}, nil
-		}
-		page, total, nextCursor := paginate(allMsgs, pp)
-		if page == nil {
-			page = []mail.Message{}
-		}
-		return &MailListOutput{
-			Index: index,
-			Body:  MailListBody{Items: page, Total: total, NextCursor: nextCursor, Partial: partial, PartialErrors: partialErrs},
-		}, nil
-
-	case "all":
-		if rig != "" {
-			mp := s.state.MailProvider(rig)
-			if mp == nil {
-				return &MailListOutput{
-					Index: index,
-					Body:  MailListBody{Items: []mail.Message{}, Total: 0},
-				}, nil
-			}
-			msgs, err := mailAllForRecipients(mp, agents)
-			if err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
-			if msgs == nil {
-				msgs = []mail.Message{}
-			}
-			msgs = tagRig(msgs, rig)
-			if !pp.IsPaging {
-				total := len(msgs)
-				if pp.Limit < len(msgs) {
-					msgs = msgs[:pp.Limit]
-				}
-				return &MailListOutput{
-					Index: index,
-					Body:  MailListBody{Items: msgs, Total: total},
-				}, nil
-			}
-			page, total, nextCursor := paginate(msgs, pp)
-			if page == nil {
-				page = []mail.Message{}
-			}
-			return &MailListOutput{
-				Index: index,
-				Body:  MailListBody{Items: page, Total: total, NextCursor: nextCursor},
-			}, nil
-		}
-
-		providers := s.state.MailProviders()
-		var allMsgs []mail.Message
-		var partialErrs []string
-		for _, name := range sortedProviderNames(providers) {
-			msgs, err := mailAllForRecipients(providers[name], agents)
-			if err != nil {
-				partialErrs = append(partialErrs, "mail provider "+name+": "+err.Error())
-				continue
-			}
-			allMsgs = append(allMsgs, tagRig(msgs, name)...)
-		}
-		if len(partialErrs) == len(providers) && len(providers) > 0 {
-			return nil, huma.Error503ServiceUnavailable("all mail providers failed: " + strings.Join(partialErrs, "; "))
-		}
-		if allMsgs == nil {
-			allMsgs = []mail.Message{}
-		}
-		partial := len(partialErrs) > 0
-		if !pp.IsPaging {
-			total := len(allMsgs)
-			if pp.Limit < len(allMsgs) {
-				allMsgs = allMsgs[:pp.Limit]
-			}
-			return &MailListOutput{
-				Index: index,
-				Body:  MailListBody{Items: allMsgs, Total: total, Partial: partial, PartialErrors: partialErrs},
-			}, nil
-		}
-		page, total, nextCursor := paginate(allMsgs, pp)
-		if page == nil {
-			page = []mail.Message{}
-		}
-		return &MailListOutput{
-			Index: index,
-			Body:  MailListBody{Items: page, Total: total, NextCursor: nextCursor, Partial: partial, PartialErrors: partialErrs},
-		}, nil
-
+	case "", "unread", "all":
+		return true
 	default:
-		return nil, huma.Error400BadRequest("unsupported status filter: " + status + "; supported: unread, all")
+		return false
+	}
+}
+
+func mailMessagesForStatus(mp mail.Provider, recipients []string, status string) ([]mail.Message, error) {
+	if status == "all" {
+		return mailAllForRecipients(mp, recipients)
+	}
+	return mailInboxForRecipients(mp, recipients)
+}
+
+func (s *Server) mailListForRig(index uint64, rig string, agents []string, status string, pp pageParams) (*MailListOutput, error) {
+	mp := s.state.MailProvider(rig)
+	if mp == nil {
+		return mailListResponse(index, nil, nil, pp), nil
+	}
+	msgs, err := mailMessagesForStatus(mp, agents, status)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return mailListResponse(index, tagRig(msgs, rig), nil, pp), nil
+}
+
+func (s *Server) mailListForProviders(index uint64, agents []string, status string, pp pageParams) (*MailListOutput, error) {
+	providers := s.state.MailProviders()
+	allMsgs, partialErrs := collectMailMessages(providers, agents, status)
+	if len(partialErrs) == len(providers) && len(providers) > 0 {
+		return nil, huma.Error503ServiceUnavailable("all mail providers failed: " + strings.Join(partialErrs, "; "))
+	}
+	return mailListResponse(index, allMsgs, partialErrs, pp), nil
+}
+
+func collectMailMessages(providers map[string]mail.Provider, agents []string, status string) ([]mail.Message, []string) {
+	var allMsgs []mail.Message
+	var partialErrs []string
+	for _, name := range sortedProviderNames(providers) {
+		msgs, err := mailMessagesForStatus(providers[name], agents, status)
+		if err != nil {
+			partialErrs = append(partialErrs, "mail provider "+name+": "+err.Error())
+			continue
+		}
+		allMsgs = append(allMsgs, tagRig(msgs, name)...)
+	}
+	return allMsgs, partialErrs
+}
+
+func mailListResponse(index uint64, msgs []mail.Message, partialErrs []string, pp pageParams) *MailListOutput {
+	if msgs == nil {
+		msgs = []mail.Message{}
+	}
+	partial := len(partialErrs) > 0
+	if !pp.IsPaging {
+		total := len(msgs)
+		if pp.Limit < len(msgs) {
+			msgs = msgs[:pp.Limit]
+		}
+		return &MailListOutput{
+			Index: index,
+			Body:  MailListBody{Items: msgs, Total: total, Partial: partial, PartialErrors: partialErrs},
+		}
+	}
+	page, total, nextCursor := paginate(msgs, pp)
+	if page == nil {
+		page = []mail.Message{}
+	}
+	return &MailListOutput{
+		Index: index,
+		Body:  MailListBody{Items: page, Total: total, NextCursor: nextCursor, Partial: partial, PartialErrors: partialErrs},
 	}
 }
 
@@ -221,9 +153,6 @@ func (s *Server) humaHandleMailGet(_ context.Context, input *MailGetInput) (*Ind
 func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[mail.Message], error) {
 	resolved, resolveErr := s.resolveMailSendRecipientWithContext(ctx, input.Body.To)
 	if resolveErr != nil {
-		if errors.Is(resolveErr, errMailNoBeadStore) {
-			return nil, huma.Error400BadRequest(resolveErr.Error())
-		}
 		return nil, huma.Error400BadRequest(resolveErr.Error())
 	}
 
@@ -322,33 +251,35 @@ func (s *Server) humaHandleMailCount(ctx context.Context, input *MailCountInput)
 
 // humaHandleMailThread is the Huma-typed handler for GET /v0/mail/thread/{id}.
 func (s *Server) humaHandleMailThread(_ context.Context, input *MailThreadInput) (*MailListOutput, error) {
-	threadID := input.ID
-	rig := input.Rig
 	index := s.latestIndex()
-
-	if rig != "" {
-		mp := s.state.MailProvider(rig)
-		if mp == nil {
-			return nil, huma.Error404NotFound("rig " + rig + " not found")
-		}
-		msgs, err := mp.Thread(threadID)
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		if msgs == nil {
-			msgs = []mail.Message{}
-		}
-		msgs = tagRig(msgs, rig)
-		return &MailListOutput{
-			Index: index,
-			Body:  MailListBody{Items: msgs, Total: len(msgs)},
-		}, nil
+	if input.Rig != "" {
+		return s.mailThreadForRig(index, input.Rig, input.ID)
 	}
+	return s.mailThreadForProviders(index, input.ID)
+}
 
-	// Aggregate thread messages across all providers.
-	// Fail-open: one bad provider returns partial+errors, 503 only when
-	// every provider fails — matches humaHandleMailList.
+func (s *Server) mailThreadForRig(index uint64, rig, threadID string) (*MailListOutput, error) {
+	mp := s.state.MailProvider(rig)
+	if mp == nil {
+		return nil, huma.Error404NotFound("rig " + rig + " not found")
+	}
+	msgs, err := mp.Thread(threadID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return mailThreadResponse(index, tagRig(msgs, rig), nil), nil
+}
+
+func (s *Server) mailThreadForProviders(index uint64, threadID string) (*MailListOutput, error) {
 	providers := s.state.MailProviders()
+	allMsgs, partialErrs := collectMailThreadMessages(providers, threadID)
+	if len(partialErrs) == len(providers) && len(providers) > 0 {
+		return nil, huma.Error503ServiceUnavailable("all mail providers failed: " + strings.Join(partialErrs, "; "))
+	}
+	return mailThreadResponse(index, allMsgs, partialErrs), nil
+}
+
+func collectMailThreadMessages(providers map[string]mail.Provider, threadID string) ([]mail.Message, []string) {
 	var allMsgs []mail.Message
 	var partialErrs []string
 	for _, name := range sortedProviderNames(providers) {
@@ -359,16 +290,17 @@ func (s *Server) humaHandleMailThread(_ context.Context, input *MailThreadInput)
 		}
 		allMsgs = append(allMsgs, tagRig(msgs, name)...)
 	}
-	if len(partialErrs) == len(providers) && len(providers) > 0 {
-		return nil, huma.Error503ServiceUnavailable("all mail providers failed: " + strings.Join(partialErrs, "; "))
-	}
-	if allMsgs == nil {
-		allMsgs = []mail.Message{}
+	return allMsgs, partialErrs
+}
+
+func mailThreadResponse(index uint64, msgs []mail.Message, partialErrs []string) *MailListOutput {
+	if msgs == nil {
+		msgs = []mail.Message{}
 	}
 	return &MailListOutput{
 		Index: index,
-		Body:  MailListBody{Items: allMsgs, Total: len(allMsgs), Partial: len(partialErrs) > 0, PartialErrors: partialErrs},
-	}, nil
+		Body:  MailListBody{Items: msgs, Total: len(msgs), Partial: len(partialErrs) > 0, PartialErrors: partialErrs},
+	}
 }
 
 // humaHandleMailRead is the Huma-typed handler for POST /v0/mail/{id}/read.

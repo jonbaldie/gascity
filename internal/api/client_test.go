@@ -6,8 +6,20 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gastownhall/gascity/internal/api/genclient"
 	"github.com/gastownhall/gascity/internal/workspacesvc"
 )
+
+func TestAPIErrorFromResponseUsesProblemDetail(t *testing.T) {
+	detail := "request failed"
+	err := apiErrorFromResponse(http.StatusBadRequest, &genclient.ErrorModel{Detail: &detail})
+	if err == nil {
+		t.Fatal("apiErrorFromResponse returned nil error")
+	}
+	if got, want := err.Error(), "API error: request failed"; got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
 
 func TestClientSuspendCity(t *testing.T) {
 	var gotMethod, gotPath string

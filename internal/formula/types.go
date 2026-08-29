@@ -164,33 +164,46 @@ func (v *VarDef) UnmarshalTOML(data interface{}) error {
 		v.Default = &val
 		return nil
 	case map[string]interface{}:
-		// Table format - parse each field
-		if desc, ok := val["description"].(string); ok {
-			v.Description = desc
-		}
-		if def, ok := val["default"].(string); ok {
-			v.Default = &def
-		}
-		if req, ok := val["required"].(bool); ok {
-			v.Required = req
-		}
-		if enum, ok := val["enum"].([]interface{}); ok {
-			for _, e := range enum {
-				if s, ok := e.(string); ok {
-					v.Enum = append(v.Enum, s)
-				}
-			}
-		}
-		if pattern, ok := val["pattern"].(string); ok {
-			v.Pattern = pattern
-		}
-		if typ, ok := val["type"].(string); ok {
-			v.Type = typ
-		}
+		v.unmarshalTOMLTable(val)
 		return nil
 	default:
 		return fmt.Errorf("type mismatch for formula.VarDef: expected string or table but found %T", data)
 	}
+}
+
+func (v *VarDef) unmarshalTOMLTable(values map[string]interface{}) {
+	v.Description = stringVarDefValue(values, "description", v.Description)
+	v.Pattern = stringVarDefValue(values, "pattern", v.Pattern)
+	v.Type = stringVarDefValue(values, "type", v.Type)
+	if def, ok := values["default"].(string); ok {
+		v.Default = &def
+	}
+	if required, ok := values["required"].(bool); ok {
+		v.Required = required
+	}
+	v.Enum = append(v.Enum, stringVarDefValues(values["enum"])...)
+}
+
+func stringVarDefValue(values map[string]interface{}, key, fallback string) string {
+	value, ok := values[key].(string)
+	if !ok {
+		return fallback
+	}
+	return value
+}
+
+func stringVarDefValues(value interface{}) []string {
+	entries, ok := value.([]interface{})
+	if !ok {
+		return nil
+	}
+	result := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if text, ok := entry.(string); ok {
+			result = append(result, text)
+		}
+	}
+	return result
 }
 
 // Step defines a work item to create when the formula is instantiated.
@@ -205,27 +218,12 @@ type Step struct {
 	// Description is the issue description (supports substitution).
 	Description string `json:"description,omitempty"`
 
-	// DescriptionFile is a path to a file whose contents replace Description.
-	// Resolved relative to the formula file's directory at compile time.
-	// If both Description and DescriptionFile are set, DescriptionFile wins.
-	DescriptionFile string `json:"description_file,omitempty" toml:"description_file,omitempty"`
-
-	// Notes are additional notes for the issue (supports substitution).
-	Notes string `json:"notes,omitempty"`
-
 	// Type is the issue type: task, bug, feature, epic, chore.
 	Type string `json:"type,omitempty"`
-
-	// Priority is the issue priority (0-4).
-	Priority *int `json:"priority,omitempty"`
 
 	// Labels are applied to the created issue.
 	// TOML key is "tags" (formula author facing); JSON/Go name is "labels" (bead facing).
 	Labels []string `json:"labels,omitempty" toml:"tags,omitempty"`
-
-	// Metadata is copied to the cooked issue metadata as string key/value pairs.
-	// Reserved runtime keys under the gc.* namespace may be added by transforms.
-	Metadata map[string]string `json:"metadata,omitempty" toml:"metadata,omitempty"`
 
 	// DependsOn lists step IDs this step blocks on (within the formula).
 	DependsOn []string `json:"depends_on,omitempty" toml:"depends_on,omitempty"`
@@ -233,11 +231,6 @@ type Step struct {
 	// Needs is a simpler alias for DependsOn - lists sibling step IDs that must complete first.
 	// Either Needs or DependsOn can be used; they are merged during cooking.
 	Needs []string `json:"needs,omitempty" toml:"needs,omitempty"`
-
-	// WaitsFor specifies a fanout gate type for this step.
-	// Values: "all-children" (wait for all dynamic children) or "any-children" (wait for first).
-	// When set, the cooked issue gets a "gate:<value>" label.
-	WaitsFor string `json:"waits_for,omitempty" toml:"waits_for,omitempty"`
 
 	// Assignee is the default assignee (supports substitution).
 	Assignee string `json:"assignee,omitempty"`
@@ -247,10 +240,6 @@ type Step struct {
 	// See ApplyInlineExpansions in expand.go for implementation.
 	Expand string `json:"expand,omitempty"`
 
-	// ExpandVars are variable overrides for the expansion.
-	// Merged with the expansion formula's default vars during inline expansion.
-	ExpandVars map[string]string `json:"expand_vars,omitempty" toml:"expand_vars,omitempty"`
-
 	// Condition makes this step optional based on a variable.
 	// Format: "{{var}}" (truthy), "!{{var}}" (negated), "{{var}} == value", "{{var}} != value".
 	// Evaluated at cook/pour time via FilterStepsByCondition.
@@ -258,19 +247,6 @@ type Step struct {
 
 	// Children are nested steps (for creating epic hierarchies).
 	Children []*Step `json:"children,omitempty"`
-
-	// Gate defines an async wait condition for this step.
-	// When set, bd cook creates a gate issue that blocks this step.
-	// Close the gate issue (bd close bd-xxx.gate-stepid) to unblock.
-	Gate *Gate `json:"gate,omitempty"`
-
-	// Loop defines iteration for this step.
-	// When set, the step becomes a container that expands its body.
-	Loop *LoopSpec `json:"loop,omitempty"`
-
-	// OnComplete defines actions triggered when this step completes.
-	// Used for runtime expansion over step output (the for-each construct).
-	OnComplete *OnCompleteSpec `json:"on_complete,omitempty" toml:"on_complete,omitempty"`
 
 	// Ralph wraps this step in an inline run/check retry loop.
 	// The original step becomes a logical container, and the actionable work is
@@ -285,22 +261,56 @@ type Step struct {
 	// work is emitted as first-class graph steps.
 	Retry *RetrySpec `json:"retry,omitempty" toml:"retry,omitempty"`
 
+	stepAdvanced
+}
+
+type stepAdvanced struct {
+	// DescriptionFile is a path to a file whose contents replace Description.
+	// Resolved relative to the formula file's directory at compile time.
+	// If both Description and DescriptionFile are set, DescriptionFile wins.
+	DescriptionFile string `json:"description_file,omitempty" toml:"description_file,omitempty"`
+
+	// Notes are additional notes for the issue (supports substitution).
+	Notes string `json:"notes,omitempty"`
+
+	// Priority is the issue priority (0-4).
+	Priority *int `json:"priority,omitempty"`
+
+	// Metadata is copied to the cooked issue metadata as string key/value pairs.
+	// Reserved runtime keys under the gc.* namespace may be added by transforms.
+	Metadata map[string]string `json:"metadata,omitempty" toml:"metadata,omitempty"`
+
+	// WaitsFor specifies a fanout gate type for this step.
+	// Values: "all-children" (wait for all dynamic children) or "any-children" (wait for first).
+	// When set, the cooked issue gets a "gate:<value>" label.
+	WaitsFor string `json:"waits_for,omitempty" toml:"waits_for,omitempty"`
+
+	// ExpandVars are variable overrides for the expansion.
+	// Merged with the expansion formula's default vars during inline expansion.
+	ExpandVars map[string]string `json:"expand_vars,omitempty" toml:"expand_vars,omitempty"`
+
+	// Gate defines an async wait condition for this step.
+	// When set, bd cook creates a gate issue that blocks this step.
+	// Close the gate issue (bd close bd-xxx.gate-stepid) to unblock.
+	Gate *Gate `json:"gate,omitempty"`
+
+	// Loop defines iteration for this step.
+	// When set, the step becomes a container that expands its body.
+	Loop *LoopSpec `json:"loop,omitempty"`
+
+	// OnComplete defines actions triggered when this step completes.
+	// Used for runtime expansion over step output (the for-each construct).
+	OnComplete *OnCompleteSpec `json:"on_complete,omitempty" toml:"on_complete,omitempty"`
+
 	// Timeout is the maximum duration for this step's Ralph check script.
 	// Gate condition scripts use gate.timeout instead.
 	// Format: Go duration string (e.g., "5m", "2m30s", "300s").
 	// Overrides DefaultGateTimeout (5m) unless check.timeout is set.
 	Timeout string `json:"timeout,omitempty" toml:"timeout,omitempty"`
 
-	// Source tracing fields: track where this step came from.
-	// These are set during parsing/transformation and copied to Issues during cooking.
-
-	// SourceFormula is the formula name where this step was defined.
-	// For inherited steps, this is the parent formula, not the final composed formula.
-	SourceFormula string `json:"-"` // Internal only, not serialized to JSON
-
-	// SourceLocation is the path within the source formula.
-	// Format: "steps[0]", "steps[2].children[1]", "advice[0].after", "loop.body[0]"
-	SourceLocation string `json:"-"` // Internal only, not serialized to JSON
+	// SourceFormula and SourceLocation trace where this step came from.
+	SourceFormula  string `json:"-"`
+	SourceLocation string `json:"-"`
 }
 
 // UnmarshalJSON accepts the canonical public "check" spelling while keeping the
@@ -374,29 +384,33 @@ func (s *Step) normalizeCheckAlias(hasCheck bool, rawCheck interface{}, hasRalph
 }
 
 type stepTOMLAlias struct {
-	ID              string            `json:"id"`
-	Title           string            `json:"title"`
-	Description     string            `json:"description,omitempty"`
+	ID          string           `json:"id"`
+	Title       string           `json:"title"`
+	Description string           `json:"description,omitempty"`
+	Labels      []string         `json:"tags,omitempty"`
+	DependsOn   []string         `json:"depends_on,omitempty"`
+	Needs       []string         `json:"needs,omitempty"`
+	Assignee    string           `json:"assignee,omitempty"`
+	Expand      string           `json:"expand,omitempty"`
+	Children    []*stepTOMLAlias `json:"children,omitempty"`
+	Check       json.RawMessage  `json:"check,omitempty"`
+	Ralph       json.RawMessage  `json:"ralph,omitempty"`
+	Retry       *RetrySpec       `json:"retry,omitempty"`
+	stepTOMLAdvanced
+}
+
+type stepTOMLAdvanced struct {
 	DescriptionFile string            `json:"description_file,omitempty"`
 	Notes           string            `json:"notes,omitempty"`
 	Type            string            `json:"type,omitempty"`
 	Priority        *int              `json:"priority,omitempty"`
-	Labels          []string          `json:"tags,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
-	DependsOn       []string          `json:"depends_on,omitempty"`
-	Needs           []string          `json:"needs,omitempty"`
 	WaitsFor        string            `json:"waits_for,omitempty"`
-	Assignee        string            `json:"assignee,omitempty"`
-	Expand          string            `json:"expand,omitempty"`
 	ExpandVars      map[string]string `json:"expand_vars,omitempty"`
 	Condition       string            `json:"condition,omitempty"`
-	Children        []*stepTOMLAlias  `json:"children,omitempty"`
 	Gate            *Gate             `json:"gate,omitempty"`
 	Loop            *loopTOMLAlias    `json:"loop,omitempty"`
 	OnComplete      *OnCompleteSpec   `json:"on_complete,omitempty"`
-	Check           json.RawMessage   `json:"check,omitempty"`
-	Ralph           json.RawMessage   `json:"ralph,omitempty"`
-	Retry           *RetrySpec        `json:"retry,omitempty"`
 	Timeout         string            `json:"timeout,omitempty"`
 }
 
@@ -410,38 +424,14 @@ type loopTOMLAlias struct {
 }
 
 func (a stepTOMLAlias) toStep() (Step, error) {
-	hasCheck := len(a.Check) > 0
-	hasRalph := len(a.Ralph) > 0
-	if hasCheck && hasRalph {
-		return Step{}, fmt.Errorf("step.check: cannot be specified more than once")
+	advanced := a.stepTOMLAdvanced
+	children, err := stepChildren(a.Children)
+	if err != nil {
+		return Step{}, err
 	}
-
-	children := make([]*Step, 0, len(a.Children))
-	for _, child := range a.Children {
-		if child == nil {
-			continue
-		}
-		step, err := child.toStep()
-		if err != nil {
-			return Step{}, err
-		}
-		children = append(children, &step)
-	}
-
-	var ralph *RalphSpec
-	switch {
-	case hasCheck:
-		spec, err := decodePublicCheckSpec(a.Check)
-		if err != nil {
-			return Step{}, err
-		}
-		ralph = spec
-	case hasRalph:
-		spec, err := decodePublicCheckSpec(a.Ralph)
-		if err != nil {
-			return Step{}, err
-		}
-		ralph = spec
+	ralph, err := stepRalph(a.Check, a.Ralph)
+	if err != nil {
+		return Step{}, err
 	}
 	loop, err := a.Loop.toLoopSpec()
 	if err != nil {
@@ -449,30 +439,60 @@ func (a stepTOMLAlias) toStep() (Step, error) {
 	}
 
 	return Step{
-		ID:              a.ID,
-		Title:           a.Title,
-		Description:     a.Description,
-		DescriptionFile: a.DescriptionFile,
-		Notes:           a.Notes,
-		Type:            a.Type,
-		Priority:        a.Priority,
-		Labels:          a.Labels,
-		Metadata:        a.Metadata,
-		DependsOn:       a.DependsOn,
-		Needs:           a.Needs,
-		WaitsFor:        a.WaitsFor,
-		Assignee:        a.Assignee,
-		Expand:          a.Expand,
-		ExpandVars:      a.ExpandVars,
-		Condition:       a.Condition,
-		Children:        children,
-		Gate:            a.Gate,
-		Loop:            loop,
-		OnComplete:      a.OnComplete,
-		Ralph:           ralph,
-		Retry:           a.Retry,
-		Timeout:         a.Timeout,
+		ID:          a.ID,
+		Title:       a.Title,
+		Description: a.Description,
+		Type:        advanced.Type,
+		Labels:      a.Labels,
+		DependsOn:   a.DependsOn,
+		Needs:       a.Needs,
+		Assignee:    a.Assignee,
+		Expand:      a.Expand,
+		Condition:   a.Condition,
+		Children:    children,
+		Ralph:       ralph,
+		Retry:       a.Retry,
+		stepAdvanced: stepAdvanced{
+			DescriptionFile: advanced.DescriptionFile,
+			Notes:           advanced.Notes,
+			Priority:        advanced.Priority,
+			Metadata:        advanced.Metadata,
+			WaitsFor:        advanced.WaitsFor,
+			ExpandVars:      advanced.ExpandVars,
+			Gate:            advanced.Gate,
+			Loop:            loop,
+			OnComplete:      advanced.OnComplete,
+			Timeout:         advanced.Timeout,
+		},
 	}, nil
+}
+
+func stepChildren(aliases []*stepTOMLAlias) ([]*Step, error) {
+	children := make([]*Step, 0, len(aliases))
+	for _, child := range aliases {
+		if child == nil {
+			continue
+		}
+		step, err := child.toStep()
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, &step)
+	}
+	return children, nil
+}
+
+func stepRalph(check, ralph json.RawMessage) (*RalphSpec, error) {
+	if len(check) > 0 && len(ralph) > 0 {
+		return nil, fmt.Errorf("step.check: cannot be specified more than once")
+	}
+	if len(check) > 0 {
+		return decodePublicCheckSpec(check)
+	}
+	if len(ralph) > 0 {
+		return decodePublicCheckSpec(ralph)
+	}
+	return nil, nil
 }
 
 func (a *loopTOMLAlias) toLoopSpec() (*LoopSpec, error) {
@@ -523,23 +543,10 @@ func decodePublicCheckSpec(raw interface{}) (*RalphSpec, error) {
 }
 
 func validatePublicCheckSpecShape(raw interface{}) error {
-	if raw == nil {
-		return nil
-	}
-
-	encoded, err := json.Marshal(raw)
+	spec, err := publicCheckSpecFields(raw)
 	if err != nil {
-		return fmt.Errorf("step.check: encode spec: %w", err)
+		return err
 	}
-	if string(encoded) == "null" {
-		return nil
-	}
-
-	var spec map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &spec); err != nil {
-		return fmt.Errorf("step.check: expected an object")
-	}
-
 	for key, value := range spec {
 		switch key {
 		case "max_attempts":
@@ -556,6 +563,24 @@ func validatePublicCheckSpecShape(raw interface{}) error {
 	}
 
 	return nil
+}
+
+func publicCheckSpecFields(raw interface{}) (map[string]json.RawMessage, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("step.check: encode spec: %w", err)
+	}
+	if string(encoded) == "null" {
+		return nil, nil
+	}
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &spec); err != nil {
+		return nil, fmt.Errorf("step.check: expected an object")
+	}
+	return spec, nil
 }
 
 func validatePublicCheckBodyShape(raw json.RawMessage) error {
@@ -958,29 +983,46 @@ func metadataRequiresGraphContract(metadata map[string]string) bool {
 
 // Validate checks the formula for structural errors.
 func (f *Formula) Validate() error {
-	var errs []string
+	return validateFormula(f)
+}
 
+func validateFormula(f *Formula) error {
+	errs := validateFormulaHeader(f)
+	stepIDLocations, stepErrs := validateFormulaSteps(f.Steps)
+	errs = append(errs, stepErrs...)
+	errs = append(errs, validateFormulaDependencies(f.Steps, stepIDLocations)...)
+	errs = append(errs, validateFormulaCompose(f.Compose, stepIDLocations)...)
+
+	if len(errs) > 0 {
+		return fmt.Errorf("formula validation failed:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+
+	return nil
+}
+
+func validateFormulaHeader(f *Formula) []string {
+	var errs []string
 	if f.Formula == "" {
 		errs = append(errs, "formula: name is required")
 	}
-
 	if f.Version < 1 {
 		errs = append(errs, "version: must be >= 1")
 	}
-
 	if contract := strings.TrimSpace(f.Contract); contract != "" && !strings.EqualFold(contract, "graph.v2") {
 		errs = append(errs, fmt.Sprintf("contract: invalid value %q (must be graph.v2)", f.Contract))
 	}
 	if requiresExplicitGraphContract(f) {
 		errs = append(errs, `contract: formulas that use graph-only constructs must declare contract = "graph.v2" explicitly`)
 	}
-
 	if f.Type != "" && !f.Type.IsValid() {
 		errs = append(errs, fmt.Sprintf("type: invalid value %q (must be workflow, expansion, or aspect)", f.Type))
 	}
+	return append(errs, validateFormulaVars(f.Vars)...)
+}
 
-	// Validate variables
-	for name, v := range f.Vars {
+func validateFormulaVars(vars map[string]*VarDef) []string {
+	var errs []string
+	for name, v := range vars {
 		if name == "" {
 			errs = append(errs, "vars: variable name cannot be empty")
 			continue
@@ -989,111 +1031,122 @@ func (f *Formula) Validate() error {
 			errs = append(errs, fmt.Sprintf("vars.%s: cannot have both required:true and default", name))
 		}
 	}
+	return errs
+}
 
-	// Validate steps - track where each ID was first defined for better error messages
-	stepIDLocations := make(map[string]string) // ID -> location where first defined
-	for i, step := range f.Steps {
+func validateFormulaSteps(steps []*Step) (map[string]string, []string) {
+	locations := make(map[string]string)
+	var errs []string
+	for i, step := range steps {
 		prefix := fmt.Sprintf("steps[%d]", i)
 		if step.ID == "" {
 			errs = append(errs, fmt.Sprintf("%s: id is required", prefix))
 			continue
 		}
-		if firstLoc, exists := stepIDLocations[step.ID]; exists {
+		if firstLoc, exists := locations[step.ID]; exists {
 			errs = append(errs, fmt.Sprintf("%s: duplicate id %q (first defined at %s)", prefix, step.ID, firstLoc))
 		} else {
-			stepIDLocations[step.ID] = prefix
+			locations[step.ID] = prefix
 		}
-
-		if step.Title == "" && step.Expand == "" {
-			errs = append(errs, fmt.Sprintf("%s (%s): title is required (unless using expand)", prefix, step.ID))
-		}
-
-		// Validate priority range
-		if step.Priority != nil && (*step.Priority < 0 || *step.Priority > 4) {
-			errs = append(errs, fmt.Sprintf("%s (%s): priority must be 0-4", prefix, step.ID))
-		}
-
-		// Validate timeout format
-		if err := validateStepTimeout(prefix, step.ID, step.Timeout, step.Ralph != nil, nil, true); err != "" {
-			errs = append(errs, err)
-		}
-		validateLoopBodyTimeouts(step.Loop, &errs, fmt.Sprintf("%s (%s).loop", prefix, step.ID), nil, true)
-
-		if step.Ralph != nil {
-			validateRalph(step.Ralph, &errs, fmt.Sprintf("%s (%s)", prefix, step.ID), step)
-		}
-		if step.Retry != nil {
-			validateRetry(step.Retry, &errs, fmt.Sprintf("%s (%s)", prefix, step.ID), step)
-		}
-
-		// Collect child IDs (for dependency validation)
-		collectChildIDs(step.Children, stepIDLocations, &errs, prefix)
+		validateFormulaStepFields(step, prefix, &errs)
+		collectChildIDs(step.Children, locations, &errs, prefix)
 	}
+	return locations, errs
+}
 
-	// Validate step dependencies reference valid IDs (including children)
-	for i, step := range f.Steps {
-		for _, dep := range step.DependsOn {
-			if _, exists := stepIDLocations[dep]; !exists {
-				errs = append(errs, fmt.Sprintf("steps[%d] (%s): depends_on references unknown step %q", i, step.ID, dep))
-			}
-		}
-		// Validate needs field - same validation as depends_on
-		for _, need := range step.Needs {
-			if _, exists := stepIDLocations[need]; !exists {
-				errs = append(errs, fmt.Sprintf("steps[%d] (%s): needs references unknown step %q", i, step.ID, need))
-			}
-		}
-		// Validate waits_for field
-		// Valid formats: "all-children", "any-children", "children-of(step-id)"
-		if step.WaitsFor != "" {
-			if err := validateWaitsFor(step.WaitsFor, stepIDLocations); err != nil {
-				errs = append(errs, fmt.Sprintf("steps[%d] (%s): %s", i, step.ID, err.Error()))
-			}
-		}
-		// Validate on_complete field - runtime expansion
-		if step.OnComplete != nil {
-			validateOnComplete(step.OnComplete, &errs, fmt.Sprintf("steps[%d] (%s)", i, step.ID))
-		}
-		// Validate children's depends_on and needs recursively
-		validateChildDependsOn(step.Children, stepIDLocations, &errs, fmt.Sprintf("steps[%d]", i))
+func validateFormulaStepFields(step *Step, prefix string, errs *[]string) {
+	if step.Title == "" && step.Expand == "" {
+		*errs = append(*errs, fmt.Sprintf("%s (%s): title is required (unless using expand)", prefix, step.ID))
 	}
+	if step.Priority != nil && (*step.Priority < 0 || *step.Priority > 4) {
+		*errs = append(*errs, fmt.Sprintf("%s (%s): priority must be 0-4", prefix, step.ID))
+	}
+	if err := validateStepTimeout(prefix, step.ID, step.Timeout, step.Ralph != nil, nil, true); err != "" {
+		*errs = append(*errs, err)
+	}
+	validateLoopBodyTimeouts(step.Loop, errs, fmt.Sprintf("%s (%s).loop", prefix, step.ID), nil, true)
+	if step.Ralph != nil {
+		validateRalph(step.Ralph, errs, fmt.Sprintf("%s (%s)", prefix, step.ID), step)
+	}
+	if step.Retry != nil {
+		validateRetry(step.Retry, errs, fmt.Sprintf("%s (%s)", prefix, step.ID), step)
+	}
+}
 
-	// Validate compose rules
-	if f.Compose != nil {
-		for i, bp := range f.Compose.BondPoints {
-			if bp.ID == "" {
-				errs = append(errs, fmt.Sprintf("compose.bond_points[%d]: id is required", i))
-			}
-			if bp.AfterStep != "" && bp.BeforeStep != "" {
-				errs = append(errs, fmt.Sprintf("compose.bond_points[%d] (%s): cannot have both after_step and before_step", i, bp.ID))
-			}
-			if bp.AfterStep != "" {
-				if _, exists := stepIDLocations[bp.AfterStep]; !exists {
-					errs = append(errs, fmt.Sprintf("compose.bond_points[%d] (%s): after_step references unknown step %q", i, bp.ID, bp.AfterStep))
-				}
-			}
-			if bp.BeforeStep != "" {
-				if _, exists := stepIDLocations[bp.BeforeStep]; !exists {
-					errs = append(errs, fmt.Sprintf("compose.bond_points[%d] (%s): before_step references unknown step %q", i, bp.ID, bp.BeforeStep))
-				}
-			}
-		}
+func validateFormulaDependencies(steps []*Step, locations map[string]string) []string {
+	var errs []string
+	for i, step := range steps {
+		validateFormulaStepDependencies(step, i, locations, &errs)
+	}
+	return errs
+}
 
-		for i, hook := range f.Compose.Hooks {
-			if hook.Trigger == "" {
-				errs = append(errs, fmt.Sprintf("compose.hooks[%d]: trigger is required", i))
-			}
-			if hook.Attach == "" {
-				errs = append(errs, fmt.Sprintf("compose.hooks[%d]: attach is required", i))
-			}
+func validateFormulaStepDependencies(step *Step, index int, locations map[string]string, errs *[]string) {
+	for _, dep := range step.DependsOn {
+		if _, exists := locations[dep]; !exists {
+			*errs = append(*errs, fmt.Sprintf("steps[%d] (%s): depends_on references unknown step %q", index, step.ID, dep))
 		}
 	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("formula validation failed:\n  - %s", strings.Join(errs, "\n  - "))
+	for _, need := range step.Needs {
+		if _, exists := locations[need]; !exists {
+			*errs = append(*errs, fmt.Sprintf("steps[%d] (%s): needs references unknown step %q", index, step.ID, need))
+		}
 	}
+	prefix := fmt.Sprintf("steps[%d] (%s)", index, step.ID)
+	if step.WaitsFor != "" {
+		if err := validateWaitsFor(step.WaitsFor, locations); err != nil {
+			*errs = append(*errs, fmt.Sprintf("%s: %s", prefix, err.Error()))
+		}
+	}
+	if step.OnComplete != nil {
+		validateOnComplete(step.OnComplete, errs, prefix)
+	}
+	validateChildDependsOn(step.Children, locations, errs, fmt.Sprintf("steps[%d]", index))
+}
 
-	return nil
+func validateFormulaCompose(compose *ComposeRules, locations map[string]string) []string {
+	if compose == nil {
+		return nil
+	}
+	errs := validateFormulaBondPoints(compose.BondPoints, locations)
+	return append(errs, validateFormulaHooks(compose.Hooks)...)
+}
+
+func validateFormulaBondPoints(points []*BondPoint, locations map[string]string) []string {
+	var errs []string
+	for i, bp := range points {
+		prefix := fmt.Sprintf("compose.bond_points[%d]", i)
+		if bp.ID == "" {
+			errs = append(errs, prefix+": id is required")
+		}
+		if bp.AfterStep != "" && bp.BeforeStep != "" {
+			errs = append(errs, fmt.Sprintf("%s (%s): cannot have both after_step and before_step", prefix, bp.ID))
+		}
+		if bp.AfterStep != "" {
+			if _, exists := locations[bp.AfterStep]; !exists {
+				errs = append(errs, fmt.Sprintf("%s (%s): after_step references unknown step %q", prefix, bp.ID, bp.AfterStep))
+			}
+		}
+		if bp.BeforeStep != "" {
+			if _, exists := locations[bp.BeforeStep]; !exists {
+				errs = append(errs, fmt.Sprintf("%s (%s): before_step references unknown step %q", prefix, bp.ID, bp.BeforeStep))
+			}
+		}
+	}
+	return errs
+}
+
+func validateFormulaHooks(hooks []*Hook) []string {
+	var errs []string
+	for i, hook := range hooks {
+		if hook.Trigger == "" {
+			errs = append(errs, fmt.Sprintf("compose.hooks[%d]: trigger is required", i))
+		}
+		if hook.Attach == "" {
+			errs = append(errs, fmt.Sprintf("compose.hooks[%d]: attach is required", i))
+		}
+	}
+	return errs
 }
 
 func validateStepTimeout(prefix, stepID, raw string, hasRalph bool, allowedLoopVars map[string]struct{}, allowUnresolvedVars bool) string {
@@ -1187,39 +1240,48 @@ func validateNestedStepTimeoutsWithOptions(steps []*Step, errs *[]string, prefix
 func collectChildIDs(children []*Step, idLocations map[string]string, errs *[]string, prefix string) {
 	for i, child := range children {
 		childPrefix := fmt.Sprintf("%s.children[%d]", prefix, i)
-		if child.ID == "" {
-			*errs = append(*errs, fmt.Sprintf("%s: id is required", childPrefix))
+		if !collectChildID(child, idLocations, errs, childPrefix) {
 			continue
 		}
-		if firstLoc, exists := idLocations[child.ID]; exists {
-			*errs = append(*errs, fmt.Sprintf("%s: duplicate id %q (first defined at %s)", childPrefix, child.ID, firstLoc))
-		} else {
-			idLocations[child.ID] = childPrefix
-		}
-
-		if child.Title == "" && child.Expand == "" {
-			*errs = append(*errs, fmt.Sprintf("%s (%s): title is required", childPrefix, child.ID))
-		}
-
-		// Validate priority range for children
-		if child.Priority != nil && (*child.Priority < 0 || *child.Priority > 4) {
-			*errs = append(*errs, fmt.Sprintf("%s (%s): priority must be 0-4", childPrefix, child.ID))
-		}
-
-		// Validate timeout format for children
-		if err := validateStepTimeout(childPrefix, child.ID, child.Timeout, child.Ralph != nil, nil, true); err != "" {
-			*errs = append(*errs, err)
-		}
-		validateLoopBodyTimeouts(child.Loop, errs, fmt.Sprintf("%s (%s).loop", childPrefix, child.ID), nil, true)
-
-		if child.Ralph != nil {
-			validateRalph(child.Ralph, errs, fmt.Sprintf("%s (%s)", childPrefix, child.ID), child)
-		}
-		if child.Retry != nil {
-			validateRetry(child.Retry, errs, fmt.Sprintf("%s (%s)", childPrefix, child.ID), child)
-		}
-
+		validateChildStep(child, errs, childPrefix)
 		collectChildIDs(child.Children, idLocations, errs, childPrefix)
+	}
+}
+
+func collectChildID(child *Step, idLocations map[string]string, errs *[]string, prefix string) bool {
+	if child.ID == "" {
+		*errs = append(*errs, fmt.Sprintf("%s: id is required", prefix))
+		return false
+	}
+	if firstLoc, exists := idLocations[child.ID]; exists {
+		*errs = append(*errs, fmt.Sprintf("%s: duplicate id %q (first defined at %s)", prefix, child.ID, firstLoc))
+		return true
+	}
+	idLocations[child.ID] = prefix
+	return true
+}
+
+func validateChildStep(child *Step, errs *[]string, prefix string) {
+	if child.Title == "" && child.Expand == "" {
+		*errs = append(*errs, fmt.Sprintf("%s (%s): title is required", prefix, child.ID))
+	}
+
+	// Validate priority range for children
+	if child.Priority != nil && (*child.Priority < 0 || *child.Priority > 4) {
+		*errs = append(*errs, fmt.Sprintf("%s (%s): priority must be 0-4", prefix, child.ID))
+	}
+
+	// Validate timeout format for children
+	if err := validateStepTimeout(prefix, child.ID, child.Timeout, child.Ralph != nil, nil, true); err != "" {
+		*errs = append(*errs, err)
+	}
+	validateLoopBodyTimeouts(child.Loop, errs, fmt.Sprintf("%s (%s).loop", prefix, child.ID), nil, true)
+
+	if child.Ralph != nil {
+		validateRalph(child.Ralph, errs, fmt.Sprintf("%s (%s)", prefix, child.ID), child)
+	}
+	if child.Retry != nil {
+		validateRetry(child.Retry, errs, fmt.Sprintf("%s (%s)", prefix, child.ID), child)
 	}
 }
 
@@ -1339,22 +1401,29 @@ func validateRalph(spec *RalphSpec, errs *[]string, prefix string, step *Step) {
 	if spec.MaxAttempts < 1 {
 		*errs = append(*errs, fmt.Sprintf("%s.check: max_attempts must be >= 1", prefix))
 	}
-	if spec.Check == nil {
-		*errs = append(*errs, fmt.Sprintf("%s.check: check is required", prefix))
-	} else {
-		if spec.Check.Mode == "" {
-			*errs = append(*errs, fmt.Sprintf("%s.check.check: mode is required", prefix))
-		} else if spec.Check.Mode != "exec" {
-			*errs = append(*errs, fmt.Sprintf("%s.check.check: unsupported mode %q (only exec is supported)", prefix, spec.Check.Mode))
-		}
-		if spec.Check.Path == "" {
-			*errs = append(*errs, fmt.Sprintf("%s.check.check: path is required", prefix))
-		}
-		if err := validateRalphCheckTimeout(fmt.Sprintf("%s.check.check", prefix), spec.Check.Timeout, nil, true); err != "" {
-			*errs = append(*errs, err)
-		}
-	}
+	validateRalphCheck(spec.Check, errs, prefix)
+	validateRalphStepConflicts(errs, prefix, step)
+}
 
+func validateRalphCheck(check *RalphCheckSpec, errs *[]string, prefix string) {
+	if check == nil {
+		*errs = append(*errs, fmt.Sprintf("%s.check: check is required", prefix))
+		return
+	}
+	if check.Mode == "" {
+		*errs = append(*errs, fmt.Sprintf("%s.check.check: mode is required", prefix))
+	} else if check.Mode != "exec" {
+		*errs = append(*errs, fmt.Sprintf("%s.check.check: unsupported mode %q (only exec is supported)", prefix, check.Mode))
+	}
+	if check.Path == "" {
+		*errs = append(*errs, fmt.Sprintf("%s.check.check: path is required", prefix))
+	}
+	if err := validateRalphCheckTimeout(fmt.Sprintf("%s.check.check", prefix), check.Timeout, nil, true); err != "" {
+		*errs = append(*errs, err)
+	}
+}
+
+func validateRalphStepConflicts(errs *[]string, prefix string, step *Step) {
 	if step.Loop != nil {
 		*errs = append(*errs, fmt.Sprintf("%s: check cannot be combined with loop", prefix))
 	}
@@ -1384,7 +1453,10 @@ func validateRetry(spec *RetrySpec, errs *[]string, prefix string, step *Step) {
 	default:
 		*errs = append(*errs, fmt.Sprintf("%s.retry: unsupported on_exhausted %q (want hard_fail or soft_fail)", prefix, spec.OnExhausted))
 	}
+	validateRetryStepConflicts(errs, prefix, step)
+}
 
+func validateRetryStepConflicts(errs *[]string, prefix string, step *Step) {
 	if step.Ralph != nil {
 		*errs = append(*errs, fmt.Sprintf("%s: retry cannot be combined with check", prefix))
 	}
@@ -1407,6 +1479,10 @@ func validateRetry(spec *RetrySpec, errs *[]string, prefix string, step *Step) {
 
 // GetRequiredVars returns the names of all required variables.
 func (f *Formula) GetRequiredVars() []string {
+	return formulaRequiredVars(f)
+}
+
+func formulaRequiredVars(f *Formula) []string {
 	var required []string
 	for name, v := range f.Vars {
 		if v.Required {
@@ -1418,6 +1494,10 @@ func (f *Formula) GetRequiredVars() []string {
 
 // GetStepByID finds a step by its ID (searches recursively).
 func (f *Formula) GetStepByID(id string) *Step {
+	return formulaStepByID(f, id)
+}
+
+func formulaStepByID(f *Formula, id string) *Step {
 	for _, step := range f.Steps {
 		if found := findStepByID(step, id); found != nil {
 			return found
@@ -1444,6 +1524,10 @@ func StringPtr(s string) *string { return &s }
 
 // GetBondPoint finds a bond point by ID.
 func (f *Formula) GetBondPoint(id string) *BondPoint {
+	return formulaBondPoint(f, id)
+}
+
+func formulaBondPoint(f *Formula, id string) *BondPoint {
 	if f.Compose == nil {
 		return nil
 	}

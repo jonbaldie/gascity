@@ -132,25 +132,24 @@ func copyDirWithSkipRecursive(srcBase, dstBase, rel string, skip SkipFunc) error
 		if skip != nil && skip(entryRel, entry.IsDir()) {
 			continue
 		}
-
-		if entry.IsDir() {
-			dstSubDir := filepath.Join(dstBase, entryRel)
-			if err := os.MkdirAll(dstSubDir, 0o755); err != nil {
-				return fmt.Errorf("overlay: mkdir %q: %w", dstSubDir, err)
-			}
-			if err := copyDirWithSkipRecursive(srcBase, dstBase, entryRel, skip); err != nil {
-				return err
-			}
-			continue
-		}
-
-		src := filepath.Join(srcBase, entryRel)
-		dst := filepath.Join(dstBase, entryRel)
-		if err := copyOrMergeFile(src, dst, IsMergeablePath(entryRel)); err != nil {
+		if err := copySkippedEntry(srcBase, dstBase, entry, entryRel, skip); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func copySkippedEntry(srcBase, dstBase string, entry os.DirEntry, entryRel string, skip SkipFunc) error {
+	if entry.IsDir() {
+		dstSubDir := filepath.Join(dstBase, entryRel)
+		if err := os.MkdirAll(dstSubDir, 0o755); err != nil {
+			return fmt.Errorf("overlay: mkdir %q: %w", dstSubDir, err)
+		}
+		return copyDirWithSkipRecursive(srcBase, dstBase, entryRel, skip)
+	}
+	src := filepath.Join(srcBase, entryRel)
+	dst := filepath.Join(dstBase, entryRel)
+	return copyOrMergeFile(src, dst, IsMergeablePath(entryRel))
 }
 
 // PerProviderDir is the conventional subdirectory name for provider-specific
@@ -165,36 +164,44 @@ const PerProviderDir = "per-provider"
 //
 // This implements the V2 overlay layering described in doc-agent-v2.md.
 func CopyDirForProvider(srcDir, dstDir, providerName string, stderr io.Writer) error {
-	info, err := os.Stat(srcDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
+	present, err := validateOverlaySource(srcDir)
 	if err != nil {
-		return fmt.Errorf("overlay: stat %q: %w", srcDir, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("overlay: %q is not a directory", srcDir)
-	}
-
-	// Step 1: copy universal files (skip per-provider/).
-	skip := func(relPath string, _ bool) bool {
-		// Skip the per-provider directory itself and all its contents.
-		return relPath == PerProviderDir || filepath.Dir(relPath) == PerProviderDir ||
-			len(relPath) > len(PerProviderDir)+1 && relPath[:len(PerProviderDir)+1] == PerProviderDir+string(filepath.Separator)
-	}
-	if err := CopyDirWithSkip(srcDir, dstDir, skip, stderr); err != nil {
 		return err
 	}
-
-	// Step 2: copy provider-specific files (flattened into dst).
-	if providerName != "" {
-		providerDir := filepath.Join(srcDir, PerProviderDir, providerName)
-		if err := CopyDir(providerDir, dstDir, stderr); err != nil {
-			return err
-		}
+	if !present {
+		return nil
 	}
+	if err := CopyDirWithSkip(srcDir, dstDir, skipPerProviderOverlay, stderr); err != nil {
+		return err
+	}
+	return copyProviderOverlay(srcDir, dstDir, providerName, stderr)
+}
 
-	return nil
+func validateOverlaySource(srcDir string) (bool, error) {
+	info, err := os.Stat(srcDir)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("overlay: stat %q: %w", srcDir, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("overlay: %q is not a directory", srcDir)
+	}
+	return true, nil
+}
+
+func skipPerProviderOverlay(relPath string, _ bool) bool {
+	return relPath == PerProviderDir || filepath.Dir(relPath) == PerProviderDir ||
+		len(relPath) > len(PerProviderDir)+1 && relPath[:len(PerProviderDir)+1] == PerProviderDir+string(filepath.Separator)
+}
+
+func copyProviderOverlay(srcDir, dstDir, providerName string, stderr io.Writer) error {
+	if providerName == "" {
+		return nil
+	}
+	providerDir := filepath.Join(srcDir, PerProviderDir, providerName)
+	return CopyDir(providerDir, dstDir, stderr)
 }
 
 // CopyDirForProviders copies overlay files for multiple provider slots.
@@ -209,35 +216,27 @@ func CopyDirForProvider(srcDir, dstDir, providerName string, stderr io.Writer) e
 // wins when two providers ship the same rel path (last-writer-wins via
 // overwrite or JSON merge).
 func CopyDirForProviders(srcDir, dstDir string, providers []string, stderr io.Writer) error {
-	info, err := os.Stat(srcDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
+	present, err := validateOverlaySource(srcDir)
 	if err != nil {
-		return fmt.Errorf("overlay: stat %q: %w", srcDir, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("overlay: %q is not a directory", srcDir)
-	}
-
-	// Step 1: copy universal files (skip per-provider/).
-	skip := func(relPath string, _ bool) bool {
-		return relPath == PerProviderDir || filepath.Dir(relPath) == PerProviderDir ||
-			len(relPath) > len(PerProviderDir)+1 && relPath[:len(PerProviderDir)+1] == PerProviderDir+string(filepath.Separator)
-	}
-	if err := CopyDirWithSkip(srcDir, dstDir, skip, stderr); err != nil {
 		return err
 	}
+	if !present {
+		return nil
+	}
+	if err := CopyDirWithSkip(srcDir, dstDir, skipPerProviderOverlay, stderr); err != nil {
+		return err
+	}
+	return copyProviderOverlays(srcDir, dstDir, providers, stderr)
+}
 
-	// Step 2: copy per-provider slots in order, deduped.
+func copyProviderOverlays(srcDir, dstDir string, providers []string, stderr io.Writer) error {
 	seen := make(map[string]bool, len(providers))
 	for _, p := range providers {
 		if p == "" || seen[p] {
 			continue
 		}
 		seen[p] = true
-		providerDir := filepath.Join(srcDir, PerProviderDir, p)
-		if err := CopyDir(providerDir, dstDir, stderr); err != nil {
+		if err := copyProviderOverlay(srcDir, dstDir, p, stderr); err != nil {
 			return err
 		}
 	}

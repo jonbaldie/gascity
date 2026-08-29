@@ -60,7 +60,7 @@ type primeHookContext struct {
 func newPrimeCmd(stdout, stderr io.Writer) *cobra.Command {
 	var hookMode bool
 	var hookFormat string
-	var strictMode bool
+	var primeStrictMode bool
 	cmd := &cobra.Command{
 		Use:   "prime [agent-name]",
 		Short: "Output the behavioral prompt for an agent",
@@ -92,14 +92,14 @@ to empty output from valid conditional logic, or on suspended states
 		Args: cobra.MaximumNArgs(1),
 	}
 	cmd.RunE = func(_ *cobra.Command, args []string) error {
-		if doPrimeWithHookFormat(args, stdout, stderr, hookMode, hookFormat, strictMode) != 0 {
+		if doPrimeWithHookFormat(args, stdout, stderr, hookMode, hookFormat, primeStrictMode) != 0 {
 			return errExit
 		}
 		return nil
 	}
 	cmd.Flags().BoolVar(&hookMode, "hook", false, "compatibility mode for runtime hook invocations")
 	cmd.Flags().StringVar(&hookFormat, "hook-format", "", "format hook output for a provider")
-	cmd.Flags().BoolVar(&strictMode, "strict", false, "fail on missing city, missing or unknown agent, or unreadable prompt_template instead of falling back to the default prompt")
+	cmd.Flags().BoolVar(&primeStrictMode, "strict", false, "fail on missing city, missing or unknown agent, or unreadable prompt_template instead of falling back to the default prompt")
 	return cmd
 }
 
@@ -127,7 +127,40 @@ func doPrimeWithMode(args []string, stdout, stderr io.Writer, hookMode, strictMo
 	return doPrimeWithHookFormat(args, stdout, stderr, hookMode, "", strictMode)
 }
 
-func doPrimeWithHookFormat(args []string, stdout, stderr io.Writer, hookMode bool, hookFormat string, strictMode bool) int {
+type primeInvocation struct {
+	stdout                 io.Writer
+	stderr                 io.Writer
+	agentName              string
+	sessionTemplateContext bool
+	hookMode               bool
+	hookFormat             string
+	strictMode             bool
+	hookContext            primeHookContext
+	suppressHookPrompt     bool
+}
+
+func newPrimeInvocation(args []string, stdout, stderr io.Writer, hookMode bool, hookFormat string, strictMode bool) primeInvocation {
+	agentName, sessionTemplateContext := primeAgentName(args)
+	hookContext := primeHookContext{}
+	suppressHookPrompt := false
+	if hookMode {
+		hookContext = readPrimeHookContext()
+		suppressHookPrompt = managedSessionHookPromptAlreadyDelivered(hookContext)
+	}
+	return primeInvocation{
+		stdout:                 stdout,
+		stderr:                 stderr,
+		agentName:              agentName,
+		sessionTemplateContext: sessionTemplateContext,
+		hookMode:               hookMode,
+		hookFormat:             hookFormat,
+		strictMode:             strictMode,
+		hookContext:            hookContext,
+		suppressHookPrompt:     suppressHookPrompt,
+	}
+}
+
+func primeAgentName(args []string) (string, bool) {
 	agentName := os.Getenv("GC_ALIAS")
 	if agentName == "" {
 		agentName = os.Getenv("GC_AGENT")
@@ -145,72 +178,52 @@ func doPrimeWithHookFormat(args []string, stdout, stderr io.Writer, hookMode boo
 	if len(args) > 0 {
 		agentName = args[0]
 	}
+	return agentName, sessionTemplateContext
+}
 
-	hookContext := primeHookContext{}
-	suppressHookPrompt := false
-	if hookMode {
-		hookContext = readPrimeHookContext()
-		suppressHookPrompt = managedSessionHookPromptAlreadyDelivered(hookContext)
+func (p primeInvocation) runHookSideEffects() {
+	if !p.hookMode {
+		return
 	}
-	// In non-strict mode, hook side effects fire eagerly (existing behavior).
-	// In strict mode, we defer them until after strict checks pass so that a
-	// failing --strict invocation does not persist a session-id for failed
-	// agent resolution or template validation.
-	runHookSideEffects := func() {
-		if !hookMode {
-			return
-		}
-		if sessionID := hookContext.SessionID; sessionID != "" {
-			persistPrimeHookSessionID(sessionID)
-		}
-		persistPrimeHookProviderSessionKey()
+	if sessionID := p.hookContext.SessionID; sessionID != "" {
+		persistPrimeHookSessionID(sessionID)
 	}
-	if !strictMode {
-		runHookSideEffects()
-	}
+	persistPrimeHookProviderSessionKey()
+}
 
+func (p primeInvocation) writeFallback() int {
+	writePrimePromptWithFormat(p.stdout, "", p.agentName, defaultPrimePrompt, p.hookMode, p.hookFormat, p.suppressHookPrompt)
+	return 0
+}
+
+func (p primeInvocation) writeCityError(cityPath string, err error) int {
+	if p.strictMode {
+		if cityPath == "" {
+			fmt.Fprintf(p.stderr, "gc prime: no city config found: %v\n", err) //nolint:errcheck
+		} else {
+			fmt.Fprintf(p.stderr, "gc prime: loading city config: %v\n", err) //nolint:errcheck
+		}
+		return 1
+	}
+	return p.writeFallback()
+}
+
+func loadPrimeCity(stderr io.Writer) (string, *config.City, error) {
 	cityPath, err := resolveCity()
 	if err != nil {
-		if strictMode {
-			fmt.Fprintf(stderr, "gc prime: no city config found: %v\n", err) //nolint:errcheck
-			return 1
-		}
-		writePrimePromptWithFormat(stdout, "", "", defaultPrimePrompt, hookMode, hookFormat, suppressHookPrompt)
-		return 0
+		return "", nil, err
 	}
 	cfg, err := loadCityConfig(cityPath, stderr)
 	if err != nil {
-		if strictMode {
-			fmt.Fprintf(stderr, "gc prime: loading city config: %v\n", err) //nolint:errcheck
-			return 1
-		}
-		writePrimePromptWithFormat(stdout, "", "", defaultPrimePrompt, hookMode, hookFormat, suppressHookPrompt)
-		return 0
+		return cityPath, nil, err
 	}
 	resolveRigPaths(cityPath, cfg.Rigs)
+	return cityPath, cfg, nil
+}
 
-	if citySuspended(cfg) {
-		// Suspended is a legitimate quiet state, not a strict failure —
-		// keep hook behavior consistent with non-strict (which already
-		// ran side effects eagerly above).
-		if strictMode {
-			runHookSideEffects()
-		}
-		return 0
-	}
-
-	cityName := loadedCityName(cfg, cityPath)
-
-	// Look up agent in config. First try qualified identity resolution
-	// (handles "rig/agent" and rig-context matching), then fall back to
-	// bare template name lookup (handles "gc prime polecat" for pool agents
-	// whose config name is "polecat" regardless of dir). Hook-driven manual
-	// sessions may have GC_ALIAS set to a user-facing alias that is not an
-	// agent name, so also try GC_TEMPLATE before falling back to the generic
-	// run-once prompt.
+func resolvePrimeAgents(cfg *config.City, agentName string, hookMode bool, cityPath string) []config.Agent {
 	var resolvedAgents []config.Agent
-	agentCandidates := primeAgentCandidates(agentName, hookMode, cityPath)
-	for _, candidate := range agentCandidates {
+	for _, candidate := range primeAgentCandidates(agentName, hookMode, cityPath) {
 		a, ok := resolveAgentIdentity(cfg, candidate, currentRigContext(cfg))
 		if !ok {
 			a, ok = findAgentByName(cfg, candidate)
@@ -219,106 +232,164 @@ func doPrimeWithHookFormat(args []string, stdout, stderr io.Writer, hookMode boo
 			resolvedAgents = append(resolvedAgents, a)
 		}
 	}
+	return resolvedAgents
+}
+
+func validateStrictPrime(invocation primeInvocation, cityPath string, cfg *config.City, resolvedAgents []config.Agent) bool {
+	if invocation.agentName == "" {
+		fmt.Fprintln(invocation.stderr, "gc prime: --strict requires an agent name (from args, GC_ALIAS, or GC_AGENT)") //nolint:errcheck
+		return false
+	}
+	if len(resolvedAgents) == 0 {
+		fmt.Fprintf(invocation.stderr, "gc prime: agent %q not found in city config\n", invocation.agentName) //nolint:errcheck
+		return false
+	}
+	for _, a := range resolvedAgents {
+		if isAgentEffectivelySuspended(cfg, &a) || a.PromptTemplate == "" {
+			continue
+		}
+		if _, err := os.ReadFile(promptTemplateSourcePath(cityPath, a.PromptTemplate)); err != nil {
+			fmt.Fprintf(invocation.stderr, "gc prime: prompt_template %q for agent %q: %v\n", a.PromptTemplate, invocation.agentName, err) //nolint:errcheck
+			return false
+		}
+	}
+	return true
+}
+
+func startPrimeNudgePoller(invocation primeInvocation, cityPath, cityName string, cfg *config.City, a config.Agent) {
+	if !invocation.hookMode {
+		return
+	}
+	resolved, err := config.ResolveProvider(&a, &cfg.Workspace, cfg.Providers, exec.LookPath)
+	if err != nil {
+		return
+	}
+	sessionName := os.Getenv("GC_SESSION_NAME")
+	if sessionName == "" {
+		sessionName = cliSessionName(cityPath, cityName, a.QualifiedName(), cfg.Workspace.SessionTemplate)
+	}
+	maybeStartNudgePoller(withNudgeTargetFence(openNudgeBeadStore(cityPath), nudgeTarget{
+		cityPath:          cityPath,
+		cityName:          cityName,
+		cfg:               cfg,
+		agent:             a,
+		resolved:          resolved,
+		sessionID:         os.Getenv("GC_SESSION_ID"),
+		continuationEpoch: os.Getenv("GC_CONTINUATION_EPOCH"),
+		sessionName:       sessionName,
+	}))
+}
+
+func builtinPrimePrompt(cityPath string, cfg *config.City, a config.Agent) string {
+	promptFile := ""
+	if cfg.Daemon.FormulaV2 {
+		promptFile = citylayout.SystemPacksRoot + "/core/assets/prompts/graph-worker.md"
+	} else if a.SupportsInstanceExpansion() || isPoolInstance(cfg, a) {
+		promptFile = citylayout.SystemPacksRoot + "/core/assets/prompts/pool-worker.md"
+	}
+	if promptFile == "" {
+		return ""
+	}
+	content, err := os.ReadFile(filepath.Join(cityPath, promptFile))
+	if err != nil {
+		return ""
+	}
+	return string(content)
+}
+
+func renderPrimeAgent(invocation primeInvocation, cityPath, cityName string, cfg *config.City, a config.Agent) bool {
+	if isAgentEffectivelySuspended(cfg, &a) {
+		return true
+	}
+	startPrimeNudgePoller(invocation, cityPath, cityName, cfg, a)
+	var ctx PromptContext
+	if a.PromptTemplate != "" || invocation.hookMode || invocation.sessionTemplateContext {
+		ctx = buildPrimeContext(cityPath, cityName, &a, cfg.Rigs, invocation.stderr)
+	}
+	if a.PromptTemplate != "" {
+		fragments := effectivePromptFragments(
+			cfg.Workspace.GlobalFragments,
+			a.InjectFragments,
+			a.AppendFragments,
+			a.InheritedAppendFragments,
+			cfg.AgentDefaults.AppendFragments,
+		)
+		prompt := renderPromptWithOptions(fsys.OSFS{}, cityPath, cityName, a.PromptTemplate, ctx, promptRenderOptions{
+			sessionTemplate: cfg.Workspace.SessionTemplate,
+			stderr:          invocation.stderr,
+			packDirs:        cfg.PackDirs,
+			injectFragments: fragments,
+		})
+		if prompt != "" {
+			writePrimePromptWithFormat(invocation.stdout, cityName, ctx.AgentName, prompt, invocation.hookMode, invocation.hookFormat, invocation.suppressHookPrompt)
+			return true
+		}
+	}
+	if a.PromptTemplate == "" {
+		if prompt := builtinPrimePrompt(cityPath, cfg, a); prompt != "" {
+			writePrimePromptWithFormat(invocation.stdout, cityName, ctx.AgentName, prompt, invocation.hookMode, invocation.hookFormat, invocation.suppressHookPrompt)
+			return true
+		}
+	}
+	return false
+}
+
+func renderPrimeAgents(invocation primeInvocation, cityPath, cityName string, cfg *config.City, agents []config.Agent) bool {
+	for _, a := range agents {
+		if renderPrimeAgent(invocation, cityPath, cityName, cfg, a) {
+			return true
+		}
+	}
+	return false
+}
+
+func doPrimeWithHookFormat(args []string, stdout, stderr io.Writer, hookMode bool, hookFormat string, strictMode bool) int {
+	invocation := newPrimeInvocation(args, stdout, stderr, hookMode, hookFormat, strictMode)
+	// In non-strict mode, hook side effects fire eagerly (existing behavior).
+	// In strict mode, we defer them until after strict checks pass so that a
+	// failing --strict invocation does not persist a session-id for failed
+	// agent resolution or template validation.
+	if !strictMode {
+		invocation.runHookSideEffects()
+	}
+
+	cityPath, cfg, err := loadPrimeCity(stderr)
+	if err != nil {
+		return invocation.writeCityError(cityPath, err)
+	}
+
+	if citySuspended(cfg) {
+		// Suspended is a legitimate quiet state, not a strict failure —
+		// keep hook behavior consistent with non-strict (which already
+		// ran side effects eagerly above).
+		if strictMode {
+			invocation.runHookSideEffects()
+		}
+		return 0
+	}
+
+	cityName := loadedCityName(cfg, cityPath)
+	resolvedAgents := resolvePrimeAgents(cfg, invocation.agentName, invocation.hookMode, cityPath)
 
 	// Strict preconditions: fail now, before any hook side effects or the
 	// nudge poller start, so a failing --strict leaves no partial state.
 	if strictMode {
-		switch {
-		case agentName == "":
-			fmt.Fprintf(stderr, "gc prime: --strict requires an agent name (from args, GC_ALIAS, or GC_AGENT)\n") //nolint:errcheck
+		if !validateStrictPrime(invocation, cityPath, cfg, resolvedAgents) {
 			return 1
-		case len(resolvedAgents) == 0:
-			fmt.Fprintf(stderr, "gc prime: agent %q not found in city config\n", agentName) //nolint:errcheck
-			return 1
-		}
-		// renderPrompt returns "" both when the template file cannot be read
-		// and when a valid template legitimately renders empty. Readability is
-		// the strict precondition, so check it before hook side effects.
-		for _, a := range resolvedAgents {
-			if isAgentEffectivelySuspended(cfg, &a) {
-				continue
-			}
-			if a.PromptTemplate == "" {
-				continue
-			}
-			if _, fErr := os.ReadFile(promptTemplateSourcePath(cityPath, a.PromptTemplate)); fErr != nil {
-				fmt.Fprintf(stderr, "gc prime: prompt_template %q for agent %q: %v\n", a.PromptTemplate, agentName, fErr) //nolint:errcheck
-				return 1
-			}
 		}
 		// Strict preconditions passed; now it's safe to persist session-id.
-		runHookSideEffects()
+		invocation.runHookSideEffects()
 	}
 
-	for _, a := range resolvedAgents {
-		if isAgentEffectivelySuspended(cfg, &a) {
-			return 0
-		}
-		if resolved, rErr := config.ResolveProvider(&a, &cfg.Workspace, cfg.Providers, exec.LookPath); rErr == nil && hookMode {
-			sessionName := os.Getenv("GC_SESSION_NAME")
-			if sessionName == "" {
-				sessionName = cliSessionName(cityPath, cityName, a.QualifiedName(), cfg.Workspace.SessionTemplate)
-			}
-			maybeStartNudgePoller(withNudgeTargetFence(openNudgeBeadStore(cityPath), nudgeTarget{
-				cityPath:          cityPath,
-				cityName:          cityName,
-				cfg:               cfg,
-				agent:             a,
-				resolved:          resolved,
-				sessionID:         os.Getenv("GC_SESSION_ID"),
-				continuationEpoch: os.Getenv("GC_CONTINUATION_EPOCH"),
-				sessionName:       sessionName,
-			}))
-		}
-		var ctx PromptContext
-		if a.PromptTemplate != "" || hookMode || sessionTemplateContext {
-			ctx = buildPrimeContext(cityPath, cityName, &a, cfg.Rigs, stderr)
-		}
-		if a.PromptTemplate != "" {
-			fragments := effectivePromptFragments(
-				cfg.Workspace.GlobalFragments,
-				a.InjectFragments,
-				a.AppendFragments,
-				a.InheritedAppendFragments,
-				cfg.AgentDefaults.AppendFragments,
-			)
-			prompt := renderPrompt(fsys.OSFS{}, cityPath, cityName, a.PromptTemplate, ctx, cfg.Workspace.SessionTemplate, stderr,
-				cfg.PackDirs, fragments, nil)
-			if prompt != "" {
-				writePrimePromptWithFormat(stdout, cityName, ctx.AgentName, prompt, hookMode, hookFormat, suppressHookPrompt)
-				return 0
-			}
-			// File is present but rendered empty. Treat as a legitimate
-			// (if unusual) minimal config — emit the default fallback.
-		}
-		// Agents without a prompt_template: read a builtin prompt shipped by
-		// the core bootstrap pack, materialized under .gc/system/packs/core/.
-		// When formula_v2 is enabled, all agents use graph-worker.md.
-		// Otherwise pool agents use pool-worker.md.
-		// Pool instances have Pool=nil after resolution, so also check the
-		// template agent via findAgentByName.
-		if a.PromptTemplate == "" {
-			promptFile := ""
-			if cfg.Daemon.FormulaV2 {
-				promptFile = citylayout.SystemPacksRoot + "/core/assets/prompts/graph-worker.md"
-			} else if a.SupportsInstanceExpansion() || isPoolInstance(cfg, a) {
-				promptFile = citylayout.SystemPacksRoot + "/core/assets/prompts/pool-worker.md"
-			}
-			if promptFile != "" {
-				if content, fErr := os.ReadFile(filepath.Join(cityPath, promptFile)); fErr == nil {
-					writePrimePromptWithFormat(stdout, cityName, ctx.AgentName, string(content), hookMode, hookFormat, suppressHookPrompt)
-					return 0
-				}
-			}
-		}
+	if renderPrimeAgents(invocation, cityPath, cityName, cfg, resolvedAgents) {
+		return 0
 	}
 
 	// Fallback: default run-once prompt. Under strict, this is only reached
 	// when the agent has no prompt_template and doesn't match a builtin
 	// worker prompt — a supported config shape, so the default prompt is
 	// the correct output even under --strict.
-	writePrimePromptWithFormat(stdout, "", agentName, defaultPrimePrompt, hookMode, hookFormat, suppressHookPrompt)
-	return 0
+	return invocation.writeFallback()
 }
 
 func primeAgentCandidates(agentName string, hookMode bool, cityPath string) []string {
@@ -539,21 +610,32 @@ func findAgentByName(cfg *config.City, name string) (config.Agent, bool) {
 			return a, true
 		}
 	}
-	// Pool suffix stripping: "polecat-3" → try "polecat" if it's a pool.
+	return findPoolAgentByName(cfg, name)
+}
+
+// findPoolAgentByName resolves a numbered instance against its pool template.
+func findPoolAgentByName(cfg *config.City, name string) (config.Agent, bool) {
 	for _, a := range cfg.Agents {
-		if a.SupportsInstanceExpansion() {
-			sp := scaleParamsFor(&a)
-			prefix := a.Name + "-"
-			if strings.HasPrefix(name, prefix) {
-				suffix := name[len(prefix):]
-				isUnlimited := sp.Max < 0
-				if n, err := strconv.Atoi(suffix); err == nil && n >= 1 && (isUnlimited || n <= sp.Max) {
-					return a, true
-				}
-			}
+		if poolAgentNameMatches(a, name) {
+			return a, true
 		}
 	}
 	return config.Agent{}, false
+}
+
+func poolAgentNameMatches(a config.Agent, name string) bool {
+	if !a.SupportsInstanceExpansion() {
+		return false
+	}
+	sp := scaleParamsFor(&a)
+	prefix := a.Name + "-"
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	suffix := name[len(prefix):]
+	isUnlimited := sp.Max < 0
+	n, err := strconv.Atoi(suffix)
+	return err == nil && n >= 1 && (isUnlimited || n <= sp.Max)
 }
 
 // buildPrimeContext constructs a PromptContext for gc prime. Uses GC_*

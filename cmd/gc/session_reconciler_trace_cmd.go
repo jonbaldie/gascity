@@ -230,28 +230,7 @@ func cmdTraceStart(template, forDuration string, auto bool, level string, stdout
 		return 1
 	}
 	now := time.Now().UTC()
-	req := traceControlRequest{
-		Action:         "start",
-		ScopeType:      TraceArmScopeTemplate,
-		ScopeValue:     normalizedTraceTemplate(template),
-		Source:         TraceArmSourceManual,
-		Level:          TraceMode(level),
-		For:            forDuration,
-		ActorKind:      "cli",
-		CommandSummary: traceCommandSummary("trace.start", template, forDuration, false),
-		RequestedAt:    now,
-	}
-	if auto {
-		req.Source = TraceArmSourceAuto
-	}
-	usr, _ := user.Current()
-	if usr != nil {
-		req.ActorUser = usr.Username
-	}
-	if host, err := os.Hostname(); err == nil {
-		req.ActorHost = host
-	}
-	req.ActorPID = os.Getpid()
+	req := traceStartRequest(template, forDuration, auto, level, now)
 	status, msg, err := applyTraceControlMaybeRemote(cityPath, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc trace start: %v\n", err) //nolint:errcheck
@@ -262,6 +241,37 @@ func cmdTraceStart(template, forDuration string, auto bool, level string, stdout
 		fmt.Fprintf(stdout, "active trace arms: %d\n", len(status.ActiveArms)) //nolint:errcheck
 	}
 	return 0
+}
+
+func traceStartRequest(template, forDuration string, auto bool, level string, now time.Time) traceControlRequest {
+	source := TraceArmSourceManual
+	if auto {
+		source = TraceArmSourceAuto
+	}
+	req := traceControlRequest{
+		Action:         "start",
+		ScopeType:      TraceArmScopeTemplate,
+		ScopeValue:     normalizedTraceTemplate(template),
+		Source:         source,
+		Level:          TraceMode(level),
+		For:            forDuration,
+		ActorKind:      "cli",
+		CommandSummary: traceCommandSummary("trace.start", template, forDuration, false),
+		RequestedAt:    now,
+	}
+	setTraceControlActor(&req)
+	return req
+}
+
+func setTraceControlActor(req *traceControlRequest) {
+	usr, _ := user.Current()
+	if usr != nil {
+		req.ActorUser = usr.Username
+	}
+	if host, err := os.Hostname(); err == nil {
+		req.ActorHost = host
+	}
+	req.ActorPID = os.Getpid()
 }
 
 func cmdTraceStop(template string, all bool, stdout, stderr io.Writer) int {
@@ -436,53 +446,74 @@ func cmdTraceTail(template, since string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
 		return 1
 	}
-	filter := TraceFilter{Template: normalizedTraceTemplate(template)}
-	if since != "" {
-		d, err := time.ParseDuration(since)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc trace tail: invalid --since %q: %v\n", since, err) //nolint:errcheck
-			return 1
-		}
-		filter.Since = time.Now().Add(-d)
+	filter, ok := traceTailFilter(template, since, stderr)
+	if !ok {
+		return 1
 	}
-	records, err := ReadTraceRecords(traceCityRuntimeDir(cityPath), filter)
+	rootDir := traceCityRuntimeDir(cityPath)
+	records, err := ReadTraceRecords(rootDir, filter)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
 		return 1
 	}
 	records = traceRecentRecords(records, 20)
+	lastSeq, err := writeTraceTailRecords(stdout, records)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
+		return 1
+	}
+	if lastSeq == 0 {
+		if head, err := traceHeadSeq(rootDir); err == nil {
+			lastSeq = head
+		}
+	}
+	return followTraceTail(rootDir, filter, lastSeq, stdout, stderr)
+}
+
+func traceTailFilter(template, since string, stderr io.Writer) (TraceFilter, bool) {
+	filter := TraceFilter{Template: normalizedTraceTemplate(template)}
+	if since == "" {
+		return filter, true
+	}
+	d, err := time.ParseDuration(since)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc trace tail: invalid --since %q: %v\n", since, err) //nolint:errcheck
+		return TraceFilter{}, false
+	}
+	filter.Since = time.Now().Add(-d)
+	return filter, true
+}
+
+func writeTraceTailRecords(stdout io.Writer, records []SessionReconcilerTraceRecord) (uint64, error) {
 	var lastSeq uint64
 	for _, rec := range records {
 		if err := writeTraceTailRecord(stdout, rec); err != nil {
-			fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
-			return 1
+			return 0, err
 		}
 		if rec.Seq > lastSeq {
 			lastSeq = rec.Seq
 		}
 	}
-	if lastSeq == 0 {
-		if head, err := traceHeadSeq(traceCityRuntimeDir(cityPath)); err == nil {
-			lastSeq = head
-		}
-	}
+	return lastSeq, nil
+}
+
+func followTraceTail(rootDir string, filter TraceFilter, lastSeq uint64, stdout, stderr io.Writer) int {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
 		filter.SeqAfter = lastSeq
-		next, err := ReadTraceRecords(traceCityRuntimeDir(cityPath), filter)
+		next, err := ReadTraceRecords(rootDir, filter)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
 			return 1
 		}
-		for _, rec := range next {
-			if err := writeTraceTailRecord(stdout, rec); err != nil {
-				fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
-				return 1
-			}
-			if rec.Seq > lastSeq {
-				lastSeq = rec.Seq
-			}
+		nextSeq, err := writeTraceTailRecords(stdout, next)
+		if err != nil {
+			fmt.Fprintf(stderr, "gc trace tail: %v\n", err) //nolint:errcheck
+			return 1
+		}
+		if nextSeq > lastSeq {
+			lastSeq = nextSeq
 		}
 	}
 	return 0
@@ -575,6 +606,20 @@ func traceStatusMaybeRemote(cityPath string) (traceStatusJSON, error) {
 func applyTraceControlLocal(cityPath string, req traceControlRequest) (*traceStatusJSON, string, error) {
 	store := newSessionReconcilerTraceArmStore(cityPath)
 	now := time.Now().UTC()
+	req = normalizeTraceControlRequest(req)
+	switch req.Action {
+	case "start":
+		return applyTraceStartLocal(cityPath, store, req, now)
+	case "stop":
+		return applyTraceStopLocal(cityPath, store, req, now)
+	case "status":
+		return traceStatusLocal(cityPath)
+	default:
+		return nil, "", fmt.Errorf("unsupported action %q", req.Action)
+	}
+}
+
+func normalizeTraceControlRequest(req traceControlRequest) traceControlRequest {
 	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
 	if req.ScopeType == "" {
 		req.ScopeType = TraceArmScopeTemplate
@@ -585,55 +630,54 @@ func applyTraceControlLocal(cityPath string, req traceControlRequest) (*traceSta
 	if req.Level == "" {
 		req.Level = TraceModeDetail
 	}
-	switch req.Action {
-	case "start":
-		dur, err := time.ParseDuration(req.For)
-		if err != nil {
-			return nil, "", err
-		}
-		if dur <= 0 {
-			return nil, "", fmt.Errorf("duration must be > 0")
-		}
-		arm := TraceArm{
-			ScopeType:      req.ScopeType,
-			ScopeValue:     normalizedTraceTemplate(req.ScopeValue),
-			Source:         req.Source,
-			Level:          req.Level,
-			ArmedAt:        now,
-			ExpiresAt:      now.Add(dur),
-			LastExtendedAt: now,
-			TriggerReason:  req.TriggerReason,
-			ActorKind:      req.ActorKind,
-			ActorUser:      req.ActorUser,
-			ActorHost:      req.ActorHost,
-			ActorPID:       req.ActorPID,
-			CommandSummary: req.CommandSummary,
-			UpdatedAt:      now,
-		}
-		if !req.RequestedAt.IsZero() {
-			arm.RequestedAt = &req.RequestedAt
-		}
-		state, err := store.upsertArm(arm)
-		if err != nil {
-			return nil, "", err
-		}
-		status := traceStatusFromState(cityPath, state, now)
-		return &status, fmt.Sprintf("armed %s %s for %s", req.Source, arm.ScopeValue, dur.Round(time.Second)), nil
-	case "stop":
-		state, err := store.remove(req.ScopeType, normalizedTraceTemplate(req.ScopeValue), req.All)
-		if err != nil {
-			return nil, "", err
-		}
-		status := traceStatusFromState(cityPath, state, now)
-		if req.All {
-			return &status, fmt.Sprintf("cleared trace arms for %s", req.ScopeValue), nil
-		}
-		return &status, fmt.Sprintf("cleared manual trace arm for %s", req.ScopeValue), nil
-	case "status":
-		return traceStatusLocal(cityPath)
-	default:
-		return nil, "", fmt.Errorf("unsupported action %q", req.Action)
+	return req
+}
+
+func applyTraceStartLocal(cityPath string, store *SessionReconcilerTraceArmStore, req traceControlRequest, now time.Time) (*traceStatusJSON, string, error) {
+	dur, err := time.ParseDuration(req.For)
+	if err != nil {
+		return nil, "", err
 	}
+	if dur <= 0 {
+		return nil, "", fmt.Errorf("duration must be > 0")
+	}
+	arm := TraceArm{
+		ScopeType:      req.ScopeType,
+		ScopeValue:     normalizedTraceTemplate(req.ScopeValue),
+		Source:         req.Source,
+		Level:          req.Level,
+		ArmedAt:        now,
+		ExpiresAt:      now.Add(dur),
+		LastExtendedAt: now,
+		TriggerReason:  req.TriggerReason,
+		ActorKind:      req.ActorKind,
+		ActorUser:      req.ActorUser,
+		ActorHost:      req.ActorHost,
+		ActorPID:       req.ActorPID,
+		CommandSummary: req.CommandSummary,
+		UpdatedAt:      now,
+	}
+	if !req.RequestedAt.IsZero() {
+		arm.RequestedAt = &req.RequestedAt
+	}
+	state, err := store.upsertArm(arm)
+	if err != nil {
+		return nil, "", err
+	}
+	status := traceStatusFromState(cityPath, state, now)
+	return &status, fmt.Sprintf("armed %s %s for %s", req.Source, arm.ScopeValue, dur.Round(time.Second)), nil
+}
+
+func applyTraceStopLocal(cityPath string, store *SessionReconcilerTraceArmStore, req traceControlRequest, now time.Time) (*traceStatusJSON, string, error) {
+	state, err := store.remove(req.ScopeType, normalizedTraceTemplate(req.ScopeValue), req.All)
+	if err != nil {
+		return nil, "", err
+	}
+	status := traceStatusFromState(cityPath, state, now)
+	if req.All {
+		return &status, fmt.Sprintf("cleared trace arms for %s", req.ScopeValue), nil
+	}
+	return &status, fmt.Sprintf("cleared manual trace arm for %s", req.ScopeValue), nil
 }
 
 func traceStatusLocal(cityPath string) (*traceStatusJSON, string, error) {

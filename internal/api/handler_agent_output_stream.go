@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2/sse"
+	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/worker"
 )
 
@@ -33,29 +34,13 @@ func (s *Server) handleAgentOutputStream(w http.ResponseWriter, r *http.Request,
 	}
 
 	// Try session log streaming first, fall back to peek polling.
-	workDir := s.resolveAgentWorkDir(agentCfg, name)
-	provider := strings.TrimSpace(agentCfg.Provider)
-	if provider == "" {
-		provider = strings.TrimSpace(cfg.Workspace.Provider)
+	transcriptState, resolveLogPath, err := s.agentOutputTranscript(name, agentCfg)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
-	var logPath string
-	resolveLogPath := func() string { return "" }
-	if workDir != "" {
-		transcriptState, err := s.resolveAgentTranscript(name, agentCfg)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
-			return
-		}
-		provider = transcriptState.provider
-		logPath = transcriptState.path
-		resolveLogPath = func() string {
-			resolved, err := s.resolveAgentTranscript(name, agentCfg)
-			if err != nil {
-				return ""
-			}
-			return resolved.path
-		}
-	}
+	provider := transcriptState.provider
+	logPath := transcriptState.path
 
 	handle := s.agentWorkerHandle(name, cfg)
 	running, _ := workerHandleRunning(r.Context(), handle)
@@ -88,6 +73,106 @@ func (s *Server) handleAgentOutputStream(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+func (s *Server) agentOutputTranscript(name string, agentCfg config.Agent) (*agentTranscriptState, func() string, error) {
+	state, err := s.resolveAgentTranscript(name, agentCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if state.workDir == "" {
+		return state, nil, nil
+	}
+	return state, func() string {
+		resolved, err := s.resolveAgentTranscript(name, agentCfg)
+		if err != nil {
+			return ""
+		}
+		return resolved.path
+	}, nil
+}
+
+type agentLogSnapshot struct {
+	turns []outputTurn
+	uuid  []string
+}
+
+func refreshAgentLogPath(currentPath *string, resolvePath func() string, watcher *logFileWatcher) bool {
+	if resolvePath != nil {
+		if resolvedPath := strings.TrimSpace(resolvePath()); resolvedPath != "" && resolvedPath != *currentPath {
+			*currentPath = resolvedPath
+			watcher.UpdatePath(*currentPath)
+		}
+	}
+	return *currentPath != ""
+}
+
+func (s *Server) loadAgentLogSnapshot(path, provider string, lastSize int64) (*agentLogSnapshot, int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	currentSize := info.Size()
+	if currentSize == lastSize {
+		return nil, currentSize, nil
+	}
+	factory, err := s.workerFactory(s.state.CityBeadStore())
+	if err != nil {
+		return nil, currentSize, err
+	}
+	transcript, err := factory.ReadTranscript(worker.TranscriptRequest{
+		Provider:        provider,
+		TranscriptPath:  path,
+		TailCompactions: 1,
+	})
+	if err != nil {
+		return nil, currentSize, err
+	}
+	snapshot := &agentLogSnapshot{
+		turns: make([]outputTurn, 0, len(transcript.Session.Messages)),
+		uuid:  make([]string, 0, len(transcript.Session.Messages)),
+	}
+	for _, entry := range transcript.Session.Messages {
+		turn := entryToTurn(entry)
+		if turn.Text == "" {
+			continue
+		}
+		snapshot.turns = append(snapshot.turns, turn)
+		snapshot.uuid = append(snapshot.uuid, entry.UUID)
+	}
+	return snapshot, currentSize, nil
+}
+
+func selectNewAgentTurns(snapshot *agentLogSnapshot, lastSentUUID string, sentUUIDs map[string]struct{}) []outputTurn {
+	if snapshot == nil || len(snapshot.turns) == 0 {
+		return nil
+	}
+	if lastSentUUID == "" {
+		return snapshot.turns
+	}
+	for i, uuid := range snapshot.uuid {
+		if uuid == lastSentUUID {
+			return snapshot.turns[i+1:]
+		}
+	}
+	log.Printf("agent stream: cursor %s lost, emitting only new turns", lastSentUUID)
+	var toSend []outputTurn
+	for i, uuid := range snapshot.uuid {
+		if _, seen := sentUUIDs[uuid]; !seen {
+			toSend = append(toSend, snapshot.turns[i])
+		}
+	}
+	return toSend
+}
+
+func recordAgentLogCursor(snapshot *agentLogSnapshot, lastSentUUID *string, sentUUIDs map[string]struct{}) {
+	if snapshot == nil || len(snapshot.uuid) == 0 {
+		return
+	}
+	*lastSentUUID = snapshot.uuid[len(snapshot.uuid)-1]
+	for _, uuid := range snapshot.uuid {
+		sentUUIDs[uuid] = struct{}{}
+	}
+}
+
 // streamSessionLog polls a session log file and emits new turns as SSE events.
 // Uses file size tracking to skip re-reads when the file hasn't grown, and
 // UUID-based cursor to correctly identify new turns after DAG resolution.
@@ -113,89 +198,16 @@ func (s *Server) streamSessionLog(
 	}
 
 	readAndEmit := func() bool {
-		if resolvePath != nil {
-			if resolvedPath := strings.TrimSpace(resolvePath()); resolvedPath != "" && resolvedPath != currentPath {
-				currentPath = resolvedPath
-				lw.UpdatePath(currentPath)
-			}
-		}
-		if currentPath == "" {
+		if !refreshAgentLogPath(&currentPath, resolvePath, lw) {
 			return false
 		}
-
-		info, err := os.Stat(currentPath)
-		if err != nil {
+		snapshot, currentSize, err := s.loadAgentLogSnapshot(currentPath, provider, lastSize)
+		if err != nil || snapshot == nil {
 			return false
 		}
-		currentSize := info.Size()
-		if currentSize == lastSize {
-			return false
-		}
-
-		// Use tail=1 (last compaction segment) to limit parsing scope.
-		factory, err := s.workerFactory(s.state.CityBeadStore())
-		if err != nil {
-			return false
-		}
-		transcript, err := factory.ReadTranscript(worker.TranscriptRequest{
-			Provider:        provider,
-			TranscriptPath:  currentPath,
-			TailCompactions: 1,
-		})
-		if err != nil {
-			return false
-		}
-		sess := transcript.Session
 		lastSize = currentSize
-
-		turns := make([]outputTurn, 0, len(sess.Messages))
-		uuids := make([]string, 0, len(sess.Messages))
-		for _, e := range sess.Messages {
-			turn := entryToTurn(e)
-			if turn.Text == "" {
-				continue
-			}
-			turns = append(turns, turn)
-			uuids = append(uuids, e.UUID)
-		}
-		if len(turns) == 0 {
-			return false
-		}
-
-		var toSend []outputTurn
-
-		if lastSentUUID == "" {
-			// First emission: send everything.
-			toSend = turns
-		} else {
-			found := false
-			for i, uuid := range uuids {
-				if uuid == lastSentUUID {
-					toSend = turns[i+1:]
-					found = true
-					break
-				}
-			}
-			if !found {
-				// Cursor lost (DAG rewrite, compaction). Instead of
-				// re-syncing from the beginning (which causes duplicate/
-				// out-of-order messages on the client), emit only turns
-				// we haven't previously sent.
-				log.Printf("agent stream: cursor %s lost, emitting only new turns", lastSentUUID)
-				for i, uuid := range uuids {
-					if _, seen := sentUUIDs[uuid]; !seen {
-						toSend = append(toSend, turns[i])
-					}
-				}
-			}
-		}
-
-		// Track all current UUIDs so cursor-lost can filter correctly.
-		lastSentUUID = uuids[len(uuids)-1]
-		for _, uuid := range uuids {
-			sentUUIDs[uuid] = struct{}{}
-		}
-
+		toSend := selectNewAgentTurns(snapshot, lastSentUUID, sentUUIDs)
+		recordAgentLogCursor(snapshot, &lastSentUUID, sentUUIDs)
 		if len(toSend) == 0 {
 			return false
 		}
@@ -230,55 +242,65 @@ func (s *Server) streamPeekOutput(ctx context.Context, w http.ResponseWriter, na
 	var lastOutput string
 	var seq uint64
 
-	emitPeek := func() {
-		running, err := workerHandleRunning(ctx, handle)
-		if err != nil || !running {
-			return
-		}
-		output, err := handle.Peek(ctx, 100)
-		if err != nil || output == lastOutput {
-			return
-		}
-		lastOutput = output
-		seq++
-
-		turns := []outputTurn{}
-		if output != "" {
-			turns = append(turns, outputTurn{Role: "output", Text: output})
-		}
-		data, err := json.Marshal(agentOutputResponse{
-			Agent:  name,
-			Format: "text",
-			Turns:  turns,
-		})
-		if err != nil {
-			return
-		}
-		fmt.Fprintf(w, "event: turn\nid: %d\ndata: %s\n\n", seq, data) //nolint:errcheck
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			_ = err
-		}
-	}
-
 	// Emit initial state immediately.
-	emitPeek()
+	emitAgentPeekOutput(ctx, w, name, handle, &lastOutput, &seq)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
-			emitPeek()
+			emitAgentPeekOutput(ctx, w, name, handle, &lastOutput, &seq)
 		case _, ok := <-wake:
 			if !ok {
 				wake = nil
 				continue
 			}
-			emitPeek()
+			emitAgentPeekOutput(ctx, w, name, handle, &lastOutput, &seq)
 		case <-keepalive.C:
 			writeSSEComment(w)
 		}
 	}
+}
+
+func emitAgentPeekOutput(ctx context.Context, w http.ResponseWriter, name string, handle agentPeekHandle, lastOutput *string, seq *uint64) {
+	output, ok := pollAgentOutput(ctx, handle, *lastOutput)
+	if !ok {
+		return
+	}
+	*lastOutput = output
+	(*seq)++
+	data, err := json.Marshal(agentOutputResponse{
+		Agent:  name,
+		Format: "text",
+		Turns:  peekOutputTurns(output),
+	})
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "event: turn\nid: %d\ndata: %s\n\n", *seq, data) //nolint:errcheck
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		_ = err
+	}
+}
+
+func pollAgentOutput(ctx context.Context, handle agentPeekHandle, lastOutput string) (string, bool) {
+	running, err := workerHandleRunning(ctx, handle)
+	if err != nil || !running {
+		return "", false
+	}
+	output, err := handle.Peek(ctx, 100)
+	if err != nil || output == lastOutput {
+		return "", false
+	}
+	return output, true
+}
+
+func peekOutputTurns(output string) []outputTurn {
+	if output == "" {
+		return []outputTurn{}
+	}
+	return []outputTurn{{Role: "output", Text: output}}
 }
 
 func (s *Server) streamSessionLogHuma(
@@ -307,81 +329,16 @@ func (s *Server) streamSessionLogHuma(
 	}
 
 	readAndEmit := func() bool {
-		if resolvePath != nil {
-			if resolvedPath := strings.TrimSpace(resolvePath()); resolvedPath != "" && resolvedPath != currentPath {
-				currentPath = resolvedPath
-				lw.UpdatePath(currentPath)
-			}
-		}
-		if currentPath == "" {
+		if !refreshAgentLogPath(&currentPath, resolvePath, lw) {
 			return false
 		}
-
-		info, err := os.Stat(currentPath)
-		if err != nil {
+		snapshot, currentSize, err := s.loadAgentLogSnapshot(currentPath, provider, lastSize)
+		if err != nil || snapshot == nil {
 			return false
 		}
-		currentSize := info.Size()
-		if currentSize == lastSize {
-			return false
-		}
-
-		factory, err := s.workerFactory(s.state.CityBeadStore())
-		if err != nil {
-			return false
-		}
-		transcript, err := factory.ReadTranscript(worker.TranscriptRequest{
-			Provider:        provider,
-			TranscriptPath:  currentPath,
-			TailCompactions: 1,
-		})
-		if err != nil {
-			return false
-		}
-		sess := transcript.Session
 		lastSize = currentSize
-
-		turns := make([]outputTurn, 0, len(sess.Messages))
-		uuids := make([]string, 0, len(sess.Messages))
-		for _, entry := range sess.Messages {
-			turn := entryToTurn(entry)
-			if turn.Text == "" {
-				continue
-			}
-			turns = append(turns, turn)
-			uuids = append(uuids, entry.UUID)
-		}
-		if len(turns) == 0 {
-			return false
-		}
-
-		var toSend []outputTurn
-		if lastSentUUID == "" {
-			toSend = turns
-		} else {
-			found := false
-			for i, uuid := range uuids {
-				if uuid == lastSentUUID {
-					toSend = turns[i+1:]
-					found = true
-					break
-				}
-			}
-			if !found {
-				log.Printf("agent stream: cursor %s lost, emitting only new turns", lastSentUUID)
-				for i, uuid := range uuids {
-					if _, seen := sentUUIDs[uuid]; !seen {
-						toSend = append(toSend, turns[i])
-					}
-				}
-			}
-		}
-
-		lastSentUUID = uuids[len(uuids)-1]
-		for _, uuid := range uuids {
-			sentUUIDs[uuid] = struct{}{}
-		}
-
+		toSend := selectNewAgentTurns(snapshot, lastSentUUID, sentUUIDs)
+		recordAgentLogCursor(snapshot, &lastSentUUID, sentUUIDs)
 		if len(toSend) == 0 {
 			return false
 		}
@@ -413,21 +370,14 @@ func (s *Server) streamPeekOutputHuma(ctx context.Context, send sse.Sender, name
 	var seq int
 
 	emitPeek := func() {
-		running, err := workerHandleRunning(ctx, handle)
-		if err != nil || !running {
-			return
-		}
-		output, err := handle.Peek(ctx, 100)
-		if err != nil || output == lastOutput {
+		output, ok := pollAgentOutput(ctx, handle, lastOutput)
+		if !ok {
 			return
 		}
 		lastOutput = output
 		seq++
 
-		turns := []outputTurn{}
-		if output != "" {
-			turns = append(turns, outputTurn{Role: "output", Text: output})
-		}
+		turns := peekOutputTurns(output)
 		_ = send(sse.Message{ID: seq, Data: agentOutputResponse{
 			Agent:  name,
 			Format: "text",

@@ -84,10 +84,26 @@ func ShouldFallback(err error) bool {
 // generated typed client so CLI commands can route writes through the API
 // when a controller is running.
 type Client struct {
-	cw       *genclient.ClientWithResponses
-	cityName string // non-empty for city-scoped clients; passed to every per-city call
-	initErr  error  // set when NewClient failed to build the transport (malformed baseURL, etc.)
+	clientLookup
+	clientServiceMutations
+	clientCityMutations
+	clientAgentMutations
+	clientRigMutations
+	clientSessionMutations
 }
+
+type clientCore struct {
+	cw       *genclient.ClientWithResponses
+	cityName string
+	initErr  error
+}
+
+type clientLookup struct{ core *clientCore }
+type clientServiceMutations struct{ core *clientCore }
+type clientCityMutations struct{ core *clientCore }
+type clientAgentMutations struct{ core *clientCore }
+type clientRigMutations struct{ core *clientCore }
+type clientSessionMutations struct{ core *clientCore }
 
 const sessionMessageTimeout = 4 * time.Minute
 
@@ -137,21 +153,42 @@ func newClient(baseURL, cityName string) *Client {
 		// genclient.NewClient only returns errors for malformed URLs;
 		// the CLI hits this on misconfig — return a stub that errors on
 		// every method rather than panicking.
-		return &Client{initErr: &clientInitError{err: err}}
+		return newClientWithCore(&clientCore{initErr: &clientInitError{err: err}})
 	}
-	return &Client{cw: cw, cityName: cityName}
+	return newClientWithCore(&clientCore{cw: cw, cityName: cityName})
+}
+
+func newClientWithCore(core *clientCore) *Client {
+	return &Client{
+		clientLookup:           clientLookup{core: core},
+		clientServiceMutations: clientServiceMutations{core: core},
+		clientCityMutations:    clientCityMutations{core: core},
+		clientAgentMutations:   clientAgentMutations{core: core},
+		clientRigMutations:     clientRigMutations{core: core},
+		clientSessionMutations: clientSessionMutations{core: core},
+	}
+}
+
+func (c *clientCore) requireInitialized() error {
+	if c == nil {
+		return errClientUninitialized
+	}
+	if c.initErr != nil {
+		return c.initErr
+	}
+	if c.cw == nil {
+		return errClientUninitialized
+	}
+	return nil
 }
 
 // requireCityScope reports an error if the client was constructed as a
 // supervisor-scope client (empty cityName) but a per-city method was called.
 // Centralizes the check so silent `/v0/city//...` request construction is
 // impossible.
-func (c *Client) requireCityScope() error {
-	if c.initErr != nil {
-		return c.initErr
-	}
-	if c.cw == nil {
-		return errClientUninitialized
+func (c *clientCore) requireCityScope() error {
+	if err := c.requireInitialized(); err != nil {
+		return err
 	}
 	if c.cityName == "" {
 		return fmt.Errorf("api: per-city call requires NewCityScopedClient; use NewCityScopedClient(baseURL, cityName)")
@@ -162,14 +199,11 @@ func (c *Client) requireCityScope() error {
 // --- Lookup methods ---
 
 // ListCities fetches the current set of cities managed by the supervisor.
-func (c *Client) ListCities() ([]CityInfo, error) {
-	if c.initErr != nil {
-		return nil, c.initErr
+func (c *clientLookup) ListCities() ([]CityInfo, error) {
+	if err := c.core.requireInitialized(); err != nil {
+		return nil, err
 	}
-	if c.cw == nil {
-		return nil, errClientUninitialized
-	}
-	resp, err := c.cw.GetV0CitiesWithResponse(context.Background())
+	resp, err := c.core.cw.GetV0CitiesWithResponse(context.Background())
 	if err != nil {
 		return nil, &connError{err: fmt.Errorf("request failed: %w", err)}
 	}
@@ -191,11 +225,11 @@ func (c *Client) ListCities() ([]CityInfo, error) {
 }
 
 // ListServices fetches the current workspace service statuses.
-func (c *Client) ListServices() ([]workspacesvc.Status, error) {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientLookup) ListServices() ([]workspacesvc.Status, error) {
+	if err := c.core.requireCityScope(); err != nil {
 		return nil, err
 	}
-	resp, err := c.cw.GetV0CityByCityNameServicesWithResponse(context.Background(), c.cityName)
+	resp, err := c.core.cw.GetV0CityByCityNameServicesWithResponse(context.Background(), c.core.cityName)
 	if err != nil {
 		return nil, &connError{err: fmt.Errorf("request failed: %w", err)}
 	}
@@ -217,11 +251,11 @@ func (c *Client) ListServices() ([]workspacesvc.Status, error) {
 }
 
 // GetService fetches one current workspace service status.
-func (c *Client) GetService(name string) (workspacesvc.Status, error) {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientLookup) GetService(name string) (workspacesvc.Status, error) {
+	if err := c.core.requireCityScope(); err != nil {
 		return workspacesvc.Status{}, err
 	}
-	resp, err := c.cw.GetV0CityByCityNameServiceByNameWithResponse(context.Background(), c.cityName, name)
+	resp, err := c.core.cw.GetV0CityByCityNameServiceByNameWithResponse(context.Background(), c.core.cityName, name)
 	if err != nil {
 		return workspacesvc.Status{}, &connError{err: fmt.Errorf("request failed: %w", err)}
 	}
@@ -240,96 +274,96 @@ func (c *Client) GetService(name string) (workspacesvc.Status, error) {
 // --- Mutation methods ---
 
 // RestartService restarts a service via POST /v0/service/{name}/restart.
-func (c *Client) RestartService(name string) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientServiceMutations) RestartService(name string) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
-	resp, err := c.cw.PostV0CityByCityNameServiceByNameRestartWithResponse(context.Background(), c.cityName, name, nil)
+	resp, err := c.core.cw.PostV0CityByCityNameServiceByNameRestartWithResponse(context.Background(), c.core.cityName, name, nil)
 	return checkMutation(resp, err)
 }
 
 // SuspendCity suspends the city via PATCH /v0/city.
-func (c *Client) SuspendCity() error { return c.patchCity(true) }
+func (c *clientCityMutations) SuspendCity() error { return c.patchCity(true) }
 
 // ResumeCity resumes the city via PATCH /v0/city.
-func (c *Client) ResumeCity() error { return c.patchCity(false) }
+func (c *clientCityMutations) ResumeCity() error { return c.patchCity(false) }
 
-func (c *Client) patchCity(suspend bool) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientCityMutations) patchCity(suspend bool) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
-	resp, err := c.cw.PatchV0CityByCityNameWithResponse(context.Background(), c.cityName, nil, genclient.PatchV0CityByCityNameJSONRequestBody{Suspended: &suspend})
+	resp, err := c.core.cw.PatchV0CityByCityNameWithResponse(context.Background(), c.core.cityName, nil, genclient.PatchV0CityByCityNameJSONRequestBody{Suspended: &suspend})
 	return checkMutation(resp, err)
 }
 
 // SuspendAgent suspends an agent via POST /v0/agent/{base}/{action} (or
 // the qualified form /agent/{dir}/{base}/{action}). Name can be
 // qualified (e.g. "myrig/worker") — the client picks the right route.
-func (c *Client) SuspendAgent(name string) error {
+func (c *clientAgentMutations) SuspendAgent(name string) error {
 	return c.postAgentAction(name, "suspend")
 }
 
 // ResumeAgent resumes an agent via POST /v0/agent/{base}/{action} (or
 // the qualified form).
-func (c *Client) ResumeAgent(name string) error {
+func (c *clientAgentMutations) ResumeAgent(name string) error {
 	return c.postAgentAction(name, "resume")
 }
 
-func (c *Client) postAgentAction(name, action string) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientAgentMutations) postAgentAction(name, action string) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
 	// Agents can be addressed unqualified or rig-qualified. The server
 	// exposes a distinct route for each shape — no trailing-path
 	// wildcard, no client-side path-rewriting shim.
 	if dir, base, ok := strings.Cut(name, "/"); ok {
-		resp, err := c.cw.PostV0CityByCityNameAgentByDirByBaseByActionWithResponse(
-			context.Background(), c.cityName, dir, base,
+		resp, err := c.core.cw.PostV0CityByCityNameAgentByDirByBaseByActionWithResponse(
+			context.Background(), c.core.cityName, dir, base,
 			genclient.PostV0CityByCityNameAgentByDirByBaseByActionParamsAction(action), nil)
 		return checkMutation(resp, err)
 	}
-	resp, err := c.cw.PostV0CityByCityNameAgentByBaseByActionWithResponse(
-		context.Background(), c.cityName, name,
+	resp, err := c.core.cw.PostV0CityByCityNameAgentByBaseByActionWithResponse(
+		context.Background(), c.core.cityName, name,
 		genclient.PostV0CityByCityNameAgentByBaseByActionParamsAction(action), nil)
 	return checkMutation(resp, err)
 }
 
 // SuspendRig suspends a rig via POST /v0/rig/{name}/suspend.
-func (c *Client) SuspendRig(name string) error { return c.postRigAction(name, "suspend") }
+func (c *clientRigMutations) SuspendRig(name string) error { return c.postRigAction(name, "suspend") }
 
 // ResumeRig resumes a rig via POST /v0/rig/{name}/resume.
-func (c *Client) ResumeRig(name string) error { return c.postRigAction(name, "resume") }
+func (c *clientRigMutations) ResumeRig(name string) error { return c.postRigAction(name, "resume") }
 
 // RestartRig restarts a rig via POST /v0/rig/{name}/restart.
 // Kills all agents in the rig; the reconciler restarts them.
-func (c *Client) RestartRig(name string) error { return c.postRigAction(name, "restart") }
+func (c *clientRigMutations) RestartRig(name string) error { return c.postRigAction(name, "restart") }
 
-func (c *Client) postRigAction(name, action string) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientRigMutations) postRigAction(name, action string) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
-	resp, err := c.cw.PostV0CityByCityNameRigByNameByActionWithResponse(context.Background(), c.cityName, name, action, nil)
+	resp, err := c.core.cw.PostV0CityByCityNameRigByNameByActionWithResponse(context.Background(), c.core.cityName, name, action, nil)
 	return checkMutation(resp, err)
 }
 
 // KillSession force-kills a session via POST /v0/session/{id}/kill.
-func (c *Client) KillSession(id string) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientSessionMutations) KillSession(id string) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
-	resp, err := c.cw.PostV0CityByCityNameSessionByIdKillWithResponse(context.Background(), c.cityName, id, nil)
+	resp, err := c.core.cw.PostV0CityByCityNameSessionByIdKillWithResponse(context.Background(), c.core.cityName, id, nil)
 	return checkMutation(resp, err)
 }
 
 // SendSessionMessage delivers a message to a session via the compatibility
 // POST /v0/city/{cityName}/session/{id}/messages endpoint.
-func (c *Client) SendSessionMessage(id, message string) error {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientSessionMutations) SendSessionMessage(id, message string) error {
+	if err := c.core.requireCityScope(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionMessageTimeout)
 	defer cancel()
-	resp, err := c.cw.SendSessionMessageWithResponse(ctx, c.cityName, id, nil, genclient.SendSessionMessageJSONRequestBody{
+	resp, err := c.core.cw.SendSessionMessageWithResponse(ctx, c.core.cityName, id, nil, genclient.SendSessionMessageJSONRequestBody{
 		Message: message,
 	})
 	return checkMutation(resp, err)
@@ -337,8 +371,8 @@ func (c *Client) SendSessionMessage(id, message string) error {
 
 // SubmitSession sends a semantic submit request to a session. The id may
 // be either a bead ID or a resolvable session alias/name.
-func (c *Client) SubmitSession(id, message string, intent session.SubmitIntent) (SessionSubmitResponse, error) {
-	if err := c.requireCityScope(); err != nil {
+func (c *clientSessionMutations) SubmitSession(id, message string, intent session.SubmitIntent) (SessionSubmitResponse, error) {
+	if err := c.core.requireCityScope(); err != nil {
 		return SessionSubmitResponse{}, err
 	}
 	body := genclient.SubmitSessionJSONRequestBody{Message: message}
@@ -346,7 +380,7 @@ func (c *Client) SubmitSession(id, message string, intent session.SubmitIntent) 
 		i := genclient.SubmitIntent(intent)
 		body.Intent = &i
 	}
-	resp, err := c.cw.SubmitSessionWithResponse(context.Background(), c.cityName, id, nil, body)
+	resp, err := c.core.cw.SubmitSessionWithResponse(context.Background(), c.core.cityName, id, nil, body)
 	if err != nil {
 		return SessionSubmitResponse{}, &connError{err: fmt.Errorf("request failed: %w", err)}
 	}
@@ -440,15 +474,7 @@ func apiErrorFromResponse(status int, pd *genclient.ErrorModel) error {
 	if status >= 200 && status < 300 {
 		return nil
 	}
-	var detail, title string
-	if pd != nil {
-		if pd.Detail != nil {
-			detail = *pd.Detail
-		}
-		if pd.Title != nil {
-			title = *pd.Title
-		}
-	}
+	detail, title := problemDetailAndTitle(pd)
 	if strings.HasPrefix(detail, "read_only") {
 		msg := detail
 		if msg == "" {
@@ -463,6 +489,19 @@ func apiErrorFromResponse(status int, pd *genclient.ErrorModel) error {
 		return fmt.Errorf("API error: %s", title)
 	}
 	return fmt.Errorf("API returned %d", status)
+}
+
+func problemDetailAndTitle(pd *genclient.ErrorModel) (detail, title string) {
+	if pd == nil {
+		return "", ""
+	}
+	if pd.Detail != nil {
+		detail = *pd.Detail
+	}
+	if pd.Title != nil {
+		title = *pd.Title
+	}
+	return detail, title
 }
 
 // cityInfoFromGen copies the generated CityInfo (which uses pointer

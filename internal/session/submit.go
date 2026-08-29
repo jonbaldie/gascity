@@ -90,30 +90,42 @@ func (m *Manager) submit(ctx context.Context, id, message, resumeCommand string,
 		if err != nil {
 			return err
 		}
-		switch intent {
-		case SubmitIntentFollowUp:
-			if !m.supportsFollowUpLocked(b) {
-				return ErrInteractionUnsupported
-			}
-			if State(b.Metadata["state"]) == StateSuspended || !m.sp.IsRunning(sessName) {
-				return m.sendLocked(ctx, id, b, sessName, message, resumeCommand, hints, true)
-			}
-			if err := m.pendingInteractionLocked(sessName); err != nil {
-				return err
-			}
-			if err := m.enqueueDeferredSubmitLocked(b, sessName, message); err != nil {
-				return err
-			}
-			outcome.Queued = true
-			return nil
-		case SubmitIntentInterruptNow:
-			return m.interruptAndSubmitLocked(ctx, id, b, sessName, message, resumeCommand, hints)
-		default:
-			resuming := State(b.Metadata["state"]) == StateSuspended || !m.sp.IsRunning(sessName)
-			return m.sendLocked(ctx, id, b, sessName, message, resumeCommand, hints, usesImmediateDefaultSubmit(b, resuming))
-		}
+		return m.submitLocked(ctx, id, b, sessName, message, resumeCommand, hints, intent, &outcome)
 	})
 	return outcome, err
+}
+
+func (m *Manager) submitLocked(
+	ctx context.Context,
+	id string,
+	b beads.Bead,
+	sessName, message, resumeCommand string,
+	hints runtime.Config,
+	intent SubmitIntent,
+	outcome *SubmitOutcome,
+) error {
+	switch intent {
+	case SubmitIntentFollowUp:
+		if !m.supportsFollowUpLocked(b) {
+			return ErrInteractionUnsupported
+		}
+		if State(b.Metadata["state"]) == StateSuspended || !m.sp.IsRunning(sessName) {
+			return m.sendLocked(ctx, id, b, sessName, message, resumeCommand, hints, true)
+		}
+		if err := m.pendingInteractionLocked(sessName); err != nil {
+			return err
+		}
+		if err := m.enqueueDeferredSubmitLocked(b, sessName, message); err != nil {
+			return err
+		}
+		outcome.Queued = true
+		return nil
+	case SubmitIntentInterruptNow:
+		return m.interruptAndSubmitLocked(ctx, id, b, sessName, message, resumeCommand, hints)
+	default:
+		resuming := State(b.Metadata["state"]) == StateSuspended || !m.sp.IsRunning(sessName)
+		return m.sendLocked(ctx, id, b, sessName, message, resumeCommand, hints, usesImmediateDefaultSubmit(b, resuming))
+	}
 }
 
 func (m *Manager) supportsFollowUpLocked(b beads.Bead) bool {
@@ -135,16 +147,10 @@ func (m *Manager) interruptAndSubmitLocked(ctx context.Context, id string, b bea
 	if err := m.waitForInterruptIdleLocked(ctx, b, sessName); err != nil {
 		// Idle wait failed (e.g. timeout). Fall back to hard
 		// restart so the session isn't left in limbo.
-		if stopErr := m.sp.Stop(sessName); stopErr != nil {
-			return fmt.Errorf("stopping session after idle timeout: %w", stopErr)
-		}
-		return m.restartAndSendLocked(ctx, id, b, sessName, message, resumeCommand, hints)
+		return m.restartAfterInterruptFailure(ctx, id, b, sessName, message, resumeCommand, hints, "idle timeout")
 	}
 	if err := m.waitForInterruptBoundaryLocked(ctx, b, sessName, interruptStartedAt); err != nil {
-		if stopErr := m.sp.Stop(sessName); stopErr != nil {
-			return fmt.Errorf("stopping session after interrupt boundary timeout: %w", stopErr)
-		}
-		return m.restartAndSendLocked(ctx, id, b, sessName, message, resumeCommand, hints)
+		return m.restartAfterInterruptFailure(ctx, id, b, sessName, message, resumeCommand, hints, "interrupt boundary timeout")
 	}
 	if err := m.resetInterruptedTurnLocked(ctx, b, sessName); err != nil {
 		return err
@@ -155,6 +161,20 @@ func (m *Manager) interruptAndSubmitLocked(ctx context.Context, id string, b bea
 		}
 	}
 	return m.sendLocked(ctx, id, b, sessName, message, resumeCommand, hints, true)
+}
+
+func (m *Manager) restartAfterInterruptFailure(
+	ctx context.Context,
+	id string,
+	b beads.Bead,
+	sessName, message, resumeCommand string,
+	hints runtime.Config,
+	reason string,
+) error {
+	if err := m.sp.Stop(sessName); err != nil {
+		return fmt.Errorf("stopping session after %s: %w", reason, err)
+	}
+	return m.restartAndSendLocked(ctx, id, b, sessName, message, resumeCommand, hints)
 }
 
 func (m *Manager) restartAndSendLocked(ctx context.Context, id string, b beads.Bead, sessName, message, resumeCommand string, hints runtime.Config) error {
@@ -417,9 +437,11 @@ func (m *Manager) enqueueDeferredSubmitLocked(b beads.Bead, sessName, message st
 		ContinuationEpoch: strings.TrimSpace(b.Metadata["continuation_epoch"]),
 		Source:            "session",
 		Message:           message,
-		CreatedAt:         now,
-		DeliverAfter:      now,
-		ExpiresAt:         now.Add(defaultQueuedSubmitTTL),
+		ItemSchedule: nudgequeue.ItemSchedule{
+			CreatedAt:    now,
+			DeliverAfter: now,
+			ExpiresAt:    now.Add(defaultQueuedSubmitTTL),
+		},
 	}
 	if err := nudgequeue.WithState(m.cityPath, func(state *nudgequeue.State) error {
 		state.Pending = append(state.Pending, item)

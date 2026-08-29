@@ -16,15 +16,27 @@ const maxOrdersFeedLimit = 500
 var orderFeedLogf = log.Printf
 
 type monitorFeedItemResponse struct {
-	ID                 string `json:"id"`
-	Type               string `json:"type"`
-	Status             string `json:"status"`
-	Title              string `json:"title"`
-	ScopeKind          string `json:"scope_kind"`
-	ScopeRef           string `json:"scope_ref"`
-	Target             string `json:"target"`
-	StartedAt          string `json:"started_at"`
-	UpdatedAt          string `json:"updated_at"`
+	monitorFeedIdentity
+	monitorFeedScope
+	monitorFeedLinks
+}
+
+type monitorFeedIdentity struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Title  string `json:"title"`
+}
+
+type monitorFeedScope struct {
+	ScopeKind string `json:"scope_kind"`
+	ScopeRef  string `json:"scope_ref"`
+	Target    string `json:"target"`
+	StartedAt string `json:"started_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type monitorFeedLinks struct {
 	BeadID             string `json:"bead_id,omitempty"`
 	DetailAvailable    bool   `json:"detail_available,omitempty"`
 	WorkflowID         string `json:"workflow_id,omitempty"`
@@ -64,6 +76,18 @@ type orderRunFeedResult struct {
 }
 
 func buildWorkflowRunProjections(state State, requestedScopeKind, requestedScopeRef, formulaNameFilter string) (workflowRunProjectionResult, error) {
+	return buildWorkflowRunProjectionsMode(state, requestedScopeKind, requestedScopeRef, formulaNameFilter, false)
+}
+
+// buildWorkflowRunProjectionsRootOnly builds workflow run projections using
+// only root beads and their open children. It intentionally skips per-root
+// closed-child lookups for speed, so status and UpdatedAt may lag behind
+// the full projection path.
+func buildWorkflowRunProjectionsRootOnly(state State, requestedScopeKind, requestedScopeRef string) (workflowRunProjectionResult, error) {
+	return buildWorkflowRunProjectionsMode(state, requestedScopeKind, requestedScopeRef, "", true)
+}
+
+func buildWorkflowRunProjectionsMode(state State, requestedScopeKind, requestedScopeRef, formulaNameFilter string, rootOnly bool) (workflowRunProjectionResult, error) {
 	stores := workflowStores(state)
 	projections := make([]workflowRunProjection, 0)
 	partialErrors := make([]string, 0)
@@ -75,96 +99,11 @@ func buildWorkflowRunProjections(state State, requestedScopeKind, requestedScope
 		if info.store == nil {
 			continue
 		}
-		openBeads, err := listActiveWorkflowProjectionBeads(info.store)
-		if err != nil {
-			if requestedScopeErr == nil && info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
-				requestedScopeErr = err
-			}
-			if includeAllForCity {
-				msg := info.ref + " store unavailable"
-				log.Printf("api: workflow run projection list failed for %s: %v", info.ref, err)
-				partialErrors = append(partialErrors, msg)
-			}
-			continue
-		}
-
-		openChildrenByRoot := make(map[string][]beads.Bead)
-		for _, bead := range openBeads {
-			rootID := strings.TrimSpace(bead.Metadata["gc.root_bead_id"])
-			if rootID == "" {
-				continue
-			}
-			openChildrenByRoot[rootID] = append(openChildrenByRoot[rootID], bead)
-		}
-
-		roots, err := info.store.List(beads.ListQuery{
-			Metadata: map[string]string{
-				"gc.kind":             "workflow",
-				"gc.formula_contract": "graph.v2",
-			},
-			IncludeClosed: true,
-		})
-		if err != nil {
-			log.Printf("api: workflow run projection closed-root list failed for %s: %v", info.ref, err)
-			roots = nil
-			for _, bead := range openBeads {
-				if isWorkflowRoot(bead) && strings.TrimSpace(bead.Metadata["gc.formula_contract"]) == "graph.v2" {
-					roots = append(roots, bead)
-				}
-			}
-			if includeAllForCity {
-				partialErrors = append(partialErrors, info.ref+" workflow history incomplete")
-			}
-		}
-
-		for _, bead := range roots {
-			if !isWorkflowRoot(bead) {
-				continue
-			}
-			if formulaNameFilter != "" && workflowFormulaName(bead) != formulaNameFilter {
-				continue
-			}
-
-			scopeKind, scopeRef := workflowProjectionScope(info, bead, cityScopeRef, requestedScopeKind, requestedScopeRef)
-			if !includeAllForCity && (scopeKind != requestedScopeKind || scopeRef != requestedScopeRef) {
-				continue
-			}
-
-			runBeads := append([]beads.Bead{bead}, openChildrenByRoot[bead.ID]...)
-			children, childErr := info.store.List(beads.ListQuery{
-				Metadata:      map[string]string{"gc.root_bead_id": bead.ID},
-				IncludeClosed: true,
-			})
-			if childErr != nil {
-				log.Printf("api: workflow run projection child list failed for %s root %s: %v", info.ref, bead.ID, childErr)
-				partialErrors = append(partialErrors, bead.ID+" workflow history incomplete")
-			} else {
-				seen := make(map[string]bool, len(runBeads))
-				for _, existing := range runBeads {
-					seen[existing.ID] = true
-				}
-				for _, child := range children {
-					if seen[child.ID] {
-						continue
-					}
-					runBeads = append(runBeads, child)
-				}
-			}
-			projection := workflowRunProjection{
-				WorkflowID:     resolvedWorkflowID(bead),
-				FormulaName:    workflowFormulaName(bead),
-				Title:          workflowProjectionTitle(bead),
-				Status:         normalizeMonitorStatus(aggregateWorkflowRunStatus(bead, runBeads)),
-				Target:         workflowProjectionTarget(bead),
-				StartedAt:      bead.CreatedAt,
-				UpdatedAt:      workflowProjectionUpdatedAt(runBeads),
-				ScopeKind:      scopeKind,
-				ScopeRef:       scopeRef,
-				RootBeadID:     bead.ID,
-				RootStoreRef:   info.ref,
-				AttachedBeadID: strings.TrimSpace(bead.Metadata["gc.source_bead_id"]),
-			}
-			projections = append(projections, projection)
+		storeResult := buildWorkflowProjectionsForStore(info, cityScopeRef, requestedScopeKind, requestedScopeRef, formulaNameFilter, includeAllForCity, rootOnly)
+		projections = append(projections, storeResult.projections...)
+		partialErrors = append(partialErrors, storeResult.partialErrors...)
+		if requestedScopeErr == nil {
+			requestedScopeErr = storeResult.requestedScopeErr
 		}
 	}
 
@@ -181,105 +120,124 @@ func buildWorkflowRunProjections(state State, requestedScopeKind, requestedScope
 	}, nil
 }
 
-// buildWorkflowRunProjectionsRootOnly builds workflow run projections using
-// only root beads and their open children.  It intentionally skips per-root
-// closed-child lookups for speed, so status and UpdatedAt may lag behind
-// the full projection path.  Use this for monitor/feed views where freshness
-// matters more than precision.
-func buildWorkflowRunProjectionsRootOnly(state State, requestedScopeKind, requestedScopeRef string) (workflowRunProjectionResult, error) {
-	stores := workflowStores(state)
-	projections := make([]workflowRunProjection, 0)
-	partialErrors := make([]string, 0)
-	cityScopeRef := workflowCityScopeRef(state.CityName())
-	includeAllForCity := requestedScopeKind == "city" && requestedScopeRef == cityScopeRef
-	var requestedScopeErr error
+type workflowStoreProjectionResult struct {
+	projections       []workflowRunProjection
+	partialErrors     []string
+	requestedScopeErr error
+}
 
-	for _, info := range stores {
-		if info.store == nil {
-			continue
+func buildWorkflowProjectionsForStore(info workflowStoreInfo, cityScopeRef, requestedScopeKind, requestedScopeRef, formulaNameFilter string, includeAllForCity, rootOnly bool) workflowStoreProjectionResult {
+	openBeads, result, ok := listWorkflowProjectionOpenBeads(info, requestedScopeKind, requestedScopeRef, includeAllForCity)
+	if !ok {
+		return result
+	}
+	openChildrenByRoot := groupWorkflowOpenChildren(openBeads)
+	roots, rootResult := listWorkflowProjectionRootState(info, openBeads, requestedScopeKind, requestedScopeRef, includeAllForCity, rootOnly)
+	result.requestedScopeErr = rootResult.requestedScopeErr
+	result.partialErrors = append(result.partialErrors, rootResult.partialErrors...)
+	for _, root := range roots {
+		projection, ok, partial := workflowProjectionForRoot(info, root, cityScopeRef, requestedScopeKind, requestedScopeRef, formulaNameFilter, includeAllForCity, rootOnly, openChildrenByRoot)
+		if ok {
+			result.projections = append(result.projections, projection)
 		}
-		openBeads, err := listActiveWorkflowProjectionBeads(info.store)
-		if err != nil {
-			if requestedScopeErr == nil && info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
-				requestedScopeErr = err
-			}
-			if includeAllForCity {
-				msg := info.ref + " store unavailable"
-				log.Printf("api: workflow root projection list failed for %s: %v", info.ref, err)
-				partialErrors = append(partialErrors, msg)
-			}
-			continue
-		}
+		result.partialErrors = append(result.partialErrors, partial...)
+	}
+	return result
+}
 
-		openChildrenByRoot := make(map[string][]beads.Bead)
-		for _, bead := range openBeads {
-			rootID := strings.TrimSpace(bead.Metadata["gc.root_bead_id"])
-			if rootID == "" {
-				continue
-			}
-			openChildrenByRoot[rootID] = append(openChildrenByRoot[rootID], bead)
-		}
+func listWorkflowProjectionOpenBeads(info workflowStoreInfo, requestedScopeKind, requestedScopeRef string, includeAllForCity bool) ([]beads.Bead, workflowStoreProjectionResult, bool) {
+	openBeads, err := listActiveWorkflowProjectionBeads(info.store)
+	if err == nil {
+		return openBeads, workflowStoreProjectionResult{}, true
+	}
+	result := workflowStoreProjectionResult{}
+	if info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
+		result.requestedScopeErr = err
+	}
+	if includeAllForCity {
+		result.partialErrors = []string{info.ref + " store unavailable"}
+		log.Printf("api: workflow run projection list failed for %s: %v", info.ref, err)
+	}
+	return nil, result, false
+}
 
-		roots, err := info.store.List(beads.ListQuery{
-			Metadata: map[string]string{
-				"gc.kind":             "workflow",
-				"gc.formula_contract": "graph.v2",
-			},
-			IncludeClosed: true,
-		})
-		if err != nil {
-			if requestedScopeErr == nil && info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
-				requestedScopeErr = err
-			}
-			log.Printf("api: workflow root projection closed-root list failed for %s: %v", info.ref, err)
-			roots = nil
-			for _, bead := range openBeads {
-				if isWorkflowRoot(bead) && strings.TrimSpace(bead.Metadata["gc.formula_contract"]) == "graph.v2" {
-					roots = append(roots, bead)
-				}
-			}
-			partialErrors = append(partialErrors, info.ref+" workflow history incomplete")
-		}
+func listWorkflowProjectionRootState(info workflowStoreInfo, openBeads []beads.Bead, requestedScopeKind, requestedScopeRef string, includeAllForCity, rootOnly bool) ([]beads.Bead, workflowStoreProjectionResult) {
+	roots, err := listWorkflowProjectionRoots(info.store, openBeads)
+	result := workflowStoreProjectionResult{}
+	if err == nil {
+		return roots, result
+	}
+	if rootOnly && info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
+		result.requestedScopeErr = err
+	}
+	log.Printf("api: workflow run projection closed-root list failed for %s: %v", info.ref, err)
+	if includeAllForCity || rootOnly {
+		result.partialErrors = []string{info.ref + " workflow history incomplete"}
+	}
+	return roots, result
+}
 
-		for _, root := range roots {
-			if !isWorkflowRoot(root) {
-				continue
-			}
-
-			scopeKind, scopeRef := workflowProjectionScope(info, root, cityScopeRef, requestedScopeKind, requestedScopeRef)
-			if !includeAllForCity && (scopeKind != requestedScopeKind || scopeRef != requestedScopeRef) {
-				continue
-			}
-
-			runBeads := append([]beads.Bead{root}, openChildrenByRoot[root.ID]...)
-			projections = append(projections, workflowRunProjection{
-				WorkflowID:     resolvedWorkflowID(root),
-				FormulaName:    workflowFormulaName(root),
-				Title:          workflowProjectionTitle(root),
-				Status:         normalizeMonitorStatus(aggregateWorkflowRunStatus(root, runBeads)),
-				Target:         workflowProjectionTarget(root),
-				StartedAt:      root.CreatedAt,
-				UpdatedAt:      workflowProjectionUpdatedAt(runBeads),
-				ScopeKind:      scopeKind,
-				ScopeRef:       scopeRef,
-				RootBeadID:     root.ID,
-				RootStoreRef:   info.ref,
-				AttachedBeadID: strings.TrimSpace(root.Metadata["gc.source_bead_id"]),
-			})
+func groupWorkflowOpenChildren(openBeads []beads.Bead) map[string][]beads.Bead {
+	grouped := make(map[string][]beads.Bead)
+	for _, bead := range openBeads {
+		rootID := strings.TrimSpace(bead.Metadata["gc.root_bead_id"])
+		if rootID != "" {
+			grouped[rootID] = append(grouped[rootID], bead)
 		}
 	}
+	return grouped
+}
 
-	if len(projections) == 0 && requestedScopeErr != nil && !includeAllForCity {
-		return workflowRunProjectionResult{}, requestedScopeErr
+func listWorkflowProjectionRoots(store beads.Store, openBeads []beads.Bead) ([]beads.Bead, error) {
+	roots, err := store.List(beads.ListQuery{Metadata: map[string]string{
+		"gc.kind": "workflow", "gc.formula_contract": "graph.v2",
+	}, IncludeClosed: true})
+	if err == nil {
+		return roots, nil
 	}
+	for _, bead := range openBeads {
+		if isWorkflowRoot(bead) && strings.TrimSpace(bead.Metadata["gc.formula_contract"]) == "graph.v2" {
+			roots = append(roots, bead)
+		}
+	}
+	return roots, err
+}
 
-	sortWorkflowRunProjections(projections)
+func workflowProjectionForRoot(info workflowStoreInfo, root beads.Bead, cityScopeRef, requestedScopeKind, requestedScopeRef, formulaNameFilter string, includeAllForCity, rootOnly bool, openChildren map[string][]beads.Bead) (workflowRunProjection, bool, []string) {
+	if !isWorkflowRoot(root) {
+		return workflowRunProjection{}, false, nil
+	}
+	if formulaNameFilter != "" && workflowFormulaName(root) != formulaNameFilter {
+		return workflowRunProjection{}, false, nil
+	}
+	scopeKind, scopeRef := workflowProjectionScope(info, root, cityScopeRef, requestedScopeKind, requestedScopeRef)
+	if !includeAllForCity && (scopeKind != requestedScopeKind || scopeRef != requestedScopeRef) {
+		return workflowRunProjection{}, false, nil
+	}
+	runBeads, partial := workflowRunBeads(info, root, openChildren[root.ID], rootOnly)
+	return workflowRunProjection{WorkflowID: resolvedWorkflowID(root), FormulaName: workflowFormulaName(root), Title: workflowProjectionTitle(root), Status: normalizeMonitorStatus(aggregateWorkflowRunStatus(root, runBeads)), Target: workflowProjectionTarget(root), StartedAt: root.CreatedAt, UpdatedAt: workflowProjectionUpdatedAt(runBeads), ScopeKind: scopeKind, ScopeRef: scopeRef, RootBeadID: root.ID, RootStoreRef: info.ref, AttachedBeadID: strings.TrimSpace(root.Metadata["gc.source_bead_id"])}, true, partial
+}
 
-	return workflowRunProjectionResult{
-		Items:         projections,
-		Partial:       len(partialErrors) > 0,
-		PartialErrors: partialErrors,
-	}, nil
+func workflowRunBeads(info workflowStoreInfo, root beads.Bead, openChildren []beads.Bead, rootOnly bool) ([]beads.Bead, []string) {
+	runBeads := append([]beads.Bead{root}, openChildren...)
+	if rootOnly {
+		return runBeads, nil
+	}
+	children, err := info.store.List(beads.ListQuery{Metadata: map[string]string{"gc.root_bead_id": root.ID}, IncludeClosed: true})
+	if err != nil {
+		log.Printf("api: workflow run projection child list failed for %s root %s: %v", info.ref, root.ID, err)
+		return runBeads, []string{root.ID + " workflow history incomplete"}
+	}
+	seen := make(map[string]bool, len(runBeads))
+	for _, existing := range runBeads {
+		seen[existing.ID] = true
+	}
+	for _, child := range children {
+		if !seen[child.ID] {
+			runBeads = append(runBeads, child)
+		}
+	}
+	return runBeads, nil
 }
 
 func listActiveWorkflowProjectionBeads(store beads.Store) ([]beads.Bead, error) {
@@ -306,53 +264,11 @@ func buildOrderRunFeedItems(state State, requestedScopeKind, requestedScopeRef s
 		if info.store == nil {
 			continue
 		}
-		results, err := info.store.List(beads.ListQuery{
-			Label: "order-tracking",
-			Sort:  beads.SortCreatedDesc,
-		})
-		if err != nil {
-			if requestedScopeErr == nil && info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
-				requestedScopeErr = err
-			}
-			if includeAllForCity {
-				msg := info.ref + " store unavailable"
-				log.Printf("api: order feed list failed for %s: %v", info.ref, err)
-				partialErrors = append(partialErrors, msg)
-			}
-			continue
-		}
-
-		for _, bead := range results {
-			scopedName := orderTrackingScopedName(bead)
-			if scopedName == "" {
-				continue
-			}
-			scopeKind, scopeRef := orderTrackingScope(scopedName, cityScopeRef)
-			if !includeAllForCity && (scopeKind != requestedScopeKind || scopeRef != requestedScopeRef) {
-				continue
-			}
-
-			updatedAt := orderTrackingUpdatedAt(info.store, bead, scopedName)
-			orderDef, ok := orderByScopedName[scopedName]
-			title := orderTrackingTitle(scopedName, orderDef, ok)
-			target := orderTrackingTarget(orderDef, ok, bead)
-			itemType := orderTrackingType(orderDef, ok, bead)
-			item := monitorFeedItemResponse{
-				ID:                 "order:" + info.ref + ":" + bead.ID,
-				Type:               itemType,
-				Status:             normalizeMonitorStatus(orderTrackingStatus(bead)),
-				Title:              title,
-				ScopeKind:          scopeKind,
-				ScopeRef:           scopeRef,
-				Target:             target,
-				StartedAt:          bead.CreatedAt.Format(time.RFC3339Nano),
-				UpdatedAt:          updatedAt.Format(time.RFC3339Nano),
-				BeadID:             bead.ID,
-				StoreRef:           info.ref,
-				DetailAvailable:    ok && orderDef.IsExec(),
-				RunDetailAvailable: ok && orderDef.IsExec(),
-			}
-			items = append(items, item)
+		storeResult := buildOrderRunFeedItemsForStore(info, orderByScopedName, cityScopeRef, requestedScopeKind, requestedScopeRef, includeAllForCity)
+		items = append(items, storeResult.items...)
+		partialErrors = append(partialErrors, storeResult.partialErrors...)
+		if requestedScopeErr == nil {
+			requestedScopeErr = storeResult.requestedScopeErr
 		}
 	}
 
@@ -365,6 +281,68 @@ func buildOrderRunFeedItems(state State, requestedScopeKind, requestedScopeRef s
 		Partial:       len(partialErrors) > 0,
 		PartialErrors: partialErrors,
 	}, nil
+}
+
+type orderRunFeedStoreResult struct {
+	items             []monitorFeedItemResponse
+	partialErrors     []string
+	requestedScopeErr error
+}
+
+func buildOrderRunFeedItemsForStore(info workflowStoreInfo, definitions map[string]orders.Order, cityScopeRef, requestedScopeKind, requestedScopeRef string, includeAllForCity bool) orderRunFeedStoreResult {
+	results, err := info.store.List(beads.ListQuery{Label: "order-tracking", Sort: beads.SortCreatedDesc})
+	if err != nil {
+		result := orderRunFeedStoreResult{}
+		if info.scopeKind == requestedScopeKind && info.scopeRef == requestedScopeRef {
+			result.requestedScopeErr = err
+		}
+		if includeAllForCity {
+			result.partialErrors = []string{info.ref + " store unavailable"}
+			log.Printf("api: order feed list failed for %s: %v", info.ref, err)
+		}
+		return result
+	}
+	result := orderRunFeedStoreResult{}
+	for _, bead := range results {
+		item, ok := orderRunFeedItemFor(info, bead, definitions, cityScopeRef, requestedScopeKind, requestedScopeRef, includeAllForCity)
+		if ok {
+			result.items = append(result.items, item)
+		}
+	}
+	return result
+}
+
+func orderRunFeedItemFor(info workflowStoreInfo, bead beads.Bead, definitions map[string]orders.Order, cityScopeRef, requestedScopeKind, requestedScopeRef string, includeAllForCity bool) (monitorFeedItemResponse, bool) {
+	scopedName := orderTrackingScopedName(bead)
+	if scopedName == "" {
+		return monitorFeedItemResponse{}, false
+	}
+	scopeKind, scopeRef := orderTrackingScope(scopedName, cityScopeRef)
+	if !includeAllForCity && (scopeKind != requestedScopeKind || scopeRef != requestedScopeRef) {
+		return monitorFeedItemResponse{}, false
+	}
+	orderDef, known := definitions[scopedName]
+	return monitorFeedItemResponse{
+		monitorFeedIdentity: monitorFeedIdentity{
+			ID:     "order:" + info.ref + ":" + bead.ID,
+			Type:   orderTrackingType(orderDef, known, bead),
+			Status: normalizeMonitorStatus(orderTrackingStatus(bead)),
+			Title:  orderTrackingTitle(scopedName, orderDef, known),
+		},
+		monitorFeedScope: monitorFeedScope{
+			ScopeKind: scopeKind,
+			ScopeRef:  scopeRef,
+			Target:    orderTrackingTarget(orderDef, known, bead),
+			StartedAt: bead.CreatedAt.Format(time.RFC3339Nano),
+			UpdatedAt: orderTrackingUpdatedAt(info.store, bead, scopedName).Format(time.RFC3339Nano),
+		},
+		monitorFeedLinks: monitorFeedLinks{
+			BeadID:             bead.ID,
+			StoreRef:           info.ref,
+			DetailAvailable:    known && orderDef.IsExec(),
+			RunDetailAvailable: known && orderDef.IsExec(),
+		},
+	}, true
 }
 
 func orderTrackingUpdatedAt(store beads.Store, tracking beads.Bead, scopedName string) time.Time {
@@ -555,21 +533,27 @@ func parseOrdersFeedLimit(raw string) int {
 
 func workflowRunProjectionFeedItem(run workflowRunProjection) monitorFeedItemResponse {
 	return monitorFeedItemResponse{
-		ID:                 run.WorkflowID,
-		Type:               "formula",
-		Status:             run.Status,
-		Title:              run.Title,
-		ScopeKind:          run.ScopeKind,
-		ScopeRef:           run.ScopeRef,
-		Target:             run.Target,
-		StartedAt:          run.StartedAt.Format(time.RFC3339Nano),
-		UpdatedAt:          run.UpdatedAt.Format(time.RFC3339Nano),
-		WorkflowID:         run.WorkflowID,
-		RootBeadID:         run.RootBeadID,
-		RootStoreRef:       run.RootStoreRef,
-		AttachedBeadID:     run.AttachedBeadID,
-		LogicalBeadID:      run.RootBeadID,
-		RunDetailAvailable: true,
+		monitorFeedIdentity: monitorFeedIdentity{
+			ID:     run.WorkflowID,
+			Type:   "formula",
+			Status: run.Status,
+			Title:  run.Title,
+		},
+		monitorFeedScope: monitorFeedScope{
+			ScopeKind: run.ScopeKind,
+			ScopeRef:  run.ScopeRef,
+			Target:    run.Target,
+			StartedAt: run.StartedAt.Format(time.RFC3339Nano),
+			UpdatedAt: run.UpdatedAt.Format(time.RFC3339Nano),
+		},
+		monitorFeedLinks: monitorFeedLinks{
+			WorkflowID:         run.WorkflowID,
+			RootBeadID:         run.RootBeadID,
+			RootStoreRef:       run.RootStoreRef,
+			AttachedBeadID:     run.AttachedBeadID,
+			LogicalBeadID:      run.RootBeadID,
+			RunDetailAvailable: true,
+		},
 	}
 }
 

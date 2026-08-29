@@ -221,24 +221,28 @@ func resolveSetupScript(script, sourceDir, cityPath string) string {
 	if script == "" || filepath.IsAbs(script) {
 		return script
 	}
-	if sourceDir != "" {
-		relSource, err := filepath.Rel(cityPath, sourceDir)
-		if err == nil {
-			relSource = filepath.Clean(relSource)
-			cleanScript := filepath.Clean(script)
-			if relSource != "." && relSource != "" && !strings.HasPrefix(relSource, "..") &&
-				(cleanScript == relSource || strings.HasPrefix(cleanScript, relSource+string(os.PathSeparator))) {
-				return filepath.Join(cityPath, cleanScript)
-			}
-		}
-		sourceCandidate := filepath.Join(sourceDir, script)
-		cityCandidate := filepath.Join(cityPath, filepath.Clean(script))
-		if fileExists(cityCandidate) && !fileExists(sourceCandidate) {
-			return cityCandidate
-		}
-		return sourceCandidate
+	if sourceDir == "" {
+		return filepath.Join(cityPath, script)
 	}
-	return filepath.Join(cityPath, script)
+	return resolveSetupScriptFromSource(script, sourceDir, cityPath)
+}
+
+func resolveSetupScriptFromSource(script, sourceDir, cityPath string) string {
+	relSource, err := filepath.Rel(cityPath, sourceDir)
+	if err == nil {
+		relSource = filepath.Clean(relSource)
+		cleanScript := filepath.Clean(script)
+		if relSource != "." && relSource != "" && !strings.HasPrefix(relSource, "..") &&
+			(cleanScript == relSource || strings.HasPrefix(cleanScript, relSource+string(os.PathSeparator))) {
+			return filepath.Join(cityPath, cleanScript)
+		}
+	}
+	sourceCandidate := filepath.Join(sourceDir, script)
+	cityCandidate := filepath.Join(cityPath, filepath.Clean(script))
+	if fileExists(cityCandidate) && !fileExists(sourceCandidate) {
+		return cityCandidate
+	}
+	return sourceCandidate
 }
 
 func fileExists(path string) bool {
@@ -255,143 +259,80 @@ func fileExists(path string) bool {
 func deepCopyAgent(src *config.Agent, name, dir string) config.Agent {
 	dst := config.Agent{
 		Name:              name,
-		Description:       src.Description,
 		Dir:               dir,
 		WorkDir:           src.WorkDir,
 		Scope:             src.Scope,
-		Session:           src.Session,
 		Provider:          src.Provider,
 		PromptTemplate:    src.PromptTemplate,
-		Nudge:             src.Nudge,
 		StartCommand:      src.StartCommand,
-		PromptMode:        src.PromptMode,
-		PromptFlag:        src.PromptFlag,
-		ReadyPromptPrefix: src.ReadyPromptPrefix,
-		// DefaultSlingFormula: deep-copied below with other pointer fields.
-		WorkQuery:          src.WorkQuery,
-		SlingQuery:         src.SlingQuery,
-		SessionSetupScript: src.SessionSetupScript,
-		OverlayDir:         src.OverlayDir,
-		SourceDir:          src.SourceDir,
-		// InheritedDefaultSlingFormula: deep-copied below with other pointer fields.
-		Fallback:             src.Fallback,
-		IdleTimeout:          src.IdleTimeout,
-		SleepAfterIdle:       src.SleepAfterIdle,
-		SleepAfterIdleSource: src.SleepAfterIdleSource,
-		Suspended:            src.Suspended,
-		ResumeCommand:        src.ResumeCommand,
-		WakeMode:             src.WakeMode,
-		PoolName:             src.QualifiedName(),
-		Implicit:             src.Implicit,
-		ScaleCheck:           src.ScaleCheck,
-		BindingName:          src.BindingName,
-		PackName:             src.PackName,
+		Suspended:         src.Suspended,
+		MaxActiveSessions: clonePointer(src.MaxActiveSessions),
+		MinActiveSessions: clonePointer(src.MinActiveSessions),
 	}
-	if len(src.DependsOn) > 0 {
-		dst.DependsOn = make([]string, len(src.DependsOn))
-		copy(dst.DependsOn, src.DependsOn)
-	}
-	if len(src.Args) > 0 {
-		dst.Args = make([]string, len(src.Args))
-		copy(dst.Args, src.Args)
-	}
-	if len(src.ProcessNames) > 0 {
-		dst.ProcessNames = make([]string, len(src.ProcessNames))
-		copy(dst.ProcessNames, src.ProcessNames)
-	}
-	if len(src.Env) > 0 {
-		dst.Env = make(map[string]string, len(src.Env))
-		for k, v := range src.Env {
-			dst.Env[k] = v
-		}
-	}
-	if len(src.PreStart) > 0 {
-		dst.PreStart = make([]string, len(src.PreStart))
-		copy(dst.PreStart, src.PreStart)
-	}
-	if len(src.SessionSetup) > 0 {
-		dst.SessionSetup = make([]string, len(src.SessionSetup))
-		copy(dst.SessionSetup, src.SessionSetup)
-	}
-	if len(src.SessionLive) > 0 {
-		dst.SessionLive = make([]string, len(src.SessionLive))
-		copy(dst.SessionLive, src.SessionLive)
-	}
-	if len(src.InjectFragments) > 0 {
-		dst.InjectFragments = make([]string, len(src.InjectFragments))
-		copy(dst.InjectFragments, src.InjectFragments)
-	}
-	if len(src.AppendFragments) > 0 {
-		dst.AppendFragments = make([]string, len(src.AppendFragments))
-		copy(dst.AppendFragments, src.AppendFragments)
-	}
-	if len(src.InheritedAppendFragments) > 0 {
-		dst.InheritedAppendFragments = make([]string, len(src.InheritedAppendFragments))
-		copy(dst.InheritedAppendFragments, src.InheritedAppendFragments)
-	}
-	if len(src.InstallAgentHooks) > 0 {
-		dst.InstallAgentHooks = make([]string, len(src.InstallAgentHooks))
-		copy(dst.InstallAgentHooks, src.InstallAgentHooks)
-	}
-	dst.SkillsDir = src.SkillsDir
-	dst.MCPDir = src.MCPDir
-	if src.MaxActiveSessions != nil {
-		v := *src.MaxActiveSessions
-		dst.MaxActiveSessions = &v
-	}
-	dst.MinActiveSessions = src.MinActiveSessions
+	dst.Description = src.Description
+	dst.Session = src.Session
+	dst.Nudge = src.Nudge
+	dst.PromptMode = src.PromptMode
+	dst.PromptFlag = src.PromptFlag
+	dst.ReadyPromptPrefix = src.ReadyPromptPrefix
+	dst.WorkQuery = src.WorkQuery
+	dst.SlingQuery = src.SlingQuery
+	dst.SessionSetupScript = src.SessionSetupScript
+	dst.OverlayDir = src.OverlayDir
+	dst.SourceDir = src.SourceDir
+	dst.Fallback = src.Fallback
+	dst.IdleTimeout = src.IdleTimeout
+	dst.SleepAfterIdle = src.SleepAfterIdle
+	dst.SleepAfterIdleSource = src.SleepAfterIdleSource
+	dst.ResumeCommand = src.ResumeCommand
+	dst.WakeMode = src.WakeMode
+	dst.PoolName = src.QualifiedName()
+	dst.Implicit = src.Implicit
 	dst.ScaleCheck = src.ScaleCheck
-	if len(src.NamepoolNames) > 0 {
-		dst.NamepoolNames = make([]string, len(src.NamepoolNames))
-		copy(dst.NamepoolNames, src.NamepoolNames)
-	}
 	dst.DrainTimeout = src.DrainTimeout
 	dst.OnBoot = src.OnBoot
 	dst.OnDeath = src.OnDeath
 	dst.Namepool = src.Namepool
-	if src.ReadyDelayMs != nil {
-		v := *src.ReadyDelayMs
-		dst.ReadyDelayMs = &v
-	}
-	if src.EmitsPermissionWarning != nil {
-		v := *src.EmitsPermissionWarning
-		dst.EmitsPermissionWarning = &v
-	}
-	if src.HooksInstalled != nil {
-		v := *src.HooksInstalled
-		dst.HooksInstalled = &v
-	}
-	if src.InjectAssignedSkills != nil {
-		v := *src.InjectAssignedSkills
-		dst.InjectAssignedSkills = &v
-	}
-	if src.DefaultSlingFormula != nil {
-		v := *src.DefaultSlingFormula
-		dst.DefaultSlingFormula = &v
-	}
-	if src.InheritedDefaultSlingFormula != nil {
-		v := *src.InheritedDefaultSlingFormula
-		dst.InheritedDefaultSlingFormula = &v
-	}
-	if src.Attach != nil {
-		v := *src.Attach
-		dst.Attach = &v
-	}
-	if src.MaxActiveSessions != nil {
-		v := *src.MaxActiveSessions
-		dst.MaxActiveSessions = &v
-	}
-	if src.MinActiveSessions != nil {
-		v := *src.MinActiveSessions
-		dst.MinActiveSessions = &v
-	}
-	if len(src.OptionDefaults) > 0 {
-		dst.OptionDefaults = make(map[string]string, len(src.OptionDefaults))
-		for k, v := range src.OptionDefaults {
-			dst.OptionDefaults[k] = v
-		}
-	}
+	dst.BindingName = src.BindingName
+	dst.PackName = src.PackName
+	dst.DependsOn = cloneStrings(src.DependsOn)
+	dst.Args = cloneStrings(src.Args)
+	dst.ProcessNames = cloneStrings(src.ProcessNames)
+	dst.Env = cloneStringMap(src.Env)
+	dst.PreStart = cloneStrings(src.PreStart)
+	dst.SessionSetup = cloneStrings(src.SessionSetup)
+	dst.SessionLive = cloneStrings(src.SessionLive)
+	dst.InjectFragments = cloneStrings(src.InjectFragments)
+	dst.AppendFragments = cloneStrings(src.AppendFragments)
+	dst.InheritedAppendFragments = cloneStrings(src.InheritedAppendFragments)
+	dst.InstallAgentHooks = cloneStrings(src.InstallAgentHooks)
+	dst.SkillsDir = src.SkillsDir
+	dst.MCPDir = src.MCPDir
+	dst.NamepoolNames = cloneStrings(src.NamepoolNames)
+	dst.ReadyDelayMs = clonePointer(src.ReadyDelayMs)
+	dst.EmitsPermissionWarning = clonePointer(src.EmitsPermissionWarning)
+	dst.HooksInstalled = clonePointer(src.HooksInstalled)
+	dst.InjectAssignedSkills = clonePointer(src.InjectAssignedSkills)
+	dst.DefaultSlingFormula = clonePointer(src.DefaultSlingFormula)
+	dst.InheritedDefaultSlingFormula = clonePointer(src.InheritedDefaultSlingFormula)
+	dst.Attach = clonePointer(src.Attach)
+	dst.OptionDefaults = cloneStringMap(src.OptionDefaults)
 	return dst
+}
+
+func cloneStrings(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	return append([]string(nil), values...)
+}
+
+func clonePointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
 }
 
 // runPoolOnBoot runs on_boot commands for all pool agents at controller startup.
@@ -421,21 +362,25 @@ func runPoolOnBoot(cfg *config.City, cityPath string, runner ScaleCheckRunner, s
 func discoverPoolInstances(agentName, agentDir string, sp0 scaleParams, a *config.Agent,
 	cityName, st string, sp runtime.Provider,
 ) []string {
-	isUnlimited := sp0.Max < 0
-	if !isUnlimited {
-		// Bounded pool: static enumeration.
-		var names []string
-		for i := 1; i <= sp0.Max; i++ {
-			instanceName := poolInstanceName(agentName, i, a)
-			qn := instanceName
-			if agentDir != "" {
-				qn = agentDir + "/" + instanceName
-			}
-			names = append(names, qn)
-		}
-		return names
+	if sp0.Max >= 0 {
+		return enumeratePoolInstances(agentName, agentDir, sp0.Max, a)
 	}
+	return discoverRunningPoolInstances(agentName, agentDir, cityName, st, sp)
+}
 
+func enumeratePoolInstances(agentName, agentDir string, max int, a *config.Agent) []string {
+	var names []string
+	for i := 1; i <= max; i++ {
+		instanceName := poolInstanceName(agentName, i, a)
+		if agentDir != "" {
+			instanceName = agentDir + "/" + instanceName
+		}
+		names = append(names, instanceName)
+	}
+	return names
+}
+
+func discoverRunningPoolInstances(agentName, agentDir, cityName, st string, sp runtime.Provider) []string {
 	// Unlimited pool: discover running instances via session prefix.
 	// TODO(Phase 2): This uses legacy SessionNameFor for prefix matching.
 	// When bead-derived session names ("s-{beadID}") are active, this prefix
@@ -482,30 +427,67 @@ func resolvePoolSessionRefs(
 	if agentDir != "" {
 		template = agentDir + "/" + agentName
 	}
-	seenSessions := make(map[string]bool)
-	var refs []poolSessionRef
 	poolSessions, err := lookupPoolSessionNames(store, template)
 	if err != nil && stderr != nil {
 		fmt.Fprintf(stderr, "gc lifecycle: pool bead lookup for %s returned error (legacy discovery also runs): %v\n", template, err) //nolint:errcheck
 	}
+	refs := poolSessionRefs(poolSessions)
+	return appendLegacyPoolSessionRefs(refs, seenPoolSessionNames(refs), poolSessionDiscovery{
+		store:           store,
+		agentName:       agentName,
+		agentDir:        agentDir,
+		scale:           sp0,
+		agent:           a,
+		cityName:        cityName,
+		sessionTemplate: sessionTemplate,
+		provider:        sp,
+	})
+}
+
+func poolSessionRefs(poolSessions map[string]string) []poolSessionRef {
 	poolInstances := make([]string, 0, len(poolSessions))
 	for qualifiedInstance := range poolSessions {
 		poolInstances = append(poolInstances, qualifiedInstance)
 	}
 	sort.Strings(poolInstances)
+	refs := make([]poolSessionRef, 0, len(poolInstances))
+	seen := make(map[string]bool, len(poolInstances))
 	for _, qualifiedInstance := range poolInstances {
 		sessionName := poolSessions[qualifiedInstance]
-		if sessionName == "" || seenSessions[sessionName] {
+		if sessionName == "" || seen[sessionName] {
 			continue
 		}
-		seenSessions[sessionName] = true
+		seen[sessionName] = true
 		refs = append(refs, poolSessionRef{
 			qualifiedInstance: qualifiedInstance,
 			sessionName:       sessionName,
 		})
 	}
-	for _, qualifiedInstance := range discoverPoolInstances(agentName, agentDir, sp0, a, cityName, sessionTemplate, sp) {
-		sessionName := lookupSessionNameOrLegacy(store, cityName, qualifiedInstance, sessionTemplate)
+	return refs
+}
+
+func seenPoolSessionNames(refs []poolSessionRef) map[string]bool {
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		seen[ref.sessionName] = true
+	}
+	return seen
+}
+
+type poolSessionDiscovery struct {
+	store           beads.Store
+	agentName       string
+	agentDir        string
+	scale           scaleParams
+	agent           *config.Agent
+	cityName        string
+	sessionTemplate string
+	provider        runtime.Provider
+}
+
+func appendLegacyPoolSessionRefs(refs []poolSessionRef, seenSessions map[string]bool, discovery poolSessionDiscovery) []poolSessionRef {
+	for _, qualifiedInstance := range discoverPoolInstances(discovery.agentName, discovery.agentDir, discovery.scale, discovery.agent, discovery.cityName, discovery.sessionTemplate, discovery.provider) {
+		sessionName := lookupSessionNameOrLegacy(discovery.store, discovery.cityName, qualifiedInstance, discovery.sessionTemplate)
 		if sessionName == "" || seenSessions[sessionName] {
 			continue
 		}

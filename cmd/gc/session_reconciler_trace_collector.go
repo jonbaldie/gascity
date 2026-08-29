@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/config"
@@ -34,67 +33,21 @@ type sessionReconcilerTraceFlushRequest struct {
 	result     chan error
 }
 
-type SessionReconcilerTracer struct {
-	mu              sync.Mutex
-	cityPath        string
-	cityName        string
-	version         string
-	commit          string
-	date            string
-	host            string
-	pid             int
-	startedAt       time.Time
-	enabled         bool
-	stderr          io.Writer
-	store           *SessionReconcilerTraceStore
-	armStore        *SessionReconcilerTraceArmStore
-	lastArms        map[string]TraceArm
-	detail          map[string]TraceSource
-	cycleCount      uint64
-	flushCh         chan sessionReconcilerTraceFlushRequest
-	flushDone       chan struct{}
-	closeCh         chan struct{}
-	closing         bool
-	autoArmInflight int
-	enqueueWG       sync.WaitGroup
-}
-
-type SessionReconcilerTraceCycle struct {
-	mu                 sync.Mutex
-	tracer             *SessionReconcilerTracer
-	cfg                *config.City
-	configRevision     string
-	traceID            string
-	tickID             string
-	start              time.Time
-	trigger            TraceTickTrigger
-	triggerDetail      string
-	records            []SessionReconcilerTraceRecord
-	recordCount        int
-	droppedRecords     int
-	droppedBatches     int
-	ended              bool
-	dropReasons        map[string]int
-	completionStatus   TraceCompletionStatus
-	traceMode          TraceMode
-	traceSource        TraceSource
-	controllerInstance string
-	controllerStarted  time.Time
-	pendingDetail      map[string][]SessionReconcilerTraceRecord
-	pendingDropped     map[string]int
-	templatesTouched   map[string]struct{}
-	detailedTemplates  map[string]struct{}
-	decisionCounts     map[string]int
-	operationCounts    map[string]int
-	mutationCounts     map[string]int
-	reasonCounts       map[string]int
-	outcomeCounts      map[string]int
-	autoArmsTriggered  int
+func ensureTraceRecordFields(r *SessionReconcilerTraceRecord) {
+	if r == nil {
+		return
+	}
+	r.ensureFields()
 }
 
 func newSessionReconcilerTracer(cityPath, cityName string, stderr io.Writer) *SessionReconcilerTracer {
 	if strings.TrimSpace(os.Getenv("GC_SESSION_RECONCILER_TRACE")) == "0" {
-		return &SessionReconcilerTracer{cityPath: cityPath, cityName: cityName, stderr: stderr, enabled: false}
+		tracer := &SessionReconcilerTracer{}
+		tracer.cityPath = cityPath
+		tracer.cityName = cityName
+		tracer.stderr = stderr
+		tracer.enabled = false
+		return tracer
 	}
 	host, _ := os.Hostname()
 	store, err := newSessionReconcilerTraceStore(cityPath, stderr)
@@ -102,26 +55,31 @@ func newSessionReconcilerTracer(cityPath, cityName string, stderr io.Writer) *Se
 		if stderr != nil {
 			fmt.Fprintf(stderr, "trace: disabled: %v\n", err) //nolint:errcheck
 		}
-		return &SessionReconcilerTracer{cityPath: cityPath, cityName: cityName, stderr: stderr, enabled: false}
+		tracer := &SessionReconcilerTracer{}
+		tracer.cityPath = cityPath
+		tracer.cityName = cityName
+		tracer.stderr = stderr
+		tracer.enabled = false
+		return tracer
 	}
-	tracer := &SessionReconcilerTracer{
-		cityPath:  cityPath,
-		cityName:  cityName,
-		version:   version,
-		commit:    commit,
-		date:      date,
-		host:      host,
-		pid:       os.Getpid(),
-		startedAt: time.Now().UTC(),
-		enabled:   true,
-		stderr:    stderr,
-		store:     store,
-		armStore:  newSessionReconcilerTraceArmStore(cityPath),
-		lastArms:  make(map[string]TraceArm),
-		flushCh:   make(chan sessionReconcilerTraceFlushRequest, sessionReconcilerTraceFlushQueueSize),
-		flushDone: make(chan struct{}),
-		closeCh:   make(chan struct{}),
-	}
+	buildVersion, buildCommit, buildDate := buildMetadata()
+	tracer := &SessionReconcilerTracer{}
+	tracer.cityPath = cityPath
+	tracer.cityName = cityName
+	tracer.version = buildVersion
+	tracer.commit = buildCommit
+	tracer.date = buildDate
+	tracer.host = host
+	tracer.pid = os.Getpid()
+	tracer.startedAt = time.Now().UTC()
+	tracer.enabled = true
+	tracer.stderr = stderr
+	tracer.store = store
+	tracer.armStore = newSessionReconcilerTraceArmStore(cityPath)
+	tracer.lastArms = make(map[string]TraceArm)
+	tracer.flushCh = make(chan sessionReconcilerTraceFlushRequest, sessionReconcilerTraceFlushQueueSize)
+	tracer.flushDone = make(chan struct{})
+	tracer.closeCh = make(chan struct{})
 	go tracer.runFlushLoop()
 	return tracer
 }
@@ -191,6 +149,10 @@ func (t *SessionReconcilerTracer) appendBatch(records []SessionReconcilerTraceRe
 	t.enqueueWG.Add(1)
 	t.mu.Unlock()
 	defer t.enqueueWG.Done()
+	return t.enqueueTraceBatch(flushCh, closeCh, records, durability, waitBudget)
+}
+
+func (t *SessionReconcilerTracer) enqueueTraceBatch(flushCh chan sessionReconcilerTraceFlushRequest, closeCh chan struct{}, records []SessionReconcilerTraceRecord, durability TraceDurabilityTier, waitBudget time.Duration) error {
 	start := time.Now()
 	resultCh := make(chan error, 1)
 	req := sessionReconcilerTraceFlushRequest{
@@ -233,31 +195,29 @@ func (t *SessionReconcilerTracer) BeginCycle(trigger TraceTickTrigger, triggerDe
 	t.mu.Unlock()
 	traceID := newTraceID("cycle")
 	tickID := fmt.Sprintf("%s-%d-%d-%06d", t.cityName, t.pid, t.startedAt.UnixNano(), cycleNum)
-	cycle := &SessionReconcilerTraceCycle{
-		tracer:             t,
-		cfg:                cfg,
-		traceID:            traceID,
-		tickID:             tickID,
-		start:              now.UTC(),
-		trigger:            trigger,
-		triggerDetail:      triggerDetail,
-		records:            nil,
-		dropReasons:        make(map[string]int),
-		completionStatus:   TraceCompletionCompleted,
-		traceMode:          TraceModeBaseline,
-		traceSource:        TraceSourceAlwaysOn,
-		controllerInstance: fmt.Sprintf("%s:%d", t.host, t.pid),
-		controllerStarted:  t.startedAt,
-		pendingDetail:      make(map[string][]SessionReconcilerTraceRecord),
-		pendingDropped:     make(map[string]int),
-		templatesTouched:   make(map[string]struct{}),
-		detailedTemplates:  make(map[string]struct{}),
-		decisionCounts:     make(map[string]int),
-		operationCounts:    make(map[string]int),
-		mutationCounts:     make(map[string]int),
-		reasonCounts:       make(map[string]int),
-		outcomeCounts:      make(map[string]int),
-	}
+	cycle := &SessionReconcilerTraceCycle{}
+	cycle.tracer = t
+	cycle.cfg = cfg
+	cycle.traceID = traceID
+	cycle.tickID = tickID
+	cycle.start = now.UTC()
+	cycle.trigger = trigger
+	cycle.triggerDetail = triggerDetail
+	cycle.dropReasons = make(map[string]int)
+	cycle.completionStatus = TraceCompletionCompleted
+	cycle.traceMode = TraceModeBaseline
+	cycle.traceSource = TraceSourceAlwaysOn
+	cycle.controllerInstance = fmt.Sprintf("%s:%d", t.host, t.pid)
+	cycle.controllerStarted = t.startedAt
+	cycle.pendingDetail = make(map[string][]SessionReconcilerTraceRecord)
+	cycle.pendingDropped = make(map[string]int)
+	cycle.templatesTouched = make(map[string]struct{})
+	cycle.detailedTemplates = make(map[string]struct{})
+	cycle.decisionCounts = make(map[string]int)
+	cycle.operationCounts = make(map[string]int)
+	cycle.mutationCounts = make(map[string]int)
+	cycle.reasonCounts = make(map[string]int)
+	cycle.outcomeCounts = make(map[string]int)
 	cycle.addRecord(newTraceRecord(TraceRecordCycleStart).withCycle(cycle, now.UTC()).withTrigger(trigger, triggerDetail))
 	cycle.syncArms(now.UTC(), cfg)
 	return cycle
@@ -275,7 +235,7 @@ func (c *SessionReconcilerTraceCycle) addRecord(rec SessionReconcilerTraceRecord
 		return
 	}
 	if c.ended {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		rec.Fields["post_cycle_result"] = true
 		rec.Fields["rollup_excluded"] = true
 		c.records = append(c.records, rec)
@@ -287,12 +247,21 @@ func (c *SessionReconcilerTraceCycle) addRecord(rec SessionReconcilerTraceRecord
 }
 
 func (c *SessionReconcilerTraceCycle) accumulateRecordLocked(rec SessionReconcilerTraceRecord) {
+	c.accumulateRecordTemplate(rec)
+	c.accumulateRecordKind(rec)
+	c.accumulateRecordOutcome(rec)
+}
+
+func (c *SessionReconcilerTraceCycle) accumulateRecordTemplate(rec SessionReconcilerTraceRecord) {
 	if rec.Template != "" {
 		c.templatesTouched[rec.Template] = struct{}{}
 		if rec.TraceMode == TraceModeDetail {
 			c.detailedTemplates[rec.Template] = struct{}{}
 		}
 	}
+}
+
+func (c *SessionReconcilerTraceCycle) accumulateRecordKind(rec SessionReconcilerTraceRecord) {
 	switch rec.RecordType {
 	case TraceRecordDecision:
 		c.decisionCounts[string(rec.SiteCode)]++
@@ -312,6 +281,9 @@ func (c *SessionReconcilerTraceCycle) accumulateRecordLocked(rec SessionReconcil
 			c.autoArmsTriggered++
 		}
 	}
+}
+
+func (c *SessionReconcilerTraceCycle) accumulateRecordOutcome(rec SessionReconcilerTraceRecord) {
 	if rec.ReasonCode != "" {
 		c.reasonCounts[string(rec.ReasonCode)]++
 	}
@@ -437,7 +409,7 @@ func (c *SessionReconcilerTraceCycle) record(kind TraceRecordType, site TraceSit
 	rec.ReasonCode = reason
 	rec.OutcomeCode = outcome
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -462,54 +434,64 @@ func (c *SessionReconcilerTraceCycle) syncArms(now time.Time, cfg *config.City) 
 	}
 	arms := traceArmStatus(state, now)
 	detail := buildTraceDetailScopes(cfg, arms)
+	current := traceArmsByKey(arms)
+	last := c.traceLastArms()
+	c.recordTraceArmChanges(last, current, now)
+	c.recordRemovedTraceArms(last, current, now)
+	c.updateTraceArmState(detail, current)
+}
+
+func traceArmsByKey(arms []TraceArm) map[string]TraceArm {
 	current := make(map[string]TraceArm, len(arms))
 	for _, arm := range arms {
 		current[traceScopeKey(arm.ScopeType, arm.ScopeValue, arm.Source)] = arm
 	}
+	return current
+}
+
+func (c *SessionReconcilerTraceCycle) traceLastArms() map[string]TraceArm {
 	c.tracer.mu.Lock()
-	last := c.tracer.lastArms
-	c.tracer.mu.Unlock()
+	defer c.tracer.mu.Unlock()
+	return c.tracer.lastArms
+}
+
+func (c *SessionReconcilerTraceCycle) recordTraceArmChanges(last, current map[string]TraceArm, now time.Time) {
 	for key, arm := range current {
-		if prev, ok := last[key]; ok {
-			if !prev.ExpiresAt.Equal(arm.ExpiresAt) || !prev.LastExtendedAt.Equal(arm.LastExtendedAt) {
-				c.record(TraceRecordTraceControl, TraceSiteTraceControl, TraceReasonRetained, TraceOutcomeApplied, now, map[string]any{
-					"action":           "extend",
-					"scope_type":       arm.ScopeType,
-					"scope_value":      arm.ScopeValue,
-					"source":           arm.Source,
-					"expires_at":       arm.ExpiresAt,
-					"last_extended_at": arm.LastExtendedAt,
-				})
-			}
+		prev, ok := last[key]
+		if !ok {
+			c.record(TraceRecordTraceControl, TraceSiteTraceControl, TraceReasonRetained, TraceOutcomeApplied, now, map[string]any{
+				"action": "start", "scope_type": arm.ScopeType, "scope_value": arm.ScopeValue,
+				"source": arm.Source, "level": arm.Level, "expires_at": arm.ExpiresAt, "armed_at": arm.ArmedAt,
+			})
+			continue
+		}
+		if prev.ExpiresAt.Equal(arm.ExpiresAt) && prev.LastExtendedAt.Equal(arm.LastExtendedAt) {
 			continue
 		}
 		c.record(TraceRecordTraceControl, TraceSiteTraceControl, TraceReasonRetained, TraceOutcomeApplied, now, map[string]any{
-			"action":      "start",
-			"scope_type":  arm.ScopeType,
-			"scope_value": arm.ScopeValue,
-			"source":      arm.Source,
-			"level":       arm.Level,
-			"expires_at":  arm.ExpiresAt,
-			"armed_at":    arm.ArmedAt,
+			"action": "extend", "scope_type": arm.ScopeType, "scope_value": arm.ScopeValue,
+			"source": arm.Source, "expires_at": arm.ExpiresAt, "last_extended_at": arm.LastExtendedAt,
 		})
 	}
+}
+
+func (c *SessionReconcilerTraceCycle) recordRemovedTraceArms(last, current map[string]TraceArm, now time.Time) {
 	for key, arm := range last {
 		if _, ok := current[key]; ok {
 			continue
 		}
 		action := "stop"
-		reason := TraceReasonExpired
 		if !arm.ExpiresAt.IsZero() && arm.ExpiresAt.Before(now) {
 			action = "expire"
 		}
-		c.record(TraceRecordTraceControl, TraceSiteTraceControl, reason, TraceOutcomeApplied, now, map[string]any{
-			"action":      action,
-			"scope_type":  arm.ScopeType,
-			"scope_value": arm.ScopeValue,
-			"source":      arm.Source,
-			"level":       arm.Level,
+		c.record(TraceRecordTraceControl, TraceSiteTraceControl, TraceReasonExpired, TraceOutcomeApplied, now, map[string]any{
+			"action": action, "scope_type": arm.ScopeType, "scope_value": arm.ScopeValue,
+			"source": arm.Source, "level": arm.Level,
 		})
 	}
+}
+
+func (c *SessionReconcilerTraceCycle) updateTraceArmState(detail map[string]TraceSource, current map[string]TraceArm) {
 	c.tracer.mu.Lock()
 	c.tracer.detail = detail
 	c.tracer.lastArms = current
@@ -522,42 +504,47 @@ func buildTraceDetailScopes(cfg *config.City, arms []TraceArm) map[string]TraceS
 	}
 	scopes := make(map[string]TraceSource)
 	for _, arm := range arms {
-		if arm.ScopeType != TraceArmScopeTemplate {
-			continue
-		}
-		if arm.Level != TraceModeDetail {
-			continue
-		}
-		template := normalizedTraceTemplate(arm.ScopeValue)
-		if template == "" {
-			continue
-		}
-		scopes[template] = TraceSource(arm.Source)
-		if cfg == nil {
-			continue
-		}
-		agent := findAgentByTemplate(cfg, template)
-		if agent == nil {
-			continue
-		}
-		for idx, dep := range agent.DependsOn {
-			if idx >= sessionReconcilerTraceMaxDerivedDeps {
-				break
-			}
-			depTemplate := normalizedTraceTemplate(dep)
-			if depTemplate == "" {
-				continue
-			}
-			if _, exists := scopes[depTemplate]; exists {
-				continue
-			}
-			scopes[depTemplate] = TraceSourceDerivedDependency
-		}
+		addTraceDetailScope(scopes, cfg, arm)
 	}
 	if len(scopes) == 0 {
 		return nil
 	}
 	return scopes
+}
+
+func addTraceDetailScope(scopes map[string]TraceSource, cfg *config.City, arm TraceArm) {
+	if arm.ScopeType != TraceArmScopeTemplate || arm.Level != TraceModeDetail {
+		return
+	}
+	template := normalizedTraceTemplate(arm.ScopeValue)
+	if template == "" {
+		return
+	}
+	scopes[template] = TraceSource(arm.Source)
+	if cfg == nil {
+		return
+	}
+	agent := findAgentByTemplate(cfg, template)
+	if agent == nil {
+		return
+	}
+	for idx, dep := range agent.DependsOn {
+		if idx >= sessionReconcilerTraceMaxDerivedDeps {
+			break
+		}
+		addTraceDerivedScope(scopes, dep)
+	}
+}
+
+func addTraceDerivedScope(scopes map[string]TraceSource, dep string) {
+	depTemplate := normalizedTraceTemplate(dep)
+	if depTemplate == "" {
+		return
+	}
+	if _, exists := scopes[depTemplate]; exists {
+		return
+	}
+	scopes[depTemplate] = TraceSourceDerivedDependency
 }
 
 func (c *SessionReconcilerTraceCycle) RecordConfigReload(previousRev, newRev string, outcome TraceOutcomeCode, source reloadSource, added, removed []string, providerChanged bool, warnings []string, err error) {
@@ -598,7 +585,7 @@ func (c *SessionReconcilerTraceCycle) RecordTemplateSummary(template string, ses
 	rec.EvaluationStatus = status
 	rec.ReasonCode = reason
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -615,7 +602,7 @@ func (c *SessionReconcilerTraceCycle) RecordTemplateConfigSnapshot(template stri
 	rec.TraceMode = TraceModeDetail
 	rec.TraceSource = TraceSource(c.sourceFor(template))
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -637,7 +624,7 @@ func (c *SessionReconcilerTraceCycle) RecordSessionBaseline(template, sessionNam
 	rec.TraceMode = TraceModeBaseline
 	rec.TraceSource = TraceSourceAlwaysOn
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -657,7 +644,7 @@ func (c *SessionReconcilerTraceCycle) RecordSessionResult(template, sessionName 
 	rec.TraceMode = TraceModeBaseline
 	rec.TraceSource = TraceSourceAlwaysOn
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -678,7 +665,7 @@ func (c *SessionReconcilerTraceCycle) RecordDecision(site TraceSiteCode, reason 
 	rec.TraceMode = TraceModeDetail
 	rec.TraceSource = TraceSource(c.sourceFor(template))
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -709,7 +696,7 @@ func (c *SessionReconcilerTraceCycle) RecordOperation(site TraceSiteCode, reason
 	rec.TraceSource = TraceSource(c.sourceFor(template))
 	rec.DurationMS = duration.Milliseconds()
 	if len(fields) > 0 {
-		rec.ensureFields()
+		ensureTraceRecordFields(&rec)
 		for k, v := range fields {
 			rec.Fields[k] = v
 		}
@@ -736,7 +723,7 @@ func (c *SessionReconcilerTraceCycle) RecordMutation(site TraceSiteCode, reason 
 	rec.OutcomeCode = outcome
 	rec.TraceMode = TraceModeDetail
 	rec.TraceSource = TraceSource(c.sourceFor(template))
-	rec.ensureFields()
+	ensureTraceRecordFields(&rec)
 	for k, v := range fields {
 		rec.Fields[k] = v
 	}
@@ -770,62 +757,18 @@ func (c *SessionReconcilerTraceCycle) ensureAutoArm(template string, reason Trac
 	if !shouldAutoArmForTrace(reason, outcome) {
 		return false
 	}
-	c.tracer.mu.Lock()
-	activeAutoArms := 0
-	for _, arm := range c.tracer.lastArms {
-		if arm.Source == TraceArmSourceAuto {
-			activeAutoArms++
-		}
-	}
-	if activeAutoArms+c.tracer.autoArmInflight >= sessionReconcilerTraceMaxAutoArms {
-		c.tracer.mu.Unlock()
-		c.RecordTraceControl("suppress", TraceArmScopeTemplate, template, TraceArmSourceAuto, TraceReasonAutoArmSuppressed, TraceOutcomeNoChange, map[string]any{
-			"active_auto_arms":   activeAutoArms,
-			"inflight_auto_arms": c.tracer.autoArmInflight,
-		})
+	if !c.reserveAutoArm(template) {
 		return false
 	}
-	c.tracer.autoArmInflight++
-	c.tracer.mu.Unlock()
-	defer func() {
-		c.tracer.mu.Lock()
-		if c.tracer.autoArmInflight > 0 {
-			c.tracer.autoArmInflight--
-		}
-		c.tracer.mu.Unlock()
-	}()
+	defer c.releaseAutoArm()
 	now := time.Now().UTC()
-	arm := TraceArm{
-		ScopeType:      TraceArmScopeTemplate,
-		ScopeValue:     template,
-		Source:         TraceArmSourceAuto,
-		Level:          TraceModeDetail,
-		ArmedAt:        now,
-		ExpiresAt:      now.Add(10 * time.Minute),
-		LastExtendedAt: now,
-		TriggerReason:  string(reason),
-		UpdatedAt:      now,
-	}
+	arm := newAutoTraceArm(template, reason, now)
 	state, err := c.tracer.armStore.upsertArm(arm)
 	if err != nil {
-		c.mu.Lock()
-		c.droppedRecords++
-		c.dropReasons["auto_arm_failed"]++
-		c.mu.Unlock()
+		c.recordAutoArmFailure()
 		return false
 	}
-	c.mu.Lock()
-	cfg := c.cfg
-	c.mu.Unlock()
-	active := traceArmStatus(state, now)
-	scopes := buildTraceDetailScopes(cfg, active)
-	c.tracer.mu.Lock()
-	c.tracer.detail = scopes
-	if c.tracer.lastArms == nil {
-		c.tracer.lastArms = make(map[string]TraceArm)
-	}
-	c.tracer.lastArms[traceScopeKey(arm.ScopeType, arm.ScopeValue, arm.Source)] = arm
-	c.tracer.mu.Unlock()
+	c.activateAutoTraceArm(arm, state, now)
 	c.RecordTraceControl("start", TraceArmScopeTemplate, template, TraceArmSourceAuto, reason, TraceOutcomeApplied, map[string]any{
 		"level":          TraceModeDetail,
 		"trigger_reason": string(reason),
@@ -834,6 +777,64 @@ func (c *SessionReconcilerTraceCycle) ensureAutoArm(template string, reason Trac
 	c.promotePendingDetail(template)
 	_ = c.flushCurrentBatch(TraceDurabilityDurable)
 	return true
+}
+
+func (c *SessionReconcilerTraceCycle) reserveAutoArm(template string) bool {
+	c.tracer.mu.Lock()
+	activeAutoArms := 0
+	for _, arm := range c.tracer.lastArms {
+		if arm.Source == TraceArmSourceAuto {
+			activeAutoArms++
+		}
+	}
+	inflight := c.tracer.autoArmInflight
+	if activeAutoArms+inflight >= sessionReconcilerTraceMaxAutoArms {
+		c.tracer.mu.Unlock()
+		c.RecordTraceControl("suppress", TraceArmScopeTemplate, template, TraceArmSourceAuto, TraceReasonAutoArmSuppressed, TraceOutcomeNoChange, map[string]any{
+			"active_auto_arms": activeAutoArms, "inflight_auto_arms": inflight,
+		})
+		return false
+	}
+	c.tracer.autoArmInflight++
+	c.tracer.mu.Unlock()
+	return true
+}
+
+func (c *SessionReconcilerTraceCycle) releaseAutoArm() {
+	c.tracer.mu.Lock()
+	if c.tracer.autoArmInflight > 0 {
+		c.tracer.autoArmInflight--
+	}
+	c.tracer.mu.Unlock()
+}
+
+func newAutoTraceArm(template string, reason TraceReasonCode, now time.Time) TraceArm {
+	return TraceArm{
+		ScopeType: TraceArmScopeTemplate, ScopeValue: template, Source: TraceArmSourceAuto,
+		Level: TraceModeDetail, ArmedAt: now, ExpiresAt: now.Add(10 * time.Minute),
+		LastExtendedAt: now, TriggerReason: string(reason), UpdatedAt: now,
+	}
+}
+
+func (c *SessionReconcilerTraceCycle) recordAutoArmFailure() {
+	c.mu.Lock()
+	c.droppedRecords++
+	c.dropReasons["auto_arm_failed"]++
+	c.mu.Unlock()
+}
+
+func (c *SessionReconcilerTraceCycle) activateAutoTraceArm(arm TraceArm, state TraceArmState, now time.Time) {
+	c.mu.Lock()
+	cfg := c.cfg
+	c.mu.Unlock()
+	scopes := buildTraceDetailScopes(cfg, traceArmStatus(state, now))
+	c.tracer.mu.Lock()
+	c.tracer.detail = scopes
+	if c.tracer.lastArms == nil {
+		c.tracer.lastArms = make(map[string]TraceArm)
+	}
+	c.tracer.lastArms[traceScopeKey(arm.ScopeType, arm.ScopeValue, arm.Source)] = arm
+	c.tracer.mu.Unlock()
 }
 
 func shouldAutoArmForTrace(reason TraceReasonCode, outcome TraceOutcomeCode) bool {
@@ -863,7 +864,7 @@ func (c *SessionReconcilerTraceCycle) RecordTraceControl(action string, scopeTyp
 	rec.OutcomeCode = outcome
 	rec.TraceMode = TraceModeBaseline
 	rec.TraceSource = TraceSourceAlwaysOn
-	rec.ensureFields()
+	ensureTraceRecordFields(&rec)
 	for k, v := range fields {
 		rec.Fields[k] = v
 	}
@@ -874,110 +875,139 @@ func (c *SessionReconcilerTraceCycle) RecordTraceControl(action string, scopeTyp
 	c.addRecord(rec)
 }
 
+type traceCycleEndSnapshot struct {
+	batch                 []SessionReconcilerTraceRecord
+	droppedRecords        int
+	droppedBatches        int
+	dropReasons           map[string]int
+	templatesTouched      []string
+	detailedTemplateCount int
+	decisionCounts        map[string]int
+	operationCounts       map[string]int
+	mutationCounts        map[string]int
+	reasonCounts          map[string]int
+	outcomeCounts         map[string]int
+	autoArmsTriggered     int
+	recordCount           int
+}
+
 func (c *SessionReconcilerTraceCycle) End(completion TraceCompletionStatus, fields map[string]any) error {
 	if c == nil || c.tracer == nil || !c.tracer.Enabled() {
 		return nil
 	}
 	now := time.Now().UTC()
-	dur := now.Sub(c.start)
+	snapshot := c.captureEndSnapshot()
+	rollup := buildTraceCycleRollup(fields, snapshot)
+	record := c.traceCycleResultRecord(completion, now, snapshot, rollup)
+	snapshot.batch = append(snapshot.batch, record)
+	return c.persistTraceCycleEnd(snapshot.batch)
+}
+
+func (c *SessionReconcilerTraceCycle) captureEndSnapshot() traceCycleEndSnapshot {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	batch := append([]SessionReconcilerTraceRecord(nil), c.records...)
 	c.records = nil
+	snapshot := traceCycleEndSnapshot{
+		batch:                 batch,
+		droppedRecords:        c.droppedRecords,
+		droppedBatches:        c.droppedBatches,
+		dropReasons:           copyTraceCounts(c.dropReasons),
+		templatesTouched:      traceSetStrings(c.templatesTouched),
+		detailedTemplateCount: len(c.detailedTemplates),
+		decisionCounts:        copyTraceCounts(c.decisionCounts),
+		operationCounts:       copyTraceCounts(c.operationCounts),
+		mutationCounts:        copyTraceCounts(c.mutationCounts),
+		reasonCounts:          copyTraceCounts(c.reasonCounts),
+		outcomeCounts:         copyTraceCounts(c.outcomeCounts),
+		autoArmsTriggered:     c.autoArmsTriggered,
+		recordCount:           c.recordCount,
+	}
 	c.ended = true
-	droppedRecords := c.droppedRecords
-	droppedBatches := c.droppedBatches
-	dropReasons := make(map[string]int, len(c.dropReasons))
-	for k, v := range c.dropReasons {
-		dropReasons[k] = v
+	return snapshot
+}
+
+func copyTraceCounts(src map[string]int) map[string]int {
+	if len(src) == 0 {
+		return nil
 	}
-	templatesTouched := traceSetStrings(c.templatesTouched)
-	detailedTemplateCount := len(c.detailedTemplates)
-	decisionCounts := make(map[string]int, len(c.decisionCounts))
-	for k, v := range c.decisionCounts {
-		decisionCounts[k] = v
+	dst := make(map[string]int, len(src))
+	for key, value := range src {
+		dst[key] = value
 	}
-	operationCounts := make(map[string]int, len(c.operationCounts))
-	for k, v := range c.operationCounts {
-		operationCounts[k] = v
+	return dst
+}
+
+func buildTraceCycleRollup(fields map[string]any, snapshot traceCycleEndSnapshot) map[string]any {
+	return map[string]any{
+		"active_template_count":   coalesceTraceField(fields["active_template_count"], len(snapshot.templatesTouched)),
+		"detailed_template_count": coalesceTraceField(fields["detailed_template_count"], snapshot.detailedTemplateCount),
+		"templates_touched":       coalesceTraceField(fields["templates_touched"], snapshot.templatesTouched),
+		"decision_counts":         coalesceTraceField(fields["decision_counts"], snapshot.decisionCounts),
+		"operation_counts":        coalesceTraceField(fields["operation_counts"], snapshot.operationCounts),
+		"mutation_counts":         coalesceTraceField(fields["mutation_counts"], snapshot.mutationCounts),
+		"reason_counts":           coalesceTraceField(fields["reason_counts"], snapshot.reasonCounts),
+		"outcome_counts":          coalesceTraceField(fields["outcome_counts"], snapshot.outcomeCounts),
+		"auto_arms_triggered":     coalesceTraceField(fields["auto_arms_triggered"], snapshot.autoArmsTriggered),
+		"dropped_record_count":    snapshot.droppedRecords,
+		"dropped_batch_count":     snapshot.droppedBatches,
+		"drop_reason_counts":      snapshot.dropReasons,
 	}
-	mutationCounts := make(map[string]int, len(c.mutationCounts))
-	for k, v := range c.mutationCounts {
-		mutationCounts[k] = v
-	}
-	reasonCounts := make(map[string]int, len(c.reasonCounts))
-	for k, v := range c.reasonCounts {
-		reasonCounts[k] = v
-	}
-	outcomeCounts := make(map[string]int, len(c.outcomeCounts))
-	for k, v := range c.outcomeCounts {
-		outcomeCounts[k] = v
-	}
-	autoArmsTriggered := c.autoArmsTriggered
-	c.mu.Unlock()
-	rollup := map[string]any{
-		"active_template_count":   coalesceTraceField(fields["active_template_count"], len(templatesTouched)),
-		"detailed_template_count": coalesceTraceField(fields["detailed_template_count"], detailedTemplateCount),
-		"templates_touched":       coalesceTraceField(fields["templates_touched"], templatesTouched),
-		"decision_counts":         coalesceTraceField(fields["decision_counts"], decisionCounts),
-		"operation_counts":        coalesceTraceField(fields["operation_counts"], operationCounts),
-		"mutation_counts":         coalesceTraceField(fields["mutation_counts"], mutationCounts),
-		"reason_counts":           coalesceTraceField(fields["reason_counts"], reasonCounts),
-		"outcome_counts":          coalesceTraceField(fields["outcome_counts"], outcomeCounts),
-		"auto_arms_triggered":     coalesceTraceField(fields["auto_arms_triggered"], autoArmsTriggered),
-		"dropped_record_count":    droppedRecords,
-		"dropped_batch_count":     droppedBatches,
-		"drop_reason_counts":      dropReasons,
-	}
+}
+
+func (c *SessionReconcilerTraceCycle) traceCycleResultRecord(completion TraceCompletionStatus, now time.Time, snapshot traceCycleEndSnapshot, rollup map[string]any) SessionReconcilerTraceRecord {
 	rec := newTraceRecord(TraceRecordCycleResult).withCycle(c, now)
 	rec.SiteCode = TraceSiteCycleFinish
 	rec.CompletionStatus = completion
-	rec.DurationMS = dur.Milliseconds()
-	rec.RecordCount = c.recordCount + 1
-	rec.SeqStart = 0
-	rec.SeqEnd = 0
-	rec.DroppedRecordCount = droppedRecords
-	rec.DroppedBatchCount = droppedBatches
-	rec.DropReasonCounts = dropReasons
+	rec.DurationMS = now.Sub(c.start).Milliseconds()
+	rec.RecordCount = snapshot.recordCount + 1
+	rec.DroppedRecordCount = snapshot.droppedRecords
+	rec.DroppedBatchCount = snapshot.droppedBatches
+	rec.DropReasonCounts = snapshot.dropReasons
 	rec.TraceMode = TraceModeBaseline
 	rec.TraceSource = TraceSourceAlwaysOn
-	rec.ensureFields()
-	for k, v := range rollup {
-		if v != nil {
-			rec.Fields[k] = v
+	ensureTraceRecordFields(&rec)
+	for key, value := range rollup {
+		if value != nil {
+			rec.Fields[key] = value
 		}
 	}
-	batch = append(batch, rec)
+	return rec
+}
+
+func (c *SessionReconcilerTraceCycle) persistTraceCycleEnd(batch []SessionReconcilerTraceRecord) error {
 	if c.tracer.store == nil {
 		return nil
 	}
 	sortTraceRecords(batch)
-	if err := c.tracer.appendBatch(batch, TraceDurabilityDurable, sessionReconcilerTraceDurableWait); err != nil {
-		if errors.Is(err, errTraceFlushQueueFull) {
-			c.addDropped("flush_queue_full", len(batch))
-			c.mu.Lock()
-			c.droppedBatches++
-			c.mu.Unlock()
-			if c.tracer.stderr != nil {
-				fmt.Fprintf(c.tracer.stderr, "trace: flush_queue_full: %s %s\n", c.tickID, TraceDurabilityDurable) //nolint:errcheck
-			}
-			return nil
-		}
-		if errors.Is(err, errTraceFlushWaitBudgetExceeded) {
-			if c.tracer.stderr != nil {
-				fmt.Fprintf(c.tracer.stderr, "trace: slow_storage_degraded: %s %s\n", c.tickID, TraceDurabilityDurable) //nolint:errcheck
-			}
-			return nil
-		}
-		if c.tracer.stderr != nil {
-			fmt.Fprintf(c.tracer.stderr, "trace: append: %v\n", err) //nolint:errcheck
-		}
+	err := c.tracer.appendBatch(batch, TraceDurabilityDurable, sessionReconcilerTraceDurableWait)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errTraceFlushQueueFull) {
+		c.addDropped("flush_queue_full", len(batch))
 		c.mu.Lock()
 		c.droppedBatches++
-		c.droppedRecords += len(batch)
 		c.mu.Unlock()
-		return err
+		c.writeTraceDiagnostic("trace: flush_queue_full: %s %s\n", c.tickID, TraceDurabilityDurable)
+		return nil
 	}
-	return nil
+	if errors.Is(err, errTraceFlushWaitBudgetExceeded) {
+		c.writeTraceDiagnostic("trace: slow_storage_degraded: %s %s\n", c.tickID, TraceDurabilityDurable)
+		return nil
+	}
+	c.writeTraceDiagnostic("trace: append: %v\n", err)
+	c.mu.Lock()
+	c.droppedBatches++
+	c.droppedRecords += len(batch)
+	c.mu.Unlock()
+	return err
+}
+
+func (c *SessionReconcilerTraceCycle) writeTraceDiagnostic(format string, args ...any) {
+	if c.tracer.stderr != nil {
+		fmt.Fprintf(c.tracer.stderr, format, args...) //nolint:errcheck
+	}
 }
 
 func (c *SessionReconcilerTraceCycle) flushCurrentBatch(durability TraceDurabilityTier) error {
@@ -994,29 +1024,27 @@ func (c *SessionReconcilerTraceCycle) flushCurrentBatch(durability TraceDurabili
 	c.mu.Unlock()
 	sortTraceRecords(batch)
 	if err := c.tracer.appendBatch(batch, durability, traceFlushBudget(durability)); err != nil {
-		if errors.Is(err, errTraceFlushQueueFull) {
-			c.addDropped("flush_queue_full", len(batch))
-			c.mu.Lock()
-			c.droppedBatches++
-			c.mu.Unlock()
-			if c.tracer.stderr != nil {
-				fmt.Fprintf(c.tracer.stderr, "trace: flush_queue_full: %s %s\n", c.tickID, durability) //nolint:errcheck
-			}
-			return nil
-		}
-		if errors.Is(err, errTraceFlushWaitBudgetExceeded) {
-			if c.tracer.stderr != nil {
-				fmt.Fprintf(c.tracer.stderr, "trace: slow_storage_degraded: %s %s\n", c.tickID, durability) //nolint:errcheck
-			}
-			return nil
-		}
-		c.addDropped("flush_failed", len(batch))
-		if c.tracer.stderr != nil {
-			fmt.Fprintf(c.tracer.stderr, "trace: append: %v\n", err) //nolint:errcheck
-		}
-		return err
+		return c.handleTraceBatchError(err, len(batch), durability)
 	}
 	return nil
+}
+
+func (c *SessionReconcilerTraceCycle) handleTraceBatchError(err error, batchSize int, durability TraceDurabilityTier) error {
+	if errors.Is(err, errTraceFlushQueueFull) {
+		c.addDropped("flush_queue_full", batchSize)
+		c.mu.Lock()
+		c.droppedBatches++
+		c.mu.Unlock()
+		c.writeTraceDiagnostic("trace: flush_queue_full: %s %s\n", c.tickID, durability)
+		return nil
+	}
+	if errors.Is(err, errTraceFlushWaitBudgetExceeded) {
+		c.writeTraceDiagnostic("trace: slow_storage_degraded: %s %s\n", c.tickID, durability)
+		return nil
+	}
+	c.addDropped("flush_failed", batchSize)
+	c.writeTraceDiagnostic("trace: append: %v\n", err)
+	return err
 }
 
 func traceFlushBudget(durability TraceDurabilityTier) time.Duration {

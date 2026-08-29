@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,20 +126,9 @@ func newSessionProviderByName(name string, sc config.SessionConfig, cityName, ci
 	case "fail":
 		return runtime.NewFailFake(), nil
 	case "subprocess":
-		if cityPath != "" {
-			return sessionsubprocess.NewProviderWithDir(providerStateDir("subprocess", cityPath)), nil
-		}
-		return sessionsubprocess.NewProvider(), nil
+		return newSubprocessSessionProvider(cityPath), nil
 	case "acp":
-		cfg := sessionacp.Config{
-			HandshakeTimeout:  sc.ACP.HandshakeTimeoutDuration(),
-			NudgeBusyTimeout:  sc.ACP.NudgeBusyTimeoutDuration(),
-			OutputBufferLines: sc.ACP.OutputBufferLinesOrDefault(),
-		}
-		if cityPath != "" {
-			return sessionacp.NewProviderWithDir(providerStateDir("acp", cityPath), cfg), nil
-		}
-		return sessionacp.NewProvider(cfg), nil
+		return newACPSessionProvider(sc, cityPath), nil
 	case "k8s":
 		return sessionk8s.NewProvider()
 	case "hybrid":
@@ -146,6 +136,25 @@ func newSessionProviderByName(name string, sc config.SessionConfig, cityName, ci
 	default:
 		return sessiontmux.NewProviderWithConfig(tmuxConfigFromSession(sc, cityName, cityPath)), nil
 	}
+}
+
+func newSubprocessSessionProvider(cityPath string) runtime.Provider {
+	if cityPath == "" {
+		return sessionsubprocess.NewProvider()
+	}
+	return sessionsubprocess.NewProviderWithDir(providerStateDir("subprocess", cityPath))
+}
+
+func newACPSessionProvider(sc config.SessionConfig, cityPath string) runtime.Provider {
+	cfg := sessionacp.Config{
+		HandshakeTimeout:  sc.ACP.HandshakeTimeoutDuration(),
+		NudgeBusyTimeout:  sc.ACP.NudgeBusyTimeoutDuration(),
+		OutputBufferLines: sc.ACP.OutputBufferLinesOrDefault(),
+	}
+	if cityPath == "" {
+		return sessionacp.NewProvider(cfg)
+	}
+	return sessionacp.NewProviderWithDir(providerStateDir("acp", cityPath), cfg)
 }
 
 // newSessionProvider returns a runtime.Provider based on the session provider
@@ -182,8 +191,7 @@ func loadProviderSessionSnapshot(ctx sessionProviderContext) *sessionBeadSnapsho
 func newSessionProviderFromContext(ctx sessionProviderContext, sessionBeads *sessionBeadSnapshot) runtime.Provider {
 	sp, err := newSessionProviderFromContextWithError(ctx, sessionBeads)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err) //nolint:errcheck // best-effort stderr
-		os.Exit(1)
+		log.New(os.Stderr, "", 0).Fatal(err)
 	}
 	return sp
 }
@@ -336,48 +344,77 @@ func beadUsesACPTransport(bead beads.Bead, cfg *config.City) bool {
 	if transport != "" {
 		return transport == "acp"
 	}
+	if beadMetadataUsesACP(bead) {
+		return true
+	}
+	if cfg == nil {
+		return false
+	}
+	providerName, agentUsesACP := beadAgentProvider(cfg, bead)
+	if agentUsesACP {
+		return true
+	}
+	if beadCommandUsesACP(cfg, bead, providerName) {
+		return true
+	}
+	return beadPendingCreationUsesACP(cfg, bead, providerName)
+}
+
+func beadMetadataUsesACP(bead beads.Bead) bool {
+	if strings.TrimSpace(bead.Metadata["provider"]) == "acp" {
+		return true
+	}
+	return strings.TrimSpace(bead.Metadata[session.MCPIdentityMetadataKey]) != "" ||
+		strings.TrimSpace(bead.Metadata[session.MCPServersSnapshotMetadataKey]) != ""
+}
+
+func beadAgentProvider(cfg *config.City, bead beads.Bead) (string, bool) {
 	providerName := strings.TrimSpace(bead.Metadata["provider"])
-	if providerName == "acp" {
-		return true
-	}
-	if strings.TrimSpace(bead.Metadata[session.MCPIdentityMetadataKey]) != "" ||
-		strings.TrimSpace(bead.Metadata[session.MCPServersSnapshotMetadataKey]) != "" {
-		return true
-	}
 	templateName := strings.TrimSpace(bead.Metadata["template"])
-	if cfg != nil {
-		if agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg)); ok {
-			if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
-				return true
-			}
-			if strings.TrimSpace(bead.Metadata["command"]) == "" &&
-				strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" &&
-				agentSessionCreateTransport(cfg, agentCfg) == "acp" {
-				return true
-			}
-			if providerName == "" {
-				providerName = strings.TrimSpace(agentCfg.Provider)
-			}
-		}
+	agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg))
+	if !ok {
 		if providerName == "" {
 			providerName = templateName
 		}
-		resolved := resolveProviderForACPTransport(cfg, providerName)
-		if resolved != nil {
-			acpCommand := strings.TrimSpace(resolved.ACPCommandString())
-			defaultCommand := strings.TrimSpace(resolved.CommandString())
-			storedCommand := strings.TrimSpace(bead.Metadata["command"])
-			if acpCommand != "" && acpCommand != defaultCommand &&
-				(storedCommand == acpCommand || strings.HasPrefix(storedCommand, acpCommand+" ")) {
-				return true
-			}
-		}
-		if strings.TrimSpace(bead.Metadata["command"]) == "" &&
-			strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" {
-			return providerLegacyDefaultsToACP(cfg, providerName)
-		}
+		return providerName, false
 	}
-	return false
+	if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+		return providerName, true
+	}
+	if beadPendingCreationWithoutCommand(bead) && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+		return providerName, true
+	}
+	if providerName == "" {
+		providerName = strings.TrimSpace(agentCfg.Provider)
+	}
+	if providerName == "" {
+		providerName = templateName
+	}
+	return providerName, false
+}
+
+func beadPendingCreationWithoutCommand(bead beads.Bead) bool {
+	return strings.TrimSpace(bead.Metadata["command"]) == "" &&
+		strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true"
+}
+
+func beadCommandUsesACP(cfg *config.City, bead beads.Bead, providerName string) bool {
+	resolved := resolveProviderForACPTransport(cfg, providerName)
+	if resolved == nil {
+		return false
+	}
+	acpCommand := strings.TrimSpace(resolved.ACPCommandString())
+	defaultCommand := strings.TrimSpace(resolved.CommandString())
+	storedCommand := strings.TrimSpace(bead.Metadata["command"])
+	return acpCommand != "" && acpCommand != defaultCommand &&
+		(storedCommand == acpCommand || strings.HasPrefix(storedCommand, acpCommand+" "))
+}
+
+func beadPendingCreationUsesACP(cfg *config.City, bead beads.Bead, providerName string) bool {
+	if !beadPendingCreationWithoutCommand(bead) {
+		return false
+	}
+	return providerLegacyDefaultsToACP(cfg, providerName)
 }
 
 func configuredACPRouteNames(snapshot *sessionBeadSnapshot, cityName string, cfg *config.City) []string {
@@ -389,6 +426,11 @@ func configuredACPRouteNames(snapshot *sessionBeadSnapshot, cityName string, cfg
 	if cfg == nil {
 		return names
 	}
+	names = appendConfiguredACPRouteNames(names, seen, snapshot, cityName, cfg)
+	return appendNamedACPRouteNames(names, seen, snapshot, cityName, cfg)
+}
+
+func appendConfiguredACPRouteNames(names []string, seen map[string]bool, snapshot *sessionBeadSnapshot, cityName string, cfg *config.City) []string {
 	for _, name := range configuredACPSessionNames(snapshot, cityName, cfg.Workspace.SessionTemplate, cfg, cfg.Agents) {
 		if name == "" || seen[name] {
 			continue
@@ -396,6 +438,10 @@ func configuredACPRouteNames(snapshot *sessionBeadSnapshot, cityName string, cfg
 		seen[name] = true
 		names = append(names, name)
 	}
+	return names
+}
+
+func appendNamedACPRouteNames(names []string, seen map[string]bool, snapshot *sessionBeadSnapshot, cityName string, cfg *config.City) []string {
 	for _, named := range cfg.NamedSessions {
 		agentCfg := config.FindAgent(cfg, named.TemplateQualifiedName())
 		if agentCfg == nil || agentSessionCreateTransport(cfg, *agentCfg) != "acp" {

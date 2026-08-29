@@ -64,13 +64,9 @@ func newEnsureProjectIDCmd(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func ensureManagedDoltProjectID(metadataPath, host, port, user, database string) (managedDoltProjectIDReport, error) {
-	metadataPath = strings.TrimSpace(metadataPath)
-	if metadataPath == "" {
-		return managedDoltProjectIDReport{}, fmt.Errorf("missing metadata path")
-	}
-	database = strings.TrimSpace(database)
-	if database == "" {
-		return managedDoltProjectIDReport{}, fmt.Errorf("missing database")
+	metadataPath, database, err := validateManagedDoltProjectIDInputs(metadataPath, database)
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
 	}
 
 	metadataProjectID, err := readManagedMetadataProjectID(metadataPath)
@@ -95,52 +91,76 @@ func ensureManagedDoltProjectID(metadataPath, host, port, user, database string)
 		return managedDoltProjectIDReport{}, err
 	}
 
-	report := managedDoltProjectIDReport{}
-	switch {
-	case metadataProjectID != "" && ok:
-		if metadataProjectID != databaseProjectID {
-			return managedDoltProjectIDReport{}, fmt.Errorf("metadata project_id %q does not match database _project_id %q", metadataProjectID, databaseProjectID)
-		}
-		report.ProjectID = metadataProjectID
-		report.Source = "existing"
-		return report, nil
-	case metadataProjectID != "":
-		updated, err := seedDatabaseProjectID(ctx, db, metadataProjectID)
-		if err != nil {
-			return managedDoltProjectIDReport{}, err
-		}
-		report.ProjectID = metadataProjectID
-		report.DatabaseUpdated = updated
-		report.Source = "metadata"
-		return report, nil
-	case ok:
-		updated, err := writeManagedMetadataProjectID(metadataPath, databaseProjectID)
-		if err != nil {
-			return managedDoltProjectIDReport{}, err
-		}
-		report.ProjectID = databaseProjectID
-		report.MetadataUpdated = updated
-		report.Source = "database"
-		return report, nil
-	default:
-		projectID, err := generateLocalProjectID()
-		if err != nil {
-			return managedDoltProjectIDReport{}, err
-		}
-		metaUpdated, err := writeManagedMetadataProjectID(metadataPath, projectID)
-		if err != nil {
-			return managedDoltProjectIDReport{}, err
-		}
-		dbUpdated, err := seedDatabaseProjectID(ctx, db, projectID)
-		if err != nil {
-			return managedDoltProjectIDReport{}, err
-		}
-		report.ProjectID = projectID
-		report.MetadataUpdated = metaUpdated
-		report.DatabaseUpdated = dbUpdated
-		report.Source = "generated"
-		return report, nil
+	return reconcileManagedDoltProjectID(ctx, db, metadataPath, metadataProjectID, databaseProjectID, ok)
+}
+
+func validateManagedDoltProjectIDInputs(metadataPath, database string) (string, string, error) {
+	metadataPath = strings.TrimSpace(metadataPath)
+	if metadataPath == "" {
+		return "", "", fmt.Errorf("missing metadata path")
 	}
+	database = strings.TrimSpace(database)
+	if database == "" {
+		return "", "", fmt.Errorf("missing database")
+	}
+	return metadataPath, database, nil
+}
+
+func reconcileManagedDoltProjectID(ctx context.Context, db *sql.DB, metadataPath, metadataProjectID, databaseProjectID string, databaseHasProjectID bool) (managedDoltProjectIDReport, error) {
+	switch {
+	case metadataProjectID != "" && databaseHasProjectID:
+		return reconcileExistingManagedDoltProjectID(metadataProjectID, databaseProjectID)
+	case metadataProjectID != "":
+		return seedManagedDoltProjectID(ctx, db, metadataProjectID)
+	case databaseHasProjectID:
+		return adoptManagedDoltProjectID(metadataPath, databaseProjectID)
+	default:
+		return generateManagedDoltProjectID(ctx, db, metadataPath)
+	}
+}
+
+func reconcileExistingManagedDoltProjectID(metadataProjectID, databaseProjectID string) (managedDoltProjectIDReport, error) {
+	if metadataProjectID != databaseProjectID {
+		return managedDoltProjectIDReport{}, fmt.Errorf("metadata project_id %q does not match database _project_id %q", metadataProjectID, databaseProjectID)
+	}
+	return managedDoltProjectIDReport{ProjectID: metadataProjectID, Source: "existing"}, nil
+}
+
+func seedManagedDoltProjectID(ctx context.Context, db *sql.DB, projectID string) (managedDoltProjectIDReport, error) {
+	updated, err := seedDatabaseProjectID(ctx, db, projectID)
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
+	}
+	return managedDoltProjectIDReport{ProjectID: projectID, DatabaseUpdated: updated, Source: "metadata"}, nil
+}
+
+func adoptManagedDoltProjectID(metadataPath, projectID string) (managedDoltProjectIDReport, error) {
+	updated, err := writeManagedMetadataProjectID(metadataPath, projectID)
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
+	}
+	return managedDoltProjectIDReport{ProjectID: projectID, MetadataUpdated: updated, Source: "database"}, nil
+}
+
+func generateManagedDoltProjectID(ctx context.Context, db *sql.DB, metadataPath string) (managedDoltProjectIDReport, error) {
+	projectID, err := generateLocalProjectID()
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
+	}
+	metaUpdated, err := writeManagedMetadataProjectID(metadataPath, projectID)
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
+	}
+	dbUpdated, err := seedDatabaseProjectID(ctx, db, projectID)
+	if err != nil {
+		return managedDoltProjectIDReport{}, err
+	}
+	return managedDoltProjectIDReport{
+		ProjectID:       projectID,
+		MetadataUpdated: metaUpdated,
+		DatabaseUpdated: dbUpdated,
+		Source:          "generated",
+	}, nil
 }
 
 func managedDoltProjectIDFields(report managedDoltProjectIDReport) []string {

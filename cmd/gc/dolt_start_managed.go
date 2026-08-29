@@ -23,14 +23,36 @@ func startManagedDoltProcess(cityPath, host, port, user, logLevel string, timeou
 	return startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel, timeout, true)
 }
 
-func startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel string, timeout time.Duration, publish bool) (managedDoltStartReport, error) {
+type managedDoltStartOptions struct {
+	cityPath string
+	host     string
+	user     string
+	logLevel string
+	timeout  time.Duration
+	publish  bool
+	port     int
+	layout   managedDoltRuntimeLayout
+}
+
+type managedDoltProcess struct {
+	cmd       *exec.Cmd
+	logOffset int64
+}
+
+type managedDoltAttemptResult struct {
+	report   managedDoltStartReport
+	nextPort int
+	retry    bool
+}
+
+func newManagedDoltStartOptions(cityPath, host, port, user, logLevel string, timeout time.Duration, publish bool) (managedDoltStartOptions, error) {
 	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
 	if err != nil {
-		return managedDoltStartReport{}, err
+		return managedDoltStartOptions{}, err
 	}
 	portNum, err := strconv.Atoi(strings.TrimSpace(port))
 	if err != nil || portNum <= 0 {
-		return managedDoltStartReport{}, fmt.Errorf("invalid port %q", port)
+		return managedDoltStartOptions{}, fmt.Errorf("invalid port %q", port)
 	}
 	if strings.TrimSpace(host) == "" {
 		host = "0.0.0.0"
@@ -44,111 +66,166 @@ func startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel str
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	return managedDoltStartOptions{
+		cityPath: cityPath,
+		host:     host,
+		user:     user,
+		logLevel: logLevel,
+		timeout:  timeout,
+		publish:  publish,
+		port:     portNum,
+		layout:   layout,
+	}, nil
+}
+
+func startManagedDoltProcessWithOptions(cityPath, host, port, user, logLevel string, timeout time.Duration, publish bool) (managedDoltStartReport, error) {
+	options, err := newManagedDoltStartOptions(cityPath, host, port, user, logLevel, timeout, publish)
+	if err != nil {
+		return managedDoltStartReport{}, err
+	}
 
 	report := managedDoltStartReport{}
-	currentPort := portNum
+	currentPort := options.port
 	for attempt := 1; attempt <= 5; attempt++ {
-		report.Attempts = attempt
-		report.AddressInUse = false
-
-		if err := managedDoltPreflightCleanupFn(cityPath); err != nil {
-			return report, err
+		attemptResult, attemptErr := runManagedDoltAttempt(options, report, attempt, currentPort)
+		report = attemptResult.report
+		if attemptErr != nil {
+			return report, attemptErr
 		}
-		if err := writeManagedDoltConfigFile(layout.ConfigFile, host, strconv.Itoa(currentPort), layout.DataDir, logLevel); err != nil {
-			return report, err
-		}
-
-		logOffset, err := managedDoltLogSize(layout.LogFile)
-		if err != nil {
-			return report, err
-		}
-
-		logFile, err := os.OpenFile(layout.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return report, fmt.Errorf("open log file: %w", err)
-		}
-
-		cmd := exec.Command("dolt", "sql-server", "--config", layout.ConfigFile)
-		cmd.Stdout = logFile
-		cmd.Stderr = logFile
-		cmd.Stdin = nil
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Env = doltServerEnv(os.Environ())
-		if err := cmd.Start(); err != nil {
-			_ = logFile.Close()
-			return report, fmt.Errorf("start dolt sql-server: %w", err)
-		}
-		_ = logFile.Close()
-
-		report.PID = cmd.Process.Pid
-		report.Port = currentPort
-		if err := os.MkdirAll(filepath.Dir(layout.PIDFile), 0o755); err != nil {
-			_ = terminateManagedDoltPID(cmd.Process.Pid)
-			return report, fmt.Errorf("create pid dir: %w", err)
-		}
-		if err := os.WriteFile(layout.PIDFile, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o644); err != nil {
-			_ = terminateManagedDoltPID(cmd.Process.Pid)
-			return report, fmt.Errorf("write pid file: %w", err)
-		}
-		if err := writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
-			Running:   true,
-			PID:       cmd.Process.Pid,
-			Port:      currentPort,
-			DataDir:   layout.DataDir,
-			StartedAt: time.Now().UTC().Format(time.RFC3339),
-		}); err != nil {
-			_ = terminateManagedDoltPID(cmd.Process.Pid)
-			_ = os.Remove(layout.PIDFile)
-			return report, fmt.Errorf("write provider state: %w", err)
-		}
-
-		readyReport, readyErr := waitForManagedDoltReady(cityPath, host, strconv.Itoa(currentPort), user, cmd.Process.Pid, timeout, false)
-		if readyErr == nil && readyReport.Ready {
-			report.Ready = true
-			if publish {
-				if err := publishManagedDoltRuntimeStateIfOwned(cityPath); err != nil {
-					return report, fmt.Errorf("publish managed dolt runtime state: %w", err)
-				}
-			}
+		if !attemptResult.retry {
 			return report, nil
 		}
-
-		if readyReport.PIDAlive {
-			_ = terminateManagedDoltPID(cmd.Process.Pid)
-			_ = os.Remove(layout.PIDFile)
-			_ = writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
-				Running:   false,
-				PID:       0,
-				Port:      currentPort,
-				DataDir:   layout.DataDir,
-				StartedAt: time.Now().UTC().Format(time.RFC3339),
-			})
-			return report, fmt.Errorf("dolt server started (pid %d) but did not become query-ready within %s (check %s)", cmd.Process.Pid, timeout, layout.LogFile)
-		}
-
-		_ = os.Remove(layout.PIDFile)
-		_ = writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
-			Running:   false,
-			PID:       0,
-			Port:      currentPort,
-			DataDir:   layout.DataDir,
-			StartedAt: time.Now().UTC().Format(time.RFC3339),
-		})
-
-		startupOutput, readErr := managedDoltLogSuffix(layout.LogFile, logOffset)
-		if readErr == nil && strings.Contains(strings.ToLower(startupOutput), "address already in use") {
-			report.AddressInUse = true
-			currentPort = nextAvailableManagedDoltPort(currentPort + 1)
-			report.Port = currentPort
-			continue
-		}
-		if readyErr != nil {
-			return report, fmt.Errorf("dolt server exited during startup: %w", readyErr)
-		}
-		return report, fmt.Errorf("dolt server exited during startup (check %s)", layout.LogFile)
+		currentPort = attemptResult.nextPort
 	}
 
 	return report, fmt.Errorf("dolt server could not find a free port after repeated address-in-use failures (last port %d)", report.Port)
+}
+
+func launchManagedDoltProcess(options managedDoltStartOptions, currentPort int) (managedDoltProcess, error) {
+	if err := managedDoltPreflightCleanupFn(options.cityPath); err != nil {
+		return managedDoltProcess{}, err
+	}
+	if err := writeManagedDoltConfigFile(options.layout.ConfigFile, options.host, strconv.Itoa(currentPort), options.layout.DataDir, options.logLevel); err != nil {
+		return managedDoltProcess{}, err
+	}
+	logOffset, err := managedDoltLogSize(options.layout.LogFile)
+	if err != nil {
+		return managedDoltProcess{}, err
+	}
+	cmd, err := startManagedDoltCommand(options)
+	if err != nil {
+		return managedDoltProcess{}, err
+	}
+	if err := persistManagedDoltProcessState(options, currentPort, cmd.Process.Pid); err != nil {
+		return managedDoltProcess{}, err
+	}
+	return managedDoltProcess{cmd: cmd, logOffset: logOffset}, nil
+}
+
+func startManagedDoltCommand(options managedDoltStartOptions) (*exec.Cmd, error) {
+	logFile, err := os.OpenFile(options.layout.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open log file: %w", err)
+	}
+	cmd := exec.Command("dolt", "sql-server", "--config", options.layout.ConfigFile)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = doltServerEnv(os.Environ())
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start dolt sql-server: %w", err)
+	}
+	_ = logFile.Close()
+	return cmd, nil
+}
+
+func persistManagedDoltProcessState(options managedDoltStartOptions, port, pid int) error {
+	if err := os.MkdirAll(filepath.Dir(options.layout.PIDFile), 0o755); err != nil {
+		_ = terminateManagedDoltPID(pid)
+		return fmt.Errorf("create pid dir: %w", err)
+	}
+	if err := os.WriteFile(options.layout.PIDFile, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+		_ = terminateManagedDoltPID(pid)
+		return fmt.Errorf("write pid file: %w", err)
+	}
+	if err := writeDoltRuntimeStateFile(options.layout.StateFile, doltRuntimeState{
+		Running:   true,
+		PID:       pid,
+		Port:      port,
+		DataDir:   options.layout.DataDir,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		_ = terminateManagedDoltPID(pid)
+		_ = os.Remove(options.layout.PIDFile)
+		return fmt.Errorf("write provider state: %w", err)
+	}
+	return nil
+}
+
+func runManagedDoltAttempt(options managedDoltStartOptions, previous managedDoltStartReport, attempt, currentPort int) (managedDoltAttemptResult, error) {
+	report := previous
+	report.Attempts = attempt
+	report.AddressInUse = false
+	process, err := launchManagedDoltProcess(options, currentPort)
+	if err != nil {
+		return managedDoltAttemptResult{report: report}, err
+	}
+	report.PID = process.cmd.Process.Pid
+	report.Port = currentPort
+	readyReport, readyErr := waitForManagedDoltReady(options.cityPath, options.host, strconv.Itoa(currentPort), options.user, report.PID, options.timeout, false)
+	if readyErr == nil && readyReport.Ready {
+		return finishManagedDoltReady(options, report)
+	}
+	if readyReport.PIDAlive {
+		return failManagedDoltReadiness(options, report, currentPort)
+	}
+	return finishManagedDoltFailure(options, report, currentPort, process.logOffset, readyErr)
+}
+
+func finishManagedDoltReady(options managedDoltStartOptions, report managedDoltStartReport) (managedDoltAttemptResult, error) {
+	report.Ready = true
+	if options.publish {
+		if err := publishManagedDoltRuntimeStateIfOwned(options.cityPath); err != nil {
+			return managedDoltAttemptResult{report: report}, fmt.Errorf("publish managed dolt runtime state: %w", err)
+		}
+	}
+	return managedDoltAttemptResult{report: report}, nil
+}
+
+func failManagedDoltReadiness(options managedDoltStartOptions, report managedDoltStartReport, currentPort int) (managedDoltAttemptResult, error) {
+	cleanupManagedDoltAttempt(options.layout, report.PID, currentPort)
+	return managedDoltAttemptResult{report: report}, fmt.Errorf("dolt server started (pid %d) but did not become query-ready within %s (check %s)", report.PID, options.timeout, options.layout.LogFile)
+}
+
+func finishManagedDoltFailure(options managedDoltStartOptions, report managedDoltStartReport, currentPort int, logOffset int64, readyErr error) (managedDoltAttemptResult, error) {
+	cleanupManagedDoltAttempt(options.layout, 0, currentPort)
+	startupOutput, readErr := managedDoltLogSuffix(options.layout.LogFile, logOffset)
+	if readErr == nil && strings.Contains(strings.ToLower(startupOutput), "address already in use") {
+		report.AddressInUse = true
+		nextPort := nextAvailableManagedDoltPort(currentPort + 1)
+		report.Port = nextPort
+		return managedDoltAttemptResult{report: report, nextPort: nextPort, retry: true}, nil
+	}
+	if readyErr != nil {
+		return managedDoltAttemptResult{report: report}, fmt.Errorf("dolt server exited during startup: %w", readyErr)
+	}
+	return managedDoltAttemptResult{report: report}, fmt.Errorf("dolt server exited during startup (check %s)", options.layout.LogFile)
+}
+
+func cleanupManagedDoltAttempt(layout managedDoltRuntimeLayout, pid, port int) {
+	if pid > 0 {
+		_ = terminateManagedDoltPID(pid)
+	}
+	_ = os.Remove(layout.PIDFile)
+	_ = writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
+		Running:   false,
+		PID:       0,
+		Port:      port,
+		DataDir:   layout.DataDir,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func managedDoltStartFields(report managedDoltStartReport) []string {

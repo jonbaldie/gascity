@@ -600,28 +600,34 @@ func findCodexSessionFileIn(sessDir, workDir string) string {
 		return ""
 	}
 
-	// Separate date-tree roots (YYYY dirs) from symlinked session roots.
-	var yearDirs []string
-	var extraRoots []string
-	for _, e := range entries {
-		if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
-			continue
-		}
-		name := e.Name()
-		if len(name) == 4 && name >= "2000" && name <= "2099" {
-			yearDirs = append(yearDirs, name)
-		} else if e.Type()&os.ModeSymlink != 0 {
-			// Symlinked directory — treat as an additional session root.
-			extraRoots = append(extraRoots, name)
-		}
-	}
+	yearDirs, extraRoots := codexSessionRoots(entries)
 
 	// Scan year dirs in reverse chronological order.
 	sort.Sort(sort.Reverse(sort.StringSlice(yearDirs)))
 	if path := scanYearDirs(sessDir, yearDirs, workDir); path != "" {
 		return path
 	}
+	return scanCodexExtraRoots(sessDir, extraRoots, workDir)
+}
 
+func codexSessionRoots(entries []os.DirEntry) ([]string, []string) {
+	var yearDirs []string
+	var extraRoots []string
+	for _, entry := range entries {
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		name := entry.Name()
+		if len(name) == 4 && name >= "2000" && name <= "2099" {
+			yearDirs = append(yearDirs, name)
+		} else if entry.Type()&os.ModeSymlink != 0 {
+			extraRoots = append(extraRoots, name)
+		}
+	}
+	return yearDirs, extraRoots
+}
+
+func scanCodexExtraRoots(sessDir string, extraRoots []string, workDir string) string {
 	// Scan symlinked session roots (aimux-managed accounts).
 	for _, root := range extraRoots {
 		rootDir := filepath.Join(sessDir, root)
@@ -870,27 +876,20 @@ func addDarwinClaudePathAliases(path string, add func(string)) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	addDarwinPathAlias(path, "/tmp", "/private/tmp", add)
+	addDarwinPathAlias(path, "/var", "/private/var", add)
+}
 
+func addDarwinPathAlias(path, publicRoot, privateRoot string, add func(string)) {
 	switch {
-	case path == "/tmp":
-		add("/private/tmp")
-	case strings.HasPrefix(path, "/tmp/"):
-		add("/private/tmp/" + strings.TrimPrefix(path, "/tmp/"))
-	case path == "/private/tmp":
-		add("/tmp")
-	case strings.HasPrefix(path, "/private/tmp/"):
-		add("/tmp/" + strings.TrimPrefix(path, "/private/tmp/"))
-	}
-
-	switch {
-	case path == "/var":
-		add("/private/var")
-	case strings.HasPrefix(path, "/var/"):
-		add("/private/var/" + strings.TrimPrefix(path, "/var/"))
-	case path == "/private/var":
-		add("/var")
-	case strings.HasPrefix(path, "/private/var/"):
-		add("/var/" + strings.TrimPrefix(path, "/private/var/"))
+	case path == publicRoot:
+		add(privateRoot)
+	case strings.HasPrefix(path, publicRoot+"/"):
+		add(privateRoot + "/" + strings.TrimPrefix(path, publicRoot+"/"))
+	case path == privateRoot:
+		add(publicRoot)
+	case strings.HasPrefix(path, privateRoot+"/"):
+		add(publicRoot + "/" + strings.TrimPrefix(path, privateRoot+"/"))
 	}
 }
 

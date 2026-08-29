@@ -56,21 +56,25 @@ func ReadFiltered(path string, filter Filter) ([]Event, error) {
 
 	var result []Event
 	for _, e := range all {
-		if filter.AfterSeq > 0 && e.Seq <= filter.AfterSeq {
-			continue
-		}
-		if filter.Type != "" && e.Type != filter.Type {
-			continue
-		}
-		if filter.Actor != "" && e.Actor != filter.Actor {
-			continue
-		}
-		if !filter.Since.IsZero() && e.Ts.Before(filter.Since) {
+		if !filter.matches(e) {
 			continue
 		}
 		result = append(result, e)
 	}
 	return result, nil
+}
+
+func (filter Filter) matches(event Event) bool {
+	if filter.AfterSeq > 0 && event.Seq <= filter.AfterSeq {
+		return false
+	}
+	if filter.Type != "" && event.Type != filter.Type {
+		return false
+	}
+	if filter.Actor != "" && event.Actor != filter.Actor {
+		return false
+	}
+	return filter.Since.IsZero() || !event.Ts.Before(filter.Since)
 }
 
 // ReadLatestSeq returns the highest Seq in the events file, or 0 if
@@ -123,22 +127,11 @@ func ReadFrom(path string, offset int64) ([]Event, int64, error) {
 	bytesRead := int64(0)
 	for {
 		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			if line[len(line)-1] == '\n' {
-				// Complete line — safe to advance offset past it.
-				bytesRead += int64(len(line))
-				trimmed := line[:len(line)-1]
-				if len(trimmed) > 0 && trimmed[len(trimmed)-1] == '\r' {
-					trimmed = trimmed[:len(trimmed)-1]
-				}
-				var e Event
-				if jsonErr := json.Unmarshal(trimmed, &e); jsonErr == nil {
-					result = append(result, e)
-				}
-				// skip malformed lines (partial writes)
+		if event, complete := completeLineEvent(line); complete {
+			bytesRead += int64(len(line))
+			if event != nil {
+				result = append(result, *event)
 			}
-			// Partial line (no trailing \n): don't advance offset.
-			// The next ReadFrom call will re-read it once complete.
 		}
 		if err != nil {
 			if err == io.EOF {
@@ -148,4 +141,19 @@ func ReadFrom(path string, offset int64) ([]Event, int64, error) {
 		}
 	}
 	return result, offset + bytesRead, nil
+}
+
+func completeLineEvent(line []byte) (*Event, bool) {
+	if len(line) == 0 || line[len(line)-1] != '\n' {
+		return nil, false
+	}
+	line = line[:len(line)-1]
+	if len(line) > 0 && line[len(line)-1] == '\r' {
+		line = line[:len(line)-1]
+	}
+	var event Event
+	if err := json.Unmarshal(line, &event); err != nil {
+		return nil, true
+	}
+	return &event, true
 }

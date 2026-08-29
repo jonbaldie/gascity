@@ -44,71 +44,25 @@ const sleepReasonCityStop = "city-stop"
 // cmdStop stops the city by terminating all configured agent sessions.
 // If a path is given, operates there; otherwise uses cwd.
 func cmdStop(args []string, stdout, stderr io.Writer) int {
-	cityPath, err := resolveCommandCity(args)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
+	cityPath, cfg, cityName, ok := resolveStopCity(args, stderr)
+	if !ok {
 		return 1
 	}
-	cfg, err := loadCityConfig(cityPath, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	cityName := loadedCityName(cfg, cityPath)
-
-	if handled, code := unregisterCityFromSupervisor(cityPath, stdout, stderr, "gc stop"); handled {
-		if code != 0 {
-			return code
-		}
-		if supervisorAliveHook() != 0 {
-			stopCityManagedBeadsProviderIfRunning(cityPath, stderr)
-			fmt.Fprintln(stdout, "City stopped.") //nolint:errcheck // best-effort stdout
-			return 0
-		}
+	if handled, code := stopSupervisorManagedCity(cityPath, stdout, stderr); handled {
+		return code
 	}
 
 	store, _ := openCityStoreAt(cityPath)
 	markCityStopSessionSleepReason(store, stderr)
 
-	// If a controller is running, ask it to shut down (it stops agents).
-	if tryStopController(cityPath, stdout) {
-		if err := waitForStandaloneControllerStop(cityPath, cfg.Daemon.ShutdownTimeoutDuration()+15*time.Second); err != nil {
-			fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		// Controller handled the shutdown — still stop bead store below.
-		if err := shutdownBeadsProvider(cityPath); err != nil {
-			fmt.Fprintf(stderr, "gc stop: bead store: %v\n", err) //nolint:errcheck // best-effort stderr
-		}
-		fmt.Fprintln(stdout, "City stopped.") //nolint:errcheck // best-effort stdout
-		return 0
+	if handled, code := stopViaController(cityPath, cfg, stdout, stderr); handled {
+		return code
 	}
 
 	sp := sessionProviderForStopCity(cfg, cityPath)
 	st := cfg.Workspace.SessionTemplate
-	var sessionNames []string
-	desired := make(map[string]bool, len(cfg.Agents))
-	for _, a := range cfg.Agents {
-		sp0 := scaleParamsFor(&a)
-		qn := a.QualifiedName()
-		if !a.SupportsInstanceExpansion() {
-			// Non-expanding template.
-			sn := lookupSessionNameOrLegacy(store, cityName, qn, st)
-			sessionNames = append(sessionNames, sn)
-			desired[sn] = true
-		} else {
-			// Pool agent: resolve runtime session names from beads first, then legacy discovery.
-			for _, ref := range resolvePoolSessionRefs(store, a.Name, a.Dir, sp0, &a, cityName, st, sp, stderr) {
-				sessionNames = append(sessionNames, ref.sessionName)
-				desired[ref.sessionName] = true
-			}
-		}
-	}
-	recorder := events.Discard
-	if fr, err := events.NewFileRecorder(
-		filepath.Join(cityPath, ".gc", "events.jsonl"), stderr); err == nil {
-		recorder = fr
-	}
+	sessionNames, desired := stopConfiguredSessions(cfg, store, cityName, st, sp, stderr)
+	recorder := stopEventRecorder(cityPath, stderr)
 
 	code := doStop(sessionNames, sp, cfg, store, cfg.Daemon.ShutdownTimeoutDuration(), recorder, stdout, stderr)
 
@@ -123,6 +77,84 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return code
+}
+
+func resolveStopCity(args []string, stderr io.Writer) (string, *config.City, string, bool) {
+	cityPath, err := resolveCommandCity(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
+		return "", nil, "", false
+	}
+	cfg, err := loadCityConfig(cityPath, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
+		return "", nil, "", false
+	}
+	return cityPath, cfg, loadedCityName(cfg, cityPath), true
+}
+
+func stopSupervisorManagedCity(cityPath string, stdout, stderr io.Writer) (bool, int) {
+	handled, code := unregisterCityFromSupervisor(cityPath, stdout, stderr, "gc stop")
+	if !handled {
+		return false, 0
+	}
+	if code != 0 {
+		return true, code
+	}
+	if supervisorAliveHook() == 0 {
+		return false, 0
+	}
+	stopCityManagedBeadsProviderIfRunning(cityPath, stderr)
+	fmt.Fprintln(stdout, "City stopped.") //nolint:errcheck // best-effort stdout
+	return true, 0
+}
+
+func stopViaController(cityPath string, cfg *config.City, stdout, stderr io.Writer) (bool, int) {
+	if !tryStopController(cityPath, stdout) {
+		return false, 0
+	}
+	if err := waitForStandaloneControllerStop(cityPath, cfg.Daemon.ShutdownTimeoutDuration()+15*time.Second); err != nil {
+		fmt.Fprintf(stderr, "gc stop: %v\n", err) //nolint:errcheck // best-effort stderr
+		return true, 1
+	}
+	if err := shutdownBeadsProvider(cityPath); err != nil {
+		fmt.Fprintf(stderr, "gc stop: bead store: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+	fmt.Fprintln(stdout, "City stopped.") //nolint:errcheck // best-effort stdout
+	return true, 0
+}
+
+func stopConfiguredSessions(cfg *config.City, store beads.Store, cityName, sessionTemplate string, sp runtime.Provider, stderr io.Writer) ([]string, map[string]bool) {
+	var sessionNames []string
+	desired := make(map[string]bool, len(cfg.Agents))
+	for _, agent := range cfg.Agents {
+		names := stopAgentSessionNames(agent, store, cityName, sessionTemplate, sp, stderr)
+		sessionNames = append(sessionNames, names...)
+		for _, name := range names {
+			desired[name] = true
+		}
+	}
+	return sessionNames, desired
+}
+
+func stopAgentSessionNames(agent config.Agent, store beads.Store, cityName, sessionTemplate string, sp runtime.Provider, stderr io.Writer) []string {
+	if !agent.SupportsInstanceExpansion() {
+		return []string{lookupSessionNameOrLegacy(store, cityName, agent.QualifiedName(), sessionTemplate)}
+	}
+	params := scaleParamsFor(&agent)
+	refs := resolvePoolSessionRefs(store, agent.Name, agent.Dir, params, &agent, cityName, sessionTemplate, sp, stderr)
+	names := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		names = append(names, ref.sessionName)
+	}
+	return names
+}
+
+func stopEventRecorder(cityPath string, stderr io.Writer) events.Recorder {
+	if recorder, err := events.NewFileRecorder(filepath.Join(cityPath, ".gc", "events.jsonl"), stderr); err == nil {
+		return recorder
+	}
+	return events.Discard
 }
 
 func markCityStopSessionSleepReason(store beads.Store, stderr io.Writer) {

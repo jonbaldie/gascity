@@ -68,31 +68,16 @@ func doBuildImage(args []string, tag, baseImage string, rigPaths []string, push,
 		return 1
 	}
 
-	// Resolve city path.
-	var cityPath string
-	if len(args) > 0 {
-		cityPath = args[0]
-	} else {
-		var err error
-		cityPath, err = resolveCommandCity(nil)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc build-image: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
+	cityPath, ok := resolveBuildImageCity(args, stderr)
+	if !ok {
+		return 1
 	}
 
-	// Parse rig-path flags (name:path format).
-	rigs := make(map[string]string)
-	for _, rp := range rigPaths {
-		name, path, ok := strings.Cut(rp, ":")
-		if !ok || name == "" || path == "" {
-			fmt.Fprintf(stderr, "gc build-image: invalid --rig-path %q (expected name:path)\n", rp) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		rigs[name] = path
+	rigs, ok := parseBuildImageRigPaths(rigPaths, stderr)
+	if !ok {
+		return 1
 	}
 
-	// Create temp output dir (or use a named one for context-only).
 	outputDir, err := os.MkdirTemp("", "gc-build-image-*")
 	if err != nil {
 		fmt.Fprintf(stderr, "gc build-image: creating temp dir: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -102,7 +87,6 @@ func doBuildImage(args []string, tag, baseImage string, rigPaths []string, push,
 		defer func() { _ = os.RemoveAll(outputDir) }()
 	}
 
-	// Assemble build context.
 	opts := buildimage.Options{
 		CityPath:  cityPath,
 		OutputDir: outputDir,
@@ -119,8 +103,35 @@ func doBuildImage(args []string, tag, baseImage string, rigPaths []string, push,
 		fmt.Fprintf(stdout, "Build context written to: %s\n", outputDir) //nolint:errcheck // best-effort stdout
 		return 0
 	}
+	return buildAndPushImage(outputDir, tag, push, stdout, stderr)
+}
 
-	// Build image.
+func resolveBuildImageCity(args []string, stderr io.Writer) (string, bool) {
+	if len(args) > 0 {
+		return args[0], true
+	}
+	cityPath, err := resolveCommandCity(nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc build-image: %v\n", err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	return cityPath, true
+}
+
+func parseBuildImageRigPaths(rigPaths []string, stderr io.Writer) (map[string]string, bool) {
+	rigs := make(map[string]string, len(rigPaths))
+	for _, rp := range rigPaths {
+		name, path, ok := strings.Cut(rp, ":")
+		if !ok || name == "" || path == "" {
+			fmt.Fprintf(stderr, "gc build-image: invalid --rig-path %q (expected name:path)\n", rp) //nolint:errcheck // best-effort stderr
+			return nil, false
+		}
+		rigs[name] = path
+	}
+	return rigs, true
+}
+
+func buildAndPushImage(outputDir, tag string, push bool, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Building image %s...\n", tag) //nolint:errcheck // best-effort stdout
 	ctx := context.Background()
 	if err := buildimage.Build(ctx, outputDir, tag, stdout, stderr); err != nil {

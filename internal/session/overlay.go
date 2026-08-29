@@ -48,50 +48,58 @@ func ValidateOverlay(overrides map[string]string, allowOverlay, allowEnvOverride
 		return nil
 	}
 
-	// Build lookup sets.
-	allowSet := make(map[string]bool, len(allowOverlay))
-	for _, k := range allowOverlay {
-		allowSet[k] = true
-	}
-	envAllowSet := make(map[string]bool, len(allowEnvOverride))
-	for _, k := range allowEnvOverride {
-		envAllowSet[k] = true
-	}
+	allowSet := overlayAllowSet(allowOverlay)
+	envAllowSet := overlayAllowSet(allowEnvOverride)
 
 	for key, val := range overrides {
-		// Rule 1: banned keys.
-		if bannedOverlayKeys[key] {
-			return fmt.Errorf("overlay key %q is banned and cannot be overridden", key)
-		}
-
-		// Rule 2: env.* keys.
-		if strings.HasPrefix(key, "env.") {
-			envName := key[4:]
-			if !envKeyPattern.MatchString(envName) {
-				return fmt.Errorf("overlay env key %q does not match required pattern [A-Z][A-Z0-9_]{0,127}", envName)
-			}
-			if !envAllowSet[envName] {
-				return fmt.Errorf("overlay env key %q is not in allow_env_override list", envName)
-			}
-			continue
-		}
-
-		// Rule 3: prompt requires opt-in.
-		if key == "prompt" {
-			if !allowSet["prompt"] {
-				return fmt.Errorf("overlay key \"prompt\" requires explicit opt-in via allow_overlay")
-			}
-			if len(val) > maxPromptOverlayBytes {
-				return fmt.Errorf("overlay prompt exceeds %d byte limit (got %d)", maxPromptOverlayBytes, len(val))
-			}
-			continue
-		}
-
-		// Rule 4: all other keys must be in allowOverlay.
-		if !allowSet[key] {
-			return fmt.Errorf("overlay key %q is not in allow_overlay list", key)
+		if err := validateOverlayEntry(key, val, allowSet, envAllowSet); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+func overlayAllowSet(values []string) map[string]bool {
+	allowed := make(map[string]bool, len(values))
+	for _, value := range values {
+		allowed[value] = true
+	}
+	return allowed
+}
+
+func validateOverlayEntry(key, value string, allowSet, envAllowSet map[string]bool) error {
+	if bannedOverlayKeys[key] {
+		return fmt.Errorf("overlay key %q is banned and cannot be overridden", key)
+	}
+	if strings.HasPrefix(key, "env.") {
+		return validateEnvironmentOverlay(key[4:], envAllowSet)
+	}
+	if key == "prompt" {
+		return validatePromptOverlay(value, allowSet)
+	}
+	if !allowSet[key] {
+		return fmt.Errorf("overlay key %q is not in allow_overlay list", key)
+	}
+	return nil
+}
+
+func validateEnvironmentOverlay(name string, allowed map[string]bool) error {
+	if !envKeyPattern.MatchString(name) {
+		return fmt.Errorf("overlay env key %q does not match required pattern [A-Z][A-Z0-9_]{0,127}", name)
+	}
+	if !allowed[name] {
+		return fmt.Errorf("overlay env key %q is not in allow_env_override list", name)
+	}
+	return nil
+}
+
+func validatePromptOverlay(value string, allowed map[string]bool) error {
+	if !allowed["prompt"] {
+		return fmt.Errorf("overlay key \"prompt\" requires explicit opt-in via allow_overlay")
+	}
+	if len(value) > maxPromptOverlayBytes {
+		return fmt.Errorf("overlay prompt exceeds %d byte limit (got %d)", maxPromptOverlayBytes, len(value))
+	}
 	return nil
 }

@@ -379,12 +379,44 @@ func TestTryDiscoveredCommandFallback_PrefersLongestMatch(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	ok := tryDiscoveredCommandFallback([]string{"gs", "repo", "sync", "now"}, cfg, dir, &stdout, &stderr)
+	ok, err := tryDiscoveredCommandFallback([]string{"gs", "repo", "sync", "now"}, cfg, dir, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("tryDiscoveredCommandFallback: %v", err)
+	}
 	if !ok {
 		t.Fatal("tryDiscoveredCommandFallback returned false, want true")
 	}
 	if !strings.Contains(stdout.String(), "sync:now") {
 		t.Fatalf("stdout missing longest-match execution, got:\n%s", stdout.String())
+	}
+}
+
+func TestTryDiscoveredCommandFallbackReturnsCommandExitCode(t *testing.T) {
+	dir := t.TempDir()
+	scriptDir := filepath.Join(dir, "pack", "commands", "fail")
+	if err := os.MkdirAll(scriptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptDir, "run.sh"), []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "testcity"},
+		PackCommands: []config.DiscoveredCommand{{
+			BindingName: "gs",
+			PackName:    "mypack",
+			Command:     []string{"fail"},
+			RunScript:   filepath.Join(scriptDir, "run.sh"),
+			SourceDir:   scriptDir,
+		}},
+	}
+
+	ok, err := tryDiscoveredCommandFallback([]string{"gs", "fail"}, cfg, dir, &bytes.Buffer{}, &bytes.Buffer{})
+	if !ok {
+		t.Fatal("tryDiscoveredCommandFallback returned false, want true")
+	}
+	if got := commandExitCode(err); got != 7 {
+		t.Fatalf("commandExitCode(error) = %d, want 7; error = %v", got, err)
 	}
 }
 

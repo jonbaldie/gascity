@@ -214,6 +214,56 @@ func hookBlock(sh, compFile string) string {
 	return shellHookMarkerBegin + "\n" + source + "\n" + shellHookMarkerEnd + "\n"
 }
 
+func writeShellCompletion(compFile string, script []byte, stderr io.Writer) bool {
+	if err := os.MkdirAll(filepath.Dir(compFile), 0o755); err != nil {
+		fmt.Fprintf(stderr, "gc shell install: creating directory: %v\n", err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	if err := atomicWriteFile(compFile, script); err != nil {
+		fmt.Fprintf(stderr, "gc shell install: writing completion script: %v\n", err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	return true
+}
+
+func chooseShellInstallRC(sh string) (string, error) {
+	rcFile, err := shellRCFile(sh)
+	if err != nil {
+		return "", err
+	}
+	if existingRC, err := installedShellRCFile(sh); err == nil {
+		rcFile = existingRC
+	}
+	return rcFile, nil
+}
+
+func updateShellHook(sh, compFile, rcFile string, stdout, stderr io.Writer) bool {
+	if err := os.MkdirAll(filepath.Dir(rcFile), 0o755); err != nil {
+		fmt.Fprintf(stderr, "gc shell install: creating directory: %v\n", err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	installed, err := rcFileHasHook(rcFile)
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(stderr, "gc shell install: reading %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	block := hookBlock(sh, compFile)
+	if installed {
+		if err := rcFileReplaceHook(rcFile, block); err != nil {
+			fmt.Fprintf(stderr, "gc shell install: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
+			return false
+		}
+		fmt.Fprintf(stdout, "Updated hook in %s\n", rcFile) //nolint:errcheck // best-effort stdout
+		return true
+	}
+	if err := rcFileAppendHook(rcFile, block); err != nil {
+		fmt.Fprintf(stderr, "gc shell install: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	fmt.Fprintf(stdout, "Added hook to %s\n", rcFile) //nolint:errcheck // best-effort stdout
+	return true
+}
+
 func cmdShellInstall(root *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	sh, err := resolveShellArg(args)
 	if err != nil {
@@ -228,91 +278,78 @@ func cmdShellInstall(root *cobra.Command, args []string, stdout, stderr io.Write
 		return 1
 	}
 
-	// Write completion script to file.
 	compFile, err := completionFile(sh)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc shell install: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if err := os.MkdirAll(filepath.Dir(compFile), 0o755); err != nil {
-		fmt.Fprintf(stderr, "gc shell install: creating directory: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := atomicWriteFile(compFile, script); err != nil {
-		fmt.Fprintf(stderr, "gc shell install: writing completion script: %v\n", err) //nolint:errcheck // best-effort stderr
+	if !writeShellCompletion(compFile, script, stderr) {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Wrote completion script to %s\n", compFile) //nolint:errcheck // best-effort stdout
 
-	// Add source line to RC file.
-	rcFile, err := shellRCFile(sh)
+	rcFile, err := chooseShellInstallRC(sh)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc shell install: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
-	if existingRC, err := installedShellRCFile(sh); err == nil {
-		rcFile = existingRC
-	}
-	if err := os.MkdirAll(filepath.Dir(rcFile), 0o755); err != nil {
-		fmt.Fprintf(stderr, "gc shell install: creating directory: %v\n", err) //nolint:errcheck // best-effort stderr
+	if !updateShellHook(sh, compFile, rcFile, stdout, stderr) {
 		return 1
-	}
-	installed, err := rcFileHasHook(rcFile)
-	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "gc shell install: reading %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if installed {
-		// Update in place — the completion script is already refreshed on disk.
-		if err := rcFileReplaceHook(rcFile, hookBlock(sh, compFile)); err != nil {
-			fmt.Fprintf(stderr, "gc shell install: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		fmt.Fprintf(stdout, "Updated hook in %s\n", rcFile) //nolint:errcheck // best-effort stdout
-	} else {
-		if err := rcFileAppendHook(rcFile, hookBlock(sh, compFile)); err != nil {
-			fmt.Fprintf(stderr, "gc shell install: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		fmt.Fprintf(stdout, "Added hook to %s\n", rcFile) //nolint:errcheck // best-effort stdout
 	}
 
 	fmt.Fprintf(stdout, "Restart your shell or run: source %s\n", rcFile) //nolint:errcheck // best-effort stdout
 	return 0
 }
 
+func removeShellCompletion(sh string, stdout, stderr io.Writer) bool {
+	compFile, err := completionFile(sh)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(compFile); err != nil {
+		return false
+	}
+	if err := os.Remove(compFile); err != nil {
+		fmt.Fprintf(stderr, "gc shell remove: removing %s: %v\n", compFile, err) //nolint:errcheck // best-effort stderr
+		return false
+	}
+	fmt.Fprintf(stdout, "Removed %s\n", compFile) //nolint:errcheck // best-effort stdout
+	return true
+}
+
+func removeShellHooks(sh string, stdout, stderr io.Writer) bool {
+	rcFiles, err := shellRCFiles(sh)
+	if err != nil {
+		return false
+	}
+	removed := false
+	for _, rcFile := range rcFiles {
+		has, err := rcFileHasHook(rcFile)
+		if err != nil || !has {
+			continue
+		}
+		if err := rcFileRemoveHook(rcFile); err != nil {
+			fmt.Fprintf(stderr, "gc shell remove: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
+			continue
+		}
+		fmt.Fprintf(stdout, "Removed hook from %s\n", rcFile) //nolint:errcheck // best-effort stdout
+		removed = true
+	}
+	return removed
+}
+
+func removeShellIntegration(sh string, stdout, stderr io.Writer) bool {
+	removedCompletion := removeShellCompletion(sh, stdout, stderr)
+	removedHooks := removeShellHooks(sh, stdout, stderr)
+	return removedCompletion || removedHooks
+}
+
 func cmdShellRemove(stdout, stderr io.Writer) int {
 	// Try all shells — remove whatever we find.
 	removed := false
 	for _, sh := range []string{"bash", "zsh", "fish"} {
-		compFile, err := completionFile(sh)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(compFile); err == nil {
-			if err := os.Remove(compFile); err != nil {
-				fmt.Fprintf(stderr, "gc shell remove: removing %s: %v\n", compFile, err) //nolint:errcheck // best-effort stderr
-			} else {
-				fmt.Fprintf(stdout, "Removed %s\n", compFile) //nolint:errcheck // best-effort stdout
-				removed = true
-			}
-		}
-
-		rcFiles, err := shellRCFiles(sh)
-		if err != nil {
-			continue
-		}
-		for _, rcFile := range rcFiles {
-			has, err := rcFileHasHook(rcFile)
-			if err != nil || !has {
-				continue
-			}
-			if err := rcFileRemoveHook(rcFile); err != nil {
-				fmt.Fprintf(stderr, "gc shell remove: updating %s: %v\n", rcFile, err) //nolint:errcheck // best-effort stderr
-			} else {
-				fmt.Fprintf(stdout, "Removed hook from %s\n", rcFile) //nolint:errcheck // best-effort stdout
-				removed = true
-			}
+		if removeShellIntegration(sh, stdout, stderr) {
+			removed = true
 		}
 	}
 	if !removed {
@@ -321,47 +358,65 @@ func cmdShellRemove(stdout, stderr io.Writer) int {
 	return 0
 }
 
+type shellStatusInfo struct {
+	shell  string
+	status string
+	script string
+	rc     string
+}
+
+func findShellHook(sh string, rcFiles []string) (string, bool) {
+	rcFile, err := shellRCFile(sh)
+	if err != nil {
+		return "", false
+	}
+	for _, candidate := range rcFiles {
+		candidateHasHook, err := rcFileHasHook(candidate)
+		if err != nil || !candidateHasHook {
+			continue
+		}
+		return candidate, true
+	}
+	return rcFile, false
+}
+
+func inspectShellStatus(sh string) (shellStatusInfo, bool) {
+	compFile, err := completionFile(sh)
+	if err != nil {
+		return shellStatusInfo{}, false
+	}
+	rcFiles, err := shellRCFiles(sh)
+	if err != nil {
+		return shellStatusInfo{}, false
+	}
+	_, scriptErr := os.Stat(compFile)
+	hasScript := scriptErr == nil
+	rcFile, hasHook := findShellHook(sh, rcFiles)
+	if !hasScript && !hasHook {
+		return shellStatusInfo{}, false
+	}
+	status := "installed"
+	if hasScript && !hasHook {
+		status = "completion script exists but RC hook missing"
+	} else if !hasScript && hasHook {
+		status = "RC hook present but completion script missing"
+	}
+	return shellStatusInfo{shell: sh, status: status, script: compFile, rc: rcFile}, true
+}
+
+func writeShellStatus(info shellStatusInfo, stdout io.Writer) {
+	fmt.Fprintf(stdout, "%s: %s\n", info.shell, info.status) //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "  script: %s\n", info.script)       //nolint:errcheck // best-effort stdout
+	fmt.Fprintf(stdout, "  rc:     %s\n", info.rc)           //nolint:errcheck // best-effort stdout
+}
+
 func cmdShellStatus(stdout, _ io.Writer) int {
 	found := false
 	for _, sh := range []string{"bash", "zsh", "fish"} {
-		compFile, err := completionFile(sh)
-		if err != nil {
-			continue
-		}
-		rcFiles, err := shellRCFiles(sh)
-		if err != nil {
-			continue
-		}
-		hasScript := false
-		if _, err := os.Stat(compFile); err == nil {
-			hasScript = true
-		}
-		hasHook := false
-		rcFile, err := shellRCFile(sh)
-		if err != nil {
-			continue
-		}
-		for _, candidate := range rcFiles {
-			candidateHasHook, err := rcFileHasHook(candidate)
-			if err != nil || !candidateHasHook {
-				continue
-			}
-			hasHook = true
-			rcFile = candidate
-			break
-		}
-
-		if hasScript || hasHook {
+		info, ok := inspectShellStatus(sh)
+		if ok {
 			found = true
-			status := "installed"
-			if hasScript && !hasHook {
-				status = "completion script exists but RC hook missing"
-			} else if !hasScript && hasHook {
-				status = "RC hook present but completion script missing"
-			}
-			fmt.Fprintf(stdout, "%s: %s\n", sh, status)     //nolint:errcheck // best-effort stdout
-			fmt.Fprintf(stdout, "  script: %s\n", compFile) //nolint:errcheck // best-effort stdout
-			fmt.Fprintf(stdout, "  rc:     %s\n", rcFile)   //nolint:errcheck // best-effort stdout
+			writeShellStatus(info, stdout)
 		}
 	}
 	if !found {

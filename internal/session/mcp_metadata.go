@@ -120,35 +120,30 @@ func redactMCPMetadataArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	redactNext := false
 	for _, arg := range args {
-		if redactNext {
-			out = append(out, redactedMCPSnapshotValue)
-			redactNext = false
-			continue
-		}
-		if isSensitiveMCPMetadataValue(arg) {
-			out = append(out, redactedMCPSnapshotValue)
-			continue
-		}
-		if redactedURL := redactMCPMetadataURL(arg); redactedURL != arg {
-			out = append(out, redactedURL)
-			continue
-		}
-		if key, value, ok := strings.Cut(arg, "="); ok && isSensitiveMCPMetadataToken(key) {
-			if strings.TrimSpace(value) == "" {
-				out = append(out, key+"=")
-			} else {
-				out = append(out, key+"="+redactedMCPSnapshotValue)
-			}
-			continue
-		}
-		if isSensitiveMCPMetadataToken(arg) && strings.HasPrefix(strings.TrimSpace(arg), "-") {
-			out = append(out, arg)
-			redactNext = true
-			continue
-		}
-		out = append(out, arg)
+		redacted, next := redactMCPMetadataArg(arg, redactNext)
+		out = append(out, redacted)
+		redactNext = next
 	}
 	return out
+}
+
+func redactMCPMetadataArg(arg string, redactNext bool) (string, bool) {
+	if redactNext || isSensitiveMCPMetadataValue(arg) {
+		return redactedMCPSnapshotValue, false
+	}
+	if redactedURL := redactMCPMetadataURL(arg); redactedURL != arg {
+		return redactedURL, false
+	}
+	if key, value, ok := strings.Cut(arg, "="); ok && isSensitiveMCPMetadataToken(key) {
+		if strings.TrimSpace(value) == "" {
+			return key + "=", false
+		}
+		return key + "=" + redactedMCPSnapshotValue, false
+	}
+	if isSensitiveMCPMetadataToken(arg) && strings.HasPrefix(strings.TrimSpace(arg), "-") {
+		return arg, true
+	}
+	return arg, false
 }
 
 func redactMCPMetadataMap(in map[string]string) map[string]string {
@@ -216,30 +211,45 @@ func sanitizeStoredMCPMetadataArgs(args []string) []string {
 		return nil
 	}
 	out := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		trimmed := strings.TrimSpace(arg)
-		if strings.HasPrefix(trimmed, "-") &&
-			isSensitiveMCPMetadataToken(trimmed) &&
-			i+1 < len(args) &&
-			strings.Contains(args[i+1], redactedMCPSnapshotValue) {
-			i++
-			continue
-		}
-		if !strings.Contains(arg, redactedMCPSnapshotValue) {
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
+		arg, skipNext := sanitizeStoredMCPMetadataArg(args, i)
+		if arg != "" {
 			out = append(out, arg)
-			continue
 		}
-		if key, value, ok := strings.Cut(arg, "="); ok &&
-			isSensitiveMCPMetadataToken(key) &&
-			strings.Contains(value, redactedMCPSnapshotValue) {
-			continue
-		}
-		if sanitizedURL := sanitizeStoredMCPMetadataURL(arg); sanitizedURL != "" && sanitizedURL != arg {
-			out = append(out, sanitizedURL)
-		}
+		i += skipNext
 	}
 	return out
+}
+
+func sanitizeStoredMCPMetadataArg(args []string, index int) (string, int) {
+	arg := args[index]
+	if isRedactedMCPMetadataFlag(args, index) {
+		return "", 1
+	}
+	if !strings.Contains(arg, redactedMCPSnapshotValue) {
+		return arg, 0
+	}
+	if isRedactedMCPMetadataAssignment(arg) {
+		return "", 0
+	}
+	if sanitizedURL := sanitizeStoredMCPMetadataURL(arg); sanitizedURL != "" && sanitizedURL != arg {
+		return sanitizedURL, 0
+	}
+	return "", 0
+}
+
+func isRedactedMCPMetadataFlag(args []string, index int) bool {
+	if index+1 >= len(args) || !strings.Contains(args[index+1], redactedMCPSnapshotValue) {
+		return false
+	}
+	arg := strings.TrimSpace(args[index])
+	return strings.HasPrefix(arg, "-") && isSensitiveMCPMetadataToken(arg)
+}
+
+func isRedactedMCPMetadataAssignment(arg string) bool {
+	key, value, ok := strings.Cut(arg, "=")
+	return ok && isSensitiveMCPMetadataToken(key) && strings.Contains(value, redactedMCPSnapshotValue)
 }
 
 func sanitizeStoredMCPMetadataMap(in map[string]string) map[string]string {
@@ -271,43 +281,54 @@ func sanitizeStoredMCPMetadataURL(raw string) string {
 	if err != nil {
 		return ""
 	}
+	removeRedactedMCPURLUser(parsed)
+	removeRedactedMCPURLQueryValues(parsed)
+	sanitized := parsed.String()
+	if strings.Contains(sanitized, redactedMCPSnapshotValue) {
+		return ""
+	}
+	return sanitized
+}
+
+func removeRedactedMCPURLUser(parsed *url.URL) {
 	if parsed.User != nil && strings.Contains(parsed.User.String(), redactedMCPSnapshotValue) {
 		parsed.User = nil
 	}
-	if query := parsed.Query(); len(query) > 0 {
-		for key, values := range query {
-			filtered := values[:0]
-			for _, value := range values {
-				if !strings.Contains(value, redactedMCPSnapshotValue) {
-					filtered = append(filtered, value)
-				}
-			}
-			if len(filtered) == 0 {
-				query.Del(key)
-				continue
-			}
-			query[key] = filtered
+}
+
+func removeRedactedMCPURLQueryValues(parsed *url.URL) {
+	query := parsed.Query()
+	for key, values := range query {
+		filtered := nonRedactedMCPURLQueryValues(values)
+		if len(filtered) == 0 {
+			query.Del(key)
+			continue
 		}
-		parsed.RawQuery = query.Encode()
+		query[key] = filtered
 	}
-	if strings.Contains(parsed.String(), redactedMCPSnapshotValue) {
-		return ""
+	parsed.RawQuery = query.Encode()
+}
+
+func nonRedactedMCPURLQueryValues(values []string) []string {
+	filtered := values[:0]
+	for _, value := range values {
+		if !strings.Contains(value, redactedMCPSnapshotValue) {
+			filtered = append(filtered, value)
+		}
 	}
-	return parsed.String()
+	return filtered
 }
 
 func isSensitiveMCPMetadataToken(value string) bool {
 	value = strings.ToLower(strings.TrimSpace(value))
-	return strings.Contains(value, "token") ||
-		strings.Contains(value, "secret") ||
-		strings.Contains(value, "password") ||
-		strings.Contains(value, "passwd") ||
-		strings.Contains(value, "authorization") ||
-		strings.Contains(value, "auth") ||
-		strings.Contains(value, "bearer") ||
-		strings.Contains(value, "cookie") ||
-		strings.Contains(value, "api-key") ||
-		strings.Contains(value, "apikey")
+	for _, token := range []string{
+		"token", "secret", "password", "passwd", "authorization", "auth", "bearer", "cookie", "api-key", "apikey",
+	} {
+		if strings.Contains(value, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSensitiveMCPMetadataValue(value string) bool {

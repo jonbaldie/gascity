@@ -17,17 +17,23 @@ var (
 	errNoOrderStores  = errors.New("order bead stores unavailable")
 )
 
+// OrderTriggerConfig contains the trigger and schedule fields shared by an
+// order response.
+type OrderTriggerConfig struct {
+	Trigger  string `json:"trigger,omitempty"`
+	Gate     string `json:"gate,omitempty" deprecated:"true"`
+	Interval string `json:"interval,omitempty"`
+	Schedule string `json:"schedule,omitempty"`
+	Check    string `json:"check,omitempty"`
+	On       string `json:"on,omitempty"`
+}
+
 type orderResponse struct {
-	Name          string `json:"name"`
-	ScopedName    string `json:"scoped_name"`
-	Description   string `json:"description,omitempty"`
-	Type          string `json:"type"`
-	Trigger       string `json:"trigger,omitempty"`
-	Gate          string `json:"gate,omitempty" deprecated:"true"`
-	Interval      string `json:"interval,omitempty"`
-	Schedule      string `json:"schedule,omitempty"`
-	Check         string `json:"check,omitempty"`
-	On            string `json:"on,omitempty"`
+	Name        string `json:"name"`
+	ScopedName  string `json:"scoped_name"`
+	Description string `json:"description,omitempty"`
+	Type        string `json:"type"`
+	OrderTriggerConfig
 	Formula       string `json:"formula,omitempty"`
 	Exec          string `json:"exec,omitempty"`
 	Pool          string `json:"pool,omitempty"`
@@ -72,16 +78,18 @@ func toOrderResponse(a orders.Order) orderResponse {
 		typ = "exec"
 	}
 	return orderResponse{
-		Name:          a.Name,
-		ScopedName:    a.ScopedName(),
-		Description:   a.Description,
-		Type:          typ,
-		Trigger:       a.Trigger,
-		Gate:          a.Trigger, // Deprecated alias: mirror trigger during the migration window.
-		Interval:      a.Interval,
-		Schedule:      a.Schedule,
-		Check:         a.Check,
-		On:            a.On,
+		Name:        a.Name,
+		ScopedName:  a.ScopedName(),
+		Description: a.Description,
+		Type:        typ,
+		OrderTriggerConfig: OrderTriggerConfig{
+			Trigger:  a.Trigger,
+			Gate:     a.Trigger, // Deprecated alias: mirror trigger during the migration window.
+			Interval: a.Interval,
+			Schedule: a.Schedule,
+			Check:    a.Check,
+			On:       a.On,
+		},
 		Formula:       a.Formula,
 		Exec:          a.Exec,
 		Pool:          a.Pool,

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -28,12 +27,6 @@ var phase2CatalogProfiles = []ProfileID{
 	ProfileClaudeTmuxCLI,
 	ProfileCodexTmuxCLI,
 	ProfileGeminiTmuxCLI,
-}
-
-var phase2CatalogOnce struct {
-	sync.Once
-	bundle phase2CatalogBundle
-	err    error
 }
 
 // Phase2CatalogEntry binds one stable requirement to the scenario metadata
@@ -110,41 +103,56 @@ func Phase2ScenarioForID(id string) (Phase2Scenario, bool) {
 }
 
 func phase2CatalogData() phase2CatalogBundle {
-	phase2CatalogOnce.Do(func() {
-		phase2CatalogOnce.bundle, phase2CatalogOnce.err = loadPhase2CatalogBundle()
-	})
-	if phase2CatalogOnce.err != nil {
-		panic(phase2CatalogOnce.err)
+	bundle, err := loadPhase2CatalogBundle()
+	if err != nil {
+		panic(err)
 	}
-	return phase2CatalogOnce.bundle
+	return bundle
 }
 
 func loadPhase2CatalogBundle() (phase2CatalogBundle, error) {
-	catalogData, err := phase2CatalogFS.ReadFile("testdata/phase2/catalog.json")
+	catalogDoc, err := loadPhase2CatalogDocument()
 	if err != nil {
-		return phase2CatalogBundle{}, fmt.Errorf("read phase2 catalog: %w", err)
-	}
-	scenarioData, err := phase2CatalogFS.ReadFile("testdata/phase2/scenarios.yaml")
-	if err != nil {
-		return phase2CatalogBundle{}, fmt.Errorf("read phase2 scenarios: %w", err)
-	}
-
-	var catalogDoc phase2CatalogDocument
-	if err := decodeJSONStrict("phase2 catalog", catalogData, &catalogDoc); err != nil {
 		return phase2CatalogBundle{}, err
 	}
-	var scenarioDoc phase2ScenarioDocument
-	if err := decodeYAMLStrict("phase2 scenarios", scenarioData, &scenarioDoc); err != nil {
+	scenarioDoc, err := loadPhase2ScenarioDocument()
+	if err != nil {
 		return phase2CatalogBundle{}, err
 	}
-
 	if err := validatePhase2CatalogDocument(catalogDoc); err != nil {
 		return phase2CatalogBundle{}, err
 	}
 	if err := validatePhase2ScenarioDocument(scenarioDoc); err != nil {
 		return phase2CatalogBundle{}, err
 	}
+	return buildPhase2CatalogBundle(catalogDoc, scenarioDoc)
+}
 
+func loadPhase2CatalogDocument() (phase2CatalogDocument, error) {
+	data, err := phase2CatalogFS.ReadFile("testdata/phase2/catalog.json")
+	if err != nil {
+		return phase2CatalogDocument{}, fmt.Errorf("read phase2 catalog: %w", err)
+	}
+	var doc phase2CatalogDocument
+	if err := decodeJSONStrict("phase2 catalog", data, &doc); err != nil {
+		return phase2CatalogDocument{}, err
+	}
+	return doc, nil
+}
+
+func loadPhase2ScenarioDocument() (phase2ScenarioDocument, error) {
+	data, err := phase2CatalogFS.ReadFile("testdata/phase2/scenarios.yaml")
+	if err != nil {
+		return phase2ScenarioDocument{}, fmt.Errorf("read phase2 scenarios: %w", err)
+	}
+	var doc phase2ScenarioDocument
+	if err := decodeYAMLStrict("phase2 scenarios", data, &doc); err != nil {
+		return phase2ScenarioDocument{}, err
+	}
+	return doc, nil
+}
+
+func buildPhase2CatalogBundle(catalogDoc phase2CatalogDocument, scenarioDoc phase2ScenarioDocument) (phase2CatalogBundle, error) {
 	scenariosByID := make(map[string]Phase2Scenario, len(scenarioDoc.Scenarios))
 	for _, scenario := range scenarioDoc.Scenarios {
 		scenariosByID[scenario.ID] = cloneScenario(scenario)
@@ -154,23 +162,11 @@ func loadPhase2CatalogBundle() (phase2CatalogBundle, error) {
 	entries := make([]Phase2CatalogEntry, 0, len(catalogDoc.Requirements))
 	byCode := make(map[RequirementCode]Phase2CatalogEntry, len(catalogDoc.Requirements))
 	for _, record := range catalogDoc.Requirements {
-		scenario, ok := scenariosByID[record.ScenarioID]
-		if !ok {
-			return phase2CatalogBundle{}, fmt.Errorf("phase2 catalog requirement %s references missing scenario %q", record.Code, record.ScenarioID)
+		entry, err := phase2CatalogEntry(record, scenariosByID)
+		if err != nil {
+			return phase2CatalogBundle{}, err
 		}
-		if len(scenario.RequirementCodes) != 1 || scenario.RequirementCodes[0] != record.Code {
-			return phase2CatalogBundle{}, fmt.Errorf("phase2 scenario %q requirement codes = %v, want [%s]", scenario.ID, scenario.RequirementCodes, record.Code)
-		}
-		requirement := Requirement{
-			Code:        record.Code,
-			Group:       record.Group,
-			Description: record.Description,
-		}
-		entry := Phase2CatalogEntry{
-			Requirement: requirement,
-			Scenario:    scenario,
-		}
-		requirements = append(requirements, requirement)
+		requirements = append(requirements, entry.Requirement)
 		entries = append(entries, entry)
 		byCode[record.Code] = entry
 	}
@@ -181,6 +177,24 @@ func loadPhase2CatalogBundle() (phase2CatalogBundle, error) {
 		scenarios:    cloneScenarios(scenarioDoc.Scenarios),
 		byCode:       byCode,
 		byScenarioID: scenariosByID,
+	}, nil
+}
+
+func phase2CatalogEntry(record phase2CatalogRequirementDoc, scenariosByID map[string]Phase2Scenario) (Phase2CatalogEntry, error) {
+	scenario, ok := scenariosByID[record.ScenarioID]
+	if !ok {
+		return Phase2CatalogEntry{}, fmt.Errorf("phase2 catalog requirement %s references missing scenario %q", record.Code, record.ScenarioID)
+	}
+	if len(scenario.RequirementCodes) != 1 || scenario.RequirementCodes[0] != record.Code {
+		return Phase2CatalogEntry{}, fmt.Errorf("phase2 scenario %q requirement codes = %v, want [%s]", scenario.ID, scenario.RequirementCodes, record.Code)
+	}
+	return Phase2CatalogEntry{
+		Requirement: Requirement{
+			Code:        record.Code,
+			Group:       record.Group,
+			Description: record.Description,
+		},
+		Scenario: scenario,
 	}, nil
 }
 
@@ -253,45 +267,80 @@ func validatePhase2ScenarioDocument(doc phase2ScenarioDocument) error {
 	}
 	seen := make(map[string]struct{}, len(doc.Scenarios))
 	for i, scenario := range doc.Scenarios {
-		if scenario.ID == "" {
-			return fmt.Errorf("phase2 scenario %d has empty id", i)
+		if err := validatePhase2Scenario(scenario, i, seen); err != nil {
+			return err
 		}
-		if !phase2KnownRunner(scenario.Runner) {
-			return fmt.Errorf("phase2 scenario %s has unsupported runner %q", scenario.ID, scenario.Runner)
-		}
-		if scenario.Phase != phase2CatalogPhase {
-			return fmt.Errorf("phase2 scenario %s phase = %q, want %q", scenario.ID, scenario.Phase, phase2CatalogPhase)
-		}
-		if scenario.Kind == "" {
-			return fmt.Errorf("phase2 scenario %s has empty kind", scenario.ID)
-		}
-		if scenario.Description == "" {
-			return fmt.Errorf("phase2 scenario %s has empty description", scenario.ID)
-		}
-		if !phase2KnownCertification(phase2ScenarioCertification(scenario)) {
-			return fmt.Errorf("phase2 scenario %s has unsupported certification %q", scenario.ID, scenario.Certification)
-		}
-		if !scenario.Executable {
-			return fmt.Errorf("phase2 scenario %s is not marked executable", scenario.ID)
-		}
-		if len(scenario.Profiles) == 0 {
-			return fmt.Errorf("phase2 scenario %s has no profiles", scenario.ID)
-		}
-		if len(scenario.Profiles) != len(phase2CatalogProfiles) {
+	}
+	return nil
+}
+
+func validatePhase2Scenario(scenario Phase2Scenario, index int, seen map[string]struct{}) error {
+	if err := validatePhase2ScenarioIdentity(scenario, index); err != nil {
+		return err
+	}
+	if err := validatePhase2ScenarioMetadata(scenario); err != nil {
+		return err
+	}
+	if err := validatePhase2ScenarioProfiles(scenario); err != nil {
+		return err
+	}
+	if err := validatePhase2ScenarioRequirements(scenario); err != nil {
+		return err
+	}
+	if _, ok := seen[scenario.ID]; ok {
+		return fmt.Errorf("phase2 scenarios has duplicate id %s", scenario.ID)
+	}
+	seen[scenario.ID] = struct{}{}
+	return nil
+}
+
+func validatePhase2ScenarioIdentity(scenario Phase2Scenario, index int) error {
+	if scenario.ID == "" {
+		return fmt.Errorf("phase2 scenario %d has empty id", index)
+	}
+	return nil
+}
+
+func validatePhase2ScenarioMetadata(scenario Phase2Scenario) error {
+	if !phase2KnownRunner(scenario.Runner) {
+		return fmt.Errorf("phase2 scenario %s has unsupported runner %q", scenario.ID, scenario.Runner)
+	}
+	if scenario.Phase != phase2CatalogPhase {
+		return fmt.Errorf("phase2 scenario %s phase = %q, want %q", scenario.ID, scenario.Phase, phase2CatalogPhase)
+	}
+	if scenario.Kind == "" {
+		return fmt.Errorf("phase2 scenario %s has empty kind", scenario.ID)
+	}
+	if scenario.Description == "" {
+		return fmt.Errorf("phase2 scenario %s has empty description", scenario.ID)
+	}
+	if !phase2KnownCertification(phase2ScenarioCertification(scenario)) {
+		return fmt.Errorf("phase2 scenario %s has unsupported certification %q", scenario.ID, scenario.Certification)
+	}
+	if !scenario.Executable {
+		return fmt.Errorf("phase2 scenario %s is not marked executable", scenario.ID)
+	}
+	return nil
+}
+
+func validatePhase2ScenarioProfiles(scenario Phase2Scenario) error {
+	if len(scenario.Profiles) == 0 {
+		return fmt.Errorf("phase2 scenario %s has no profiles", scenario.ID)
+	}
+	if len(scenario.Profiles) != len(phase2CatalogProfiles) {
+		return fmt.Errorf("phase2 scenario %s profiles = %v, want %v", scenario.ID, scenario.Profiles, phase2CatalogProfiles)
+	}
+	for i, profile := range phase2CatalogProfiles {
+		if scenario.Profiles[i] != profile {
 			return fmt.Errorf("phase2 scenario %s profiles = %v, want %v", scenario.ID, scenario.Profiles, phase2CatalogProfiles)
 		}
-		for i, profile := range phase2CatalogProfiles {
-			if scenario.Profiles[i] != profile {
-				return fmt.Errorf("phase2 scenario %s profiles = %v, want %v", scenario.ID, scenario.Profiles, phase2CatalogProfiles)
-			}
-		}
-		if len(scenario.RequirementCodes) != 1 {
-			return fmt.Errorf("phase2 scenario %s requirement codes = %v, want one code", scenario.ID, scenario.RequirementCodes)
-		}
-		if _, ok := seen[scenario.ID]; ok {
-			return fmt.Errorf("phase2 scenarios has duplicate id %s", scenario.ID)
-		}
-		seen[scenario.ID] = struct{}{}
+	}
+	return nil
+}
+
+func validatePhase2ScenarioRequirements(scenario Phase2Scenario) error {
+	if len(scenario.RequirementCodes) != 1 {
+		return fmt.Errorf("phase2 scenario %s requirement codes = %v, want one code", scenario.ID, scenario.RequirementCodes)
 	}
 	return nil
 }

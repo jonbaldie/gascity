@@ -32,7 +32,7 @@ type StatusInput struct {
 // humaHandleStatus is the Huma-typed handler for GET /v0/status.
 func (s *Server) humaHandleStatus(ctx context.Context, input *StatusInput) (*IndexOutput[StatusBody], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 	index := s.latestIndex()
@@ -57,94 +57,10 @@ func (s *Server) buildStatusBody() StatusBody {
 	sessTmpl := cfg.Workspace.SessionTemplate
 	sessionSnapshot := s.statusSessionSnapshot()
 
-	// Count agents by state.
-	var ac agentCounts
-	var rawRunning int
-	rigAgentCounts := make(map[string]int)
-	rigSuspendedCounts := make(map[string]int)
-	for _, a := range cfg.Agents {
-		rigName := workdirutil.ConfiguredRigName(s.state.CityPath(), a, cfg.Rigs)
-		for _, slot := range statusAgentSlots(a, cityName, sessTmpl, sessionSnapshot) {
-			ac.Total++
-			if rigName != "" {
-				rigAgentCounts[rigName]++
-			}
-			running := statusProviderRunning(sp, slot.sessionName)
-			if running {
-				rawRunning++
-			}
-			suspended := a.Suspended || slot.suspended
-			if suspended && rigName != "" {
-				rigSuspendedCounts[rigName]++
-			}
-			switch {
-			case suspended:
-				ac.Suspended++
-			case s.state.IsQuarantined(slot.sessionName):
-				ac.Quarantined++
-			case running:
-				ac.Running++
-			}
-		}
-	}
-
-	// Count rigs by state.
-	rc := rigCounts{Total: len(cfg.Rigs)}
-	for _, rig := range cfg.Rigs {
-		if rig.Suspended {
-			rc.Suspended++
-			continue
-		}
-		if total := rigAgentCounts[rig.Name]; total > 0 && total == rigSuspendedCounts[rig.Name] {
-			rc.Suspended++
-		}
-	}
-
-	// Count work items (best-effort).
-	var wc workCounts
-	stores := s.state.BeadStores()
-	seenStores := make(map[string]bool)
-	for _, rigName := range sortedRigNames(stores) {
-		store := stores[rigName]
-		key := fmt.Sprintf("%p", store)
-		if seenStores[key] {
-			continue
-		}
-		seenStores[key] = true
-		list, err := store.List(beads.ListQuery{AllowScan: true})
-		if err != nil {
-			continue
-		}
-		for _, b := range list {
-			switch b.Type {
-			case "message", "convoy", "convergence":
-				continue
-			}
-			switch b.Status {
-			case "in_progress":
-				wc.InProgress++
-			case "ready":
-				wc.Ready++
-			case "open":
-				wc.Open++
-			}
-		}
-	}
-
-	// Count mail (best-effort).
-	var mc mailCounts
-	seenProvs := make(map[string]bool)
-	for _, mp := range s.state.MailProviders() {
-		key := fmt.Sprintf("%p", mp)
-		if seenProvs[key] {
-			continue
-		}
-		seenProvs[key] = true
-		if total, unread, err := mp.Count(""); err == nil {
-			mc.Total += total
-			mc.Unread += unread
-		}
-	}
+	ac, rawRunning, rigAgentCounts, rigSuspendedCounts := s.statusAgentCounts(cfg.Agents, cfg.Rigs, sp, cityName, sessTmpl, sessionSnapshot)
+	rc := statusRigCounts(cfg.Rigs, rigAgentCounts, rigSuspendedCounts)
+	wc := s.statusWorkCounts()
+	mc := s.statusMailCounts()
 
 	uptime := int(time.Since(s.state.StartedAt()).Seconds())
 
@@ -162,6 +78,135 @@ func (s *Server) buildStatusBody() StatusBody {
 		Work:       wc,
 		Mail:       mc,
 	}
+}
+
+func (s *Server) statusAgentCounts(agents []config.Agent, rigs []config.Rig, sp interface{ IsRunning(string) bool }, cityName, sessTmpl string, sessionSnapshot statusSessionSnapshot) (agentCounts, int, map[string]int, map[string]int) {
+	var counts agentCounts
+	rawRunning := 0
+	rigAgentCounts := make(map[string]int)
+	rigSuspendedCounts := make(map[string]int)
+	for _, agent := range agents {
+		totals := s.statusAgentTotals(agent, rigs, sp, cityName, sessTmpl, sessionSnapshot)
+		counts.Total += totals.counts.Total
+		counts.Suspended += totals.counts.Suspended
+		counts.Quarantined += totals.counts.Quarantined
+		counts.Running += totals.counts.Running
+		rawRunning += totals.rawRunning
+		if totals.rigName != "" {
+			rigAgentCounts[totals.rigName] += totals.counts.Total
+			rigSuspendedCounts[totals.rigName] += totals.suspended
+		}
+	}
+	return counts, rawRunning, rigAgentCounts, rigSuspendedCounts
+}
+
+type statusAgentTotals struct {
+	counts     agentCounts
+	rawRunning int
+	suspended  int
+	rigName    string
+}
+
+func (s *Server) statusAgentTotals(agent config.Agent, rigs []config.Rig, sp interface{ IsRunning(string) bool }, cityName, sessTmpl string, sessionSnapshot statusSessionSnapshot) statusAgentTotals {
+	totals := statusAgentTotals{
+		rigName: workdirutil.ConfiguredRigName(s.state.CityPath(), agent, rigs),
+	}
+	for _, slot := range statusAgentSlots(agent, cityName, sessTmpl, sessionSnapshot) {
+		totals.counts.Total++
+		running := statusProviderRunning(sp, slot.sessionName)
+		if running {
+			totals.rawRunning++
+		}
+		suspended := agent.Suspended || slot.suspended
+		if suspended {
+			totals.suspended++
+		}
+		switch {
+		case suspended:
+			totals.counts.Suspended++
+		case s.state.IsQuarantined(slot.sessionName):
+			totals.counts.Quarantined++
+		case running:
+			totals.counts.Running++
+		}
+	}
+	return totals
+}
+
+func statusRigCounts(rigs []config.Rig, rigAgentCounts, rigSuspendedCounts map[string]int) rigCounts {
+	counts := rigCounts{Total: len(rigs)}
+	for _, rig := range rigs {
+		if rig.Suspended {
+			counts.Suspended++
+			continue
+		}
+		if total := rigAgentCounts[rig.Name]; total > 0 && total == rigSuspendedCounts[rig.Name] {
+			counts.Suspended++
+		}
+	}
+	return counts
+}
+
+func (s *Server) statusWorkCounts() workCounts {
+	var counts workCounts
+	stores := s.state.BeadStores()
+	seenStores := make(map[string]bool)
+	for _, rigName := range sortedRigNames(stores) {
+		store := stores[rigName]
+		key := fmt.Sprintf("%p", store)
+		if seenStores[key] {
+			continue
+		}
+		seenStores[key] = true
+		list, err := store.List(beads.ListQuery{AllowScan: true})
+		if err != nil {
+			continue
+		}
+		for _, bead := range list {
+			if isStatusWorkExcludedType(bead.Type) {
+				continue
+			}
+			countStatusWork(&counts, bead.Status)
+		}
+	}
+	return counts
+}
+
+func isStatusWorkExcludedType(kind string) bool {
+	switch kind {
+	case "message", "convoy", "convergence":
+		return true
+	default:
+		return false
+	}
+}
+
+func countStatusWork(counts *workCounts, status string) {
+	switch status {
+	case "in_progress":
+		counts.InProgress++
+	case "ready":
+		counts.Ready++
+	case "open":
+		counts.Open++
+	}
+}
+
+func (s *Server) statusMailCounts() mailCounts {
+	var counts mailCounts
+	seenProviders := make(map[string]bool)
+	for _, provider := range s.state.MailProviders() {
+		key := fmt.Sprintf("%p", provider)
+		if seenProviders[key] {
+			continue
+		}
+		seenProviders[key] = true
+		if total, unread, err := provider.Count(""); err == nil {
+			counts.Total += total
+			counts.Unread += unread
+		}
+	}
+	return counts
 }
 
 type statusSessionSnapshot struct {
@@ -237,28 +282,42 @@ func statusSessionState(b beads.Bead) session.State {
 
 func statusAgentSlots(a config.Agent, cityName, sessTmpl string, snapshot statusSessionSnapshot) []statusAgentSlot {
 	maxSess := a.EffectiveMaxActiveSessions()
-	isMultiSession := maxSess == nil || *maxSess != 1
-	if isMultiSession && (maxSess == nil || *maxSess < 0) {
-		sessions := snapshot.byTemplate[a.QualifiedName()]
-		slots := make([]statusAgentSlot, 0, len(sessions))
-		for _, info := range sessions {
-			slots = append(slots, statusAgentSlot{
-				sessionName: info.sessionName,
-				suspended:   info.state == session.StateSuspended,
-			})
-		}
-		return slots
+	switch {
+	case statusAgentUsesUnlimitedSlots(maxSess):
+		return statusUnlimitedAgentSlots(a, snapshot)
+	case maxSess != nil && *maxSess == 1:
+		return statusSingleAgentSlot(a, cityName, sessTmpl, snapshot)
+	default:
+		return statusPoolAgentSlots(a, cityName, sessTmpl, maxSess, snapshot)
 	}
+}
 
-	if !isMultiSession {
-		sessionName := agentSessionName(cityName, a.QualifiedName(), sessTmpl)
-		info, ok := snapshot.bySessionName[sessionName]
-		return []statusAgentSlot{{
-			sessionName: sessionName,
-			suspended:   ok && info.state == session.StateSuspended,
-		}}
+func statusAgentUsesUnlimitedSlots(maxSess *int) bool {
+	return maxSess == nil || *maxSess < 0
+}
+
+func statusUnlimitedAgentSlots(a config.Agent, snapshot statusSessionSnapshot) []statusAgentSlot {
+	sessions := snapshot.byTemplate[a.QualifiedName()]
+	slots := make([]statusAgentSlot, 0, len(sessions))
+	for _, info := range sessions {
+		slots = append(slots, statusAgentSlot{
+			sessionName: info.sessionName,
+			suspended:   info.state == session.StateSuspended,
+		})
 	}
+	return slots
+}
 
+func statusSingleAgentSlot(a config.Agent, cityName, sessTmpl string, snapshot statusSessionSnapshot) []statusAgentSlot {
+	sessionName := agentSessionName(cityName, a.QualifiedName(), sessTmpl)
+	info, ok := snapshot.bySessionName[sessionName]
+	return []statusAgentSlot{{
+		sessionName: sessionName,
+		suspended:   ok && info.state == session.StateSuspended,
+	}}
+}
+
+func statusPoolAgentSlots(a config.Agent, cityName, sessTmpl string, maxSess *int, snapshot statusSessionSnapshot) []statusAgentSlot {
 	poolMax := 1
 	if maxSess != nil && *maxSess > 1 {
 		poolMax = *maxSess

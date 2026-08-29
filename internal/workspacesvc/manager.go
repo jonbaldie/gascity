@@ -77,120 +77,155 @@ func (m *Manager) Reload() error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
+	if managerIsClosed(m) {
 		return nil
 	}
-	m.mu.RUnlock()
-
 	cfg := m.rt.Config()
-	m.mu.RLock()
-	oldEntries := make(map[string]*entry, len(m.entries))
-	for name, e := range m.entries {
-		oldEntries[name] = e
-	}
-	m.mu.RUnlock()
-	next := make(map[string]*entry, len(cfg.Services))
-	plans := make([]servicePlan, 0, len(cfg.Services))
-	reused := make(map[string]bool, len(oldEntries))
+	oldEntries := snapshotManagerEntries(m)
 	now := time.Now().UTC()
-	refs := m.currentPublicationRefs()
-
-	for _, svc := range cfg.Services {
-		base := baseStatus(m.rt.Config(), m.rt.PublicationConfig(), refs, svc, now)
-		stateRoot, err := ensureStateRoot(m.rt.CityPath(), svc)
-		base.StateRoot = stateRoot
-		if err != nil {
-			base.State = "degraded"
-			base.LocalState = "config_error"
-			base.Reason = err.Error()
-		}
-		plans = append(plans, servicePlan{spec: svc, base: base})
-	}
+	refs := currentPublicationRefs(m)
+	plans := buildServicePlans(m, cfg, refs, now)
 	if err := writePublishedServiceMetadata(m.rt.CityPath(), statusMapFromPlans(plans)); err != nil {
 		return err
 	}
-	for _, plan := range plans {
-		svc := plan.spec
-		base := plan.base
-		if base.LocalState == "config_error" {
-			next[svc.Name] = &entry{spec: svc, status: base}
-			continue
-		}
-		if existing, ok := oldEntries[svc.Name]; ok && existing.inst != nil && reflect.DeepEqual(existing.spec, svc) {
-			needsRecreate := svc.KindOrDefault() == "proxy_process" && proxyProcessPublicationContextChanged(existing.status, base)
-			if !needsRecreate {
-				existing.status = mergeStatus(base, existing.inst.Status())
-				next[svc.Name] = existing
-				reused[svc.Name] = true
-				continue
-			}
-			// Recreate proxy processes when publication context changes so the
-			// child process sees updated GC_SERVICE_PUBLIC_URL metadata.
-			restarted, err := newProxyProcessInstance(m.rt, svc, base)
-			if err != nil {
-				log.Printf("workspacesvc: refresh proxy process %s on reload: %v", svc.Name, err)
-				next[svc.Name] = existing
-				reused[svc.Name] = true
-				continue
-			}
-			base = mergeStatus(base, restarted.Status())
-			next[svc.Name] = &entry{spec: svc, status: base, inst: restarted}
-			continue
-		}
+	next, reused := reconcileServicePlans(m, plans, oldEntries)
+	replaceManagerEntries(m, next)
+	return closeUnreusedEntries(oldEntries, reused)
+}
 
-		switch svc.KindOrDefault() {
-		case "workflow":
-			factory := lookupWorkflowContract(svc.Workflow.Contract)
-			if factory == nil {
-				base.State = "degraded"
-				base.LocalState = "config_error"
-				base.Reason = fmt.Sprintf("unsupported workflow contract %q", svc.Workflow.Contract)
-				next[svc.Name] = &entry{spec: svc, status: base}
-				continue
-			}
-			inst, err := factory(m.rt, svc)
-			if err != nil {
-				base.State = "degraded"
-				base.LocalState = "config_error"
-				base.Reason = err.Error()
-				next[svc.Name] = &entry{spec: svc, status: base}
-				continue
-			}
-			base = mergeStatus(base, inst.Status())
-			next[svc.Name] = &entry{spec: svc, status: base, inst: inst}
-		case "proxy_process":
-			inst, err := newProxyProcessInstance(m.rt, svc, base)
-			if err != nil {
-				base.State = "degraded"
-				base.LocalState = "config_error"
-				base.Reason = err.Error()
-				next[svc.Name] = &entry{spec: svc, status: base}
-				continue
-			}
-			base = mergeStatus(base, inst.Status())
-			next[svc.Name] = &entry{spec: svc, status: base, inst: inst}
-		default:
-			base.State = "degraded"
-			base.LocalState = "config_error"
-			base.Reason = fmt.Sprintf("unsupported service kind %q", svc.Kind)
-			next[svc.Name] = &entry{spec: svc, status: base}
-		}
+func managerIsClosed(m *Manager) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.closed
+}
+
+func snapshotManagerEntries(m *Manager) map[string]*entry {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	entries := make(map[string]*entry, len(m.entries))
+	for name, e := range m.entries {
+		entries[name] = e
 	}
+	return entries
+}
+
+func buildServicePlans(m *Manager, cfg *config.City, refs publicationRefs, now time.Time) []servicePlan {
+	plans := make([]servicePlan, 0, len(cfg.Services))
+	for _, svc := range cfg.Services {
+		plans = append(plans, buildServicePlan(m, cfg, refs, svc, now))
+	}
+	return plans
+}
+
+func buildServicePlan(m *Manager, cfg *config.City, refs publicationRefs, svc config.Service, now time.Time) servicePlan {
+	base := baseStatus(cfg, m.rt.PublicationConfig(), refs, svc, now)
+	stateRoot, err := ensureStateRoot(m.rt.CityPath(), svc)
+	base.StateRoot = stateRoot
+	if err != nil {
+		base.State = "degraded"
+		base.LocalState = "config_error"
+		base.Reason = err.Error()
+	}
+	return servicePlan{spec: svc, base: base}
+}
+
+func reconcileServicePlans(m *Manager, plans []servicePlan, oldEntries map[string]*entry) (map[string]*entry, map[string]bool) {
+	next := make(map[string]*entry, len(plans))
+	reused := make(map[string]bool, len(oldEntries))
+	for _, plan := range plans {
+		if reconcileExistingService(m, plan, oldEntries, next, reused) {
+			continue
+		}
+		next[plan.spec.Name] = newServiceEntry(m, plan.spec, plan.base)
+	}
+	return next, reused
+}
+
+func reconcileExistingService(m *Manager, plan servicePlan, oldEntries map[string]*entry, next map[string]*entry, reused map[string]bool) bool {
+	svc := plan.spec
+	base := plan.base
+	if base.LocalState == "config_error" {
+		next[svc.Name] = &entry{spec: svc, status: base}
+		return true
+	}
+	existing, ok := oldEntries[svc.Name]
+	if !ok || existing.inst == nil || !reflect.DeepEqual(existing.spec, svc) {
+		return false
+	}
+	if config.KindOrDefault(svc) != "proxy_process" || !proxyProcessPublicationContextChanged(existing.status, base) {
+		existing.status = mergeStatus(base, existing.inst.Status())
+		next[svc.Name] = existing
+		reused[svc.Name] = true
+		return true
+	}
+	// Recreate proxy processes when publication context changes so the child
+	// process sees updated GC_SERVICE_PUBLIC_URL metadata.
+	restarted, err := newProxyProcessInstance(m.rt, svc, base)
+	if err != nil {
+		log.Printf("workspacesvc: refresh proxy process %s on reload: %v", svc.Name, err)
+		next[svc.Name] = existing
+		reused[svc.Name] = true
+		return true
+	}
+	base = mergeStatus(base, restarted.Status())
+	next[svc.Name] = &entry{spec: svc, status: base, inst: restarted}
+	return true
+}
+
+func newServiceEntry(m *Manager, svc config.Service, base Status) *entry {
+	switch config.KindOrDefault(svc) {
+	case "workflow":
+		return newWorkflowEntry(m, svc, base)
+	case "proxy_process":
+		return newProxyEntry(m, svc, base)
+	default:
+		return degradedServiceEntry(svc, base, fmt.Sprintf("unsupported service kind %q", svc.Kind))
+	}
+}
+
+func newWorkflowEntry(m *Manager, svc config.Service, base Status) *entry {
+	factory := lookupWorkflowContract(svc.Workflow.Contract)
+	if factory == nil {
+		return degradedServiceEntry(svc, base, fmt.Sprintf("unsupported workflow contract %q", svc.Workflow.Contract))
+	}
+	inst, err := factory(m.rt, svc)
+	if err != nil {
+		return degradedServiceEntry(svc, base, err.Error())
+	}
+	base = mergeStatus(base, inst.Status())
+	return &entry{spec: svc, status: base, inst: inst}
+}
+
+func newProxyEntry(m *Manager, svc config.Service, base Status) *entry {
+	inst, err := newProxyProcessInstance(m.rt, svc, base)
+	if err != nil {
+		return degradedServiceEntry(svc, base, err.Error())
+	}
+	base = mergeStatus(base, inst.Status())
+	return &entry{spec: svc, status: base, inst: inst}
+}
+
+func degradedServiceEntry(svc config.Service, base Status, reason string) *entry {
+	base.State = "degraded"
+	base.LocalState = "config_error"
+	base.Reason = reason
+	return &entry{spec: svc, status: base}
+}
+
+func replaceManagerEntries(m *Manager, next map[string]*entry) {
 	m.mu.Lock()
 	m.entries = next
 	m.mu.Unlock()
+}
 
+func closeUnreusedEntries(oldEntries map[string]*entry, reused map[string]bool) error {
 	var firstErr error
 	for name, e := range oldEntries {
-		if reused[name] {
+		if reused[name] || e.inst == nil {
 			continue
 		}
-		if e.inst != nil {
-			if err := e.inst.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
+		if err := e.inst.Close(); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 
@@ -202,58 +237,79 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
+	entries, ok := tickManagerEntries(m)
+	if !ok {
 		return
+	}
+	refs := currentPublicationRefs(m)
+	for _, e := range entries {
+		tickManagerEntry(m, ctx, now, refs, e)
+	}
+	_ = syncPublishedServiceMetadata(m)
+}
+
+func tickManagerEntries(m *Manager) ([]*entry, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed {
+		return nil, false
 	}
 	entries := make([]*entry, 0, len(m.entries))
 	for _, e := range m.entries {
 		entries = append(entries, e)
 	}
-	m.mu.RUnlock()
+	return entries, true
+}
 
-	refs := m.currentPublicationRefs()
-	for _, e := range entries {
-		if e.inst == nil {
-			continue
-		}
-		base := baseStatus(m.rt.Config(), m.rt.PublicationConfig(), refs, e.spec, now)
-		if proxyProcessPublicationContextChanged(e.status, base) {
-			restarted, err := newProxyProcessInstance(m.rt, e.spec, base)
-			if err != nil {
-				log.Printf("workspacesvc: refresh proxy process %s on tick: %v", e.spec.Name, err)
-				continue
-			}
-			old := e.inst
-			swapped := false
-			m.mu.Lock()
-			if cur, ok := m.entries[e.spec.Name]; ok && cur.inst == old {
-				cur.inst = restarted
-				cur.status = mergeStatus(base, restarted.Status())
-				swapped = true
-			}
-			m.mu.Unlock()
-			if !swapped {
-				if err := restarted.Close(); err != nil {
-					log.Printf("workspacesvc: close unreused proxy process %s on tick: %v", e.spec.Name, err)
-				}
-				continue
-			}
-			if err := old.Close(); err != nil {
-				log.Printf("workspacesvc: close proxy process %s after restart: %v", e.spec.Name, err)
-			}
-			continue
-		}
-		e.inst.Tick(ctx, now)
-		status := mergeStatus(base, e.inst.Status())
-		m.mu.Lock()
-		if cur, ok := m.entries[e.spec.Name]; ok {
-			cur.status = status
-		}
-		m.mu.Unlock()
+func tickManagerEntry(m *Manager, ctx context.Context, now time.Time, refs publicationRefs, e *entry) {
+	if e.inst == nil {
+		return
 	}
-	_ = m.syncPublishedServiceMetadata()
+	base := baseStatus(m.rt.Config(), m.rt.PublicationConfig(), refs, e.spec, now)
+	if proxyProcessPublicationContextChanged(e.status, base) {
+		refreshTickProxy(m, base, e)
+		return
+	}
+	e.inst.Tick(ctx, now)
+	updateTickStatus(m, e.spec.Name, mergeStatus(base, e.inst.Status()))
+}
+
+func refreshTickProxy(m *Manager, base Status, e *entry) {
+	restarted, err := newProxyProcessInstance(m.rt, e.spec, base)
+	if err != nil {
+		log.Printf("workspacesvc: refresh proxy process %s on tick: %v", e.spec.Name, err)
+		return
+	}
+	old := e.inst
+	if !swapTickProxy(m, e.spec.Name, old, restarted, mergeStatus(base, restarted.Status())) {
+		if err := restarted.Close(); err != nil {
+			log.Printf("workspacesvc: close unreused proxy process %s on tick: %v", e.spec.Name, err)
+		}
+		return
+	}
+	if err := old.Close(); err != nil {
+		log.Printf("workspacesvc: close proxy process %s after restart: %v", e.spec.Name, err)
+	}
+}
+
+func swapTickProxy(m *Manager, name string, old, restarted Instance, status Status) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.entries[name]
+	if !ok || cur.inst != old {
+		return false
+	}
+	cur.inst = restarted
+	cur.status = status
+	return true
+}
+
+func updateTickStatus(m *Manager, name string, status Status) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.entries[name]; ok {
+		cur.status = status
+	}
 }
 
 // Close closes all runtime service instances.
@@ -261,8 +317,18 @@ func (m *Manager) Close() error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	now := time.Now().UTC()
+	targets := beginManagerClose(m, time.Now().UTC())
+	if len(targets) == 0 {
+		return nil
+	}
+	results, firstErr := closeServiceTargets(targets)
+	projectCloseResults(m, targets, results, time.Now().UTC())
+	return firstErr
+}
+
+func beginManagerClose(m *Manager, now time.Time) []closeTarget {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.closed = true
 	targets := make([]closeTarget, 0, len(m.entries))
 	for name, e := range m.entries {
@@ -279,11 +345,10 @@ func (m *Manager) Close() error {
 		e.status.Reason = "service_closed"
 		e.status.UpdatedAt = now
 	}
-	m.mu.Unlock()
-	if len(targets) == 0 {
-		return nil
-	}
+	return targets
+}
 
+func closeServiceTargets(targets []closeTarget) (map[string]error, error) {
 	var firstErr error
 	results := make(map[string]error, len(targets))
 	for _, target := range targets {
@@ -294,8 +359,10 @@ func (m *Manager) Close() error {
 			}
 		}
 	}
+	return results, firstErr
+}
 
-	now = time.Now().UTC()
+func projectCloseResults(m *Manager, targets []closeTarget, results map[string]error, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, target := range targets {
@@ -318,7 +385,6 @@ func (m *Manager) Close() error {
 		e.status.Reason = "service_closed"
 		e.status.UpdatedAt = now
 	}
-	return firstErr
 }
 
 // List returns all current service statuses sorted by name.
@@ -372,7 +438,7 @@ func (m *Manager) Restart(name string) error {
 	}
 
 	now := time.Now().UTC()
-	refs := m.currentPublicationRefs()
+	refs := currentPublicationRefs(m)
 	base := baseStatus(m.rt.Config(), m.rt.PublicationConfig(), refs, spec, now)
 	stateRoot, err := ensureStateRoot(m.rt.CityPath(), spec)
 	base.StateRoot = stateRoot
@@ -388,7 +454,7 @@ func (m *Manager) Restart(name string) error {
 	}
 
 	var newInst Instance
-	switch spec.KindOrDefault() {
+	switch config.KindOrDefault(spec) {
 	case "workflow":
 		factory := lookupWorkflowContract(spec.Workflow.Contract)
 		if factory == nil {
@@ -470,16 +536,16 @@ func serviceSubpath(path, name string) (string, bool) {
 }
 
 func baseStatus(cfg *config.City, pubCfg supervisor.PublicationConfig, refs publicationRefs, svc config.Service, now time.Time) Status {
-	visibility := svc.PublicationVisibilityOrDefault()
+	visibility := config.PublicationVisibilityOrDefault(svc)
 	status := Status{
 		ServiceName:      svc.Name,
-		Kind:             svc.KindOrDefault(),
+		Kind:             config.KindOrDefault(svc),
 		WorkflowContract: svc.Workflow.Contract,
-		MountPath:        svc.MountPathOrDefault(),
-		PublishMode:      svc.PublishModeOrDefault(),
+		MountPath:        config.MountPathOrDefault(svc),
+		PublishMode:      config.PublishModeOrDefault(svc),
 		Visibility:       visibility,
-		Hostname:         svc.PublicationHostnameOrDefault(),
-		StateRoot:        svc.StateRootOrDefault(),
+		Hostname:         config.PublicationHostnameOrDefault(svc),
+		StateRoot:        config.StateRootOrDefault(svc),
 		State:            "ready",
 		LocalState:       "ready",
 		PublicationState: "private",
@@ -530,6 +596,14 @@ func loadPublicationRefs(path, cityPath string) publicationRefs {
 }
 
 func mergeStatus(base, override Status) Status {
+	mergeStatusIdentity(&base, override)
+	mergeStatusPublication(&base, override)
+	mergeStatusState(&base, override)
+	mergeStatusTiming(&base, override)
+	return base
+}
+
+func mergeStatusIdentity(base *Status, override Status) {
 	if override.ServiceName != "" {
 		base.ServiceName = override.ServiceName
 	}
@@ -545,6 +619,9 @@ func mergeStatus(base, override Status) Status {
 	if override.PublishMode != "" {
 		base.PublishMode = override.PublishMode
 	}
+}
+
+func mergeStatusPublication(base *Status, override Status) {
 	if override.Visibility != "" {
 		base.Visibility = override.Visibility
 	}
@@ -557,6 +634,9 @@ func mergeStatus(base, override Status) Status {
 	if override.URL != "" {
 		base.URL = override.URL
 	}
+}
+
+func mergeStatusState(base *Status, override Status) {
 	if override.State != "" {
 		base.State = override.State
 	}
@@ -569,15 +649,17 @@ func mergeStatus(base, override Status) Status {
 	if override.Reason != "" {
 		base.Reason = override.Reason
 	}
+}
+
+func mergeStatusTiming(base *Status, override Status) {
 	base.AllowWebSockets = base.AllowWebSockets || override.AllowWebSockets
 	if !override.UpdatedAt.IsZero() {
 		base.UpdatedAt = override.UpdatedAt
 	}
-	return base
 }
 
 func ensureStateRoot(cityPath string, svc config.Service) (string, error) {
-	root := svc.StateRootOrDefault()
+	root := config.StateRootOrDefault(svc)
 	absRoot := root
 	if !filepath.IsAbs(absRoot) {
 		absRoot = filepath.Join(cityPath, absRoot)
@@ -614,13 +696,13 @@ func directBaseURL(cfg *config.City) string {
 	return "http://" + net.JoinHostPort(bind, strconv.Itoa(cfg.API.Port))
 }
 
-func (m *Manager) syncPublishedServiceMetadata() error {
+func syncPublishedServiceMetadata(m *Manager) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return writePublishedServiceMetadata(m.rt.CityPath(), statusMapFromEntries(m.entries))
 }
 
-func (m *Manager) logPublicationRefsError(refs publicationRefs) {
+func logPublicationRefsError(m *Manager, refs publicationRefs) {
 	if refs.err == nil {
 		m.lastPublicationError = ""
 		return
@@ -633,9 +715,9 @@ func (m *Manager) logPublicationRefsError(refs publicationRefs) {
 	log.Printf("workspacesvc: load publication refs for %s from %s: %v", m.rt.CityPath(), m.rt.PublicationStorePath(), refs.err)
 }
 
-func (m *Manager) currentPublicationRefs() publicationRefs {
+func currentPublicationRefs(m *Manager) publicationRefs {
 	refs := loadPublicationRefs(m.rt.PublicationStorePath(), m.rt.CityPath())
-	m.logPublicationRefsError(refs)
+	logPublicationRefsError(m, refs)
 	if refs.err == nil && refs.exists {
 		m.lastPublicationRefs = refs
 		m.havePublicationCache = true
@@ -671,14 +753,29 @@ func proxyProcessPublicationContextChanged(current, next Status) bool {
 }
 
 func writePublishedServiceMetadata(cityPath string, statuses map[string]Status) error {
+	dir, err := ensurePublishedServicesDir(cityPath)
+	if err != nil {
+		return err
+	}
+	current, err := writePublishedServiceSnapshots(dir, statuses)
+	if err != nil {
+		return err
+	}
+	return removeStalePublishedServiceMetadata(dir, current)
+}
+
+func ensurePublishedServicesDir(cityPath string) (string, error) {
 	dir := citylayout.PublishedServicesDir(cityPath)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("create published services dir: %w", err)
+		return "", fmt.Errorf("create published services dir: %w", err)
 	}
 	if err := os.Chmod(dir, 0o750); err != nil {
-		return fmt.Errorf("chmod published services dir: %w", err)
+		return "", fmt.Errorf("chmod published services dir: %w", err)
 	}
+	return dir, nil
+}
 
+func writePublishedServiceSnapshots(dir string, statuses map[string]Status) (map[string]struct{}, error) {
 	current := make(map[string]struct{}, len(statuses))
 	for name, status := range statuses {
 		current[name] = struct{}{}
@@ -691,34 +788,44 @@ func writePublishedServiceMetadata(cityPath string, statuses map[string]Status) 
 			URLVersion:  loadPublishedServiceURLVersion(path, status.URL),
 		}
 		if err := writeJSONAtomically(path, snapshot, 0o640); err != nil {
-			return fmt.Errorf("write published service metadata for %q: %w", name, err)
+			return nil, fmt.Errorf("write published service metadata for %q: %w", name, err)
 		}
 	}
+	return current, nil
+}
 
+func removeStalePublishedServiceMetadata(dir string, current map[string]struct{}) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read published services dir: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+		if err := removeStalePublishedServiceEntry(dir, entry, current); err != nil {
+			return err
 		}
-		if strings.Contains(entry.Name(), ".json.tmp.") {
-			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove stale published service temp file %q: %w", entry.Name(), err)
-			}
-			continue
-		}
-		if filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		name := strings.TrimSuffix(entry.Name(), ".json")
-		if _, ok := current[name]; ok {
-			continue
-		}
+	}
+	return nil
+}
+
+func removeStalePublishedServiceEntry(dir string, entry os.DirEntry, current map[string]struct{}) error {
+	if entry.IsDir() {
+		return nil
+	}
+	if strings.Contains(entry.Name(), ".json.tmp.") {
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove stale published service metadata %q: %w", entry.Name(), err)
+			return fmt.Errorf("remove stale published service temp file %q: %w", entry.Name(), err)
 		}
+		return nil
+	}
+	if filepath.Ext(entry.Name()) != ".json" {
+		return nil
+	}
+	name := strings.TrimSuffix(entry.Name(), ".json")
+	if _, ok := current[name]; ok {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove stale published service metadata %q: %w", entry.Name(), err)
 	}
 	return nil
 }
@@ -726,32 +833,49 @@ func writePublishedServiceMetadata(cityPath string, statuses map[string]Status) 
 func loadPublishedServiceURLVersion(path, url string) int {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if url == "" {
-			return 0
-		}
-		return 1
+		return defaultPublishedServiceURLVersion(url)
 	}
 	var snapshot publishedServiceSnapshot
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		if url == "" {
-			return 0
-		}
-		return 1
+		return defaultPublishedServiceURLVersion(url)
 	}
+	return publishedServiceURLVersion(snapshot, url)
+}
+
+func defaultPublishedServiceURLVersion(url string) int {
 	if url == "" {
-		if snapshot.URLVersion > 0 {
-			return snapshot.URLVersion
-		}
 		return 0
 	}
-	if snapshot.CurrentURL == url {
-		if snapshot.URLVersion > 0 {
-			return snapshot.URLVersion
-		}
-		return 1
+	return 1
+}
+
+func publishedServiceURLVersion(snapshot publishedServiceSnapshot, url string) int {
+	if url == "" {
+		return priorPublishedServiceURLVersion(snapshot.URLVersion)
 	}
-	if snapshot.URLVersion > 0 {
-		return snapshot.URLVersion + 1
+	if snapshot.CurrentURL == url {
+		return currentPublishedServiceURLVersion(snapshot.URLVersion)
+	}
+	return nextPublishedServiceURLVersion(snapshot.URLVersion)
+}
+
+func priorPublishedServiceURLVersion(version int) int {
+	if version > 0 {
+		return version
+	}
+	return 0
+}
+
+func currentPublishedServiceURLVersion(version int) int {
+	if version > 0 {
+		return version
+	}
+	return 1
+}
+
+func nextPublishedServiceURLVersion(version int) int {
+	if version > 0 {
+		return version + 1
 	}
 	return 1
 }

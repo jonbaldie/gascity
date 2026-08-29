@@ -18,6 +18,10 @@ import (
 //
 // FileRecorder implements [Provider] — it can both record and read events.
 type FileRecorder struct {
+	state fileRecorderState
+}
+
+type fileRecorderState struct {
 	mu     sync.Mutex
 	path   string
 	file   *os.File
@@ -58,57 +62,59 @@ func NewFileRecorder(path string, stderr io.Writer) (*FileRecorder, error) {
 	}
 
 	return &FileRecorder{
-		path:   path,
-		file:   file,
-		seq:    maxSeq,
-		stderr: stderr,
+		state: fileRecorderState{
+			path:   path,
+			file:   file,
+			seq:    maxSeq,
+			stderr: stderr,
+		},
 	}, nil
 }
 
 // Record appends an event to the log. It auto-fills Seq and Ts (if zero).
 // Errors are written to stderr — never returned.
 func (r *FileRecorder) Record(e Event) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.state.mu.Lock()
+	defer r.state.mu.Unlock()
 
-	if r.closed {
+	if r.state.closed {
 		return
 	}
 
-	r.seq++
-	e.Seq = r.seq
+	r.state.seq++
+	e.Seq = r.state.seq
 	if e.Ts.IsZero() {
 		e.Ts = time.Now()
 	}
 
 	data, err := json.Marshal(e)
 	if err != nil {
-		fmt.Fprintf(r.stderr, "events: marshal: %v\n", err) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(r.state.stderr, "events: marshal: %v\n", err) //nolint:errcheck // best-effort stderr
 		return
 	}
 	data = append(data, '\n')
-	if _, err := r.file.Write(data); err != nil {
-		fmt.Fprintf(r.stderr, "events: write: %v\n", err) //nolint:errcheck // best-effort stderr
+	if _, err := r.state.file.Write(data); err != nil {
+		fmt.Fprintf(r.state.stderr, "events: write: %v\n", err) //nolint:errcheck // best-effort stderr
 	}
 }
 
 // List returns events matching the filter from the underlying file.
 func (r *FileRecorder) List(filter Filter) ([]Event, error) {
-	return ReadFiltered(r.path, filter)
+	return ReadFiltered(r.state.path, filter)
 }
 
 // LatestSeq returns the highest sequence number in the event log.
 func (r *FileRecorder) LatestSeq() (uint64, error) {
-	r.mu.Lock()
-	seq := r.seq
-	r.mu.Unlock()
+	r.state.mu.Lock()
+	seq := r.state.seq
+	r.state.mu.Unlock()
 	return seq, nil
 }
 
 // Watch returns a Watcher that polls the event file for new events.
 func (r *FileRecorder) Watch(ctx context.Context, afterSeq uint64) (Watcher, error) {
 	return &fileWatcher{
-		path:     r.path,
+		path:     r.state.path,
 		afterSeq: afterSeq,
 		ctx:      ctx,
 		poll:     250 * time.Millisecond,
@@ -119,13 +125,13 @@ func (r *FileRecorder) Watch(ctx context.Context, afterSeq uint64) (Watcher, err
 // Close closes the underlying file. It is safe to call multiple times;
 // subsequent calls after the first return nil.
 func (r *FileRecorder) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
+	r.state.mu.Lock()
+	defer r.state.mu.Unlock()
+	if r.state.closed {
 		return nil
 	}
-	r.closed = true
-	return r.file.Close()
+	r.state.closed = true
+	return r.state.file.Close()
 }
 
 // fileWatcher polls a JSONL file for new events.
@@ -143,49 +149,67 @@ type fileWatcher struct {
 // Next blocks until the next event is available or the context is canceled.
 func (w *fileWatcher) Next() (Event, error) {
 	for {
-		// Drain buffer first.
-		if len(w.buf) > 0 {
-			e := w.buf[0]
-			w.buf = w.buf[1:]
-			return e, nil
+		if event, found := w.popBuffered(); found {
+			return event, nil
 		}
-
-		// Check context and close.
-		select {
-		case <-w.ctx.Done():
-			return Event{}, w.ctx.Err()
-		case <-w.done:
-			return Event{}, fmt.Errorf("watcher closed")
-		default:
-		}
-
-		// Poll for new events.
-		evts, newOffset, err := ReadFrom(w.path, w.offset)
-		if err != nil {
+		if err := w.terminalError(); err != nil {
 			return Event{}, err
 		}
-		w.offset = newOffset
-
-		// Filter to events after our cursor.
-		for _, e := range evts {
-			if e.Seq > w.afterSeq {
-				w.afterSeq = e.Seq
-				w.buf = append(w.buf, e)
-			}
+		if err := w.readNewEvents(); err != nil {
+			return Event{}, err
 		}
-
 		if len(w.buf) > 0 {
 			continue // drain buffer on next iteration
 		}
-
-		// No new events — wait and retry.
-		select {
-		case <-w.ctx.Done():
-			return Event{}, w.ctx.Err()
-		case <-w.done:
-			return Event{}, fmt.Errorf("watcher closed")
-		case <-time.After(w.poll):
+		if err := w.waitForPoll(); err != nil {
+			return Event{}, err
 		}
+	}
+}
+
+func (w *fileWatcher) popBuffered() (Event, bool) {
+	if len(w.buf) == 0 {
+		return Event{}, false
+	}
+	event := w.buf[0]
+	w.buf = w.buf[1:]
+	return event, true
+}
+
+func (w *fileWatcher) terminalError() error {
+	select {
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	case <-w.done:
+		return fmt.Errorf("watcher closed")
+	default:
+		return nil
+	}
+}
+
+func (w *fileWatcher) readNewEvents() error {
+	events, offset, err := ReadFrom(w.path, w.offset)
+	if err != nil {
+		return err
+	}
+	w.offset = offset
+	for _, event := range events {
+		if event.Seq > w.afterSeq {
+			w.afterSeq = event.Seq
+			w.buf = append(w.buf, event)
+		}
+	}
+	return nil
+}
+
+func (w *fileWatcher) waitForPoll() error {
+	select {
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	case <-w.done:
+		return fmt.Errorf("watcher closed")
+	case <-time.After(w.poll):
+		return nil
 	}
 }
 

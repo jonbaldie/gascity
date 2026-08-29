@@ -21,12 +21,12 @@ type Check interface {
 	// Name returns a short, unique identifier for this check (e.g. "city-config").
 	Name() string
 	// Run executes the check and returns a result.
-	Run(ctx *CheckContext) *CheckResult
+	Run(_ *CheckContext) *CheckResult
 	// CanFix reports whether this check supports automatic remediation.
 	CanFix() bool
 	// Fix attempts to automatically remediate the issue found by Run.
 	// Only called when CanFix returns true and Run returned a non-OK status.
-	Fix(ctx *CheckContext) error
+	Fix(_ *CheckContext) error
 }
 
 // CheckContext carries shared state for all checks during a doctor run.

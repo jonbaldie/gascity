@@ -120,45 +120,63 @@ func buildStage1MCPTargets(cityPath string, cfg *config.City, lookPath config.Lo
 	byKey := make(map[string]mcpTargetSpec)
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
-		if !canStage1Materialize(cfg.Session.Provider, agent) {
-			continue
-		}
-		view, err := resolveConfiguredAgentMCPProjection(cityPath, cfg, agent, lookPath)
+		target, ok, err := buildStage1TargetForAgent(cityPath, cfg, agent, lookPath)
 		if err != nil {
 			return nil, fmt.Errorf("agent %q: %w", agent.QualifiedName(), err)
 		}
-		if view.Delivery != "stage1" {
+		if !ok {
 			continue
 		}
-		if view.Projection.Provider == "" && len(view.Catalog.Servers) == 0 {
-			continue
-		}
-		key := view.Projection.Provider + "|" + view.Projection.Target
+		key := target.Projection.Provider + "|" + target.Projection.Target
 		existing, ok := byKey[key]
-		if ok {
-			if existing.Projection.Hash() != view.Projection.Hash() {
-				return nil, fmt.Errorf(
-					"MCP target conflict at %s (%s): %s projects %s but %s projects %s",
-					view.Projection.Target,
-					view.Projection.Provider,
-					strings.Join(existing.Agents, ", "),
-					existing.Projection.Hash(),
-					agent.QualifiedName(),
-					view.Projection.Hash(),
-				)
-			}
-			existing.Agents = append(existing.Agents, agent.QualifiedName())
-			sort.Strings(existing.Agents)
-			byKey[key] = existing
+		if !ok {
+			byKey[key] = target
 			continue
 		}
-		byKey[key] = mcpTargetSpec{
-			Root:       view.ScopeRoot,
-			Projection: view.Projection,
-			Agents:     []string{agent.QualifiedName()},
+		if err := mergeStage1Target(&existing, target); err != nil {
+			return nil, err
 		}
+		byKey[key] = existing
 	}
+	return sortedStage1Targets(byKey), nil
+}
 
+func buildStage1TargetForAgent(cityPath string, cfg *config.City, agent *config.Agent, lookPath config.LookPathFunc) (mcpTargetSpec, bool, error) {
+	if !canStage1Materialize(cfg.Session.Provider, agent) {
+		return mcpTargetSpec{}, false, nil
+	}
+	view, err := resolveConfiguredAgentMCPProjection(cityPath, cfg, agent, lookPath)
+	if err != nil {
+		return mcpTargetSpec{}, false, err
+	}
+	if view.Delivery != "stage1" || (view.Projection.Provider == "" && len(view.Catalog.Servers) == 0) {
+		return mcpTargetSpec{}, false, nil
+	}
+	return mcpTargetSpec{
+		Root:       view.ScopeRoot,
+		Projection: view.Projection,
+		Agents:     []string{agent.QualifiedName()},
+	}, true, nil
+}
+
+func mergeStage1Target(existing *mcpTargetSpec, target mcpTargetSpec) error {
+	if existing.Projection.Hash() != target.Projection.Hash() {
+		return fmt.Errorf(
+			"MCP target conflict at %s (%s): %s projects %s but %s projects %s",
+			target.Projection.Target,
+			target.Projection.Provider,
+			strings.Join(existing.Agents, ", "),
+			existing.Projection.Hash(),
+			target.Agents[0],
+			target.Projection.Hash(),
+		)
+	}
+	existing.Agents = append(existing.Agents, target.Agents...)
+	sort.Strings(existing.Agents)
+	return nil
+}
+
+func sortedStage1Targets(byKey map[string]mcpTargetSpec) []mcpTargetSpec {
 	keys := make([]string, 0, len(byKey))
 	for key := range byKey {
 		keys = append(keys, key)
@@ -168,7 +186,7 @@ func buildStage1MCPTargets(cityPath string, cfg *config.City, lookPath config.Lo
 	for _, key := range keys {
 		out = append(out, byKey[key])
 	}
-	return out, nil
+	return out
 }
 
 func runStage1MCPProjection(cityPath string, cfg *config.City, lookPath config.LookPathFunc, stderr io.Writer) error {
@@ -267,30 +285,30 @@ func cleanupOrphansAtRoot(root string, desired map[string]bool, stderr io.Writer
 		return fmt.Errorf("scanning %s: %w", markersDir, err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+		if err := cleanupOrphanMCPMarker(root, entry, desired, stderr); err != nil {
+			return err
 		}
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		provider := strings.TrimSuffix(name, ".json")
-		if !supportsMCPProviderKind(provider) {
-			continue
-		}
-		if desired[managedKey(provider, root)] {
-			continue
-		}
-		orphan, err := materialize.BuildMCPProjection(provider, root, nil)
-		if err != nil {
-			return fmt.Errorf("building orphan projection for %s at %s: %w", provider, root, err)
-		}
-		if err := orphan.ApplyWithStderr(fsys.OSFS{}, stderr); err != nil {
-			return fmt.Errorf("cleaning up orphan %s marker at %s: %w", provider, root, err)
-		}
-		if stderr != nil {
-			fmt.Fprintf(stderr, "gc: cleaned up orphan MCP marker %s at %s\n", provider, root) //nolint:errcheck // best-effort stderr
-		}
+	}
+	return nil
+}
+
+func cleanupOrphanMCPMarker(root string, entry os.DirEntry, desired map[string]bool, stderr io.Writer) error {
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		return nil
+	}
+	provider := strings.TrimSuffix(entry.Name(), ".json")
+	if !supportsMCPProviderKind(provider) || desired[managedKey(provider, root)] {
+		return nil
+	}
+	orphan, err := materialize.BuildMCPProjection(provider, root, nil)
+	if err != nil {
+		return fmt.Errorf("building orphan projection for %s at %s: %w", provider, root, err)
+	}
+	if err := orphan.ApplyWithStderr(fsys.OSFS{}, stderr); err != nil {
+		return fmt.Errorf("cleaning up orphan %s marker at %s: %w", provider, root, err)
+	}
+	if stderr != nil {
+		fmt.Fprintf(stderr, "gc: cleaned up orphan MCP marker %s at %s\n", provider, root) //nolint:errcheck // best-effort stderr
 	}
 	return nil
 }
@@ -358,14 +376,36 @@ func resolveSessionMCPProjection(
 	if store == nil {
 		return resolvedMCPProjection{}, fmt.Errorf("session store unavailable")
 	}
-	id, err := resolveSessionIDAllowClosedWithConfig(cityPath, cfg, store, sessionID)
+	bead, err := loadSessionMCPBead(cityPath, cfg, store, sessionID)
 	if err != nil {
 		return resolvedMCPProjection{}, err
 	}
+	agent, err := resolveSessionMCPAgent(bead, cfg, sessionID)
+	if err != nil {
+		return resolvedMCPProjection{}, err
+	}
+	identity := sessionMCPIdentity(bead, agent)
+	workDir, err := resolveSessionMCPWorkDir(cityPath, cfg, agent, identity, bead, sessionID)
+	if err != nil {
+		return resolvedMCPProjection{}, err
+	}
+	providerKind := sessionMCPProviderKind(bead)
+	return resolveProjectedMCPForTarget(cityPath, cfg, agent, identity, workDir, providerKind, lookPath)
+}
+
+func loadSessionMCPBead(cityPath string, cfg *config.City, store beads.Store, sessionID string) (beads.Bead, error) {
+	id, err := resolveSessionIDAllowClosedWithConfig(cityPath, cfg, store, sessionID)
+	if err != nil {
+		return beads.Bead{}, err
+	}
 	bead, err := store.Get(id)
 	if err != nil {
-		return resolvedMCPProjection{}, fmt.Errorf("loading session %q: %w", sessionID, err)
+		return beads.Bead{}, fmt.Errorf("loading session %q: %w", sessionID, err)
 	}
+	return bead, nil
+}
+
+func resolveSessionMCPAgent(bead beads.Bead, cfg *config.City, sessionID string) (*config.Agent, error) {
 	template := normalizedSessionTemplate(bead, cfg)
 	if template == "" {
 		template = strings.TrimSpace(bead.Metadata["agent_name"])
@@ -373,24 +413,37 @@ func resolveSessionMCPProjection(
 	template = resolveAgentTemplate(template, cfg)
 	agent := findAgentByTemplate(cfg, template)
 	if agent == nil {
-		return resolvedMCPProjection{}, fmt.Errorf("session %q maps to unknown agent template %q", sessionID, template)
+		return nil, fmt.Errorf("session %q maps to unknown agent template %q", sessionID, template)
 	}
+	return agent, nil
+}
+
+func sessionMCPIdentity(bead beads.Bead, agent *config.Agent) string {
 	identity := strings.TrimSpace(bead.Metadata["agent_name"])
 	if identity == "" {
-		identity = agent.QualifiedName()
+		return agent.QualifiedName()
 	}
+	return identity
+}
+
+func resolveSessionMCPWorkDir(cityPath string, cfg *config.City, agent *config.Agent, identity string, bead beads.Bead, sessionID string) (string, error) {
 	workDir := strings.TrimSpace(bead.Metadata["work_dir"])
-	if workDir == "" {
-		workDir, err = resolveWorkDirForQualifiedName(cityPath, cfg, agent, identity)
-		if err != nil {
-			return resolvedMCPProjection{}, fmt.Errorf("resolving workdir for session %q: %w", sessionID, err)
-		}
+	if workDir != "" {
+		return workDir, nil
 	}
+	workDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, agent, identity)
+	if err != nil {
+		return "", fmt.Errorf("resolving workdir for session %q: %w", sessionID, err)
+	}
+	return workDir, nil
+}
+
+func sessionMCPProviderKind(bead beads.Bead) string {
 	providerKind := strings.TrimSpace(bead.Metadata["provider_kind"])
 	if providerKind == "" {
 		providerKind = strings.TrimSpace(bead.Metadata["provider"])
 	}
-	return resolveProjectedMCPForTarget(cityPath, cfg, agent, identity, workDir, providerKind, lookPath)
+	return providerKind
 }
 
 // validateStage2TargetClaimants enforces that every configured agent
@@ -437,72 +490,112 @@ func validateStage2TargetClaimants(
 	if cfg == nil || want.Provider == "" {
 		return nil
 	}
-	callerName := ""
-	if caller != nil {
-		callerName = caller.QualifiedName()
-	}
+	callerName := stage2CallerName(caller)
 	wantHash := want.Hash()
 	for i := range cfg.Agents {
 		other := &cfg.Agents[i]
-		if other.QualifiedName() == callerName {
+		projection, ok := stage2ClaimantProjection(cityPath, cfg, callerName, other, want.Provider, lookPath)
+		if !ok {
 			continue
 		}
-		// Implicit agents are synthetic provider-coverage entries
-		// (config.InjectImplicitAgents) used for sling target
-		// materialization, not real MCP writers. They never invoke
-		// `gc internal project-mcp`, so they cannot race with the
-		// caller for this target.
-		if other.Implicit {
-			continue
-		}
-		identity := other.QualifiedName()
-		// Resolve the candidate's own provider BEFORE projecting.
-		// Reusing the caller's providerKind would mis-project mixed-
-		// provider peers into the caller's target shape — a Codex
-		// peer's catalog projected as "claude" would appear to
-		// collide at the caller's `.mcp.json` even though the peer
-		// would actually write `.codex/config.toml` at runtime.
-		otherResolved, err := config.ResolveProvider(other, &cfg.Workspace, cfg.Providers, lookPath)
-		if err != nil {
-			// Cannot resolve this peer's provider — it can't claim
-			// any target. Not a conflict.
-			continue
-		}
-		otherKind := resolvedProviderLaunchFamily(otherResolved)
-		if otherKind != want.Provider {
-			// Different provider family — targets live in disjoint
-			// subtrees (`.mcp.json` / `.gemini/settings.json` /
-			// `.codex/config.toml`), so no collision is possible.
-			continue
-		}
-		// Resolve the candidate's own workdir. Failures here are
-		// treated as "this agent can't claim any target in this city
-		// right now" — not a conflict.
-		otherWorkDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, other, identity)
-		if err != nil {
-			continue
-		}
-		_, projection, err := resolveAgentMCPProjection(cityPath, cfg, other, identity, otherWorkDir, otherKind)
-		if err != nil {
-			continue
-		}
-		if projection.Provider != want.Provider || projection.Target != want.Target {
-			// Different physical target, no conflict.
-			continue
-		}
-		if projection.Hash() != wantHash {
-			return fmt.Errorf(
-				"MCP target conflict at %s (%s): agent %q projects %s but agent %q projects %s",
-				want.Target,
-				want.Provider,
-				callerName,
-				wantHash,
-				other.QualifiedName(),
-				projection.Hash(),
-			)
+		if projection.Provider == want.Provider && projection.Target == want.Target && projection.Hash() != wantHash {
+			return stage2ConflictError(want, callerName, other, wantHash, projection)
 		}
 	}
 	return nil
+}
+
+func stage2CallerName(caller *config.Agent) string {
+	if caller == nil {
+		return ""
+	}
+	return caller.QualifiedName()
+}
+
+func stage2ClaimantProjection(cityPath string, cfg *config.City, callerName string, other *config.Agent, provider string, lookPath config.LookPathFunc) (materialize.MCPProjection, bool) {
+	if other.QualifiedName() == callerName || other.Implicit {
+		return materialize.MCPProjection{}, false
+	}
+	identity := other.QualifiedName()
+	otherResolved, err := config.ResolveProvider(other, &cfg.Workspace, cfg.Providers, lookPath)
+	if err != nil {
+		return materialize.MCPProjection{}, false
+	}
+	otherKind := resolvedProviderLaunchFamily(otherResolved)
+	if otherKind != provider {
+		return materialize.MCPProjection{}, false
+	}
+	otherWorkDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, other, identity)
+	if err != nil {
+		return materialize.MCPProjection{}, false
+	}
+	_, projection, err := resolveAgentMCPProjection(cityPath, cfg, other, identity, otherWorkDir, otherKind)
+	if err != nil {
+		return materialize.MCPProjection{}, false
+	}
+	return projection, true
+}
+
+func stage2ConflictError(want materialize.MCPProjection, callerName string, other *config.Agent, wantHash string, projection materialize.MCPProjection) error {
+	return fmt.Errorf(
+		"MCP target conflict at %s (%s): agent %q projects %s but agent %q projects %s",
+		want.Target,
+		want.Provider,
+		callerName,
+		wantHash,
+		other.QualifiedName(),
+		projection.Hash(),
+	)
+}
+
+func resolveProjectedMCPProviderKind(
+	cityPath string,
+	cfg *config.City,
+	agent *config.Agent,
+	identity, workDir, providerKind string,
+	lookPath config.LookPathFunc,
+) (string, bool, error) {
+	providerKind = strings.TrimSpace(providerKind)
+	if providerKind != "" {
+		return providerKind, false, nil
+	}
+	resolved, err := config.ResolveProvider(agent, &cfg.Workspace, cfg.Providers, lookPath)
+	if err == nil {
+		return resolvedProviderLaunchFamily(resolved), false, nil
+	}
+	catalog, catErr := loadEffectiveMCPForAgent(cityPath, cfg, agent, identity, workDir)
+	if catErr != nil {
+		return "", false, catErr
+	}
+	if len(catalog.Servers) == 0 {
+		return "", true, nil
+	}
+	return "", false, err
+}
+
+func resolveMCPDelivery(
+	catalog materialize.MCPCatalog,
+	cfg *config.City,
+	agent *config.Agent,
+	canonWorkDir, scopeRoot string,
+) (string, error) {
+	stage1 := canStage1Materialize(cfg.Session.Provider, agent) && canonWorkDir == scopeRoot
+	stage2 := isStage2EligibleSession(cfg.Session.Provider, agent) && canonWorkDir != scopeRoot
+	if len(catalog.Servers) > 0 && !stage1 && !stage2 {
+		return "", fmt.Errorf(
+			"effective MCP cannot be delivered to workdir %q with session provider %q",
+			canonWorkDir,
+			cfg.Session.Provider,
+		)
+	}
+	switch {
+	case stage1:
+		return "stage1", nil
+	case stage2:
+		return "stage2", nil
+	default:
+		return "", nil
+	}
 }
 
 func resolveProjectedMCPForTarget(
@@ -519,40 +612,26 @@ func resolveProjectedMCPForTarget(
 		identity = agent.QualifiedName()
 	}
 	scopeRoot := agentScopeRoot(agent, cityPath, cfg.Rigs)
-	if strings.TrimSpace(providerKind) == "" {
-		resolved, err := config.ResolveProvider(agent, &cfg.Workspace, cfg.Providers, lookPath)
-		if err != nil {
-			catalog, catErr := loadEffectiveMCPForAgent(cityPath, cfg, agent, identity, workDir)
-			if catErr != nil {
-				return resolvedMCPProjection{}, catErr
-			}
-			if len(catalog.Servers) == 0 {
-				return resolvedMCPProjection{}, nil
-			}
-			return resolvedMCPProjection{}, err
-		}
-		providerKind = resolvedProviderLaunchFamily(resolved)
+	resolvedProviderKind, noMCP, err := resolveProjectedMCPProviderKind(
+		cityPath, cfg, agent, identity, workDir, providerKind, lookPath,
+	)
+	if err != nil {
+		return resolvedMCPProjection{}, err
 	}
-	catalog, projection, err := resolveAgentMCPProjection(cityPath, cfg, agent, identity, workDir, providerKind)
+	if noMCP {
+		return resolvedMCPProjection{}, nil
+	}
+	providerKind = resolvedProviderKind
+	catalog, projection, err := resolveAgentMCPProjection(
+		cityPath, cfg, agent, identity, workDir, providerKind,
+	)
 	if err != nil {
 		return resolvedMCPProjection{}, err
 	}
 	canonWorkDir := canonicaliseFilePath(workDir, cityPath)
-	stage1 := canStage1Materialize(cfg.Session.Provider, agent) && canonWorkDir == scopeRoot
-	stage2 := isStage2EligibleSession(cfg.Session.Provider, agent) && canonWorkDir != scopeRoot
-	if len(catalog.Servers) > 0 && !stage1 && !stage2 {
-		return resolvedMCPProjection{}, fmt.Errorf(
-			"effective MCP cannot be delivered to workdir %q with session provider %q",
-			canonWorkDir,
-			cfg.Session.Provider,
-		)
-	}
-	delivery := ""
-	switch {
-	case stage1:
-		delivery = "stage1"
-	case stage2:
-		delivery = "stage2"
+	delivery, err := resolveMCPDelivery(catalog, cfg, agent, canonWorkDir, scopeRoot)
+	if err != nil {
+		return resolvedMCPProjection{}, err
 	}
 	return resolvedMCPProjection{
 		Agent:        agent,

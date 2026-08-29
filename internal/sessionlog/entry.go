@@ -90,6 +90,9 @@ func (e *Entry) IsCompactBoundary() bool {
 // ContentBlocks parses the message content as a slice of ContentBlock.
 // Returns nil if the message is empty or content is a plain string.
 func (e *Entry) ContentBlocks() []ContentBlock {
+	if e.IsCompactBoundary() && len(e.Message) == 0 {
+		return nil
+	}
 	if len(e.Message) == 0 {
 		return nil
 	}
@@ -111,6 +114,9 @@ func (e *Entry) ContentBlocks() []ContentBlock {
 // TextContent returns the message content as a plain string.
 // Returns "" if the content is an array of blocks or not a message.
 func (e *Entry) TextContent() string {
+	if e.IsCompactBoundary() && len(e.Message) == 0 {
+		return ""
+	}
 	if len(e.Message) == 0 {
 		return ""
 	}

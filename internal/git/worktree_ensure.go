@@ -22,6 +22,21 @@ func EnsureAgentWorktree(rigRoot, workDir, agentName string) error {
 	rigRoot = strings.TrimSpace(rigRoot)
 	workDir = strings.TrimSpace(workDir)
 	agentName = strings.TrimSpace(agentName)
+	if err := validateWorktreeInputs(rigRoot, workDir, agentName); err != nil {
+		return err
+	}
+	if isGitWorktree(workDir) {
+		return nil
+	}
+
+	g := New(rigRoot)
+	if !g.IsRepo() {
+		return ensureNonGitWorkDir(workDir)
+	}
+	return ensureGitWorktree(g, rigRoot, workDir, agentName)
+}
+
+func validateWorktreeInputs(rigRoot, workDir, agentName string) error {
 	if workDir == "" {
 		return fmt.Errorf("ensure worktree: work dir is empty")
 	}
@@ -34,19 +49,17 @@ func EnsureAgentWorktree(rigRoot, workDir, agentName string) error {
 	if samePath(rigRoot, workDir) {
 		return fmt.Errorf("ensure worktree: work dir %q must differ from rig root", workDir)
 	}
+	return nil
+}
 
-	if isGitWorktree(workDir) {
-		return nil
+func ensureNonGitWorkDir(workDir string) error {
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return fmt.Errorf("creating non-git work dir %q: %w", workDir, err)
 	}
+	return nil
+}
 
-	g := New(rigRoot)
-	if !g.IsRepo() {
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
-			return fmt.Errorf("creating non-git work dir %q: %w", workDir, err)
-		}
-		return nil
-	}
-
+func ensureGitWorktree(g *Git, rigRoot, workDir, agentName string) error {
 	if err := os.MkdirAll(filepath.Dir(workDir), 0o755); err != nil {
 		return fmt.Errorf("creating worktree parent for %q: %w", workDir, err)
 	}
@@ -56,20 +69,26 @@ func EnsureAgentWorktree(rigRoot, workDir, agentName string) error {
 	_, _ = g.run("worktree", "prune")
 
 	branch := agentWorktreeBranch(agentName, workDir)
-	if refExists(g, "refs/heads/"+branch) {
-		if err := g.runWorktreeAdd(workDir, branch, false); err != nil {
-			return fmt.Errorf("adding worktree %q on branch %q: %w", workDir, branch, err)
-		}
-	} else {
-		if err := g.runWorktreeAdd(workDir, branch, true); err != nil {
-			return fmt.Errorf("adding worktree %q with new branch %q: %w", workDir, branch, err)
-		}
+	if err := addAgentWorktree(g, workDir, branch); err != nil {
+		return err
 	}
-
 	if err := writeBeadsRedirect(rigRoot, workDir); err != nil {
 		return err
 	}
 	_ = New(workDir).SubmoduleInit() // best-effort
+	return nil
+}
+
+func addAgentWorktree(g *Git, workDir, branch string) error {
+	if refExists(g, "refs/heads/"+branch) {
+		if err := g.runWorktreeAdd(workDir, branch, false); err != nil {
+			return fmt.Errorf("adding worktree %q on branch %q: %w", workDir, branch, err)
+		}
+		return nil
+	}
+	if err := g.runWorktreeAdd(workDir, branch, true); err != nil {
+		return fmt.Errorf("adding worktree %q with new branch %q: %w", workDir, branch, err)
+	}
 	return nil
 }
 

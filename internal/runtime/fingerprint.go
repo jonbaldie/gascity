@@ -315,48 +315,71 @@ func CoreFingerprintBreakdown(cfg Config) map[string]string {
 // to identify which field changed.
 func LogCoreFingerprintDrift(w io.Writer, name string, storedBreakdown map[string]string, current Config) {
 	currentBreakdown := CoreFingerprintBreakdown(current)
-	var diffs []string
-	for field, ch := range currentBreakdown {
-		sh := storedBreakdown[field]
-		if sh != ch {
-			diffs = append(diffs, field)
-		}
-	}
+	diffs := fingerprintDriftFields(storedBreakdown, currentBreakdown)
 	sort.Strings(diffs)
 	if len(diffs) == 0 {
-		// No stored breakdown available or all fields match — log full breakdown.
-		if len(storedBreakdown) == 0 {
-			fmt.Fprintf(w, "  config-drift-diag %s: no stored breakdown (pre-upgrade session); current field hashes: %v\n", name, currentBreakdown) //nolint:errcheck // best-effort diag
-		} else {
-			fmt.Fprintf(w, "  config-drift-diag %s: no per-field diff (possible sentinel/ordering issue)\n", name) //nolint:errcheck // best-effort diag
-		}
+		logNoFingerprintDrift(w, name, storedBreakdown, currentBreakdown)
 		return
 	}
 	fmt.Fprintf(w, "  config-drift-diag %s: drifted fields: %s\n", name, strings.Join(diffs, ", ")) //nolint:errcheck // best-effort diag
 	for _, field := range diffs {
 		fmt.Fprintf(w, "    %s: stored-hash=%s current-hash=%s\n", field, storedBreakdown[field], currentBreakdown[field]) //nolint:errcheck // best-effort diag
-		switch field {
-		case "Command":
-			fmt.Fprintf(w, "    Command: %q\n", current.Command) //nolint:errcheck // best-effort diag
-		case "Env":
-			fmt.Fprintf(w, "    Env: %v\n", filteredEnv(current.Env)) //nolint:errcheck // best-effort diag
-		case "MCPServers":
-			fmt.Fprintf(w, "    MCPServers: %+v\n", NormalizeMCPServerConfigs(current.MCPServers)) //nolint:errcheck // best-effort diag
-		case "FPExtra":
-			fmt.Fprintf(w, "    FPExtra: %v (len=%d)\n", current.FingerprintExtra, len(current.FingerprintExtra)) //nolint:errcheck // best-effort diag
-		case "PreStart":
-			fmt.Fprintf(w, "    PreStart: %v\n", current.PreStart) //nolint:errcheck // best-effort diag
-		case "OverlayDir":
-			fmt.Fprintf(w, "    OverlayDir: %q\n", current.OverlayDir) //nolint:errcheck // best-effort diag
-		case "SessionSetup":
-			fmt.Fprintf(w, "    SessionSetup: %v\n", current.SessionSetup) //nolint:errcheck // best-effort diag
-		case "SessionSetupScript":
-			fmt.Fprintf(w, "    SessionSetupScript len: %d\n", len(current.SessionSetupScript)) //nolint:errcheck // best-effort diag
-		case "CopyFiles":
-			for i, cf := range current.CopyFiles {
-				fmt.Fprintf(w, "    CopyFiles[%d]: RelDst=%q ContentHash=%q\n", i, cf.RelDst, cf.ContentHash) //nolint:errcheck // best-effort diag
-			}
+		writeFingerprintDriftField(w, field, current)
+	}
+}
+
+func fingerprintDriftFields(storedBreakdown, currentBreakdown map[string]string) []string {
+	var diffs []string
+	for field, currentHash := range currentBreakdown {
+		if storedBreakdown[field] != currentHash {
+			diffs = append(diffs, field)
 		}
+	}
+	return diffs
+}
+
+func logNoFingerprintDrift(w io.Writer, name string, storedBreakdown, currentBreakdown map[string]string) {
+	// No stored breakdown available or all fields match — log full breakdown.
+	if len(storedBreakdown) == 0 {
+		fmt.Fprintf(w, "  config-drift-diag %s: no stored breakdown (pre-upgrade session); current field hashes: %v\n", name, currentBreakdown) //nolint:errcheck // best-effort diag
+		return
+	}
+	fmt.Fprintf(w, "  config-drift-diag %s: no per-field diff (possible sentinel/ordering issue)\n", name) //nolint:errcheck // best-effort diag
+}
+
+func writeFingerprintDriftField(w io.Writer, field string, current Config) {
+	switch field {
+	case "Command":
+		fmt.Fprintf(w, "    Command: %q\n", current.Command) //nolint:errcheck // best-effort diag
+	case "Env":
+		fmt.Fprintf(w, "    Env: %v\n", filteredEnv(current.Env)) //nolint:errcheck // best-effort diag
+	case "MCPServers":
+		fmt.Fprintf(w, "    MCPServers: %+v\n", NormalizeMCPServerConfigs(current.MCPServers)) //nolint:errcheck // best-effort diag
+	case "FPExtra":
+		fmt.Fprintf(w, "    FPExtra: %v (len=%d)\n", current.FingerprintExtra, len(current.FingerprintExtra)) //nolint:errcheck // best-effort diag
+	case "PreStart":
+		fmt.Fprintf(w, "    PreStart: %v\n", current.PreStart) //nolint:errcheck // best-effort diag
+	case "OverlayDir":
+		fmt.Fprintf(w, "    OverlayDir: %q\n", current.OverlayDir) //nolint:errcheck // best-effort diag
+	default:
+		writeFingerprintDriftSessionField(w, field, current)
+	}
+}
+
+func writeFingerprintDriftSessionField(w io.Writer, field string, current Config) {
+	switch field {
+	case "SessionSetup":
+		fmt.Fprintf(w, "    SessionSetup: %v\n", current.SessionSetup) //nolint:errcheck // best-effort diag
+	case "SessionSetupScript":
+		fmt.Fprintf(w, "    SessionSetupScript len: %d\n", len(current.SessionSetupScript)) //nolint:errcheck // best-effort diag
+	case "CopyFiles":
+		writeFingerprintCopyFiles(w, current.CopyFiles)
+	}
+}
+
+func writeFingerprintCopyFiles(w io.Writer, copyFiles []CopyEntry) {
+	for i, copyFile := range copyFiles {
+		fmt.Fprintf(w, "    CopyFiles[%d]: RelDst=%q ContentHash=%q\n", i, copyFile.RelDst, copyFile.ContentHash) //nolint:errcheck // best-effort diag
 	}
 }
 

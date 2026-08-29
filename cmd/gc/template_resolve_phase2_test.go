@@ -125,14 +125,16 @@ func resolvePhase2Template(t *testing.T, tc phase2ProviderCase) TemplateParams {
 
 	cityPath := t.TempDir()
 	params := &agentBuildParams{
-		cityName:   "phase2-city",
-		cityPath:   cityPath,
-		workspace:  &config.Workspace{Provider: tc.family},
-		lookPath:   func(name string) (string, error) { return filepath.Join("/usr/bin", name), nil },
-		fs:         fsys.OSFS{},
-		beaconTime: time.Unix(0, 0),
-		beadNames:  make(map[string]string),
-		stderr:     io.Discard,
+		cityName:  "phase2-city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: tc.family},
+		agentBuildState: agentBuildState{
+			lookPath:   func(name string) (string, error) { return filepath.Join("/usr/bin", name), nil },
+			beaconTime: time.Unix(0, 0),
+			beadNames:  make(map[string]string),
+		},
+		fs:     fsys.OSFS{},
+		stderr: io.Discard,
 	}
 
 	agentCfg := &config.Agent{

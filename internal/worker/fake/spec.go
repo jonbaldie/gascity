@@ -236,39 +236,73 @@ func (s Step) validate(index int) error {
 	if err := validateDuration("step delay", s.Delay, ErrInvalidScenario); err != nil {
 		return err
 	}
-	switch s.Action {
-	case "startup", "emit_state", "append_transcript", "emit_interaction", "input", "write_file", "wait_for_control", "sleep", "exit":
-	default:
+	if !supportedStepAction(s.Action) {
 		return fmt.Errorf("%w: step %d has unsupported action %q", ErrInvalidScenario, index, s.Action)
 	}
+	return validateStepActionFields(s, index)
+}
+
+func supportedStepAction(action string) bool {
+	switch action {
+	case "startup", "emit_state", "append_transcript", "emit_interaction", "input", "write_file", "wait_for_control", "sleep", "exit":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateStepActionFields(s Step, index int) error {
 	switch s.Action {
 	case "append_transcript":
-		if s.Transcript.Text == "" && s.Transcript.Content == "" && s.Transcript.ToolName == "" {
-			return fmt.Errorf("%w: step %d append_transcript requires transcript text, content, or tool_name", ErrInvalidScenario, index)
-		}
+		return validateTranscriptStep(s, index)
 	case "emit_interaction":
-		if s.Interaction.Kind == "" {
-			return fmt.Errorf("%w: step %d emit_interaction requires interaction.kind", ErrInvalidScenario, index)
-		}
+		return validateInteractionStep(s, index)
 	case "input":
-		if s.Input.Path == "" {
-			return fmt.Errorf("%w: step %d input requires input.path", ErrInvalidScenario, index)
-		}
-		if s.Input.Expect == "" {
-			return fmt.Errorf("%w: step %d input requires input.expect", ErrInvalidScenario, index)
-		}
+		return validateInputStep(s, index)
 	case "write_file":
-		if s.Path == "" {
-			return fmt.Errorf("%w: step %d write_file requires path", ErrInvalidScenario, index)
-		}
+		return validatePathStep(s, index, "write_file")
 	case "wait_for_control":
-		if s.Path == "" {
-			return fmt.Errorf("%w: step %d wait_for_control requires path", ErrInvalidScenario, index)
-		}
+		return validatePathStep(s, index, "wait_for_control")
 	case "sleep":
-		if s.Delay == "" {
-			return fmt.Errorf("%w: step %d sleep requires delay", ErrInvalidScenario, index)
-		}
+		return validateSleepStep(s, index)
+	}
+	return nil
+}
+
+func validateTranscriptStep(s Step, index int) error {
+	if s.Transcript.Text == "" && s.Transcript.Content == "" && s.Transcript.ToolName == "" {
+		return fmt.Errorf("%w: step %d append_transcript requires transcript text, content, or tool_name", ErrInvalidScenario, index)
+	}
+	return nil
+}
+
+func validateInteractionStep(s Step, index int) error {
+	if s.Interaction.Kind == "" {
+		return fmt.Errorf("%w: step %d emit_interaction requires interaction.kind", ErrInvalidScenario, index)
+	}
+	return nil
+}
+
+func validateInputStep(s Step, index int) error {
+	if s.Input.Path == "" {
+		return fmt.Errorf("%w: step %d input requires input.path", ErrInvalidScenario, index)
+	}
+	if s.Input.Expect == "" {
+		return fmt.Errorf("%w: step %d input requires input.expect", ErrInvalidScenario, index)
+	}
+	return nil
+}
+
+func validatePathStep(s Step, index int, action string) error {
+	if s.Path == "" {
+		return fmt.Errorf("%w: step %d %s requires path", ErrInvalidScenario, index, action)
+	}
+	return nil
+}
+
+func validateSleepStep(s Step, index int) error {
+	if s.Delay == "" {
+		return fmt.Errorf("%w: step %d sleep requires delay", ErrInvalidScenario, index)
 	}
 	return nil
 }

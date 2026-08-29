@@ -68,7 +68,7 @@ func BuildMCPProjection(providerKind, workdir string, servers []MCPServer) (MCPP
 // Hash returns the deterministic behavioral hash for the projected provider
 // payload only. It intentionally excludes the target path and source metadata.
 func (p MCPProjection) Hash() string {
-	sum := sha256.Sum256(p.normalizedBytes())
+	sum := sha256.Sum256(normalizedProjectionBytes(p))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -91,7 +91,7 @@ func (p MCPProjection) Hash() string {
 // Symlinked target paths are rejected unconditionally — managed targets
 // must be regular files or directories.
 func (p MCPProjection) Apply(fs fsys.FS) error {
-	return p.applyWithStderr(fs, adoptionStderr)
+	return applyProjectionWithStderr(p, fs, os.Stderr)
 }
 
 // ApplyWithStderr is identical to Apply but routes the one-time adoption
@@ -99,10 +99,10 @@ func (p MCPProjection) Apply(fs fsys.FS) error {
 // own stderr sink (cmd surfaces, supervisor) prefer this entrypoint so
 // warnings land in a deterministic place.
 func (p MCPProjection) ApplyWithStderr(fs fsys.FS, stderr io.Writer) error {
-	return p.applyWithStderr(fs, stderr)
+	return applyProjectionWithStderr(p, fs, stderr)
 }
 
-func (p MCPProjection) applyWithStderr(fs fsys.FS, stderr io.Writer) error {
+func applyProjectionWithStderr(p MCPProjection, fs fsys.FS, stderr io.Writer) error {
 	if err := ensureNotSymlink(fs, p); err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (p MCPProjection) applyWithStderr(fs fsys.FS, stderr io.Writer) error {
 	// no corresponding write violates the "snapshot only before first
 	// overwrite" contract and lets .gc/mcp-adopted/ grow unbounded on
 	// repeated stage-2 pre-starts that resolve to empty catalogs).
-	if len(p.Servers) == 0 && !p.isManaged(fs) {
+	if len(p.Servers) == 0 && !projectionIsManaged(fs, p) {
 		return nil
 	}
 	lockRoot := ""
@@ -129,18 +129,18 @@ func (p MCPProjection) applyWithStderr(fs fsys.FS, stderr io.Writer) error {
 		}
 		switch p.Provider {
 		case MCPProviderClaude:
-			return p.applyClaude(fs)
+			return applyClaudeProjection(p, fs)
 		case MCPProviderCodex:
-			return p.applyCodex(fs)
+			return applyCodexProjection(p, fs)
 		case MCPProviderGemini:
-			return p.applyGemini(fs)
+			return applyGeminiProjection(p, fs)
 		default:
 			return fmt.Errorf("unsupported MCP provider %q", p.Provider)
 		}
 	})
 }
 
-func (p MCPProjection) normalizedBytes() []byte {
+func normalizedProjectionBytes(p MCPProjection) []byte {
 	type normalizedProjection struct {
 		Provider string                `json:"provider"`
 		Servers  []NormalizedMCPServer `json:"servers"`
@@ -156,18 +156,18 @@ func (p MCPProjection) normalizedBytes() []byte {
 	return data
 }
 
-func (p MCPProjection) applyClaude(fs fsys.FS) error {
+func applyClaudeProjection(p MCPProjection, fs fsys.FS) error {
 	if len(p.Servers) == 0 {
-		if !p.isManaged(fs) {
+		if !projectionIsManaged(fs, p) {
 			return nil
 		}
 		if err := removeManagedMCPFile(fs, p.Target); err != nil {
 			return err
 		}
-		return removeManagedMCPFile(fs, p.markerPath())
+		return removeManagedMCPFile(fs, projectionMarkerPath(p))
 	}
 	doc := map[string]any{
-		"mcpServers": p.claudeServersDoc(),
+		"mcpServers": claudeProjectionServersDoc(p),
 	}
 	data, err := marshalJSONDoc(doc)
 	if err != nil {
@@ -176,11 +176,11 @@ func (p MCPProjection) applyClaude(fs fsys.FS) error {
 	if err := writeManagedMCPFile(fs, p.Target, data); err != nil {
 		return err
 	}
-	return p.writeManagedMarker(fs)
+	return writeProjectionManagedMarker(p, fs)
 }
 
-func (p MCPProjection) applyGemini(fs fsys.FS) error {
-	managed := p.isManaged(fs)
+func applyGeminiProjection(p MCPProjection, fs fsys.FS) error {
+	managed := projectionIsManaged(fs, p)
 	if len(p.Servers) == 0 && !managed {
 		return nil
 	}
@@ -189,15 +189,26 @@ func (p MCPProjection) applyGemini(fs fsys.FS) error {
 		return err
 	}
 	if len(p.Servers) == 0 {
-		delete(doc, "mcpServers")
-		if len(doc) == 0 {
-			if err := removeManagedMCPFile(fs, p.Target); err != nil {
-				return err
-			}
-			return removeManagedMCPFile(fs, p.markerPath())
+		return removeGeminiProjectionServers(p, fs, doc)
+	}
+	doc["mcpServers"] = geminiProjectionServersDoc(p)
+	data, err := marshalJSONDoc(doc)
+	if err != nil {
+		return err
+	}
+	if err := writeManagedMCPFile(fs, p.Target, data); err != nil {
+		return err
+	}
+	return writeProjectionManagedMarker(p, fs)
+}
+
+func removeGeminiProjectionServers(p MCPProjection, fs fsys.FS, doc map[string]any) error {
+	delete(doc, "mcpServers")
+	if len(doc) == 0 {
+		if err := removeManagedMCPFile(fs, p.Target); err != nil {
+			return err
 		}
-	} else {
-		doc["mcpServers"] = p.geminiServersDoc()
+		return removeManagedMCPFile(fs, projectionMarkerPath(p))
 	}
 	data, err := marshalJSONDoc(doc)
 	if err != nil {
@@ -206,14 +217,11 @@ func (p MCPProjection) applyGemini(fs fsys.FS) error {
 	if err := writeManagedMCPFile(fs, p.Target, data); err != nil {
 		return err
 	}
-	if len(p.Servers) == 0 {
-		return removeManagedMCPFile(fs, p.markerPath())
-	}
-	return p.writeManagedMarker(fs)
+	return removeManagedMCPFile(fs, projectionMarkerPath(p))
 }
 
-func (p MCPProjection) applyCodex(fs fsys.FS) error {
-	managed := p.isManaged(fs)
+func applyCodexProjection(p MCPProjection, fs fsys.FS) error {
+	managed := projectionIsManaged(fs, p)
 	if len(p.Servers) == 0 && !managed {
 		return nil
 	}
@@ -222,15 +230,26 @@ func (p MCPProjection) applyCodex(fs fsys.FS) error {
 		return err
 	}
 	if len(p.Servers) == 0 {
-		delete(doc, "mcp_servers")
-		if len(doc) == 0 {
-			if err := removeManagedMCPFile(fs, p.Target); err != nil {
-				return err
-			}
-			return removeManagedMCPFile(fs, p.markerPath())
+		return removeCodexProjectionServers(p, fs, doc)
+	}
+	doc["mcp_servers"] = codexProjectionServersDoc(p)
+	data, err := marshalTOMLDoc(doc)
+	if err != nil {
+		return err
+	}
+	if err := writeManagedMCPFile(fs, p.Target, data); err != nil {
+		return err
+	}
+	return writeProjectionManagedMarker(p, fs)
+}
+
+func removeCodexProjectionServers(p MCPProjection, fs fsys.FS, doc map[string]any) error {
+	delete(doc, "mcp_servers")
+	if len(doc) == 0 {
+		if err := removeManagedMCPFile(fs, p.Target); err != nil {
+			return err
 		}
-	} else {
-		doc["mcp_servers"] = p.codexServersDoc()
+		return removeManagedMCPFile(fs, projectionMarkerPath(p))
 	}
 	data, err := marshalTOMLDoc(doc)
 	if err != nil {
@@ -239,13 +258,10 @@ func (p MCPProjection) applyCodex(fs fsys.FS) error {
 	if err := writeManagedMCPFile(fs, p.Target, data); err != nil {
 		return err
 	}
-	if len(p.Servers) == 0 {
-		return removeManagedMCPFile(fs, p.markerPath())
-	}
-	return p.writeManagedMarker(fs)
+	return removeManagedMCPFile(fs, projectionMarkerPath(p))
 }
 
-func (p MCPProjection) claudeServersDoc() map[string]any {
+func claudeProjectionServersDoc(p MCPProjection) map[string]any {
 	out := make(map[string]any, len(p.Servers))
 	for _, server := range p.Servers {
 		entry := map[string]any{}
@@ -270,7 +286,7 @@ func (p MCPProjection) claudeServersDoc() map[string]any {
 	return out
 }
 
-func (p MCPProjection) geminiServersDoc() map[string]any {
+func geminiProjectionServersDoc(p MCPProjection) map[string]any {
 	out := make(map[string]any, len(p.Servers))
 	for _, server := range p.Servers {
 		entry := map[string]any{}
@@ -294,7 +310,7 @@ func (p MCPProjection) geminiServersDoc() map[string]any {
 	return out
 }
 
-func (p MCPProjection) codexServersDoc() map[string]any {
+func codexProjectionServersDoc(p MCPProjection) map[string]any {
 	out := make(map[string]any, len(p.Servers))
 	for _, server := range p.Servers {
 		entry := map[string]any{}
@@ -394,29 +410,29 @@ func removeManagedMCPFile(fs fsys.FS, path string) error {
 	return nil
 }
 
-func (p MCPProjection) markerPath() string {
+func projectionMarkerPath(p MCPProjection) string {
 	return filepath.Join(p.Root, ".gc", "mcp-managed", p.Provider+".json")
 }
 
-func (p MCPProjection) isManaged(fs fsys.FS) bool {
-	_, err := fs.Stat(p.markerPath())
+func projectionIsManaged(fs fsys.FS, p MCPProjection) bool {
+	_, err := fs.Stat(projectionMarkerPath(p))
 	return err == nil
 }
 
-func (p MCPProjection) writeManagedMarker(fs fsys.FS) error {
-	if err := fs.MkdirAll(filepath.Dir(p.markerPath()), 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", filepath.Dir(p.markerPath()), err)
+func writeProjectionManagedMarker(p MCPProjection, fs fsys.FS) error {
+	if err := fs.MkdirAll(filepath.Dir(projectionMarkerPath(p)), 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", filepath.Dir(projectionMarkerPath(p)), err)
 	}
 	data, err := json.Marshal(map[string]string{
 		"managed_by": "gc",
 		"provider":   p.Provider,
 	})
 	if err != nil {
-		return fmt.Errorf("marshaling %s: %w", p.markerPath(), err)
+		return fmt.Errorf("marshaling %s: %w", projectionMarkerPath(p), err)
 	}
 	data = append(data, '\n')
-	if err := fsys.WriteFileAtomic(fs, p.markerPath(), data, 0o600); err != nil {
-		return fmt.Errorf("writing %s: %w", p.markerPath(), err)
+	if err := fsys.WriteFileAtomic(fs, projectionMarkerPath(p), data, 0o600); err != nil {
+		return fmt.Errorf("writing %s: %w", projectionMarkerPath(p), err)
 	}
 	return nil
 }

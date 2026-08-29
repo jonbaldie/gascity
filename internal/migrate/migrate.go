@@ -28,22 +28,38 @@ type Report struct {
 }
 
 type packFile struct {
-	Pack           config.PackMeta                `toml:"pack"`
-	Imports        map[string]config.Import       `toml:"imports,omitempty"`
-	NamedSessions  []config.NamedSession          `toml:"named_session,omitempty"`
-	Services       []config.Service               `toml:"service,omitempty"`
-	Providers      map[string]config.ProviderSpec `toml:"providers,omitempty"`
-	Formulas       config.FormulasConfig          `toml:"formulas,omitempty"`
-	Patches        config.Patches                 `toml:"patches,omitempty"`
-	Doctor         []config.PackDoctorEntry       `toml:"doctor,omitempty"`
-	Commands       []config.PackCommandEntry      `toml:"commands,omitempty"`
-	Global         config.PackGlobal              `toml:"global,omitempty"`
-	AgentDefaults  config.AgentDefaults           `toml:"agent_defaults,omitempty"`
-	AgentsDefaults config.AgentDefaults           `toml:"agents,omitempty"`
-	Defaults       packDefaults                   `toml:"defaults,omitempty"`
-	Agents         []config.Agent                 `toml:"agent"`
+	packFileConfig
 
 	defaultRigImportOrder []string
+}
+
+type packFileConfig struct {
+	packIdentityFields
+	packWorkflowFields
+	packAgentFields
+}
+
+type packIdentityFields struct {
+	Pack          config.PackMeta                `toml:"pack"`
+	Imports       map[string]config.Import       `toml:"imports,omitempty"`
+	NamedSessions []config.NamedSession          `toml:"named_session,omitempty"`
+	Services      []config.Service               `toml:"service,omitempty"`
+	Providers     map[string]config.ProviderSpec `toml:"providers,omitempty"`
+}
+
+type packWorkflowFields struct {
+	Formulas config.FormulasConfig     `toml:"formulas,omitempty"`
+	Patches  config.Patches            `toml:"patches,omitempty"`
+	Doctor   []config.PackDoctorEntry  `toml:"doctor,omitempty"`
+	Commands []config.PackCommandEntry `toml:"commands,omitempty"`
+	Global   config.PackGlobal         `toml:"global,omitempty"`
+}
+
+type packAgentFields struct {
+	AgentDefaults  config.AgentDefaults `toml:"agent_defaults,omitempty"`
+	AgentsDefaults config.AgentDefaults `toml:"agents,omitempty"`
+	Defaults       packDefaults         `toml:"defaults,omitempty"`
+	Agents         []config.Agent       `toml:"agent"`
 }
 
 type packDefaults struct {
@@ -54,49 +70,89 @@ type packRigDefaults struct {
 	Imports map[string]config.Import `toml:"imports,omitempty"`
 }
 
-type agentFile struct {
-	Description            string            `toml:"description,omitempty"`
-	Dir                    string            `toml:"dir,omitempty"`
-	WorkDir                string            `toml:"work_dir,omitempty"`
-	Scope                  string            `toml:"scope,omitempty"`
-	Suspended              bool              `toml:"suspended,omitempty"`
-	PreStart               []string          `toml:"pre_start,omitempty"`
-	Nudge                  string            `toml:"nudge,omitempty"`
-	Session                string            `toml:"session,omitempty"`
-	Provider               string            `toml:"provider,omitempty"`
-	StartCommand           string            `toml:"start_command,omitempty"`
-	Args                   []string          `toml:"args,omitempty"`
-	PromptMode             string            `toml:"prompt_mode,omitempty"`
-	PromptFlag             string            `toml:"prompt_flag,omitempty"`
-	ReadyDelayMs           *int              `toml:"ready_delay_ms,omitempty"`
-	ReadyPromptPrefix      string            `toml:"ready_prompt_prefix,omitempty"`
+type agentIdentityFields struct {
+	Description string `toml:"description,omitempty"`
+	Dir         string `toml:"dir,omitempty"`
+	WorkDir     string `toml:"work_dir,omitempty"`
+	Scope       string `toml:"scope,omitempty"`
+	Suspended   bool   `toml:"suspended,omitempty"`
+	Session     string `toml:"session,omitempty"`
+	Provider    string `toml:"provider,omitempty"`
+}
+
+type agentExecutionFields struct {
+	PreStart     []string `toml:"pre_start,omitempty"`
+	Nudge        string   `toml:"nudge,omitempty"`
+	StartCommand string   `toml:"start_command,omitempty"`
+	Args         []string `toml:"args,omitempty"`
+}
+
+type agentPromptFields struct {
+	PromptMode        string `toml:"prompt_mode,omitempty"`
+	PromptFlag        string `toml:"prompt_flag,omitempty"`
+	ReadyDelayMs      *int   `toml:"ready_delay_ms,omitempty"`
+	ReadyPromptPrefix string `toml:"ready_prompt_prefix,omitempty"`
+}
+
+type agentEnvironmentFields struct {
 	ProcessNames           []string          `toml:"process_names,omitempty"`
 	EmitsPermissionWarning *bool             `toml:"emits_permission_warning,omitempty"`
 	Env                    map[string]string `toml:"env,omitempty"`
 	OptionDefaults         map[string]string `toml:"option_defaults,omitempty"`
-	MaxActiveSessions      *int              `toml:"max_active_sessions,omitempty"`
-	MinActiveSessions      *int              `toml:"min_active_sessions,omitempty"`
-	ScaleCheck             string            `toml:"scale_check,omitempty"`
-	DrainTimeout           string            `toml:"drain_timeout,omitempty"`
-	OnBoot                 string            `toml:"on_boot,omitempty"`
-	OnDeath                string            `toml:"on_death,omitempty"`
-	WorkQuery              string            `toml:"work_query,omitempty"`
-	SlingQuery             string            `toml:"sling_query,omitempty"`
-	IdleTimeout            string            `toml:"idle_timeout,omitempty"`
-	SleepAfterIdle         string            `toml:"sleep_after_idle,omitempty"`
-	InstallAgentHooks      []string          `toml:"install_agent_hooks,omitempty"`
-	HooksInstalled         *bool             `toml:"hooks_installed,omitempty"`
-	InjectAssignedSkills   *bool             `toml:"inject_assigned_skills,omitempty"`
-	SessionSetup           []string          `toml:"session_setup,omitempty"`
-	SessionSetupScript     string            `toml:"session_setup_script,omitempty"`
-	SessionLive            []string          `toml:"session_live,omitempty"`
-	DefaultSlingFormula    *string           `toml:"default_sling_formula,omitempty"`
-	InjectFragments        []string          `toml:"inject_fragments,omitempty"`
-	AppendFragments        []string          `toml:"append_fragments,omitempty"`
-	Attach                 *bool             `toml:"attach,omitempty"`
-	DependsOn              []string          `toml:"depends_on,omitempty"`
-	ResumeCommand          string            `toml:"resume_command,omitempty"`
-	WakeMode               string            `toml:"wake_mode,omitempty"`
+}
+
+type agentScaleFields struct {
+	MaxActiveSessions *int   `toml:"max_active_sessions,omitempty"`
+	MinActiveSessions *int   `toml:"min_active_sessions,omitempty"`
+	ScaleCheck        string `toml:"scale_check,omitempty"`
+}
+
+type agentLifecycleFields struct {
+	DrainTimeout string `toml:"drain_timeout,omitempty"`
+	OnBoot       string `toml:"on_boot,omitempty"`
+	OnDeath      string `toml:"on_death,omitempty"`
+}
+
+type agentWorkFields struct {
+	WorkQuery      string `toml:"work_query,omitempty"`
+	SlingQuery     string `toml:"sling_query,omitempty"`
+	IdleTimeout    string `toml:"idle_timeout,omitempty"`
+	SleepAfterIdle string `toml:"sleep_after_idle,omitempty"`
+}
+
+type agentHookFields struct {
+	InstallAgentHooks    []string `toml:"install_agent_hooks,omitempty"`
+	HooksInstalled       *bool    `toml:"hooks_installed,omitempty"`
+	InjectAssignedSkills *bool    `toml:"inject_assigned_skills,omitempty"`
+}
+
+type agentSessionFields struct {
+	SessionSetup       []string `toml:"session_setup,omitempty"`
+	SessionSetupScript string   `toml:"session_setup_script,omitempty"`
+	SessionLive        []string `toml:"session_live,omitempty"`
+}
+
+type agentRoutingFields struct {
+	DefaultSlingFormula *string  `toml:"default_sling_formula,omitempty"`
+	InjectFragments     []string `toml:"inject_fragments,omitempty"`
+	AppendFragments     []string `toml:"append_fragments,omitempty"`
+	Attach              *bool    `toml:"attach,omitempty"`
+	DependsOn           []string `toml:"depends_on,omitempty"`
+	ResumeCommand       string   `toml:"resume_command,omitempty"`
+	WakeMode            string   `toml:"wake_mode,omitempty"`
+}
+
+type agentFile struct {
+	agentIdentityFields
+	agentExecutionFields
+	agentPromptFields
+	agentEnvironmentFields
+	agentScaleFields
+	agentLifecycleFields
+	agentWorkFields
+	agentHookFields
+	agentSessionFields
+	agentRoutingFields
 }
 
 type usageCounts struct {
@@ -127,77 +183,102 @@ func Apply(cityPath string, opts Options) (*Report, error) {
 	report := &Report{}
 	cityPath = filepath.Clean(cityPath)
 
-	cityCfg, err := loadCityFile(filepath.Join(cityPath, "city.toml"))
-	if err != nil {
-		return nil, err
-	}
-
 	packPath := filepath.Join(cityPath, "pack.toml")
-	packCfg, _, err := loadPackFile(packPath)
+	cityCfg, packCfg, err := loadMigrationConfigs(cityPath, packPath)
 	if err != nil {
 		return nil, err
 	}
 
 	selectedAgents, fallbackNames := selectAgents(packCfg.Agents, cityCfg.Agents)
-	if len(fallbackNames) > 0 {
-		sort.Strings(fallbackNames)
-		report.Warnings = append(report.Warnings,
-			fmt.Sprintf("dropped fallback field for agents: %s; review shadowing behavior manually",
-				strings.Join(fallbackNames, ", ")))
+	appendFallbackWarning(report, fallbackNames)
+	if err := migrateSelectedAgents(cityPath, selectedAgents, report, opts); err != nil {
+		return nil, err
 	}
+	packChanged := migratePackAndCityConfig(cityPath, cityCfg, &packCfg, selectedAgents)
+	return writeMigrationFiles(cityPath, packPath, cityCfg, packCfg, packChanged, report, opts)
+}
 
+func loadMigrationConfigs(cityPath, packPath string) (*config.City, packFile, error) {
+	cityCfg, err := loadCityFile(filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		return nil, packFile{}, err
+	}
+	packCfg, _, err := loadPackFile(packPath)
+	if err != nil {
+		return nil, packFile{}, err
+	}
+	return cityCfg, packCfg, nil
+}
+
+func appendFallbackWarning(report *Report, fallbackNames []string) {
+	if len(fallbackNames) == 0 {
+		return
+	}
+	sort.Strings(fallbackNames)
+	report.Warnings = append(report.Warnings,
+		fmt.Sprintf("dropped fallback field for agents: %s; review shadowing behavior manually",
+			strings.Join(fallbackNames, ", ")))
+}
+
+func migrateSelectedAgents(cityPath string, selectedAgents []agentEntry, report *Report, opts Options) error {
 	usage := buildUsageCounts(cityPath, selectedAgents)
 	if err := validateAgentAssets(cityPath, selectedAgents); err != nil {
-		return nil, err
+		return err
 	}
 	for _, entry := range selectedAgents {
 		if err := migrateAgentAssets(cityPath, entry, usage, report, opts); err != nil {
-			return nil, fmt.Errorf("migrate agent %q: %w", entry.Agent.Name, err)
+			return fmt.Errorf("migrate agent %q: %w", entry.Agent.Name, err)
 		}
 	}
+	return nil
+}
 
-	packChanged := false
-	if len(packCfg.Agents) > 0 {
-		packCfg.Agents = nil
-		packChanged = true
-	}
+func migratePackAndCityConfig(cityPath string, cityCfg *config.City, packCfg *packFile, selectedAgents []agentEntry) bool {
+	packChanged := len(packCfg.Agents) > 0
+	packCfg.Agents = nil
 	if len(cityCfg.Agents) > 0 {
 		cityCfg.Agents = nil
 	}
 
 	if len(selectedAgents) > 0 || len(cityCfg.Workspace.Includes) > 0 || len(cityCfg.Workspace.DefaultRigIncludes) > 0 {
-		if ensurePackMeta(&packCfg, cityCfg, cityPath) {
-			packChanged = true
-		}
+		packChanged = ensurePackMeta(packCfg, cityCfg, cityPath) || packChanged
 	}
+	packChanged = migrateWorkspaceIncludes(cityCfg, packCfg) || packChanged
+	packChanged = migrateDefaultRigIncludes(cityCfg, packCfg) || packChanged
+	return packChanged
+}
 
-	if len(cityCfg.Workspace.Includes) > 0 {
-		if packCfg.Imports == nil {
-			packCfg.Imports = make(map[string]config.Import)
-		}
-		if addImports(packCfg.Imports, cityCfg.Workspace.Includes, cityCfg.Packs) {
-			packChanged = true
-		}
-		cityCfg.Workspace.Includes = nil
+func migrateWorkspaceIncludes(cityCfg *config.City, packCfg *packFile) bool {
+	if len(cityCfg.Workspace.Includes) == 0 {
+		return false
 	}
-
-	if len(cityCfg.Workspace.DefaultRigIncludes) > 0 {
-		if packCfg.Defaults.Rig.Imports == nil {
-			packCfg.Defaults.Rig.Imports = make(map[string]config.Import)
-		}
-		var changed bool
-		packCfg.defaultRigImportOrder, changed = addOrderedImports(
-			packCfg.Defaults.Rig.Imports,
-			packCfg.defaultRigImportOrder,
-			cityCfg.Workspace.DefaultRigIncludes,
-			cityCfg.Packs,
-		)
-		if changed {
-			packChanged = true
-		}
-		cityCfg.Workspace.DefaultRigIncludes = nil
+	if packCfg.Imports == nil {
+		packCfg.Imports = make(map[string]config.Import)
 	}
+	changed := addImports(packCfg.Imports, cityCfg.Workspace.Includes, cityCfg.Packs)
+	cityCfg.Workspace.Includes = nil
+	return changed
+}
 
+func migrateDefaultRigIncludes(cityCfg *config.City, packCfg *packFile) bool {
+	if len(cityCfg.Workspace.DefaultRigIncludes) == 0 {
+		return false
+	}
+	if packCfg.Defaults.Rig.Imports == nil {
+		packCfg.Defaults.Rig.Imports = make(map[string]config.Import)
+	}
+	var changed bool
+	packCfg.defaultRigImportOrder, changed = addOrderedImports(
+		packCfg.Defaults.Rig.Imports,
+		packCfg.defaultRigImportOrder,
+		cityCfg.Workspace.DefaultRigIncludes,
+		cityCfg.Packs,
+	)
+	cityCfg.Workspace.DefaultRigIncludes = nil
+	return changed
+}
+
+func writeMigrationFiles(cityPath, packPath string, cityCfg *config.City, packCfg packFile, packChanged bool, report *Report, opts Options) (*Report, error) {
 	cityContent, err := cityCfg.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("marshal city.toml: %w", err)
@@ -205,17 +286,16 @@ func Apply(cityPath string, opts Options) (*Report, error) {
 	if err := maybeWriteFile(filepath.Join(cityPath, "city.toml"), cityContent, "rewrite city.toml", report, opts.DryRun); err != nil {
 		return nil, err
 	}
-
-	if packChanged {
-		packContent, err := marshalPackFile(packCfg)
-		if err != nil {
-			return nil, fmt.Errorf("marshal pack.toml: %w", err)
-		}
-		if err := maybeWriteFile(packPath, packContent, "rewrite pack.toml", report, opts.DryRun); err != nil {
-			return nil, err
-		}
+	if !packChanged {
+		return report, nil
 	}
-
+	packContent, err := marshalPackFile(packCfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal pack.toml: %w", err)
+	}
+	if err := maybeWriteFile(packPath, packContent, "rewrite pack.toml", report, opts.DryRun); err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 
@@ -242,7 +322,13 @@ func loadPackFile(path string) (packFile, bool, error) {
 		}
 		return packFile{}, false, fmt.Errorf("migrate %q: %w", path, err)
 	}
-	var cfg packFile
+	cfg := packFile{
+		packFileConfig: packFileConfig{
+			packIdentityFields: packIdentityFields{},
+			packWorkflowFields: packWorkflowFields{},
+			packAgentFields:    packAgentFields{},
+		},
+	}
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
 		return packFile{}, true, fmt.Errorf("migrate %q: %w", path, err)
@@ -366,58 +452,74 @@ func migrateAgentAssets(cityPath string, entry agentEntry, usage usageCounts, re
 		return err
 	}
 
-	if agent.PromptTemplate != "" {
-		src := resolvePath(cityPath, agent.PromptTemplate)
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return fmt.Errorf("prompt_template %q: %w", agent.PromptTemplate, err)
-		}
-		destName := "prompt.md"
-		if bytes.Contains(data, []byte("{{")) {
-			destName = "prompt.template.md"
-		}
-		dest := filepath.Join(agentDir, destName)
-		removeSrc := usage.prompts[src] <= 1
-		if err := stageFileMove(src, dest, data, removeSrc, cityPath, report, opts.DryRun); err != nil {
-			return err
-		}
+	if err := migratePromptAsset(cityPath, agent, agentDir, usage, report, opts); err != nil {
+		return err
 	}
-
-	if agent.OverlayDir != "" {
-		src := resolvePath(cityPath, agent.OverlayDir)
-		dest := filepath.Join(agentDir, "overlay")
-		removeSrc := usage.overlays[src] <= 1
-		if err := stageDirMove(src, dest, removeSrc, cityPath, report, opts.DryRun); err != nil {
-			return fmt.Errorf("overlay_dir %q: %w", agent.OverlayDir, err)
-		}
+	if err := migrateOverlayAsset(cityPath, agent, agentDir, usage, report, opts); err != nil {
+		return err
 	}
-
-	if agent.Namepool != "" {
-		src := resolvePath(cityPath, agent.Namepool)
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return fmt.Errorf("namepool %q: %w", agent.Namepool, err)
-		}
-		dest := filepath.Join(agentDir, "namepool.txt")
-		removeSrc := usage.namepool[src] <= 1
-		if err := stageFileMove(src, dest, data, removeSrc, cityPath, report, opts.DryRun); err != nil {
-			return err
-		}
+	if err := migrateNamepoolAsset(cityPath, agent, agentDir, usage, report, opts); err != nil {
+		return err
 	}
+	return migrateAgentConfig(agent, agentDir, report, opts)
+}
 
-	cfg := agentConfigFromAgent(agent)
-	if !isZeroAgentConfig(cfg) {
-		data, err := marshalAgentFile(cfg)
-		if err != nil {
-			return fmt.Errorf("agent.toml: %w", err)
-		}
-		if err := maybeWriteFile(filepath.Join(agentDir, "agent.toml"), data,
-			fmt.Sprintf("write agents/%s/agent.toml", agent.Name), report, opts.DryRun); err != nil {
-			return err
-		}
+func migratePromptAsset(cityPath string, agent config.Agent, agentDir string, usage usageCounts, report *Report, opts Options) error {
+	if agent.PromptTemplate == "" {
+		return nil
 	}
+	src := resolvePath(cityPath, agent.PromptTemplate)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("prompt_template %q: %w", agent.PromptTemplate, err)
+	}
+	destName := "prompt.md"
+	if bytes.Contains(data, []byte("{{")) {
+		destName = "prompt.template.md"
+	}
+	dest := filepath.Join(agentDir, destName)
+	removeSrc := usage.prompts[src] <= 1
+	return stageFileMove(src, dest, data, removeSrc, cityPath, report, opts.DryRun)
+}
 
+func migrateOverlayAsset(cityPath string, agent config.Agent, agentDir string, usage usageCounts, report *Report, opts Options) error {
+	if agent.OverlayDir == "" {
+		return nil
+	}
+	src := resolvePath(cityPath, agent.OverlayDir)
+	dest := filepath.Join(agentDir, "overlay")
+	removeSrc := usage.overlays[src] <= 1
+	if err := stageDirMove(src, dest, removeSrc, cityPath, report, opts.DryRun); err != nil {
+		return fmt.Errorf("overlay_dir %q: %w", agent.OverlayDir, err)
+	}
 	return nil
+}
+
+func migrateNamepoolAsset(cityPath string, agent config.Agent, agentDir string, usage usageCounts, report *Report, opts Options) error {
+	if agent.Namepool == "" {
+		return nil
+	}
+	src := resolvePath(cityPath, agent.Namepool)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("namepool %q: %w", agent.Namepool, err)
+	}
+	dest := filepath.Join(agentDir, "namepool.txt")
+	removeSrc := usage.namepool[src] <= 1
+	return stageFileMove(src, dest, data, removeSrc, cityPath, report, opts.DryRun)
+}
+
+func migrateAgentConfig(agent config.Agent, agentDir string, report *Report, opts Options) error {
+	cfg := agentConfigFromAgent(agent)
+	if isZeroAgentConfig(cfg) {
+		return nil
+	}
+	data, err := marshalAgentFile(cfg)
+	if err != nil {
+		return fmt.Errorf("agent.toml: %w", err)
+	}
+	return maybeWriteFile(filepath.Join(agentDir, "agent.toml"), data,
+		fmt.Sprintf("write agents/%s/agent.toml", agent.Name), report, opts.DryRun)
 }
 
 func ensurePackMeta(packCfg *packFile, cityCfg *config.City, cityPath string) bool {
@@ -716,29 +818,38 @@ func marshalPackFile(cfg packFile) ([]byte, error) {
 
 	var buf bytes.Buffer
 	buf.Write(data)
+	if err := appendDefaultRigImports(&buf, defaultRigImports, cfg.defaultRigImportOrder); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func appendDefaultRigImports(buf *bytes.Buffer, imports map[string]config.Import, order []string) error {
+	ensureBlankLine(buf)
+	for index, name := range orderedPackDefaultRigImportNames(imports, order) {
+		if index > 0 {
+			buf.WriteByte('\n')
+		}
+		fmt.Fprintf(buf, "[defaults.rig.imports.%s]\n", tomlKey(name))
+		data, err := encodeTOML(imports[name])
+		if err != nil {
+			return err
+		}
+		buf.Write(data)
+		if !bytes.HasSuffix(data, []byte("\n")) {
+			buf.WriteByte('\n')
+		}
+	}
+	return nil
+}
+
+func ensureBlankLine(buf *bytes.Buffer) {
 	if buf.Len() > 0 && !bytes.HasSuffix(buf.Bytes(), []byte("\n")) {
 		buf.WriteByte('\n')
 	}
 	if buf.Len() > 0 && !bytes.HasSuffix(buf.Bytes(), []byte("\n\n")) {
 		buf.WriteByte('\n')
 	}
-
-	names := orderedPackDefaultRigImportNames(defaultRigImports, cfg.defaultRigImportOrder)
-	for i, name := range names {
-		if i > 0 {
-			buf.WriteByte('\n')
-		}
-		fmt.Fprintf(&buf, "[defaults.rig.imports.%s]\n", tomlKey(name))
-		importData, err := encodeTOML(defaultRigImports[name])
-		if err != nil {
-			return nil, err
-		}
-		buf.Write(importData)
-		if !bytes.HasSuffix(importData, []byte("\n")) {
-			buf.WriteByte('\n')
-		}
-	}
-	return buf.Bytes(), nil
 }
 
 func orderedPackDefaultRigImportNames(imports map[string]config.Import, order []string) []string {
@@ -763,24 +874,34 @@ func orderedPackDefaultRigImportNames(imports map[string]config.Import, order []
 }
 
 func tomlKey(key string) string {
-	if key != "" {
-		bare := true
-		for _, r := range key {
-			if (r >= 'A' && r <= 'Z') ||
-				(r >= 'a' && r <= 'z') ||
-				(r >= '0' && r <= '9') ||
-				r == '_' ||
-				r == '-' {
-				continue
-			}
-			bare = false
-			break
-		}
-		if bare {
-			return key
-		}
+	if key != "" && isBareTOMLKey(key) {
+		return key
 	}
 	return strconv.Quote(key)
+}
+
+func isBareTOMLKey(key string) bool {
+	for _, r := range key {
+		if !isBareTOMLKeyRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBareTOMLKeyRune(r rune) bool {
+	switch {
+	case r >= 'A' && r <= 'Z':
+		return true
+	case r >= 'a' && r <= 'z':
+		return true
+	case r >= '0' && r <= '9':
+		return true
+	case r == '_', r == '-':
+		return true
+	default:
+		return false
+	}
 }
 
 func marshalAgentFile(cfg agentFile) ([]byte, error) {
@@ -799,52 +920,76 @@ func encodeTOML(v any) ([]byte, error) {
 
 func agentConfigFromAgent(agent config.Agent) agentFile {
 	return agentFile{
-		Description:            agent.Description,
-		Dir:                    agent.Dir,
-		WorkDir:                agent.WorkDir,
-		Scope:                  agent.Scope,
-		Suspended:              agent.Suspended,
-		PreStart:               agent.PreStart,
-		Nudge:                  agent.Nudge,
-		Session:                agent.Session,
-		Provider:               agent.Provider,
-		StartCommand:           agent.StartCommand,
-		Args:                   agent.Args,
-		PromptMode:             agent.PromptMode,
-		PromptFlag:             agent.PromptFlag,
-		ReadyDelayMs:           agent.ReadyDelayMs,
-		ReadyPromptPrefix:      agent.ReadyPromptPrefix,
-		ProcessNames:           agent.ProcessNames,
-		EmitsPermissionWarning: agent.EmitsPermissionWarning,
-		Env:                    agent.Env,
-		OptionDefaults:         agent.OptionDefaults,
-		MaxActiveSessions:      agent.MaxActiveSessions,
-		MinActiveSessions:      agent.MinActiveSessions,
-		ScaleCheck:             agent.ScaleCheck,
-		DrainTimeout:           agent.DrainTimeout,
-		OnBoot:                 agent.OnBoot,
-		OnDeath:                agent.OnDeath,
-		WorkQuery:              agent.WorkQuery,
-		SlingQuery:             agent.SlingQuery,
-		IdleTimeout:            agent.IdleTimeout,
-		SleepAfterIdle:         agent.SleepAfterIdle,
-		InstallAgentHooks:      agent.InstallAgentHooks,
-		HooksInstalled:         agent.HooksInstalled,
-		InjectAssignedSkills:   agent.InjectAssignedSkills,
-		SessionSetup:           agent.SessionSetup,
-		SessionSetupScript:     agent.SessionSetupScript,
-		SessionLive:            agent.SessionLive,
-		DefaultSlingFormula:    agent.DefaultSlingFormula,
-		InjectFragments:        agent.InjectFragments,
-		AppendFragments:        agent.AppendFragments,
-		Attach:                 agent.Attach,
-		DependsOn:              agent.DependsOn,
-		ResumeCommand:          agent.ResumeCommand,
-		WakeMode:               agent.WakeMode,
+		agentIdentityFields: agentIdentityFields{
+			Description: agent.Description,
+			Dir:         agent.Dir,
+			WorkDir:     agent.WorkDir,
+			Scope:       agent.Scope,
+			Suspended:   agent.Suspended,
+			Session:     agent.Session,
+			Provider:    agent.Provider,
+		},
+		agentExecutionFields: agentExecutionFields{
+			PreStart:     agent.PreStart,
+			Nudge:        agent.Nudge,
+			StartCommand: agent.StartCommand,
+			Args:         agent.Args,
+		},
+		agentPromptFields: agentPromptFields{
+			PromptMode:        agent.PromptMode,
+			PromptFlag:        agent.PromptFlag,
+			ReadyDelayMs:      agent.ReadyDelayMs,
+			ReadyPromptPrefix: agent.ReadyPromptPrefix,
+		},
+		agentEnvironmentFields: agentEnvironmentFields{
+			ProcessNames:           agent.ProcessNames,
+			EmitsPermissionWarning: agent.EmitsPermissionWarning,
+			Env:                    agent.Env,
+			OptionDefaults:         agent.OptionDefaults,
+		},
+		agentScaleFields: agentScaleFields{
+			MaxActiveSessions: agent.MaxActiveSessions,
+			MinActiveSessions: agent.MinActiveSessions,
+			ScaleCheck:        agent.ScaleCheck,
+		},
+		agentLifecycleFields: agentLifecycleFields{
+			DrainTimeout: agent.DrainTimeout,
+			OnBoot:       agent.OnBoot,
+			OnDeath:      agent.OnDeath,
+		},
+		agentWorkFields: agentWorkFields{
+			WorkQuery:      agent.WorkQuery,
+			SlingQuery:     agent.SlingQuery,
+			IdleTimeout:    agent.IdleTimeout,
+			SleepAfterIdle: agent.SleepAfterIdle,
+		},
+		agentHookFields: agentHookFields{
+			InstallAgentHooks:    agent.InstallAgentHooks,
+			HooksInstalled:       agent.HooksInstalled,
+			InjectAssignedSkills: agent.InjectAssignedSkills,
+		},
+		agentSessionFields: agentSessionFields{
+			SessionSetup:       agent.SessionSetup,
+			SessionSetupScript: agent.SessionSetupScript,
+			SessionLive:        agent.SessionLive,
+		},
+		agentRoutingFields: agentRoutingFields{
+			DefaultSlingFormula: agent.DefaultSlingFormula,
+			InjectFragments:     agent.InjectFragments,
+			AppendFragments:     agent.AppendFragments,
+			Attach:              agent.Attach,
+			DependsOn:           agent.DependsOn,
+			ResumeCommand:       agent.ResumeCommand,
+			WakeMode:            agent.WakeMode,
+		},
 	}
 }
 
 func isZeroAgentConfig(cfg agentFile) bool {
+	return zeroAgentIdentity(cfg) && zeroAgentExecution(cfg) && zeroAgentLifecycle(cfg)
+}
+
+func zeroAgentIdentity(cfg agentFile) bool {
 	return cfg.Description == "" &&
 		cfg.Dir == "" &&
 		cfg.WorkDir == "" &&
@@ -853,35 +998,76 @@ func isZeroAgentConfig(cfg agentFile) bool {
 		len(cfg.PreStart) == 0 &&
 		cfg.Nudge == "" &&
 		cfg.Session == "" &&
-		cfg.Provider == "" &&
-		cfg.StartCommand == "" &&
-		len(cfg.Args) == 0 &&
-		cfg.PromptMode == "" &&
+		cfg.Provider == ""
+}
+
+func zeroAgentExecution(cfg agentFile) bool {
+	return zeroAgentProcess(cfg) && zeroAgentScheduling(cfg)
+}
+
+func zeroAgentProcess(cfg agentFile) bool {
+	return zeroAgentCommand(cfg) && zeroAgentPrompt(cfg) && zeroAgentEnvironment(cfg)
+}
+
+func zeroAgentCommand(cfg agentFile) bool {
+	return cfg.StartCommand == "" && len(cfg.Args) == 0
+}
+
+func zeroAgentPrompt(cfg agentFile) bool {
+	return cfg.PromptMode == "" &&
 		cfg.PromptFlag == "" &&
 		cfg.ReadyDelayMs == nil &&
-		cfg.ReadyPromptPrefix == "" &&
-		len(cfg.ProcessNames) == 0 &&
+		cfg.ReadyPromptPrefix == ""
+}
+
+func zeroAgentEnvironment(cfg agentFile) bool {
+	return len(cfg.ProcessNames) == 0 &&
 		cfg.EmitsPermissionWarning == nil &&
 		len(cfg.Env) == 0 &&
-		len(cfg.OptionDefaults) == 0 &&
-		cfg.MaxActiveSessions == nil &&
+		len(cfg.OptionDefaults) == 0
+}
+
+func zeroAgentScheduling(cfg agentFile) bool {
+	return zeroAgentScale(cfg) && zeroAgentStartup(cfg) && zeroAgentWork(cfg)
+}
+
+func zeroAgentScale(cfg agentFile) bool {
+	return cfg.MaxActiveSessions == nil &&
 		cfg.MinActiveSessions == nil &&
 		cfg.ScaleCheck == "" &&
-		cfg.DrainTimeout == "" &&
-		cfg.OnBoot == "" &&
-		cfg.OnDeath == "" &&
-		cfg.WorkQuery == "" &&
+		cfg.DrainTimeout == ""
+}
+
+func zeroAgentStartup(cfg agentFile) bool {
+	return cfg.OnBoot == "" && cfg.OnDeath == ""
+}
+
+func zeroAgentWork(cfg agentFile) bool {
+	return cfg.WorkQuery == "" &&
 		cfg.SlingQuery == "" &&
 		cfg.IdleTimeout == "" &&
-		cfg.SleepAfterIdle == "" &&
-		len(cfg.InstallAgentHooks) == 0 &&
+		cfg.SleepAfterIdle == ""
+}
+
+func zeroAgentLifecycle(cfg agentFile) bool {
+	return zeroAgentHooks(cfg) && zeroAgentSession(cfg) && zeroAgentRouting(cfg)
+}
+
+func zeroAgentHooks(cfg agentFile) bool {
+	return len(cfg.InstallAgentHooks) == 0 &&
 		cfg.HooksInstalled == nil &&
-		cfg.InjectAssignedSkills == nil &&
-		len(cfg.SessionSetup) == 0 &&
+		cfg.InjectAssignedSkills == nil
+}
+
+func zeroAgentSession(cfg agentFile) bool {
+	return len(cfg.SessionSetup) == 0 &&
 		cfg.SessionSetupScript == "" &&
 		len(cfg.SessionLive) == 0 &&
-		cfg.DefaultSlingFormula == nil &&
-		len(cfg.InjectFragments) == 0 &&
+		cfg.DefaultSlingFormula == nil
+}
+
+func zeroAgentRouting(cfg agentFile) bool {
+	return len(cfg.InjectFragments) == 0 &&
 		len(cfg.AppendFragments) == 0 &&
 		cfg.Attach == nil &&
 		len(cfg.DependsOn) == 0 &&

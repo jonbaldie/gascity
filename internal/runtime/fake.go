@@ -8,23 +8,16 @@ import (
 	"time"
 )
 
-// Fake is an in-memory [Provider] for testing. It records all calls
-// (spy) and simulates session state (fake). Safe for concurrent use.
-//
-// When broken is true (via [NewFailFake]), all mutating operations return
-// an error and IsRunning always returns false. Calls are still recorded.
-type Fake struct {
-	mu                      sync.Mutex
-	sessions                map[string]Config            // live sessions
-	meta                    map[string]map[string]string // session → key → value
-	Calls                   []Call                       // recorded calls in order
-	broken                  bool                         // when true, all ops fail
-	Zombies                 map[string]bool              // sessions with dead agent processes
-	Attached                map[string]bool              // sessions with attached terminals
-	PeekOutput              map[string]string            // session → canned peek output
-	Activity                map[string]time.Time         // session → last activity time
-	StartErrors             map[string]error             // per-session Start errors for testing
-	StopErrors              map[string]error             // per-session Stop errors for testing
+type fakeSessionState struct {
+	sessions    map[string]Config    // live sessions
+	Zombies     map[string]bool      // sessions with dead agent processes
+	Attached    map[string]bool      // sessions with attached terminals
+	Activity    map[string]time.Time // session → last activity time
+	StartErrors map[string]error     // per-session Start errors for testing
+	StopErrors  map[string]error     // per-session Stop errors for testing
+}
+
+type fakeInteractionState struct {
 	PendingInteractions     map[string]*PendingInteraction
 	Responses               map[string][]InteractionResponse
 	SleepCapabilityValue    SessionSleepCapability
@@ -45,6 +38,46 @@ type Fake struct {
 	WaitForIdleStarted map[string]chan struct{}
 }
 
+type fakeMetadataState struct {
+	meta map[string]map[string]string // session → key → value
+}
+
+type fakeOutputState struct {
+	PeekOutput map[string]string // session → canned peek output
+}
+
+type fakeData struct {
+	fakeSessionState
+	fakeInteractionState
+	fakeMetadataState
+	fakeOutputState
+	Calls  []Call // recorded calls in order
+	broken bool   // when true, all ops fail
+}
+
+var _ = func(data *fakeData) { _ = data.fakeOutputState }
+
+type fakeLifecycleOps struct{ *Fake }
+type fakeInteractionOps struct{ *Fake }
+type fakeMetadataOps struct{ *Fake }
+type fakeSetupOps struct{ *Fake }
+type fakeInspectionOps struct{ *Fake }
+
+// Fake is an in-memory [Provider] for testing. It records all calls
+// (spy) and simulates session state (fake). Safe for concurrent use.
+//
+// When broken is true (via [NewFailFake]), all mutating operations return
+// an error and IsRunning always returns false. Calls are still recorded.
+type Fake struct {
+	mu sync.Mutex
+	fakeData
+	fakeLifecycleOps
+	fakeInteractionOps
+	fakeMetadataOps
+	fakeSetupOps
+	fakeInspectionOps
+}
+
 // Call records a single method invocation on [Fake].
 type Call struct {
 	Method    string         // method name (e.g. "Start", "Stop", "SetMeta")
@@ -61,55 +94,50 @@ type Call struct {
 }
 
 // NewFake returns a ready-to-use [Fake].
-func NewFake() *Fake {
-	return &Fake{
-		sessions:                make(map[string]Config),
-		meta:                    make(map[string]map[string]string),
-		Zombies:                 make(map[string]bool),
-		Attached:                make(map[string]bool),
-		StartErrors:             make(map[string]error),
-		StopErrors:              make(map[string]error),
-		PendingInteractions:     make(map[string]*PendingInteraction),
-		Responses:               make(map[string][]InteractionResponse),
-		SleepCapabilityValue:    SessionSleepCapabilityFull,
-		WaitForIdleErrors:       make(map[string]error),
-		WaitForIdleSequence:     make(map[string][]error),
-		DialogErrors:            make(map[string]error),
-		ResetTurnErrors:         make(map[string]error),
-		InterruptBoundaryErrors: make(map[string]error),
-		WaitForIdleGates:        make(map[string]chan struct{}),
-		WaitForIdleStarted:      make(map[string]chan struct{}),
-	}
-}
+func NewFake() *Fake { return newFake(false) }
 
 // NewFailFake returns a [Fake] where Start, Stop, and Attach always fail
 // and IsRunning always returns false. Useful for testing error paths in
 // session-dependent commands.
-func NewFailFake() *Fake {
-	return &Fake{
-		sessions:                make(map[string]Config),
-		meta:                    make(map[string]map[string]string),
-		Zombies:                 make(map[string]bool),
-		Attached:                make(map[string]bool),
-		StartErrors:             make(map[string]error),
-		StopErrors:              make(map[string]error),
-		PendingInteractions:     make(map[string]*PendingInteraction),
-		Responses:               make(map[string][]InteractionResponse),
-		SleepCapabilityValue:    SessionSleepCapabilityFull,
-		WaitForIdleErrors:       make(map[string]error),
-		WaitForIdleSequence:     make(map[string][]error),
-		DialogErrors:            make(map[string]error),
-		ResetTurnErrors:         make(map[string]error),
-		InterruptBoundaryErrors: make(map[string]error),
-		WaitForIdleGates:        make(map[string]chan struct{}),
-		WaitForIdleStarted:      make(map[string]chan struct{}),
-		broken:                  true,
-	}
+func NewFailFake() *Fake { return newFake(true) }
+
+func newFake(broken bool) *Fake {
+	f := &Fake{fakeData: fakeData{
+		fakeSessionState: fakeSessionState{
+			sessions:    make(map[string]Config),
+			Zombies:     make(map[string]bool),
+			Attached:    make(map[string]bool),
+			StartErrors: make(map[string]error),
+			StopErrors:  make(map[string]error),
+		},
+		fakeInteractionState: fakeInteractionState{
+			PendingInteractions:     make(map[string]*PendingInteraction),
+			Responses:               make(map[string][]InteractionResponse),
+			SleepCapabilityValue:    SessionSleepCapabilityFull,
+			WaitForIdleErrors:       make(map[string]error),
+			WaitForIdleSequence:     make(map[string][]error),
+			DialogErrors:            make(map[string]error),
+			ResetTurnErrors:         make(map[string]error),
+			InterruptBoundaryErrors: make(map[string]error),
+			WaitForIdleGates:        make(map[string]chan struct{}),
+			WaitForIdleStarted:      make(map[string]chan struct{}),
+		},
+		fakeMetadataState: fakeMetadataState{
+			meta: make(map[string]map[string]string),
+		},
+		broken: broken,
+	}}
+	f.fakeLifecycleOps.Fake = f
+	f.fakeInteractionOps.Fake = f
+	f.fakeMetadataOps.Fake = f
+	f.fakeSetupOps.Fake = f
+	f.fakeInspectionOps.Fake = f
+	return f
 }
 
 // Start creates a fake session. Returns an error if the name is taken.
 // When broken, always returns an error.
-func (f *Fake) Start(_ context.Context, name string, cfg Config) error {
+func (f *fakeLifecycleOps) Start(_ context.Context, name string, cfg Config) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Start", Name: name, Config: cfg})
@@ -128,7 +156,7 @@ func (f *Fake) Start(_ context.Context, name string, cfg Config) error {
 
 // Stop removes a fake session. Returns nil if it doesn't exist.
 // When broken, always returns an error.
-func (f *Fake) Stop(name string) error {
+func (f *fakeLifecycleOps) Stop(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Stop", Name: name})
@@ -144,7 +172,7 @@ func (f *Fake) Stop(name string) error {
 
 // Interrupt records the call. Best-effort: returns nil normally,
 // or an error if the fake is broken.
-func (f *Fake) Interrupt(name string) error {
+func (f *fakeLifecycleOps) Interrupt(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Interrupt", Name: name})
@@ -155,7 +183,7 @@ func (f *Fake) Interrupt(name string) error {
 }
 
 // DismissKnownDialogs records the call and returns the configured result.
-func (f *Fake) DismissKnownDialogs(_ context.Context, name string, timeout time.Duration) error {
+func (f *fakeInteractionOps) DismissKnownDialogs(_ context.Context, name string, timeout time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "DismissKnownDialogs", Name: name, Value: timeout.String()})
@@ -169,7 +197,7 @@ func (f *Fake) DismissKnownDialogs(_ context.Context, name string, timeout time.
 }
 
 // ResetInterruptedTurn records the call and returns the configured result.
-func (f *Fake) ResetInterruptedTurn(_ context.Context, name string) error {
+func (f *fakeInteractionOps) ResetInterruptedTurn(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "ResetInterruptedTurn", Name: name})
@@ -183,7 +211,7 @@ func (f *Fake) ResetInterruptedTurn(_ context.Context, name string) error {
 }
 
 // WaitForInterruptBoundary records the call and returns the configured result.
-func (f *Fake) WaitForInterruptBoundary(_ context.Context, name string, since time.Time, timeout time.Duration) error {
+func (f *fakeInteractionOps) WaitForInterruptBoundary(_ context.Context, name string, since time.Time, timeout time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{
@@ -203,7 +231,7 @@ func (f *Fake) WaitForInterruptBoundary(_ context.Context, name string, since ti
 
 // IsRunning reports whether the fake session exists.
 // When broken, always returns false.
-func (f *Fake) IsRunning(name string) bool {
+func (f *fakeLifecycleOps) IsRunning(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "IsRunning", Name: name})
@@ -216,7 +244,7 @@ func (f *Fake) IsRunning(name string) bool {
 
 // SetAttached sets the canned attached state for the named session.
 // Used in test setup.
-func (f *Fake) SetAttached(name string, val bool) {
+func (f *fakeSetupOps) SetAttached(name string, val bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Attached == nil {
@@ -227,7 +255,7 @@ func (f *Fake) SetAttached(name string, val bool) {
 
 // IsAttached reports whether the fake session has an attached terminal.
 // When broken, always returns false.
-func (f *Fake) IsAttached(name string) bool {
+func (f *fakeLifecycleOps) IsAttached(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "IsAttached", Name: name})
@@ -239,7 +267,7 @@ func (f *Fake) IsAttached(name string) bool {
 
 // Attach records the call but returns immediately (no terminal to attach).
 // When broken, always returns an error.
-func (f *Fake) Attach(name string) error {
+func (f *fakeLifecycleOps) Attach(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Attach", Name: name})
@@ -256,7 +284,7 @@ func (f *Fake) Attach(name string) error {
 // Returns true if processNames is empty (no check possible).
 // Returns false if the session does not exist, is in the Zombies set, or
 // the fake is broken.
-func (f *Fake) ProcessAlive(name string, processNames []string) bool {
+func (f *fakeLifecycleOps) ProcessAlive(name string, processNames []string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "ProcessAlive", Name: name})
@@ -273,7 +301,7 @@ func (f *Fake) ProcessAlive(name string, processNames []string) bool {
 }
 
 // Nudge records the call and returns nil (or an error if broken).
-func (f *Fake) Nudge(name string, content []ContentBlock) error {
+func (f *fakeInteractionOps) Nudge(name string, content []ContentBlock) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{
@@ -289,7 +317,7 @@ func (f *Fake) Nudge(name string, content []ContentBlock) error {
 }
 
 // NudgeNow records the call and returns nil (or an error if broken).
-func (f *Fake) NudgeNow(name string, content []ContentBlock) error {
+func (f *fakeInteractionOps) NudgeNow(name string, content []ContentBlock) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{
@@ -306,7 +334,7 @@ func (f *Fake) NudgeNow(name string, content []ContentBlock) error {
 
 // SetPendingInteraction configures a structured pending interaction for the
 // named session. A nil value clears any pending interaction.
-func (f *Fake) SetPendingInteraction(name string, pending *PendingInteraction) {
+func (f *fakeSetupOps) SetPendingInteraction(name string, pending *PendingInteraction) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.PendingInteractions == nil {
@@ -321,7 +349,7 @@ func (f *Fake) SetPendingInteraction(name string, pending *PendingInteraction) {
 }
 
 // Pending returns the configured pending interaction for the named session.
-func (f *Fake) Pending(name string) (*PendingInteraction, error) {
+func (f *fakeInteractionOps) Pending(name string) (*PendingInteraction, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Pending", Name: name})
@@ -337,7 +365,7 @@ func (f *Fake) Pending(name string) (*PendingInteraction, error) {
 }
 
 // Respond records the response and clears the matching pending interaction.
-func (f *Fake) Respond(name string, response InteractionResponse) error {
+func (f *fakeInteractionOps) Respond(name string, response InteractionResponse) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{
@@ -369,7 +397,7 @@ func (f *Fake) Respond(name string, response InteractionResponse) error {
 }
 
 // SetMeta stores a key-value pair for the named session.
-func (f *Fake) SetMeta(name, key, value string) error {
+func (f *fakeMetadataOps) SetMeta(name, key, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "SetMeta", Name: name, Key: key, Value: value})
@@ -384,7 +412,7 @@ func (f *Fake) SetMeta(name, key, value string) error {
 }
 
 // GetMeta retrieves a metadata value. Returns ("", nil) if not set.
-func (f *Fake) GetMeta(name, key string) (string, error) {
+func (f *fakeMetadataOps) GetMeta(name, key string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "GetMeta", Name: name, Key: key})
@@ -395,7 +423,7 @@ func (f *Fake) GetMeta(name, key string) (string, error) {
 }
 
 // RemoveMeta removes a metadata key from the named session.
-func (f *Fake) RemoveMeta(name, key string) error {
+func (f *fakeMetadataOps) RemoveMeta(name, key string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "RemoveMeta", Name: name, Key: key})
@@ -408,7 +436,7 @@ func (f *Fake) RemoveMeta(name, key string) error {
 
 // SetPeekOutput sets the canned output returned by [Fake.Peek] for the
 // named session. Used in test setup.
-func (f *Fake) SetPeekOutput(name, content string) {
+func (f *fakeSetupOps) SetPeekOutput(name, content string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.PeekOutput == nil {
@@ -419,7 +447,7 @@ func (f *Fake) SetPeekOutput(name, content string) {
 
 // Peek returns canned output for the named session. Records the call.
 // Returns ("", error) if broken.
-func (f *Fake) Peek(name string, _ int) (string, error) {
+func (f *fakeInspectionOps) Peek(name string, _ int) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "Peek", Name: name})
@@ -430,7 +458,7 @@ func (f *Fake) Peek(name string, _ int) (string, error) {
 }
 
 // ListRunning returns session names matching the given prefix.
-func (f *Fake) ListRunning(prefix string) ([]string, error) {
+func (f *fakeInspectionOps) ListRunning(prefix string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "ListRunning"})
@@ -448,7 +476,7 @@ func (f *Fake) ListRunning(prefix string) ([]string, error) {
 
 // SetActivity sets the canned last activity time for the named session.
 // Used in test setup.
-func (f *Fake) SetActivity(name string, t time.Time) {
+func (f *fakeSetupOps) SetActivity(name string, t time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Activity == nil {
@@ -459,7 +487,7 @@ func (f *Fake) SetActivity(name string, t time.Time) {
 
 // GetLastActivity returns the configured activity time for the named session.
 // Returns zero time if not set.
-func (f *Fake) GetLastActivity(name string) (time.Time, error) {
+func (f *fakeInspectionOps) GetLastActivity(name string) (time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "GetLastActivity", Name: name})
@@ -470,7 +498,7 @@ func (f *Fake) GetLastActivity(name string) (time.Time, error) {
 }
 
 // ClearScrollback records the call and returns nil (or error if broken).
-func (f *Fake) ClearScrollback(name string) error {
+func (f *fakeInspectionOps) ClearScrollback(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "ClearScrollback", Name: name})
@@ -484,7 +512,7 @@ func (f *Fake) ClearScrollback(name string) error {
 // WaitForIdleGates[name] is set, the method releases f.mu and blocks on
 // the gate (or ctx cancellation) before returning, giving tests
 // deterministic control over when the call completes.
-func (f *Fake) WaitForIdle(ctx context.Context, name string, _ time.Duration) error {
+func (f *fakeInteractionOps) WaitForIdle(ctx context.Context, name string, _ time.Duration) error {
 	f.mu.Lock()
 	f.Calls = append(f.Calls, Call{Method: "WaitForIdle", Name: name})
 	if started := f.WaitForIdleStarted[name]; started != nil {
@@ -519,7 +547,7 @@ func (f *Fake) WaitForIdle(ctx context.Context, name string, _ time.Duration) er
 }
 
 // CopyTo records the call and returns nil (or error if broken).
-func (f *Fake) CopyTo(name, src, relDst string) error {
+func (f *fakeInspectionOps) CopyTo(name, src, relDst string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "CopyTo", Name: name, Src: src, Dst: relDst})
@@ -530,7 +558,7 @@ func (f *Fake) CopyTo(name, src, relDst string) error {
 }
 
 // SendKeys records the call and returns nil (or error if broken).
-func (f *Fake) SendKeys(name string, keys ...string) error {
+func (f *fakeInteractionOps) SendKeys(name string, keys ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "SendKeys", Name: name, Message: strings.Join(keys, " ")})
@@ -542,7 +570,7 @@ func (f *Fake) SendKeys(name string, keys ...string) error {
 
 // Capabilities returns the fake provider's capabilities.
 // By default, reports both attachment and activity as available.
-func (f *Fake) Capabilities() ProviderCapabilities {
+func (f *fakeInspectionOps) Capabilities() ProviderCapabilities {
 	return ProviderCapabilities{
 		CanReportAttachment: true,
 		CanReportActivity:   true,
@@ -550,7 +578,7 @@ func (f *Fake) Capabilities() ProviderCapabilities {
 }
 
 // SleepCapability returns the configured idle sleep capability.
-func (f *Fake) SleepCapability(string) SessionSleepCapability {
+func (f *fakeInspectionOps) SleepCapability(string) SessionSleepCapability {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.SleepCapabilityValue == "" {
@@ -561,7 +589,7 @@ func (f *Fake) SleepCapability(string) SessionSleepCapability {
 
 // LastStartConfig returns the Config used in the most recent Start call for
 // the named session, or nil if no Start was recorded for that name.
-func (f *Fake) LastStartConfig(name string) *Config {
+func (f *fakeInspectionOps) LastStartConfig(name string) *Config {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := len(f.Calls) - 1; i >= 0; i-- {
@@ -574,7 +602,7 @@ func (f *Fake) LastStartConfig(name string) *Config {
 }
 
 // RunLive records the call and returns nil (or error if broken).
-func (f *Fake) RunLive(name string, _ Config) error {
+func (f *fakeInspectionOps) RunLive(name string, _ Config) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls = append(f.Calls, Call{Method: "RunLive", Name: name})

@@ -49,6 +49,8 @@ type SkillCollision struct {
 	AgentNames []string
 }
 
+type skillBucketKey struct{ scope, vendor string }
+
 // ValidateSkillCollisions groups agents by (scope-root, vendor), builds
 // the multi-map agent-local-skill-name → [agent-names], and returns one
 // SkillCollision entry per name with more than one agent. Returns nil
@@ -72,92 +74,108 @@ func ValidateSkillCollisions(cfg *config.City) []SkillCollision {
 		return nil
 	}
 
+	rigPath := skillRigPaths(cfg)
+	buckets := collectSkillBuckets(cfg, rigPath)
+	return buildSkillCollisions(buckets)
+}
+
+func skillRigPaths(cfg *config.City) map[string]string {
 	rigPath := make(map[string]string, len(cfg.Rigs))
 	for _, rig := range cfg.Rigs {
 		rigPath[rig.Name] = rig.Path
 	}
+	return rigPath
+}
 
-	type bucketKey struct{ scope, vendor string }
+func collectSkillBuckets(cfg *config.City, rigPath map[string]string) map[skillBucketKey]map[string]map[string]struct{} {
 	// buckets: scope+vendor → skillName → set of agent names.
-	buckets := make(map[bucketKey]map[string]map[string]struct{})
-
+	buckets := make(map[skillBucketKey]map[string]map[string]struct{})
 	for i := range cfg.Agents {
-		a := &cfg.Agents[i]
-
-		// Agent provider falls back to workspace provider when not
-		// set per-agent — matches the effective-provider resolution
-		// used throughout the binary. Without this fallback,
-		// workspace-level "provider = claude" configs with
-		// non-overriding agents would bypass collision detection.
-		// TrimSpace mirrors cmd/gc/skill_integration.go's
-		// effectiveAgentProvider so whitespace-only overrides don't
-		// bypass either the materializer or this gate.
-		vendor := strings.TrimSpace(a.Provider)
-		if vendor == "" {
-			vendor = cfg.Workspace.Provider
-		}
-		if _, ok := supportedSkillVendors[vendor]; !ok {
-			continue
-		}
-
-		scope := scopeRootFor(a, rigPath)
-		if scope == "" {
-			// Rig-scoped agent without a resolvable rig — skip. It
-			// can't contribute a concrete sink anyway.
-			continue
-		}
-
-		names := listAgentLocalSkills(a.SkillsDir)
-		if len(names) == 0 {
-			continue
-		}
-
-		key := bucketKey{scope: scope, vendor: vendor}
-		bucket := buckets[key]
-		if bucket == nil {
-			bucket = make(map[string]map[string]struct{})
-			buckets[key] = bucket
-		}
-		for _, name := range names {
-			agents := bucket[name]
-			if agents == nil {
-				agents = make(map[string]struct{})
-				bucket[name] = agents
-			}
-			agents[a.QualifiedName()] = struct{}{}
-		}
+		addAgentSkills(buckets, &cfg.Agents[i], cfg.Workspace.Provider, rigPath)
 	}
+	return buckets
+}
 
+func addAgentSkills(buckets map[skillBucketKey]map[string]map[string]struct{}, a *config.Agent, workspaceProvider string, rigPath map[string]string) {
+	vendor := effectiveSkillVendor(a.Provider, workspaceProvider)
+	if _, ok := supportedSkillVendors[vendor]; !ok {
+		return
+	}
+	scope := scopeRootFor(a, rigPath)
+	if scope == "" {
+		return
+	}
+	names := listAgentLocalSkills(a.SkillsDir)
+	if len(names) == 0 {
+		return
+	}
+	bucket := ensureSkillBucket(buckets, skillBucketKey{scope: scope, vendor: vendor})
+	for _, name := range names {
+		agents := bucket[name]
+		if agents == nil {
+			agents = make(map[string]struct{})
+			bucket[name] = agents
+		}
+		agents[a.QualifiedName()] = struct{}{}
+	}
+}
+
+func effectiveSkillVendor(provider, workspaceProvider string) string {
+	vendor := strings.TrimSpace(provider)
+	if vendor == "" {
+		return workspaceProvider
+	}
+	return vendor
+}
+
+func ensureSkillBucket(buckets map[skillBucketKey]map[string]map[string]struct{}, key skillBucketKey) map[string]map[string]struct{} {
+	bucket := buckets[key]
+	if bucket == nil {
+		bucket = make(map[string]map[string]struct{})
+		buckets[key] = bucket
+	}
+	return bucket
+}
+
+func buildSkillCollisions(buckets map[skillBucketKey]map[string]map[string]struct{}) []SkillCollision {
 	var collisions []SkillCollision
 	for key, bucket := range buckets {
 		for skillName, agents := range bucket {
-			if len(agents) < 2 {
-				continue
+			collision, ok := makeSkillCollision(key, skillName, agents)
+			if ok {
+				collisions = append(collisions, collision)
 			}
-			names := make([]string, 0, len(agents))
-			for n := range agents {
-				names = append(names, n)
-			}
-			sort.Strings(names)
-			collisions = append(collisions, SkillCollision{
-				ScopeRoot:  key.scope,
-				Vendor:     key.vendor,
-				SkillName:  skillName,
-				AgentNames: names,
-			})
 		}
 	}
-
-	sort.Slice(collisions, func(i, j int) bool {
-		if collisions[i].ScopeRoot != collisions[j].ScopeRoot {
-			return collisions[i].ScopeRoot < collisions[j].ScopeRoot
-		}
-		if collisions[i].Vendor != collisions[j].Vendor {
-			return collisions[i].Vendor < collisions[j].Vendor
-		}
-		return collisions[i].SkillName < collisions[j].SkillName
-	})
+	sort.Slice(collisions, func(i, j int) bool { return lessSkillCollision(collisions[i], collisions[j]) })
 	return collisions
+}
+
+func makeSkillCollision(key skillBucketKey, skillName string, agents map[string]struct{}) (SkillCollision, bool) {
+	if len(agents) < 2 {
+		return SkillCollision{}, false
+	}
+	names := make([]string, 0, len(agents))
+	for name := range agents {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return SkillCollision{
+		ScopeRoot:  key.scope,
+		Vendor:     key.vendor,
+		SkillName:  skillName,
+		AgentNames: names,
+	}, true
+}
+
+func lessSkillCollision(left, right SkillCollision) bool {
+	if left.ScopeRoot != right.ScopeRoot {
+		return left.ScopeRoot < right.ScopeRoot
+	}
+	if left.Vendor != right.Vendor {
+		return left.Vendor < right.Vendor
+	}
+	return left.SkillName < right.SkillName
 }
 
 // scopeRootFor returns the scope-root key for an agent. Empty scope is

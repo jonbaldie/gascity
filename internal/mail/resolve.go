@@ -45,21 +45,28 @@ func ResolveRecipient(to string, agents []AgentEntry) (string, error) {
 	if to == "human" {
 		return "human", nil
 	}
+	if qualified, found := qualifiedRecipient(to, agents); found {
+		return qualified, nil
+	}
+	return bareRecipient(to, agents)
+}
 
-	// Qualified name: literal match against QualifiedName().
+func qualifiedRecipient(to string, agents []AgentEntry) (string, bool) {
 	// This handles both "rig/name" (V1), "rig/binding.name" (V2),
 	// and "binding.name" (city-scoped V2).
-	for _, a := range agents {
-		if a.QualifiedName() == to {
-			return a.QualifiedName(), nil
+	for _, agent := range agents {
+		if agent.QualifiedName() == to {
+			return agent.QualifiedName(), true
 		}
 	}
+	return "", false
+}
 
-	// Bare name: find all agents with this Name.
+func bareRecipient(to string, agents []AgentEntry) (string, error) {
 	var matches []AgentEntry
-	for _, a := range agents {
-		if a.Name == to {
-			matches = append(matches, a)
+	for _, agent := range agents {
+		if agent.Name == to {
+			matches = append(matches, agent)
 		}
 	}
 

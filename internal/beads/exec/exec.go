@@ -16,6 +16,22 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 )
 
+type configOps struct {
+	owner *Store
+}
+
+type mutationOps struct {
+	owner *Store
+}
+
+type queryOps struct {
+	owner *Store
+}
+
+type dependencyOps struct {
+	owner *Store
+}
+
 // Store implements [beads.Store] by delegating each operation to a
 // user-supplied script via fork/exec. The script receives the operation
 // name as its first argument and communicates via stdin/stdout JSON.
@@ -23,24 +39,34 @@ import (
 // Exit codes: 0 = success, 1 = error (stderr has message), 2 = unknown
 // operation (treated as success for forward compatibility).
 type Store struct {
+	configOps
+	mutationOps
+	queryOps
+	dependencyOps
+
 	script  string
 	timeout time.Duration
 	env     map[string]string
 }
 
 // SetEnv sets environment variables passed to the script process.
-func (s *Store) SetEnv(env map[string]string) {
-	s.env = env
+func (o *configOps) SetEnv(env map[string]string) {
+	o.owner.env = env
 }
 
 // NewStore returns a Store that delegates to the given script.
 // The script path may be absolute, relative, or a bare name resolved via
 // exec.LookPath.
 func NewStore(script string) *Store {
-	return &Store{
+	s := &Store{
 		script:  script,
 		timeout: 30 * time.Second,
 	}
+	s.configOps.owner = s
+	s.mutationOps.owner = s
+	s.queryOps.owner = s
+	s.dependencyOps.owner = s
+	return s
 }
 
 func execProcessEnv(overrides map[string]string) []string {
@@ -76,7 +102,7 @@ func stripExecEnvKey(key string) bool {
 //
 // Exit code 2 is treated as success (unknown operation — forward compatible).
 // Any other non-zero exit code returns an error wrapping stderr.
-func (s *Store) run(stdinData []byte, args ...string) (string, error) {
+func runScript(s *Store, stdinData []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 
@@ -192,7 +218,8 @@ func coerceMetadata(raw map[string]json.RawMessage) map[string]string {
 }
 
 // Create persists a new bead: script create (stdin: JSON)
-func (s *Store) Create(b beads.Bead) (beads.Bead, error) {
+func (o *mutationOps) Create(b beads.Bead) (beads.Bead, error) {
+	s := o.owner
 	if b.Type == "" {
 		b.Type = "task"
 	}
@@ -200,7 +227,7 @@ func (s *Store) Create(b beads.Bead) (beads.Bead, error) {
 	if err != nil {
 		return beads.Bead{}, fmt.Errorf("exec beads create: marshaling: %w", err)
 	}
-	out, err := s.run(data, "create")
+	out, err := runScript(s, data, "create")
 	if err != nil {
 		return beads.Bead{}, fmt.Errorf("exec beads create: %w", err)
 	}
@@ -212,8 +239,9 @@ func (s *Store) Create(b beads.Bead) (beads.Bead, error) {
 }
 
 // Get retrieves a bead by ID: script get <id>
-func (s *Store) Get(id string) (beads.Bead, error) {
-	out, err := s.run(nil, "get", id)
+func (o *queryOps) Get(id string) (beads.Bead, error) {
+	s := o.owner
+	out, err := runScript(s, nil, "get", id)
 	if err != nil {
 		if isNotFoundError(err) {
 			return beads.Bead{}, fmt.Errorf("getting bead %q: %w", id, beads.ErrNotFound)
@@ -228,12 +256,13 @@ func (s *Store) Get(id string) (beads.Bead, error) {
 }
 
 // Update modifies fields of an existing bead: script update <id> (stdin: JSON)
-func (s *Store) Update(id string, opts beads.UpdateOpts) error {
+func (o *mutationOps) Update(id string, opts beads.UpdateOpts) error {
+	s := o.owner
 	data, err := marshalUpdate(opts)
 	if err != nil {
 		return fmt.Errorf("exec beads update: marshaling: %w", err)
 	}
-	_, err = s.run(data, "update", id)
+	_, err = runScript(s, data, "update", id)
 	if err != nil {
 		if isNotFoundError(err) {
 			return fmt.Errorf("updating bead %q: %w", id, beads.ErrNotFound)
@@ -244,8 +273,9 @@ func (s *Store) Update(id string, opts beads.UpdateOpts) error {
 }
 
 // Close sets a bead's status to "closed": script close <id>
-func (s *Store) Close(id string) error {
-	_, err := s.run(nil, "close", id)
+func (o *mutationOps) Close(id string) error {
+	s := o.owner
+	_, err := runScript(s, nil, "close", id)
 	if err != nil {
 		if isNotFoundError(err) {
 			return fmt.Errorf("closing bead %q: %w", id, beads.ErrNotFound)
@@ -256,7 +286,8 @@ func (s *Store) Close(id string) error {
 }
 
 // CloseAll closes multiple beads and sets metadata on each.
-func (s *Store) CloseAll(ids []string, metadata map[string]string) (int, error) {
+func (o *mutationOps) CloseAll(ids []string, metadata map[string]string) (int, error) {
+	s := o.owner
 	closed := 0
 	for _, id := range ids {
 		for k, v := range metadata {
@@ -270,36 +301,13 @@ func (s *Store) CloseAll(ids []string, metadata map[string]string) (int, error) 
 }
 
 // List returns beads matching the query.
-func (s *Store) List(query beads.ListQuery) ([]beads.Bead, error) {
+func (o *queryOps) List(query beads.ListQuery) ([]beads.Bead, error) {
+	s := o.owner
 	if !query.HasFilter() && !query.AllowScan {
 		return nil, fmt.Errorf("exec beads list: %w", beads.ErrQueryRequiresScan)
 	}
 
-	var (
-		out string
-		err error
-	)
-	switch {
-	case query.ParentID != "":
-		out, err = s.run(nil, "children", query.ParentID)
-	case query.Label != "":
-		out, err = s.run(nil, "list-by-label", query.Label, "0")
-	default:
-		args := []string{"list"}
-		if query.Status != "" {
-			args = append(args, "--status="+query.Status)
-		}
-		if query.Assignee != "" {
-			args = append(args, "--assignee="+query.Assignee)
-		}
-		if query.Type != "" {
-			args = append(args, "--type="+query.Type)
-		}
-		if query.Limit > 0 && query.CreatedBefore.IsZero() {
-			args = append(args, "--limit="+strconv.Itoa(query.Limit))
-		}
-		out, err = s.run(nil, args...)
-	}
+	out, err := runScript(s, nil, listCommand(query)...)
 	if err != nil {
 		return nil, fmt.Errorf("exec beads list: %w", err)
 	}
@@ -310,10 +318,38 @@ func (s *Store) List(query beads.ListQuery) ([]beads.Bead, error) {
 	return beads.ApplyListQuery(list, query), nil
 }
 
+func listCommand(query beads.ListQuery) []string {
+	if query.ParentID != "" {
+		return []string{"children", query.ParentID}
+	}
+	if query.Label != "" {
+		return []string{"list-by-label", query.Label, "0"}
+	}
+	return filteredListCommand(query)
+}
+
+func filteredListCommand(query beads.ListQuery) []string {
+	args := []string{"list"}
+	if query.Status != "" {
+		args = append(args, "--status="+query.Status)
+	}
+	if query.Assignee != "" {
+		args = append(args, "--assignee="+query.Assignee)
+	}
+	if query.Type != "" {
+		args = append(args, "--type="+query.Type)
+	}
+	if query.Limit > 0 && query.CreatedBefore.IsZero() {
+		args = append(args, "--limit="+strconv.Itoa(query.Limit))
+	}
+	return args
+}
+
 // ListOpen returns non-closed beads by default. The exec protocol's `list`
 // command may return all beads, so the store enforces the status filter
 // client-side.
-func (s *Store) ListOpen(status ...string) ([]beads.Bead, error) {
+func (o *queryOps) ListOpen(status ...string) ([]beads.Bead, error) {
+	s := o.owner
 	query := beads.ListQuery{AllowScan: true}
 	if len(status) > 0 {
 		query.Status = status[0]
@@ -323,8 +359,9 @@ func (s *Store) ListOpen(status ...string) ([]beads.Bead, error) {
 
 // Ready returns actionable open beads (excluding infrastructure types):
 // script ready
-func (s *Store) Ready() ([]beads.Bead, error) {
-	out, err := s.run(nil, "ready")
+func (o *queryOps) Ready() ([]beads.Bead, error) {
+	s := o.owner
+	out, err := runScript(s, nil, "ready")
 	if err != nil {
 		return nil, fmt.Errorf("exec beads ready: %w", err)
 	}
@@ -343,7 +380,8 @@ func (s *Store) Ready() ([]beads.Bead, error) {
 
 // Children returns non-closed beads whose ParentID matches by default:
 // script children <parent-id>
-func (s *Store) Children(parentID string, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+func (o *queryOps) Children(parentID string, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+	s := o.owner
 	return s.List(beads.ListQuery{
 		ParentID:      parentID,
 		IncludeClosed: beads.HasOpt(opts, beads.IncludeClosed),
@@ -353,7 +391,8 @@ func (s *Store) Children(parentID string, opts ...beads.QueryOpt) ([]beads.Bead,
 
 // ListByLabel returns non-closed beads matching a label by default:
 // script list-by-label <label> <limit>
-func (s *Store) ListByLabel(label string, limit int, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+func (o *queryOps) ListByLabel(label string, limit int, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+	s := o.owner
 	return s.List(beads.ListQuery{
 		Label:         label,
 		Limit:         limit,
@@ -364,7 +403,8 @@ func (s *Store) ListByLabel(label string, limit int, opts ...beads.QueryOpt) ([]
 
 // ListByAssignee returns beads assigned to the given agent with the specified
 // status.
-func (s *Store) ListByAssignee(assignee, status string, limit int) ([]beads.Bead, error) {
+func (o *queryOps) ListByAssignee(assignee, status string, limit int) ([]beads.Bead, error) {
+	s := o.owner
 	return s.List(beads.ListQuery{
 		Assignee: assignee,
 		Status:   status,
@@ -375,7 +415,8 @@ func (s *Store) ListByAssignee(assignee, status string, limit int) ([]beads.Bead
 
 // ListByMetadata returns beads whose metadata contains all key-value pairs in
 // filters.
-func (s *Store) ListByMetadata(filters map[string]string, limit int, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+func (o *queryOps) ListByMetadata(filters map[string]string, limit int, opts ...beads.QueryOpt) ([]beads.Bead, error) {
+	s := o.owner
 	return s.List(beads.ListQuery{
 		Metadata:      filters,
 		Limit:         limit,
@@ -385,8 +426,9 @@ func (s *Store) ListByMetadata(filters map[string]string, limit int, opts ...bea
 }
 
 // SetMetadata sets a key-value metadata pair: script set-metadata <id> <key> (stdin: value)
-func (s *Store) SetMetadata(id, key, value string) error {
-	_, err := s.run([]byte(value), "set-metadata", id, key)
+func (o *mutationOps) SetMetadata(id, key, value string) error {
+	s := o.owner
+	_, err := runScript(s, []byte(value), "set-metadata", id, key)
 	if err != nil {
 		return fmt.Errorf("setting metadata on %q: %w", id, err)
 	}
@@ -395,7 +437,8 @@ func (s *Store) SetMetadata(id, key, value string) error {
 
 // SetMetadataBatch sets multiple key-value metadata pairs on a bead.
 // Delegates to sequential SetMetadata calls.
-func (s *Store) SetMetadataBatch(id string, kvs map[string]string) error {
+func (o *mutationOps) SetMetadataBatch(id string, kvs map[string]string) error {
+	s := o.owner
 	for k, v := range kvs {
 		if err := s.SetMetadata(id, k, v); err != nil {
 			return err
@@ -405,14 +448,16 @@ func (s *Store) SetMetadataBatch(id string, kvs map[string]string) error {
 }
 
 // Delete permanently removes a bead by calling the "delete" subcommand.
-func (s *Store) Delete(id string) error {
-	_, err := s.run(nil, "delete", "--force", id)
+func (o *mutationOps) Delete(id string) error {
+	s := o.owner
+	_, err := runScript(s, nil, "delete", "--force", id)
 	return err
 }
 
 // Ping verifies the store script is accessible by running a list operation.
-func (s *Store) Ping() error {
-	_, err := s.run(nil, "list")
+func (o *queryOps) Ping() error {
+	s := o.owner
+	_, err := runScript(s, nil, "list")
 	if err != nil {
 		return fmt.Errorf("exec store ping: %w", err)
 	}
@@ -420,8 +465,9 @@ func (s *Store) Ping() error {
 }
 
 // DepAdd delegates dependency creation to the script's dep-add operation.
-func (s *Store) DepAdd(issueID, dependsOnID, depType string) error {
-	_, err := s.run(nil, "dep-add", issueID, dependsOnID, depType)
+func (o *dependencyOps) DepAdd(issueID, dependsOnID, depType string) error {
+	s := o.owner
+	_, err := runScript(s, nil, "dep-add", issueID, dependsOnID, depType)
 	if err != nil {
 		return fmt.Errorf("adding dep %s→%s: %w", issueID, dependsOnID, err)
 	}
@@ -429,8 +475,9 @@ func (s *Store) DepAdd(issueID, dependsOnID, depType string) error {
 }
 
 // DepRemove delegates dependency removal to the script's dep-remove operation.
-func (s *Store) DepRemove(issueID, dependsOnID string) error {
-	_, err := s.run(nil, "dep-remove", issueID, dependsOnID)
+func (o *dependencyOps) DepRemove(issueID, dependsOnID string) error {
+	s := o.owner
+	_, err := runScript(s, nil, "dep-remove", issueID, dependsOnID)
 	if err != nil {
 		return fmt.Errorf("removing dep %s→%s: %w", issueID, dependsOnID, err)
 	}
@@ -438,8 +485,9 @@ func (s *Store) DepRemove(issueID, dependsOnID string) error {
 }
 
 // DepList delegates dependency listing to the script's dep-list operation.
-func (s *Store) DepList(id, direction string) ([]beads.Dep, error) {
-	out, err := s.run(nil, "dep-list", id, direction)
+func (o *dependencyOps) DepList(id, direction string) ([]beads.Dep, error) {
+	s := o.owner
+	out, err := runScript(s, nil, "dep-list", id, direction)
 	if err != nil {
 		return nil, fmt.Errorf("listing deps for %q: %w", id, err)
 	}

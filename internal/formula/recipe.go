@@ -120,6 +120,10 @@ func (r *Recipe) StepByID(id string) *RecipeStep {
 // VariableNames returns the sorted list of variable names defined in
 // the formula.
 func (r *Recipe) VariableNames() []string {
+	return recipeVariableNames(r)
+}
+
+func recipeVariableNames(r *Recipe) []string {
 	names := make([]string, 0, len(r.Vars))
 	for name := range r.Vars {
 		names = append(names, name)

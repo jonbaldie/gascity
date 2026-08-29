@@ -95,33 +95,47 @@ func readSimpleEnvValue(path, key string) string {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
+	return scanSimpleEnvValue(bufio.NewScanner(f), key)
+}
 
+func scanSimpleEnvValue(scanner *bufio.Scanner, key string) string {
 	value := ""
-	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-		}
-		name, raw, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(name) != key {
-			continue
-		}
-		value = strings.TrimSpace(raw)
-		if len(value) >= 2 {
-			if (value[0] == '\'' && value[len(value)-1] == '\'') || (value[0] == '"' && value[len(value)-1] == '"') {
-				if unquoted, err := strconv.Unquote(value); err == nil {
-					value = unquoted
-				} else {
-					value = value[1 : len(value)-1]
-				}
-			}
+		if parsed, ok := simpleEnvAssignment(scanner.Text(), key); ok {
+			value = parsed
 		}
 	}
 	return value
+}
+
+func simpleEnvAssignment(rawLine, key string) (string, bool) {
+	line := strings.TrimSpace(rawLine)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", false
+	}
+	if strings.HasPrefix(line, "export ") {
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+	}
+	name, raw, ok := strings.Cut(line, "=")
+	if !ok || strings.TrimSpace(name) != key {
+		return "", false
+	}
+	return unquoteSimpleEnvValue(strings.TrimSpace(raw)), true
+}
+
+func unquoteSimpleEnvValue(value string) string {
+	if len(value) < 2 {
+		return value
+	}
+	quoted := (value[0] == '\'' && value[len(value)-1] == '\'') ||
+		(value[0] == '"' && value[len(value)-1] == '"')
+	if !quoted {
+		return value
+	}
+	if unquoted, err := strconv.Unquote(value); err == nil {
+		return unquoted
+	}
+	return value[1 : len(value)-1]
 }
 
 func projectedPort(env map[string]string) (int, bool) {
@@ -162,15 +176,11 @@ func ReadCredentialsPassword(path, host string, port int) string {
 	inSection := false
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if idx := strings.Index(line, "#"); idx >= 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
+		line := credentialLine(scanner.Text())
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section := line[1 : len(line)-1]
+		if section, isSection := credentialSection(line); isSection {
 			if section == sectionKey {
 				inSection = true
 			} else if inSection {
@@ -181,10 +191,31 @@ func ReadCredentialsPassword(path, host string, port int) string {
 		if !inSection {
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(key) == "password" {
-			return strings.TrimSpace(value)
+		if password, found := credentialPassword(line); found {
+			return password
 		}
 	}
 	return ""
+}
+
+func credentialLine(line string) string {
+	if idx := strings.Index(line, "#"); idx >= 0 {
+		line = line[:idx]
+	}
+	return strings.TrimSpace(line)
+}
+
+func credentialSection(line string) (string, bool) {
+	if len(line) < 2 || line[0] != '[' || line[len(line)-1] != ']' {
+		return "", false
+	}
+	return line[1 : len(line)-1], true
+}
+
+func credentialPassword(line string) (string, bool) {
+	key, value, found := strings.Cut(line, "=")
+	if !found || strings.TrimSpace(key) != "password" {
+		return "", false
+	}
+	return strings.TrimSpace(value), true
 }

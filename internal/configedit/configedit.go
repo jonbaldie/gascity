@@ -66,26 +66,49 @@ const (
 	OriginNotFound
 )
 
+type editorEditOps struct{ *Editor }
+type editorLifecycleOps struct{ *Editor }
+type editorAgentOps struct{ *Editor }
+type editorRigOps struct{ *Editor }
+type editorProviderOps struct{ *Editor }
+type editorPatchOps struct{ *Editor }
+type editorOrderOps struct{ *Editor }
+
 // Editor provides serialized, atomic mutations of a city.toml file.
 // It is safe for concurrent use from multiple goroutines.
 type Editor struct {
 	mu       sync.Mutex
 	tomlPath string
 	fs       fsys.FS
+	editorEditOps
+	editorLifecycleOps
+	editorAgentOps
+	editorRigOps
+	editorProviderOps
+	editorPatchOps
+	editorOrderOps
 }
 
 // NewEditor creates an Editor for the city.toml at the given path.
 func NewEditor(fs fsys.FS, tomlPath string) *Editor {
-	return &Editor{
+	e := &Editor{
 		tomlPath: tomlPath,
 		fs:       fs,
 	}
+	e.editorEditOps.Editor = e
+	e.editorLifecycleOps.Editor = e
+	e.editorAgentOps.Editor = e
+	e.editorRigOps.Editor = e
+	e.editorProviderOps.Editor = e
+	e.editorPatchOps.Editor = e
+	e.editorOrderOps.Editor = e
+	return e
 }
 
 // Edit loads the raw config (no pack expansion), calls fn to mutate it,
 // validates the result, and writes it back atomically. The mutex ensures
 // only one mutation runs at a time.
-func (e *Editor) Edit(fn func(cfg *config.City) error) error {
+func (e *editorEditOps) Edit(fn func(cfg *config.City) error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -98,20 +121,8 @@ func (e *Editor) Edit(fn func(cfg *config.City) error) error {
 		return err
 	}
 
-	if err := config.ValidateAgents(cfg.Agents); err != nil {
-		return fmt.Errorf("%w: agents: %w", ErrValidation, err)
-	}
-	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
-		return fmt.Errorf("%w: rigs: %w", ErrValidation, err)
-	}
-	if err := config.ValidateServices(cfg.Services); err != nil {
-		return fmt.Errorf("%w: services: %w", ErrValidation, err)
-	}
-	if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
-		return fmt.Errorf("%w: services: %w", ErrValidation, err)
-	}
-	if err := validateProviders(cfg.Providers); err != nil {
-		return fmt.Errorf("%w: providers: %w", ErrValidation, err)
+	if err := validateForEdit(cfg); err != nil {
+		return err
 	}
 
 	return e.write(cfg)
@@ -125,7 +136,7 @@ func (e *Editor) Edit(fn func(cfg *config.City) error) error {
 // The fn receives the raw config (which will be written back) and the
 // expanded config (read-only, for provenance checks). Only mutations
 // to raw are persisted.
-func (e *Editor) EditExpanded(fn func(raw, expanded *config.City) error) error {
+func (e *editorEditOps) EditExpanded(fn func(raw, expanded *config.City) error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -146,26 +157,33 @@ func (e *Editor) EditExpanded(fn func(raw, expanded *config.City) error) error {
 		return err
 	}
 
-	if err := config.ValidateAgents(raw.Agents); err != nil {
-		return fmt.Errorf("%w: agents: %w", ErrValidation, err)
-	}
-	if err := config.ValidateRigs(raw.Rigs, config.EffectiveHQPrefix(raw)); err != nil {
-		return fmt.Errorf("%w: rigs: %w", ErrValidation, err)
-	}
-	if err := config.ValidateServices(raw.Services); err != nil {
-		return fmt.Errorf("%w: services: %w", ErrValidation, err)
-	}
-	if err := workspacesvc.ValidateRuntimeSupport(raw.Services); err != nil {
-		return fmt.Errorf("%w: services: %w", ErrValidation, err)
-	}
-	if err := validateProviders(raw.Providers); err != nil {
-		return fmt.Errorf("%w: providers: %w", ErrValidation, err)
+	if err := validateForEdit(raw); err != nil {
+		return err
 	}
 
 	return e.write(raw)
 }
 
-func (e *Editor) loadForEdit() (*config.City, error) {
+func validateForEdit(cfg *config.City) error {
+	if err := config.ValidateAgents(cfg.Agents); err != nil {
+		return fmt.Errorf("%w: agents: %w", ErrValidation, err)
+	}
+	if err := config.ValidateRigs(cfg.Rigs, config.EffectiveHQPrefix(cfg)); err != nil {
+		return fmt.Errorf("%w: rigs: %w", ErrValidation, err)
+	}
+	if err := config.ValidateServices(cfg.Services); err != nil {
+		return fmt.Errorf("%w: services: %w", ErrValidation, err)
+	}
+	if err := workspacesvc.ValidateRuntimeSupport(cfg.Services); err != nil {
+		return fmt.Errorf("%w: services: %w", ErrValidation, err)
+	}
+	if err := validateProviders(cfg.Providers); err != nil {
+		return fmt.Errorf("%w: providers: %w", ErrValidation, err)
+	}
+	return nil
+}
+
+func (e *editorEditOps) loadForEdit() (*config.City, error) {
 	cfg, err := config.Load(e.fs, e.tomlPath)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
@@ -186,7 +204,7 @@ func (e *Editor) loadForEdit() (*config.City, error) {
 // matching the idempotency guarantee documented on
 // writeCityConfigForEditFS so repeated no-op mutations don't churn
 // watcher mtime or break debounce.
-func (e *Editor) write(cfg *config.City) error {
+func (e *editorEditOps) write(cfg *config.City) error {
 	cityPath := filepath.Dir(e.tomlPath)
 	content, err := cfg.MarshalForWrite()
 	if err != nil {
@@ -298,14 +316,14 @@ func boolPtr(b bool) *bool { return &b }
 // SuspendAgent suspends an agent, using inline edit, agent.toml write,
 // or [[patches.agent]] depending on provenance. Writes desired state
 // to durable config (not ephemeral session metadata).
-func (e *Editor) SuspendAgent(name string) error {
+func (e *editorLifecycleOps) SuspendAgent(name string) error {
 	return e.EditExpanded(func(raw, expanded *config.City) error {
 		return mutateAgentSuspended(e.fs, filepath.Dir(e.tomlPath), raw, expanded, name, true)
 	})
 }
 
 // ResumeAgent resumes a suspended agent, mirroring [Editor.SuspendAgent].
-func (e *Editor) ResumeAgent(name string) error {
+func (e *editorLifecycleOps) ResumeAgent(name string) error {
 	return e.EditExpanded(func(raw, expanded *config.City) error {
 		return mutateAgentSuspended(e.fs, filepath.Dir(e.tomlPath), raw, expanded, name, false)
 	})
@@ -486,20 +504,9 @@ func isAgentPatchOnlyIdentity(p config.AgentPatch) bool {
 // underlying decode/encode round trip, not this helper.
 func WriteLocalDiscoveredAgentSuspended(fs fsys.FS, cityRoot string, agent config.Agent, suspended bool) error {
 	agentTomlPath := filepath.Join(cityRoot, "agents", agent.Name, "agent.toml")
-
-	values := make(map[string]any)
-	data, err := fs.ReadFile(agentTomlPath)
-	switch {
-	case err == nil:
-		if len(bytes.TrimSpace(data)) > 0 {
-			if _, decodeErr := toml.Decode(string(data), &values); decodeErr != nil {
-				return fmt.Errorf("reading agents/%s/agent.toml: %w", agent.Name, decodeErr)
-			}
-		}
-	case os.IsNotExist(err):
-		// Start from an empty config; suspend=true may create the file.
-	default:
-		return fmt.Errorf("reading agents/%s/agent.toml: %w", agent.Name, err)
+	values, err := readLocalAgentToml(fs, agentTomlPath, agent.Name)
+	if err != nil {
+		return err
 	}
 
 	if suspended {
@@ -507,40 +514,61 @@ func WriteLocalDiscoveredAgentSuspended(fs fsys.FS, cityRoot string, agent confi
 	} else {
 		delete(values, "suspended")
 	}
+	return writeLocalAgentToml(fs, agentTomlPath, agent.Name, values)
+}
 
+func readLocalAgentToml(fs fsys.FS, agentTomlPath, agentName string) (map[string]any, error) {
+	values := make(map[string]any)
+	data, err := fs.ReadFile(agentTomlPath)
+	if os.IsNotExist(err) {
+		return values, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading agents/%s/agent.toml: %w", agentName, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return values, nil
+	}
+	if _, err := toml.Decode(string(data), &values); err != nil {
+		return nil, fmt.Errorf("reading agents/%s/agent.toml: %w", agentName, err)
+	}
+	return values, nil
+}
+
+func writeLocalAgentToml(fs fsys.FS, agentTomlPath, agentName string, values map[string]any) error {
 	if len(values) == 0 {
 		if err := fs.Remove(agentTomlPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("removing agents/%s/agent.toml: %w", agent.Name, err)
+			return fmt.Errorf("removing agents/%s/agent.toml: %w", agentName, err)
 		}
 		return nil
 	}
 
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(values); err != nil {
-		return fmt.Errorf("encoding agents/%s/agent.toml: %w", agent.Name, err)
+		return fmt.Errorf("encoding agents/%s/agent.toml: %w", agentName, err)
 	}
 	if err := fsys.WriteFileAtomic(fs, agentTomlPath, buf.Bytes(), 0o644); err != nil {
-		return fmt.Errorf("writing agents/%s/agent.toml: %w", agent.Name, err)
+		return fmt.Errorf("writing agents/%s/agent.toml: %w", agentName, err)
 	}
 	return nil
 }
 
 // SuspendRig suspends a rig by setting suspended=true in city.toml.
-func (e *Editor) SuspendRig(name string) error {
+func (e *editorLifecycleOps) SuspendRig(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		return SetRigSuspended(cfg, name, true)
 	})
 }
 
 // ResumeRig resumes a rig by clearing suspended in city.toml.
-func (e *Editor) ResumeRig(name string) error {
+func (e *editorLifecycleOps) ResumeRig(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		return SetRigSuspended(cfg, name, false)
 	})
 }
 
 // SuspendCity sets workspace.suspended = true.
-func (e *Editor) SuspendCity() error {
+func (e *editorLifecycleOps) SuspendCity() error {
 	return e.Edit(func(cfg *config.City) error {
 		cfg.Workspace.Suspended = true
 		return nil
@@ -548,7 +576,7 @@ func (e *Editor) SuspendCity() error {
 }
 
 // ResumeCity sets workspace.suspended = false.
-func (e *Editor) ResumeCity() error {
+func (e *editorLifecycleOps) ResumeCity() error {
 	return e.Edit(func(cfg *config.City) error {
 		cfg.Workspace.Suspended = false
 		return nil
@@ -557,7 +585,7 @@ func (e *Editor) ResumeCity() error {
 
 // CreateAgent adds a new agent to the config. Returns an error if an
 // agent with the same qualified name already exists.
-func (e *Editor) CreateAgent(a config.Agent) error {
+func (e *editorAgentOps) CreateAgent(a config.Agent) error {
 	return e.Edit(func(cfg *config.City) error {
 		qn := a.QualifiedName()
 		for _, existing := range cfg.Agents {
@@ -579,7 +607,7 @@ type AgentUpdate struct {
 
 // UpdateAgent partially updates an existing agent. Uses EditExpanded for
 // provenance detection — pack-derived agents return a clear error.
-func (e *Editor) UpdateAgent(name string, patch AgentUpdate) error {
+func (e *editorAgentOps) UpdateAgent(name string, patch AgentUpdate) error {
 	return e.EditExpanded(func(raw, expanded *config.City) error {
 		origin := AgentOrigin(raw, expanded, name)
 		switch origin {
@@ -608,7 +636,7 @@ func (e *Editor) UpdateAgent(name string, patch AgentUpdate) error {
 
 // DeleteAgent removes an inline agent from the config.
 // Returns an error if the agent is not found.
-func (e *Editor) DeleteAgent(name string) error {
+func (e *editorAgentOps) DeleteAgent(name string) error {
 	return e.EditExpanded(func(raw, expanded *config.City) error {
 		origin := AgentOrigin(raw, expanded, name)
 		switch origin {
@@ -629,7 +657,7 @@ func (e *Editor) DeleteAgent(name string) error {
 
 // CreateRig adds a new rig to the config. Returns an error if a rig with
 // the same name already exists.
-func (e *Editor) CreateRig(r config.Rig) error {
+func (e *editorRigOps) CreateRig(r config.Rig) error {
 	return e.Edit(func(cfg *config.City) error {
 		for _, existing := range cfg.Rigs {
 			if existing.Name == r.Name {
@@ -652,7 +680,7 @@ type RigUpdate struct {
 
 // UpdateRig partially updates an existing rig. Only non-nil/non-empty
 // fields are applied. Returns an error if the rig is not found.
-func (e *Editor) UpdateRig(name string, patch RigUpdate) error {
+func (e *editorRigOps) UpdateRig(name string, patch RigUpdate) error {
 	return e.Edit(func(cfg *config.City) error {
 		for i := range cfg.Rigs {
 			if cfg.Rigs[i].Name == name {
@@ -674,7 +702,7 @@ func (e *Editor) UpdateRig(name string, patch RigUpdate) error {
 
 // DeleteRig removes a rig and all its scoped agents from the config.
 // Returns an error if the rig is not found.
-func (e *Editor) DeleteRig(name string) error {
+func (e *editorRigOps) DeleteRig(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		found := false
 		for i := range cfg.Rigs {
@@ -725,7 +753,7 @@ type ProviderUpdate struct {
 
 // CreateProvider adds a new city-level provider to the config.
 // Returns an error if a provider with the same name already exists.
-func (e *Editor) CreateProvider(name string, spec config.ProviderSpec) error {
+func (e *editorProviderOps) CreateProvider(name string, spec config.ProviderSpec) error {
 	return e.Edit(func(cfg *config.City) error {
 		if cfg.Providers == nil {
 			cfg.Providers = make(map[string]config.ProviderSpec)
@@ -741,73 +769,99 @@ func (e *Editor) CreateProvider(name string, spec config.ProviderSpec) error {
 // UpdateProvider partially updates an existing city-level provider.
 // Returns an error if the provider is not found in the raw config
 // (builtin-only providers cannot be updated directly — use patches).
-func (e *Editor) UpdateProvider(name string, patch ProviderUpdate) error {
+func (e *editorProviderOps) UpdateProvider(name string, patch ProviderUpdate) error {
 	return e.Edit(func(cfg *config.City) error {
-		if cfg.Providers == nil {
-			return fmt.Errorf("%w: provider %q", ErrNotFound, name)
+		spec, err := providerForUpdate(cfg, name)
+		if err != nil {
+			return err
 		}
-		spec, ok := cfg.Providers[name]
-		if !ok {
-			return fmt.Errorf("%w: provider %q", ErrNotFound, name)
-		}
-		if patch.DisplayName != nil {
-			spec.DisplayName = *patch.DisplayName
-		}
-		if patch.Base != nil {
-			// Outer non-nil: patch touches Base. Inner may be nil (clear
-			// to absent/inherit) or a pointer to a string ("" opt-out
-			// or concrete).
-			spec.Base = *patch.Base
-		}
-		if patch.Command != nil {
-			spec.Command = *patch.Command
-		}
-		if patch.ACPCommand != nil {
-			spec.ACPCommand = *patch.ACPCommand
-		}
-		if patch.Args != nil {
-			spec.Args = make([]string, len(patch.Args))
-			copy(spec.Args, patch.Args)
-		}
-		if patch.ACPArgs != nil {
-			spec.ACPArgs = make([]string, len(patch.ACPArgs))
-			copy(spec.ACPArgs, patch.ACPArgs)
-		}
-		if patch.ArgsAppend != nil {
-			spec.ArgsAppend = make([]string, len(patch.ArgsAppend))
-			copy(spec.ArgsAppend, patch.ArgsAppend)
-		}
-		if patch.PromptMode != nil {
-			spec.PromptMode = *patch.PromptMode
-		}
-		if patch.PromptFlag != nil {
-			spec.PromptFlag = *patch.PromptFlag
-		}
-		if patch.ReadyDelayMs != nil {
-			spec.ReadyDelayMs = *patch.ReadyDelayMs
-		}
-		if len(patch.Env) > 0 {
-			if spec.Env == nil {
-				spec.Env = make(map[string]string, len(patch.Env))
-			}
-			for k, v := range patch.Env {
-				spec.Env[k] = v
-			}
-		}
-		if patch.OptionsSchemaMerge != nil {
-			spec.OptionsSchemaMerge = *patch.OptionsSchemaMerge
-		}
-		if patch.OptionsSchema != nil {
-			spec.OptionsSchema = append([]config.ProviderOption(nil), patch.OptionsSchema...)
-		}
+		applyProviderUpdate(&spec, patch)
 		cfg.Providers[name] = spec
 		return nil
 	})
 }
 
+func providerForUpdate(cfg *config.City, name string) (config.ProviderSpec, error) {
+	if cfg.Providers == nil {
+		return config.ProviderSpec{}, fmt.Errorf("%w: provider %q", ErrNotFound, name)
+	}
+	spec, ok := cfg.Providers[name]
+	if !ok {
+		return config.ProviderSpec{}, fmt.Errorf("%w: provider %q", ErrNotFound, name)
+	}
+	return spec, nil
+}
+
+func applyProviderUpdate(spec *config.ProviderSpec, patch ProviderUpdate) {
+	applyProviderUpdateScalars(spec, patch)
+	applyProviderUpdateArgs(spec, patch)
+	applyProviderUpdateEnv(spec, patch.Env)
+	applyProviderUpdateOptions(spec, patch)
+}
+
+func applyProviderUpdateScalars(spec *config.ProviderSpec, patch ProviderUpdate) {
+	if patch.DisplayName != nil {
+		spec.DisplayName = *patch.DisplayName
+	}
+	if patch.Base != nil {
+		// Outer non-nil: patch touches Base. Inner may be nil (clear
+		// to absent/inherit) or a pointer to a string ("" opt-out
+		// or concrete).
+		spec.Base = *patch.Base
+	}
+	if patch.Command != nil {
+		spec.Command = *patch.Command
+	}
+	if patch.ACPCommand != nil {
+		spec.ACPCommand = *patch.ACPCommand
+	}
+	if patch.PromptMode != nil {
+		spec.PromptMode = *patch.PromptMode
+	}
+	if patch.PromptFlag != nil {
+		spec.PromptFlag = *patch.PromptFlag
+	}
+	if patch.ReadyDelayMs != nil {
+		spec.ReadyDelayMs = *patch.ReadyDelayMs
+	}
+}
+
+func applyProviderUpdateArgs(spec *config.ProviderSpec, patch ProviderUpdate) {
+	if patch.Args != nil {
+		spec.Args = append([]string(nil), patch.Args...)
+	}
+	if patch.ACPArgs != nil {
+		spec.ACPArgs = append([]string(nil), patch.ACPArgs...)
+	}
+	if patch.ArgsAppend != nil {
+		spec.ArgsAppend = append([]string(nil), patch.ArgsAppend...)
+	}
+}
+
+func applyProviderUpdateEnv(spec *config.ProviderSpec, env map[string]string) {
+	if len(env) == 0 {
+		return
+	}
+	if spec.Env == nil {
+		spec.Env = make(map[string]string, len(env))
+	}
+	for key, value := range env {
+		spec.Env[key] = value
+	}
+}
+
+func applyProviderUpdateOptions(spec *config.ProviderSpec, patch ProviderUpdate) {
+	if patch.OptionsSchemaMerge != nil {
+		spec.OptionsSchemaMerge = *patch.OptionsSchemaMerge
+	}
+	if patch.OptionsSchema != nil {
+		spec.OptionsSchema = append([]config.ProviderOption(nil), patch.OptionsSchema...)
+	}
+}
+
 // DeleteProvider removes a city-level provider from the config.
 // Returns an error if the provider is not found.
-func (e *Editor) DeleteProvider(name string) error {
+func (e *editorProviderOps) DeleteProvider(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		if cfg.Providers == nil {
 			return fmt.Errorf("%w: provider %q", ErrNotFound, name)
@@ -823,7 +877,7 @@ func (e *Editor) DeleteProvider(name string) error {
 // --- Patch resource mutations ---
 
 // SetAgentPatch creates or replaces an agent patch in [[patches.agent]].
-func (e *Editor) SetAgentPatch(patch config.AgentPatch) error {
+func (e *editorPatchOps) SetAgentPatch(patch config.AgentPatch) error {
 	return e.Edit(func(cfg *config.City) error {
 		if patch.Name == "" {
 			return fmt.Errorf("agent patch: name is required")
@@ -840,7 +894,7 @@ func (e *Editor) SetAgentPatch(patch config.AgentPatch) error {
 }
 
 // DeleteAgentPatch removes an agent patch from [[patches.agent]].
-func (e *Editor) DeleteAgentPatch(name string) error {
+func (e *editorPatchOps) DeleteAgentPatch(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		dir, base := config.ParseQualifiedName(name)
 		for i := range cfg.Patches.Agents {
@@ -854,7 +908,7 @@ func (e *Editor) DeleteAgentPatch(name string) error {
 }
 
 // SetRigPatch creates or replaces a rig patch in [[patches.rigs]].
-func (e *Editor) SetRigPatch(patch config.RigPatch) error {
+func (e *editorPatchOps) SetRigPatch(patch config.RigPatch) error {
 	return e.Edit(func(cfg *config.City) error {
 		if patch.Name == "" {
 			return fmt.Errorf("rig patch: name is required")
@@ -871,7 +925,7 @@ func (e *Editor) SetRigPatch(patch config.RigPatch) error {
 }
 
 // DeleteRigPatch removes a rig patch from [[patches.rigs]].
-func (e *Editor) DeleteRigPatch(name string) error {
+func (e *editorPatchOps) DeleteRigPatch(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		for i := range cfg.Patches.Rigs {
 			if cfg.Patches.Rigs[i].Name == name {
@@ -884,7 +938,7 @@ func (e *Editor) DeleteRigPatch(name string) error {
 }
 
 // SetProviderPatch creates or replaces a provider patch in [[patches.providers]].
-func (e *Editor) SetProviderPatch(patch config.ProviderPatch) error {
+func (e *editorPatchOps) SetProviderPatch(patch config.ProviderPatch) error {
 	return e.Edit(func(cfg *config.City) error {
 		if patch.Name == "" {
 			return fmt.Errorf("provider patch: name is required")
@@ -901,7 +955,7 @@ func (e *Editor) SetProviderPatch(patch config.ProviderPatch) error {
 }
 
 // DeleteProviderPatch removes a provider patch from [[patches.providers]].
-func (e *Editor) DeleteProviderPatch(name string) error {
+func (e *editorPatchOps) DeleteProviderPatch(name string) error {
 	return e.Edit(func(cfg *config.City) error {
 		for i := range cfg.Patches.Providers {
 			if cfg.Patches.Providers[i].Name == name {
@@ -915,18 +969,18 @@ func (e *Editor) DeleteProviderPatch(name string) error {
 
 // SetOrderOverride creates or replaces an order override in
 // [orders.overrides]. Matches by name and rig.
-func (e *Editor) SetOrderOverride(ov config.OrderOverride) error {
+func (e *editorOrderOps) SetOrderOverride(ov config.OrderOverride) error {
 	return e.setOrderOverride(ov, false)
 }
 
 // MergeOrderOverride creates or updates an order override in
 // [orders.overrides], preserving existing fields when the incoming
 // override leaves them unset. Matches by name and rig.
-func (e *Editor) MergeOrderOverride(ov config.OrderOverride) error {
+func (e *editorOrderOps) MergeOrderOverride(ov config.OrderOverride) error {
 	return e.setOrderOverride(ov, true)
 }
 
-func (e *Editor) setOrderOverride(ov config.OrderOverride, merge bool) error {
+func (e *editorOrderOps) setOrderOverride(ov config.OrderOverride, merge bool) error {
 	return e.Edit(func(cfg *config.City) error {
 		if ov.Name == "" {
 			return fmt.Errorf("order override: name is required")
@@ -961,6 +1015,11 @@ func mergeOrderOverride(dst *config.OrderOverride, src config.OrderOverride) {
 	if dst == nil {
 		return
 	}
+	mergeOrderOverrideScheduling(dst, src)
+	mergeOrderOverrideExecution(dst, src)
+}
+
+func mergeOrderOverrideScheduling(dst *config.OrderOverride, src config.OrderOverride) {
 	if src.Enabled != nil {
 		dst.Enabled = src.Enabled
 	}
@@ -973,6 +1032,9 @@ func mergeOrderOverride(dst *config.OrderOverride, src config.OrderOverride) {
 	if src.Schedule != nil {
 		dst.Schedule = src.Schedule
 	}
+}
+
+func mergeOrderOverrideExecution(dst *config.OrderOverride, src config.OrderOverride) {
 	if src.Check != nil {
 		dst.Check = src.Check
 	}
@@ -988,7 +1050,7 @@ func mergeOrderOverride(dst *config.OrderOverride, src config.OrderOverride) {
 }
 
 // DeleteOrderOverride removes an order override by name and rig.
-func (e *Editor) DeleteOrderOverride(name, rig string) error {
+func (e *editorOrderOps) DeleteOrderOverride(name, rig string) error {
 	return e.Edit(func(cfg *config.City) error {
 		for i := range cfg.Orders.Overrides {
 			if cfg.Orders.Overrides[i].Name == name && cfg.Orders.Overrides[i].Rig == rig {

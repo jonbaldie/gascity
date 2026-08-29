@@ -29,70 +29,96 @@ func Join(args []string) string {
 // Split parses a shell-like command string into argv.
 // It is intentionally minimal but round-trips the quoting produced by Quote/Join.
 func Split(command string) []string {
-	var (
-		args        []string
-		current     strings.Builder
-		inSingle    bool
-		inDouble    bool
-		escaped     bool
-		tokenActive bool
-	)
-
-	flush := func() {
-		if tokenActive || current.Len() > 0 {
-			args = append(args, current.String())
-			current.Reset()
-			tokenActive = false
-		}
-	}
-
+	state := splitState{}
+	var args []string
 	for _, r := range command {
-		switch {
-		case escaped:
-			current.WriteRune(r)
-			escaped = false
-			tokenActive = true
-		case inSingle:
-			if r == '\'' {
-				inSingle = false
-				continue
-			}
-			current.WriteRune(r)
-			tokenActive = true
-		case inDouble:
-			switch r {
-			case '"':
-				inDouble = false
-			case '\\':
-				escaped = true
-				tokenActive = true
-			default:
-				current.WriteRune(r)
-				tokenActive = true
-			}
-		default:
-			switch r {
-			case '\'':
-				inSingle = true
-				tokenActive = true
-			case '"':
-				inDouble = true
-				tokenActive = true
-			case '\\':
-				escaped = true
-				tokenActive = true
-			case ' ', '\t', '\n', '\r':
-				flush()
-			default:
-				current.WriteRune(r)
-				tokenActive = true
-			}
+		if token, ok := state.consume(r); ok {
+			args = append(args, token)
 		}
 	}
-
-	if escaped {
-		current.WriteRune('\\')
+	if state.escaped {
+		state.current.WriteRune('\\')
 	}
-	flush()
+	if token, ok := state.flush(); ok {
+		args = append(args, token)
+	}
 	return args
+}
+
+type splitState struct {
+	current     strings.Builder
+	inSingle    bool
+	inDouble    bool
+	escaped     bool
+	tokenActive bool
+}
+
+func (s *splitState) consume(r rune) (string, bool) {
+	if s.escaped {
+		s.current.WriteRune(r)
+		s.escaped = false
+		s.tokenActive = true
+		return "", false
+	}
+	if s.inSingle {
+		return s.consumeSingle(r)
+	}
+	if s.inDouble {
+		return s.consumeDouble(r)
+	}
+	return s.consumeUnquoted(r)
+}
+
+func (s *splitState) consumeSingle(r rune) (string, bool) {
+	if r == '\'' {
+		s.inSingle = false
+		return "", false
+	}
+	s.current.WriteRune(r)
+	s.tokenActive = true
+	return "", false
+}
+
+func (s *splitState) consumeDouble(r rune) (string, bool) {
+	switch r {
+	case '"':
+		s.inDouble = false
+	case '\\':
+		s.escaped = true
+		s.tokenActive = true
+	default:
+		s.current.WriteRune(r)
+		s.tokenActive = true
+	}
+	return "", false
+}
+
+func (s *splitState) consumeUnquoted(r rune) (string, bool) {
+	switch r {
+	case '\'':
+		s.inSingle = true
+		s.tokenActive = true
+	case '"':
+		s.inDouble = true
+		s.tokenActive = true
+	case '\\':
+		s.escaped = true
+		s.tokenActive = true
+	case ' ', '\t', '\n', '\r':
+		return s.flush()
+	default:
+		s.current.WriteRune(r)
+		s.tokenActive = true
+	}
+	return "", false
+}
+
+func (s *splitState) flush() (string, bool) {
+	if !s.tokenActive && s.current.Len() == 0 {
+		return "", false
+	}
+	token := s.current.String()
+	s.current.Reset()
+	s.tokenActive = false
+	return token, true
 }

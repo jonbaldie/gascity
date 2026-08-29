@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"github.com/gastownhall/gascity/internal/runtime"
-	"github.com/gastownhall/gascity/internal/shellquote"
 )
 
 // Provenance: This file was copied from github.com/steveyegge/gastown
@@ -149,8 +147,8 @@ func validateSessionName(name string) error {
 // executor runs tmux subprocess commands.
 // Abstracted for unit testing of argument construction (socket flags, etc.).
 type executor interface {
-	execute(args []string) (string, error)
-	executeCtx(ctx context.Context, args []string) (string, error)
+	execute(_ []string) (string, error)
+	executeCtx(_ context.Context, _ []string) (string, error)
 }
 
 // realExecutor runs actual tmux subprocesses.
@@ -168,35 +166,6 @@ func (realExecutor) execute(args []string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
-func (realExecutor) executeCtx(ctx context.Context, args []string) (string, error) {
-	cmd := exec.CommandContext(ctx, "tmux", args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if err != nil {
-		return "", wrapError(err, stderr.String(), args)
-	}
-	return strings.TrimSpace(stdout.String()), nil
-}
-
-// Tmux wraps tmux operations.
-type Tmux struct {
-	cfg                  Config
-	exec                 executor
-	interactionDedup     *approvalDedup
-	interactionDedupOnce sync.Once
-	hiddenAttachMu       sync.Mutex
-	hiddenAttachClients  map[string]*hiddenAttachClient
-}
-
-type hiddenAttachClient struct {
-	cancel  context.CancelFunc
-	done    chan error
-	stdin   io.WriteCloser
-	writeMu sync.Mutex
-}
-
 // NewTmux creates a new Tmux wrapper with default configuration.
 func NewTmux() *Tmux {
 	return &Tmux{cfg: DefaultConfig(), exec: realExecutor{}}
@@ -205,23 +174,6 @@ func NewTmux() *Tmux {
 // NewTmuxWithConfig creates a new Tmux wrapper with the given configuration.
 func NewTmuxWithConfig(cfg Config) *Tmux {
 	return &Tmux{cfg: cfg, exec: realExecutor{}}
-}
-
-func (t *Tmux) approvalDedup() *approvalDedup {
-	t.interactionDedupOnce.Do(func() {
-		t.interactionDedup = &approvalDedup{lastHash: make(map[string]string)}
-	})
-	return t.interactionDedup
-}
-
-// runCtx executes a tmux command with a context (for timeout/cancellation).
-func (t *Tmux) runCtx(ctx context.Context, args ...string) (string, error) {
-	allArgs := []string{"-u"}
-	if t.cfg.SocketName != "" {
-		allArgs = append(allArgs, "-L", t.cfg.SocketName)
-	}
-	allArgs = append(allArgs, args...)
-	return t.exec.executeCtx(ctx, allArgs)
 }
 
 // run executes a tmux command and returns stdout.
@@ -241,8 +193,16 @@ func (t *Tmux) run(args ...string) (string, error) {
 // wrapError wraps tmux errors with context.
 func wrapError(err error, stderr string, args []string) error {
 	stderr = strings.TrimSpace(stderr)
+	if classified := classifyTmuxError(stderr); classified != nil {
+		return classified
+	}
+	if stderr != "" {
+		return fmt.Errorf("tmux %s: %s", args[0], stderr)
+	}
+	return fmt.Errorf("tmux %s: %w", args[0], err)
+}
 
-	// Detect specific error types
+func classifyTmuxError(stderr string) error {
 	if strings.Contains(stderr, "no server running") ||
 		strings.Contains(stderr, "error connecting to") ||
 		strings.Contains(stderr, "no current target") ||
@@ -257,11 +217,7 @@ func wrapError(err error, stderr string, args []string) error {
 		strings.Contains(stderr, "can't find pane") {
 		return ErrSessionNotFound
 	}
-
-	if stderr != "" {
-		return fmt.Errorf("tmux %s: %s", args[0], stderr)
-	}
-	return fmt.Errorf("tmux %s: %w", args[0], err)
+	return nil
 }
 
 // NewSession creates a new detached tmux session.
@@ -333,6 +289,17 @@ func (t *Tmux) NewSessionWithCommandAndEnv(name, workDir, command string, env ma
 		t.run("set-option", "-t", name, "mouse", "off")             //nolint:errcheck
 		t.run("set-option", "-wt", name, "monitor-activity", "off") //nolint:errcheck
 	}()
+	args := newSessionWithEnvArgs(name, workDir, command, env)
+	_, err := t.run(args...)
+	if err != nil {
+		return err
+	}
+	// tmux 3.3+: reset window-size from manual to latest (see NewSession).
+	t.run("set-option", "-wt", name, "window-size", "latest") //nolint:errcheck // best-effort
+	return nil
+}
+
+func newSessionWithEnvArgs(name, workDir, command string, env map[string]string) []string {
 	args := []string{"new-session", "-d", "-s", name}
 	if workDir != "" {
 		args = append(args, "-c", workDir)
@@ -353,26 +320,22 @@ func (t *Tmux) NewSessionWithCommandAndEnv(name, workDir, command string, env ma
 			args = append(args, "-e", fmt.Sprintf("%s=%s", k, env[k]))
 		}
 	}
+	return append(args, unsetEnvironmentCommand(command, unsetKeys))
+}
+
+func unsetEnvironmentCommand(command string, unsetKeys []string) string {
 	// For vars that need unsetting, prefix the command with env -u flags.
 	// tmux -e sets session-level env but the shell process still inherits
 	// from the tmux server's global environment. env -u ensures the var
 	// is actually absent from the child process.
-	if len(unsetKeys) > 0 && command != "" {
-		var prefix string
-		for _, k := range unsetKeys {
-			prefix += " -u " + k
-		}
-		command = "env" + prefix + " " + command
+	if len(unsetKeys) == 0 || command == "" {
+		return command
 	}
-	// Add the command as the last argument
-	args = append(args, command)
-	_, err := t.run(args...)
-	if err != nil {
-		return err
+	var prefix string
+	for _, key := range unsetKeys {
+		prefix += " -u " + key
 	}
-	// tmux 3.3+: reset window-size from manual to latest (see NewSession).
-	t.run("set-option", "-wt", name, "window-size", "latest") //nolint:errcheck // best-effort
-	return nil
+	return "env" + prefix + " " + command
 }
 
 // EnsureSessionFresh ensures a session is available and healthy.
@@ -435,6 +398,74 @@ func (t *Tmux) KillSession(name string) error {
 // and caused Claude processes to become orphans when they couldn't shut down in time.
 const processKillGracePeriod = 2 * time.Second
 
+func processExclusionSet(pids []string) map[string]bool {
+	excluded := make(map[string]bool, len(pids))
+	for _, pid := range pids {
+		excluded[pid] = true
+	}
+	return excluded
+}
+
+func processTreeToKill(pid string, excluded map[string]bool) []string {
+	descendants := getAllDescendants(pid)
+	knownPIDs := make(map[string]bool, len(descendants)+1)
+	knownPIDs[pid] = true
+	for _, descendant := range descendants {
+		knownPIDs[descendant] = true
+	}
+	pgid := getProcessGroupID(pid)
+	if pgid != "" && pgid != "0" && pgid != "1" {
+		descendants = append(descendants, collectReparentedGroupMembers(pgid, knownPIDs)...)
+	}
+	if len(excluded) == 0 {
+		return descendants
+	}
+	toKill := make(map[string]bool, len(descendants))
+	for _, descendant := range descendants {
+		if !excluded[descendant] {
+			toKill[descendant] = true
+		}
+	}
+	filtered := make([]string, 0, len(toKill))
+	for descendant := range toKill {
+		filtered = append(filtered, descendant)
+	}
+	return filtered
+}
+
+func terminateProcessTree(pid string, excluded map[string]bool) {
+	toKill := processTreeToKill(pid, excluded)
+	for _, descendant := range toKill {
+		_ = exec.Command("kill", "-TERM", descendant).Run()
+	}
+	time.Sleep(processKillGracePeriod)
+	for _, descendant := range toKill {
+		_ = exec.Command("kill", "-KILL", descendant).Run()
+	}
+	if excluded[pid] {
+		return
+	}
+	_ = exec.Command("kill", "-TERM", pid).Run()
+	time.Sleep(processKillGracePeriod)
+	_ = exec.Command("kill", "-KILL", pid).Run()
+}
+
+func killSessionAfterPaneLookupError(t *Tmux, name string, _ error) error {
+	killErr := t.KillSession(name)
+	if killErr == nil || errors.Is(killErr, ErrSessionNotFound) || errors.Is(killErr, ErrNoServer) {
+		return nil
+	}
+	return killErr
+}
+
+func killSessionIgnoringMissing(t *Tmux, name string) error {
+	err := t.KillSession(name)
+	if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrNoServer) {
+		return nil
+	}
+	return err
+}
+
 // KillSessionWithProcesses explicitly kills all processes in a session before terminating it.
 // This prevents orphan processes that survive tmux kill-session due to SIGHUP being ignored.
 //
@@ -453,67 +484,14 @@ const processKillGracePeriod = 2 * time.Second
 //
 // This ensures Claude processes and all their children are properly terminated.
 func (t *Tmux) KillSessionWithProcesses(name string) error {
-	// Get the pane PID
 	pid, err := t.GetPanePID(name)
 	if err != nil {
-		// Session might not exist or server may have already gone away.
-		killErr := t.KillSession(name)
-		if killErr == nil || errors.Is(killErr, ErrSessionNotFound) || errors.Is(killErr, ErrNoServer) {
-			return nil
-		}
-		return killErr
+		return killSessionAfterPaneLookupError(t, name, err)
 	}
-
 	if pid != "" {
-		// Walk the process tree for all descendants (catches processes that
-		// called setsid() and created their own process groups)
-		descendants := getAllDescendants(pid)
-
-		// Build known PID set for group membership verification
-		knownPIDs := make(map[string]bool, len(descendants)+1)
-		knownPIDs[pid] = true
-		for _, d := range descendants {
-			knownPIDs[d] = true
-		}
-
-		// Find reparented processes from our process group. Instead of killing
-		// the entire group blindly with syscall.Kill(-pgid, ...) — which could
-		// hit unrelated processes sharing the same PGID — we enumerate group
-		// members and only include those reparented to init (PPID == 1), which
-		// indicates they were likely children in our tree that outlived their parent.
-		pgid := getProcessGroupID(pid)
-		if pgid != "" && pgid != "0" && pgid != "1" {
-			reparented := collectReparentedGroupMembers(pgid, knownPIDs)
-			descendants = append(descendants, reparented...)
-		}
-
-		// Send SIGTERM to all descendants (deepest first to avoid orphaning)
-		for _, dpid := range descendants {
-			_ = exec.Command("kill", "-TERM", dpid).Run()
-		}
-
-		// Wait for graceful shutdown (2s gives processes time to clean up)
-		time.Sleep(processKillGracePeriod)
-
-		// Send SIGKILL to any remaining descendants
-		for _, dpid := range descendants {
-			_ = exec.Command("kill", "-KILL", dpid).Run()
-		}
-
-		// Kill the pane process itself (may have called setsid() and detached)
-		_ = exec.Command("kill", "-TERM", pid).Run()
-		time.Sleep(processKillGracePeriod)
-		_ = exec.Command("kill", "-KILL", pid).Run()
+		terminateProcessTree(pid, nil)
 	}
-
-	// Kill the tmux session
-	// Ignore missing/dead-server errors - killing the pane process may have
-	// already caused tmux to destroy the session automatically.
-	err = t.KillSession(name)
-	if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrNoServer) {
-		return nil
-	}
-	return err
+	return killSessionIgnoringMissing(t, name)
 }
 
 // KillSessionWithProcessesExcluding is like KillSessionWithProcesses but excludes
@@ -521,91 +499,14 @@ func (t *Tmux) KillSessionWithProcesses(name string) error {
 // the calling process (e.g., gt done) is running inside the session it's terminating.
 // Without exclusion, the caller would be killed before completing the cleanup.
 func (t *Tmux) KillSessionWithProcessesExcluding(name string, excludePIDs []string) error {
-	// Build exclusion set for O(1) lookup
-	exclude := make(map[string]bool)
-	for _, pid := range excludePIDs {
-		exclude[pid] = true
-	}
-
-	// Get the pane PID
 	pid, err := t.GetPanePID(name)
 	if err != nil {
-		// Session might not exist or server may have already gone away.
-		killErr := t.KillSession(name)
-		if killErr == nil || errors.Is(killErr, ErrSessionNotFound) || errors.Is(killErr, ErrNoServer) {
-			return nil
-		}
-		return killErr
+		return killSessionAfterPaneLookupError(t, name, err)
 	}
-
 	if pid != "" {
-		// Get the process group ID
-		pgid := getProcessGroupID(pid)
-
-		// Collect all PIDs to kill (from multiple sources)
-		toKill := make(map[string]bool)
-
-		// 1. Get all descendant PIDs recursively (catches processes that called setsid())
-		descendants := getAllDescendants(pid)
-
-		// Build known PID set for group membership verification
-		knownPIDs := make(map[string]bool, len(descendants)+1)
-		knownPIDs[pid] = true
-		for _, dpid := range descendants {
-			if !exclude[dpid] {
-				toKill[dpid] = true
-			}
-			knownPIDs[dpid] = true
-		}
-
-		// 2. Get verified process group members (only reparented-to-init processes).
-		// Instead of adding ALL group members — which could include unrelated
-		// processes sharing the same PGID — we only add those that were reparented
-		// to init (PPID == 1), indicating they were likely children in our tree.
-		if pgid != "" && pgid != "0" && pgid != "1" {
-			for _, member := range collectReparentedGroupMembers(pgid, knownPIDs) {
-				if !exclude[member] {
-					toKill[member] = true
-				}
-			}
-		}
-
-		// Convert to slice for iteration
-		var killList []string
-		for p := range toKill {
-			killList = append(killList, p)
-		}
-
-		// Send SIGTERM to all non-excluded processes
-		for _, dpid := range killList {
-			_ = exec.Command("kill", "-TERM", dpid).Run()
-		}
-
-		// Wait for graceful shutdown (2s gives processes time to clean up)
-		time.Sleep(processKillGracePeriod)
-
-		// Send SIGKILL to any remaining non-excluded processes
-		for _, dpid := range killList {
-			_ = exec.Command("kill", "-KILL", dpid).Run()
-		}
-
-		// Kill the pane process itself (may have called setsid() and detached)
-		// Only if not excluded
-		if !exclude[pid] {
-			_ = exec.Command("kill", "-TERM", pid).Run()
-			time.Sleep(processKillGracePeriod)
-			_ = exec.Command("kill", "-KILL", pid).Run()
-		}
+		terminateProcessTree(pid, processExclusionSet(excludePIDs))
 	}
-
-	// Kill the tmux session - this will terminate the excluded process too.
-	// Ignore missing/dead-server errors - if we killed all non-excluded
-	// processes, tmux may have already destroyed the session automatically.
-	err = t.KillSession(name)
-	if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrNoServer) {
-		return nil
-	}
-	return err
+	return killSessionIgnoringMissing(t, name)
 }
 
 // collectReparentedGroupMembers returns process group members that have been
@@ -669,56 +570,14 @@ func getAllDescendants(pid string) []string {
 // This ensures Claude processes and all their children are properly terminated
 // before respawning the pane.
 func (t *Tmux) KillPaneProcesses(pane string) error {
-	// Get the pane PID
 	pid, err := t.GetPanePID(pane)
 	if err != nil {
 		return fmt.Errorf("getting pane PID: %w", err)
 	}
-
 	if pid == "" {
 		return fmt.Errorf("pane PID is empty")
 	}
-
-	// Walk the process tree for all descendants (catches processes that
-	// called setsid() and created their own process groups)
-	descendants := getAllDescendants(pid)
-
-	// Build known PID set for group membership verification
-	knownPIDs := make(map[string]bool, len(descendants)+1)
-	knownPIDs[pid] = true
-	for _, d := range descendants {
-		knownPIDs[d] = true
-	}
-
-	// Find reparented processes from our process group. Instead of killing
-	// the entire group blindly with syscall.Kill(-pgid, ...) — which could
-	// hit unrelated processes sharing the same PGID — we enumerate group
-	// members and only include those reparented to init (PPID == 1).
-	pgid := getProcessGroupID(pid)
-	if pgid != "" && pgid != "0" && pgid != "1" {
-		reparented := collectReparentedGroupMembers(pgid, knownPIDs)
-		descendants = append(descendants, reparented...)
-	}
-
-	// Send SIGTERM to all descendants (deepest first to avoid orphaning)
-	for _, dpid := range descendants {
-		_ = exec.Command("kill", "-TERM", dpid).Run()
-	}
-
-	// Wait for graceful shutdown (2s gives processes time to clean up)
-	time.Sleep(processKillGracePeriod)
-
-	// Send SIGKILL to any remaining descendants
-	for _, dpid := range descendants {
-		_ = exec.Command("kill", "-KILL", dpid).Run()
-	}
-
-	// Kill the pane process itself (may have called setsid() and detached,
-	// or may have no children like Claude Code)
-	_ = exec.Command("kill", "-TERM", pid).Run()
-	time.Sleep(processKillGracePeriod)
-	_ = exec.Command("kill", "-KILL", pid).Run()
-
+	terminateProcessTree(pid, nil)
 	return nil
 }
 
@@ -731,73 +590,14 @@ func (t *Tmux) KillPaneProcesses(pane string) error {
 // survive. After this function returns, RespawnPane's -k flag will send SIGHUP to
 // clean up the remaining processes.
 func (t *Tmux) KillPaneProcessesExcluding(pane string, excludePIDs []string) error {
-	// Build exclusion set for O(1) lookup
-	exclude := make(map[string]bool)
-	for _, pid := range excludePIDs {
-		exclude[pid] = true
-	}
-
-	// Get the pane PID
 	pid, err := t.GetPanePID(pane)
 	if err != nil {
 		return fmt.Errorf("getting pane PID: %w", err)
 	}
-
 	if pid == "" {
 		return fmt.Errorf("pane PID is empty")
 	}
-
-	// Get all descendant PIDs recursively (returns deepest-first order)
-	descendants := getAllDescendants(pid)
-
-	// Filter out excluded PIDs
-	var filtered []string
-	for _, dpid := range descendants {
-		if !exclude[dpid] {
-			filtered = append(filtered, dpid)
-		}
-	}
-
-	// Build known PID set for group membership verification
-	knownPIDs := make(map[string]bool, len(descendants)+1)
-	knownPIDs[pid] = true
-	for _, d := range descendants {
-		knownPIDs[d] = true
-	}
-
-	// Find reparented processes from our process group. Instead of killing
-	// the entire group blindly with syscall.Kill(-pgid, ...) — which could
-	// hit unrelated processes sharing the same PGID — we enumerate group
-	// members and only include those reparented to init (PPID == 1).
-	pgid := getProcessGroupID(pid)
-	if pgid != "" && pgid != "0" && pgid != "1" {
-		for _, member := range collectReparentedGroupMembers(pgid, knownPIDs) {
-			if !exclude[member] {
-				filtered = append(filtered, member)
-			}
-		}
-	}
-
-	// Send SIGTERM to all non-excluded descendants (deepest first to avoid orphaning)
-	for _, dpid := range filtered {
-		_ = exec.Command("kill", "-TERM", dpid).Run()
-	}
-
-	// Wait for graceful shutdown (2s gives processes time to clean up)
-	time.Sleep(processKillGracePeriod)
-
-	// Send SIGKILL to any remaining non-excluded descendants
-	for _, dpid := range filtered {
-		_ = exec.Command("kill", "-KILL", dpid).Run()
-	}
-
-	// Kill the pane process itself only if not excluded
-	if !exclude[pid] {
-		_ = exec.Command("kill", "-TERM", pid).Run()
-		time.Sleep(processKillGracePeriod)
-		_ = exec.Command("kill", "-KILL", pid).Run()
-	}
-
+	terminateProcessTree(pid, processExclusionSet(excludePIDs))
 	return nil
 }
 
@@ -903,7 +703,7 @@ func (t *Tmux) GetSessionSet() (*SessionSet, error) {
 	}
 
 	// Parse directly without intermediate slice allocation
-	for len(out) > 0 {
+	for out != "" {
 		idx := strings.IndexByte(out, '\n')
 		var line string
 		if idx >= 0 {
@@ -1118,121 +918,6 @@ func (t *Tmux) providerEnv(target string) string {
 	return strings.TrimSpace(provider)
 }
 
-func (t *Tmux) requiresHiddenAttachedInterrupt(target string) bool {
-	switch t.providerEnv(target) {
-	case "gemini":
-		return true
-	case "":
-		return t.targetLooksLikeProvider(target, "gemini")
-	default:
-		return false
-	}
-}
-
-func (t *Tmux) ensureHiddenAttachedClient(target string) error {
-	if t.IsSessionAttached(target) {
-		return nil
-	}
-
-	t.hiddenAttachMu.Lock()
-	if client := t.hiddenAttachClients[target]; client != nil {
-		t.hiddenAttachMu.Unlock()
-		return t.waitForHiddenAttachReady(target, client)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), hiddenAttachMaxLifetime)
-	cmdArgs := []string{"-u"}
-	if t.cfg.SocketName != "" {
-		cmdArgs = append(cmdArgs, "-L", t.cfg.SocketName)
-	}
-	cmdArgs = append(cmdArgs, "attach-session", "-t", target)
-	cmd := exec.CommandContext(ctx, "script", hiddenAttachScriptArgs(goruntime.GOOS, cmdArgs)...)
-	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		t.hiddenAttachMu.Unlock()
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		cancel()
-		t.hiddenAttachMu.Unlock()
-		return err
-	}
-	client := &hiddenAttachClient{
-		cancel: cancel,
-		done:   make(chan error, 1),
-		stdin:  stdin,
-	}
-	if t.hiddenAttachClients == nil {
-		t.hiddenAttachClients = make(map[string]*hiddenAttachClient)
-	}
-	t.hiddenAttachClients[target] = client
-	t.hiddenAttachMu.Unlock()
-
-	go func() {
-		err := cmd.Wait()
-		_ = stdin.Close()
-		client.done <- err
-		close(client.done)
-		t.clearHiddenAttachClient(target, client)
-	}()
-
-	if err := t.waitForHiddenAttachReady(target, client); err != nil {
-		t.CloseHiddenAttachClient(target)
-		return err
-	}
-	return nil
-}
-
-func hiddenAttachScriptArgs(goos string, tmuxArgs []string) []string {
-	if goos == "darwin" {
-		args := []string{"-q", "/dev/null", "tmux"}
-		return append(args, tmuxArgs...)
-	}
-	return []string{"-qfc", "tmux " + shellquote.Join(tmuxArgs), "/dev/null"}
-}
-
-func (t *Tmux) hiddenAttachClient(target string) *hiddenAttachClient {
-	t.hiddenAttachMu.Lock()
-	defer t.hiddenAttachMu.Unlock()
-	return t.hiddenAttachClients[target]
-}
-
-func (t *Tmux) waitForHiddenAttachReady(target string, client *hiddenAttachClient) error {
-	deadline := time.Now().Add(hiddenAttachReadyTimeout)
-	for time.Now().Before(deadline) {
-		if t.IsSessionAttached(target) {
-			return nil
-		}
-		select {
-		case err, ok := <-client.done:
-			if !ok {
-				return fmt.Errorf("hidden tmux client exited before attaching")
-			}
-			if err != nil {
-				return fmt.Errorf("hidden tmux client exited before attaching: %w", err)
-			}
-			return fmt.Errorf("hidden tmux client exited before attaching")
-		default:
-		}
-		time.Sleep(hiddenAttachPollInterval)
-	}
-	return fmt.Errorf("timed out waiting for hidden tmux client to attach")
-}
-
-func (t *Tmux) clearHiddenAttachClient(target string, client *hiddenAttachClient) {
-	t.hiddenAttachMu.Lock()
-	defer t.hiddenAttachMu.Unlock()
-	if existing := t.hiddenAttachClients[target]; existing == client {
-		delete(t.hiddenAttachClients, target)
-	}
-}
-
 // CloseHiddenAttachClient tears down the short-lived hidden client used to
 // make detached Gemini Ctrl-C interrupts behave like a real attached terminal.
 func (t *Tmux) CloseHiddenAttachClient(target string) {
@@ -1250,73 +935,6 @@ func (t *Tmux) CloseHiddenAttachClient(target string) {
 	case <-client.done:
 	case <-time.After(500 * time.Millisecond):
 	}
-}
-
-func (c *hiddenAttachClient) write(input []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err := c.stdin.Write(input)
-	return err
-}
-
-func hiddenAttachedKeyBytes(key string) ([]byte, bool) {
-	switch strings.TrimSpace(key) {
-	case "C-c":
-		return []byte{0x03}, true
-	case "C-u":
-		return []byte{0x15}, true
-	case "Enter":
-		return []byte{'\r'}, true
-	case "Escape":
-		return []byte{0x1b}, true
-	case "Up":
-		return []byte{0x1b, '[', 'A'}, true
-	case "Down":
-		return []byte{0x1b, '[', 'B'}, true
-	case "Right":
-		return []byte{0x1b, '[', 'C'}, true
-	case "Left":
-		return []byte{0x1b, '[', 'D'}, true
-	default:
-		return nil, false
-	}
-}
-
-func (t *Tmux) sendHiddenAttachedKeys(target string, keys ...string) (bool, error) {
-	client := t.hiddenAttachClient(target)
-	if client == nil {
-		return false, nil
-	}
-	for _, key := range keys {
-		seq, ok := hiddenAttachedKeyBytes(key)
-		if !ok {
-			return false, nil
-		}
-		if err := client.write(seq); err != nil {
-			return true, err
-		}
-	}
-	return true, nil
-}
-
-func (t *Tmux) sendHiddenAttachedText(target, text string) (bool, error) {
-	client := t.hiddenAttachClient(target)
-	if client == nil {
-		return false, nil
-	}
-	if text == "" {
-		return true, nil
-	}
-	if err := client.write([]byte(text)); err != nil {
-		return true, err
-	}
-	if t.cfg.DebounceMs > 0 {
-		time.Sleep(time.Duration(t.cfg.DebounceMs) * time.Millisecond)
-	}
-	if err := client.write([]byte{'\r'}); err != nil {
-		return true, err
-	}
-	return true, nil
 }
 
 // isTransientSendKeysError returns true if the error from tmux send-keys is
@@ -1478,6 +1096,69 @@ func submitVerifyEligibleFamily(family string) bool {
 	return false
 }
 
+func (t *Tmux) nudgeTarget(session string) string {
+	if agentPane, err := t.FindAgentPane(session); err == nil && agentPane != "" {
+		return agentPane
+	}
+	return session
+}
+
+func (t *Tmux) prepareNudge(session, target, message string) error {
+	if _, err := t.run("send-keys", "-t", target, "C-u"); err != nil {
+		return err
+	}
+	time.Sleep(nudgeClearSettle)
+	if err := t.sendKeysLiteralWithRetry(target, message, t.cfg.NudgeReadyTimeout); err != nil {
+		return err
+	}
+	time.Sleep(500 * time.Millisecond)
+	if t.shouldSendEscapeBeforeEnter(target) {
+		_, _ = t.run("send-keys", "-t", target, "Escape")
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.WakePaneIfDetached(session)
+	return nil
+}
+
+func (t *Tmux) submitNudgeEnter(session, target string) error {
+	sendEnter := func() error {
+		_, err := t.run("send-keys", "-t", target, "Enter")
+		return err
+	}
+	wake := func() { t.WakePaneIfDetached(session) }
+	if t.submitVerifyEligible(target) {
+		return t.submitVerifiedNudge(session, target, sendEnter, wake)
+	}
+	return submitBestEffortNudge(sendEnter, wake)
+}
+
+func (t *Tmux) submitVerifiedNudge(session, target string, sendEnter func() error, wake func()) error {
+	confirmed, err := submitEnterAndConfirm(sendEnter, wake, func() (bool, error) { return t.paneBusy(target) }, time.Sleep)
+	if err != nil {
+		return fmt.Errorf("failed to send Enter: %w", err)
+	}
+	if !confirmed {
+		return fmt.Errorf("%w: session %q", ErrNudgeSubmitUnconfirmed, session)
+	}
+	return nil
+}
+
+func submitBestEffortNudge(sendEnter func() error, wake func()) error {
+	var lastErr error
+	for attempt := 0; attempt < submitEnterMaxSends; attempt++ {
+		if attempt > 0 {
+			time.Sleep(submitReEnterBackoff)
+		}
+		if err := sendEnter(); err != nil {
+			lastErr = err
+			continue
+		}
+		wake()
+		return nil
+	}
+	return fmt.Errorf("failed to send Enter after %d attempts: %w", submitEnterMaxSends, lastErr)
+}
+
 // NudgeSession sends a message to a Claude Code session reliably.
 // This is the canonical way to send messages to Claude sessions.
 // Uses: clear pending input + literal mode + 500ms debounce + separate Enter.
@@ -1494,88 +1175,16 @@ func submitVerifyEligibleFamily(family string) bool {
 // queue up and execute one at a time. This prevents garbled input when
 // SessionStart hooks and nudges arrive simultaneously.
 func (t *Tmux) NudgeSession(session, message string) error {
-	// Serialize nudges to this session to prevent interleaving.
-	// Use a timed lock to avoid permanent blocking if a previous nudge hung.
 	if !acquireNudgeLock(session, t.cfg.NudgeLockTimeout) {
 		return fmt.Errorf("nudge lock timeout for session %q: previous nudge may be hung", session)
 	}
 	defer releaseNudgeLock(session)
 
-	// Resolve the correct target: in multi-pane sessions, find the pane
-	// running the agent rather than sending to the focused pane.
-	target := session
-	if agentPane, err := t.FindAgentPane(session); err == nil && agentPane != "" {
-		target = agentPane
-	}
-
-	// 1. Clear any pending input already sitting on the line before pasting,
-	// mirroring SendKeysReplace (send-keys C-u). Without this, an earlier
-	// nudge's undelivered draft — e.g. a lost submit Enter — stays in the
-	// input box, and this paste concatenates on top of it.
-	if _, err := t.run("send-keys", "-t", target, "C-u"); err != nil {
+	target := t.nudgeTarget(session)
+	if err := t.prepareNudge(session, target, message); err != nil {
 		return err
 	}
-	time.Sleep(nudgeClearSettle)
-
-	// 2. Send text in literal mode with retry on transient errors
-	if err := t.sendKeysLiteralWithRetry(target, message, t.cfg.NudgeReadyTimeout); err != nil {
-		return err
-	}
-
-	// 3. Wait 500ms for paste to complete (tested, required)
-	time.Sleep(500 * time.Millisecond)
-
-	// 4. Send Escape only for TUIs where it's an insert-mode escape, not a
-	// semantic input key. Claude, Codex, and Gemini all treat Escape as a
-	// semantic control key in some busy states, so default submit must not
-	// synthesize it for them.
-	if t.shouldSendEscapeBeforeEnter(target) {
-		// See: https://github.com/anthropics/gastown/issues/307
-		_, _ = t.run("send-keys", "-t", target, "Escape")
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	// 5. Wake detached panes before Enter. Some TUIs accept pasted input while
-	// detached but drop the submit key until a terminal resize wakes their loop.
-	t.WakePaneIfDetached(session)
-
-	// 6. Send Enter and, for providers with a reliable busy indicator, confirm
-	// the draft actually submitted — re-sending Enter only while the pane stays
-	// idle. A lost submit is the "drafted but not submitted" stall; confirming
-	// here fails closed instead of reporting a silent success.
-	sendEnter := func() error {
-		_, err := t.run("send-keys", "-t", target, "Enter")
-		return err
-	}
-	wake := func() { t.WakePaneIfDetached(session) }
-	if t.submitVerifyEligible(target) {
-		confirmed, err := submitEnterAndConfirm(sendEnter, wake, func() (bool, error) { return t.paneBusy(target) }, time.Sleep)
-		if err != nil {
-			return fmt.Errorf("failed to send Enter: %w", err)
-		}
-		if !confirmed {
-			// Do NOT collapse this to nil: a caller that treats nil as "clean
-			// delivery" would ack a queued nudge for a message that may still
-			// be sitting drafted-but-unsubmitted in the pane.
-			return fmt.Errorf("%w: session %q", ErrNudgeSubmitUnconfirmed, session)
-		}
-		return nil
-	}
-	// Fallback: best-effort delivery for providers without a reliable busy signal.
-	var lastErr error
-	for attempt := 0; attempt < submitEnterMaxSends; attempt++ {
-		if attempt > 0 {
-			time.Sleep(submitReEnterBackoff)
-		}
-		if err := sendEnter(); err != nil {
-			lastErr = err
-			continue
-		}
-		// 7. Wake again so the submitted turn is processed promptly.
-		wake()
-		return nil
-	}
-	return fmt.Errorf("failed to send Enter after %d attempts: %w", submitEnterMaxSends, lastErr)
+	return t.submitNudgeEnter(session, target)
 }
 
 // NudgePane sends a message to a specific pane reliably.
@@ -1736,36 +1345,32 @@ func (t *Tmux) FindAgentPane(session string) (string, error) {
 
 	// Check each pane for agent process
 	for _, line := range lines {
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) < 3 {
-			continue
-		}
-		paneID := parts[0]
-		paneCmd := parts[1]
-		panePID := parts[2]
-
-		// Direct command match
-		for _, name := range processNames {
-			if paneCmd == name {
-				return paneID, nil
-			}
-		}
-
-		// Shell with agent descendant
-		for _, shell := range supportedShells {
-			if paneCmd == shell && hasDescendantWithNames(panePID, processNames, 0) {
-				return paneID, nil
-			}
-		}
-
-		// Version-as-argv[0] (e.g., "2.1.30") — check real binary name
-		if processMatchesNames(panePID, processNames) {
+		paneID, found := agentPaneInLine(line, processNames)
+		if found {
 			return paneID, nil
 		}
 	}
 
 	// No agent pane found
 	return "", nil
+}
+
+func agentPaneInLine(line string, processNames []string) (string, bool) {
+	parts := strings.SplitN(line, "\t", 3)
+	if len(parts) < 3 {
+		return "", false
+	}
+	paneID, paneCmd, panePID := parts[0], parts[1], parts[2]
+	if paneCommandMatches(paneCmd, processNames) {
+		return paneID, true
+	}
+	if isSupportedShell(paneCmd) && hasDescendantWithNames(panePID, processNames, 0) {
+		return paneID, true
+	}
+	if processMatchesNames(panePID, processNames) {
+		return paneID, true
+	}
+	return "", false
 }
 
 // GetPaneID returns the pane identifier for a session's first pane.
@@ -1975,79 +1580,79 @@ func (t *Tmux) CheckSessionHealth(session string, maxInactivity time.Duration) Z
 // processMatchesNames checks if a process's binary name matches any of the given names.
 // Uses ps to get the actual command name from the process's executable path.
 // This handles cases where argv[0] is modified (e.g., Claude showing version "2.1.30").
-func processMatchesNames(pid string, names []string) bool {
-	if len(names) == 0 {
-		return false
-	}
+func processNameSet(names []string) map[string]struct{} {
 	nameSet := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		nameSet[name] = struct{}{}
 	}
+	return nameSet
+}
 
-	// Use ps to get the command name (COMM column gives the executable name)
-	cmd := exec.Command("ps", "-p", pid, "-o", "comm=")
-	out, err := cmd.Output()
+func processCommandOutput(pid, column string) ([]string, bool) {
+	out, err := exec.Command("ps", "-p", pid, "-o", column).Output()
 	if err != nil {
+		return nil, false
+	}
+	return strings.Fields(strings.TrimSpace(string(out))), true
+}
+
+func processNameMatchesCommand(pid string, nameSet map[string]struct{}) bool {
+	fields, ok := processCommandOutput(pid, "comm=")
+	if !ok || len(fields) == 0 {
 		return false
 	}
-	// Get just the base name (in case it's a full path like /Users/.../claude)
-	commPath := strings.TrimSpace(string(out))
-	comm := filepath.Base(commPath)
-	if _, ok := nameSet[comm]; ok {
-		return true
-	}
+	_, matched := nameSet[filepath.Base(fields[0])]
+	return matched
+}
 
-	// Fall back to argv[0] from the full command line. This catches wrapper
-	// scripts launched as "/path/to/codex" where COMM may report "bash" or
-	// another interpreter instead of the provider name.
-	cmd = exec.Command("ps", "-p", pid, "-o", "args=")
-	out, err = cmd.Output()
-	if err != nil {
-		return false
-	}
-	args := strings.Fields(strings.TrimSpace(string(out)))
+func processNameMatchesArgs(args []string, nameSet map[string]struct{}) bool {
 	if len(args) == 0 {
 		return false
 	}
-	argv0 := filepath.Base(args[0])
-	if _, ok := nameSet[argv0]; ok {
+	if _, ok := nameSet[filepath.Base(args[0])]; ok {
 		return true
 	}
+	return processNameMatchesInterpreterArgs(args, nameSet)
+}
 
-	// Wrapper runtimes often execute providers through interpreters such as bun,
-	// node, or npx, leaving the actual provider name only in the first positional
-	// argument. Only check the first non-flag argument after a known interpreter
-	// to avoid false positives (e.g., "vim claude.txt" or "tail -f gemini.log").
-	knownInterpreters := map[string]struct{}{
-		"node": {}, "bun": {}, "npx": {}, "deno": {},
+func processNameMatchesInterpreterArgs(args []string, nameSet map[string]struct{}) bool {
+	knownInterpreters := map[string]struct{}{"node": {}, "bun": {}, "npx": {}, "deno": {}}
+	runnerSubcommands := map[string]struct{}{"run": {}, "exec": {}, "x": {}}
+	if _, ok := knownInterpreters[filepath.Base(args[0])]; !ok {
+		return false
 	}
-	// Runner subcommands (e.g., "bun run gemini") that should be skipped
-	// when scanning for the provider name in positional args.
-	runnerSubcommands := map[string]struct{}{
-		"run": {}, "exec": {}, "x": {},
-	}
-	if _, isInterpreter := knownInterpreters[argv0]; isInterpreter {
-		for _, token := range args[1:] {
-			token = strings.TrimSpace(token)
-			if token == "" || strings.HasPrefix(token, "-") {
-				continue
-			}
-			// Skip known runner subcommands like "run" in "bun run gemini".
-			if _, isRunner := runnerSubcommands[token]; isRunner {
-				continue
-			}
-			base := filepath.Base(token)
-			if _, ok := nameSet[base]; ok {
-				return true
-			}
-			baseNoExt := strings.TrimSuffix(base, filepath.Ext(base))
-			if _, ok := nameSet[baseNoExt]; ok {
-				return true
-			}
-			break // only check the first positional argument
+	for _, token := range args[1:] {
+		token = strings.TrimSpace(token)
+		if token == "" || strings.HasPrefix(token, "-") {
+			continue
 		}
+		if _, ok := runnerSubcommands[token]; ok {
+			continue
+		}
+		return processNameMatchesToken(token, nameSet)
 	}
 	return false
+}
+
+func processNameMatchesToken(token string, nameSet map[string]struct{}) bool {
+	base := filepath.Base(token)
+	if _, ok := nameSet[base]; ok {
+		return true
+	}
+	_, ok := nameSet[strings.TrimSuffix(base, filepath.Ext(base))]
+	return ok
+}
+
+func processMatchesNames(pid string, names []string) bool {
+	if len(names) == 0 {
+		return false
+	}
+	nameSet := processNameSet(names)
+	if processNameMatchesCommand(pid, nameSet) {
+		return true
+	}
+	args, ok := processCommandOutput(pid, "args=")
+	return ok && processNameMatchesArgs(args, nameSet)
 }
 
 // hasDescendantWithNames checks if a process has any descendant (child, grandchild, etc.)
@@ -2296,11 +1901,8 @@ func (t *Tmux) IsRuntimeRunning(session string, processNames []string) bool {
 	if err != nil {
 		return false
 	}
-	// Check direct pane command match
-	for _, name := range processNames {
-		if cmd == name {
-			return true
-		}
+	if paneCommandMatches(cmd, processNames) {
+		return true
 	}
 	// Check for child processes if pane command is a shell or unrecognized.
 	// This handles:
@@ -2310,11 +1912,9 @@ func (t *Tmux) IsRuntimeRunning(session string, processNames []string) bool {
 	if err != nil || pid == "" {
 		return false
 	}
-	// If pane command is a shell, check descendants
-	for _, shell := range supportedShells {
-		if cmd == shell {
-			return hasDescendantWithNames(pid, processNames, 0)
-		}
+	// If pane command is a shell, check descendants.
+	if isSupportedShell(cmd) {
+		return hasDescendantWithNames(pid, processNames, 0)
 	}
 	// If pane command is unrecognized (not in processNames, not a shell),
 	// check if the process ITSELF matches (handles version-as-argv[0] like "2.1.30")
@@ -2324,6 +1924,24 @@ func (t *Tmux) IsRuntimeRunning(session string, processNames []string) bool {
 	}
 	// Finally check descendants as fallback
 	return hasDescendantWithNames(pid, processNames, 0)
+}
+
+func paneCommandMatches(command string, names []string) bool {
+	for _, name := range names {
+		if command == name {
+			return true
+		}
+	}
+	return false
+}
+
+func isSupportedShell(command string) bool {
+	for _, shell := range supportedShells {
+		if command == shell {
+			return true
+		}
+	}
+	return false
 }
 
 // IsAgentAlive checks if an agent is running in the session using agent-agnostic detection.
@@ -2359,43 +1977,44 @@ func (t *Tmux) resolveSessionProcessNames(session string) []string {
 func (t *Tmux) WaitForCommand(ctx context.Context, session string, excludeCommands []string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		cmd, err := t.GetPaneCommand(session)
 		if err != nil {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pollInterval):
+			if err := waitForTmuxPoll(ctx); err != nil {
+				return err
 			}
 			continue
 		}
-		// Check if current command is NOT in the exclude list
-		excluded := false
-		for _, exc := range excludeCommands {
-			if cmd == exc {
-				excluded = true
-				break
-			}
-		}
-		if !excluded {
+		if !commandExcluded(cmd, excludeCommands) || t.IsAgentAlive(session) {
 			return nil
 		}
-		// Fallback: if pane command is still a shell, check whether the
-		// agent is running as a descendant (handles bash-wrapped agents).
-		if t.IsAgentAlive(session) {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
+		if err := waitForTmuxPoll(ctx); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("timeout waiting for command (still running excluded command)")
+}
+
+func commandExcluded(command string, excludedCommands []string) bool {
+	for _, excluded := range excludedCommands {
+		if command == excluded {
+			return true
+		}
+	}
+	return false
+}
+
+func waitForTmuxPoll(ctx context.Context) error {
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // WaitForShellReady polls until the pane is running a shell command.
@@ -2457,61 +2076,76 @@ func matchesPromptPrefix(line, readyPromptPrefix string) bool {
 	return strings.HasPrefix(trimmed, normalizedPrefix) || (prefix != "" && trimmed == prefix)
 }
 
+func waitForRuntimeReadyDelay(ctx context.Context, delay, timeout time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	if delay > timeout {
+		delay = timeout
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
+	}
+}
+
+func (t *Tmux) runtimePromptVisible(session, prefix string) (bool, error) {
+	lines, err := t.CapturePaneLines(session, promptObservationLines)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range lines {
+		if matchesPromptPrefix(line, prefix) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func waitForRuntimeReadyPoll(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(200 * time.Millisecond):
+		return nil
+	}
+}
+
+func (t *Tmux) waitForRuntimePrompt(ctx context.Context, session, prefix string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		visible, err := t.runtimePromptVisible(session, prefix)
+		if err != nil {
+			if err := waitForRuntimeReadyPoll(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if visible {
+			return nil
+		}
+		if err := waitForRuntimeReadyPoll(ctx); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("timeout waiting for runtime prompt")
+}
+
 // WaitForRuntimeReady polls until the agent runtime's ready prompt appears in
 // the pane. Falls back to a fixed delay when prompt detection is unavailable.
 func (t *Tmux) WaitForRuntimeReady(ctx context.Context, session string, rc *RuntimeConfig, timeout time.Duration) error {
 	if rc == nil || rc.Tmux == nil {
 		return nil
 	}
-
 	if rc.Tmux.ReadyPromptPrefix == "" {
-		if rc.Tmux.ReadyDelayMs <= 0 {
-			return nil
-		}
-		// Fallback to fixed delay when prompt detection is unavailable.
-		delay := time.Duration(rc.Tmux.ReadyDelayMs) * time.Millisecond
-		if delay > timeout {
-			delay = timeout
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
-		return nil
+		return waitForRuntimeReadyDelay(ctx, time.Duration(rc.Tmux.ReadyDelayMs)*time.Millisecond, timeout)
 	}
-
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		// Claude-style full-screen UIs often leave the prompt above a footer of
-		// blank lines, so the last 10 lines can miss a perfectly visible prompt.
-		lines, err := t.CapturePaneLines(session, promptObservationLines)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
-			}
-			continue
-		}
-		// Look for runtime prompt indicator at start of line
-		for _, line := range lines {
-			if matchesPromptPrefix(line, rc.Tmux.ReadyPromptPrefix) {
-				return nil
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	return fmt.Errorf("timeout waiting for runtime prompt")
+	return t.waitForRuntimePrompt(ctx, session, rc.Tmux.ReadyPromptPrefix, timeout)
 }
 
 // DefaultReadyPromptPrefix is the Claude Code prompt prefix used for idle detection.
@@ -2536,6 +2170,44 @@ func idlePromptPrefix(configured string) string {
 		return configured
 	}
 	return DefaultReadyPromptPrefix
+}
+
+type idleObservation uint8
+
+const (
+	idleObservationTransient idleObservation = iota
+	idleObservationBusy
+	idleObservationPrompt
+)
+
+func idlePromptVisible(lines []string, promptPrefix, prefix string) bool {
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if matchesPromptPrefix(trimmed, promptPrefix) || (prefix != "" && trimmed == prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Tmux) observeIdle(session, promptPrefix, prefix string) (idleObservation, error) {
+	lines, err := t.CapturePaneLines(session, promptObservationLines)
+	if err != nil {
+		if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrNoServer) {
+			return idleObservationTransient, err
+		}
+		return idleObservationTransient, nil
+	}
+	if paneContainsBusyIndicator(lines) {
+		return idleObservationBusy, nil
+	}
+	if idlePromptVisible(lines, promptPrefix, prefix) {
+		return idleObservationPrompt, nil
+	}
+	return idleObservationBusy, nil
 }
 
 // WaitForIdle polls until the agent appears to be at an idle prompt.
@@ -2564,48 +2236,12 @@ func (t *Tmux) WaitForIdle(ctx context.Context, session string, timeout time.Dur
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		lines, err := t.CapturePaneLines(session, promptObservationLines)
+		observation, err := t.observeIdle(session, promptPrefix, prefix)
 		if err != nil {
-			// Distinguish terminal errors from transient ones.
-			// Session not found or no server means the session is gone —
-			// no point in polling further.
-			if errors.Is(err, ErrSessionNotFound) || errors.Is(err, ErrNoServer) {
-				return err
-			}
-			consecutiveIdle = 0
-			if err := waitForIdlePoll(ctx); err != nil {
-				return err
-			}
-			continue
+			return err
 		}
 
-		// Check for active processing indicator in the status bar.
-		// Claude Code shows "esc to interrupt" while processing — if present,
-		// the agent is busy regardless of whether the prompt is visible.
-		if paneContainsBusyIndicator(lines) {
-			consecutiveIdle = 0
-			if err := waitForIdlePoll(ctx); err != nil {
-				return err
-			}
-			continue
-		}
-
-		// Scan captured lines for the prompt prefix.
-		// Claude Code renders a status bar below the prompt line,
-		// so the prompt may not be the last non-empty line.
-		foundPrompt := false
-		for _, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
-			}
-			if matchesPromptPrefix(trimmed, promptPrefix) || (prefix != "" && trimmed == prefix) {
-				foundPrompt = true
-				break
-			}
-		}
-
-		if foundPrompt {
+		if observation == idleObservationPrompt {
 			consecutiveIdle++
 			if consecutiveIdle >= requiredConsecutive {
 				return nil
@@ -2875,29 +2511,23 @@ func (t *Tmux) SetDynamicStatus(session string) error {
 // ConfigureGasTownSession applies full Gas Town theming to a session.
 // This is a convenience method that applies theme, status format, and dynamic status.
 func (t *Tmux) ConfigureGasTownSession(session string, theme Theme, rig, worker, role string) error {
-	if err := t.ApplyTheme(session, theme); err != nil {
-		return fmt.Errorf("applying theme: %w", err)
+	steps := []struct {
+		name  string
+		apply func() error
+	}{
+		{"applying theme", func() error { return t.ApplyTheme(session, theme) }},
+		{"setting status format", func() error { return t.SetStatusFormat(session, rig, worker, role) }},
+		{"setting dynamic status", func() error { return t.SetDynamicStatus(session) }},
+		{"setting mail click binding", func() error { return t.SetMailClickBinding(session) }},
+		{"setting feed binding", func() error { return t.SetFeedBinding(session) }},
+		{"setting agents binding", func() error { return t.SetAgentsBinding(session) }},
+		{"setting cycle bindings", func() error { return t.SetCycleBindings(session) }},
+		{"enabling mouse mode", func() error { return t.EnableMouseMode(session) }},
 	}
-	if err := t.SetStatusFormat(session, rig, worker, role); err != nil {
-		return fmt.Errorf("setting status format: %w", err)
-	}
-	if err := t.SetDynamicStatus(session); err != nil {
-		return fmt.Errorf("setting dynamic status: %w", err)
-	}
-	if err := t.SetMailClickBinding(session); err != nil {
-		return fmt.Errorf("setting mail click binding: %w", err)
-	}
-	if err := t.SetFeedBinding(session); err != nil {
-		return fmt.Errorf("setting feed binding: %w", err)
-	}
-	if err := t.SetAgentsBinding(session); err != nil {
-		return fmt.Errorf("setting agents binding: %w", err)
-	}
-	if err := t.SetCycleBindings(session); err != nil {
-		return fmt.Errorf("setting cycle bindings: %w", err)
-	}
-	if err := t.EnableMouseMode(session); err != nil {
-		return fmt.Errorf("enabling mouse mode: %w", err)
+	for _, step := range steps {
+		if err := step.apply(); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
 	}
 	return nil
 }
@@ -3028,6 +2658,27 @@ func (t *Tmux) isGTBinding(table, key string) bool {
 	return strings.Contains(output, "if-shell") && strings.Contains(output, "gt ")
 }
 
+func bindingKeyToken(fields []string) (string, bool) {
+	for i, field := range fields {
+		if field == "-T" && i+2 < len(fields) {
+			return fields[i+2], true
+		}
+	}
+	return "", false
+}
+
+func bindingCommand(output, key string) string {
+	idx := strings.Index(output, " "+key+" ")
+	if idx < 0 {
+		return ""
+	}
+	command := strings.TrimSpace(output[idx+len(" "+key+" "):])
+	if command == "" {
+		return ""
+	}
+	return command
+}
+
 // getKeyBinding returns the current tmux command bound to the given key in the
 // specified key table. Returns empty string if no binding exists or if querying
 // fails. This is used to capture user bindings before overwriting them, so the
@@ -3066,31 +2717,11 @@ func (t *Tmux) getKeyBinding(table, key string) string {
 	// We need everything after the key name.
 	// Find the key in the output and take everything after it.
 	fields := strings.Fields(output)
-	keyIdx := -1
-	for i, f := range fields {
-		if f == "-T" && i+2 < len(fields) {
-			// Skip table name, the next field is the key
-			keyIdx = i + 2
-			break
-		}
-	}
-	if keyIdx < 0 || keyIdx >= len(fields)-1 {
+	keyToken, ok := bindingKeyToken(fields)
+	if !ok {
 		return ""
 	}
-
-	// Everything after the key is the command
-	// Rejoin from keyIdx+1 onward, but we need to preserve the original spacing.
-	// Find the key token in the original string and take everything after it.
-	idx := strings.Index(output, " "+fields[keyIdx]+" ")
-	if idx < 0 {
-		return ""
-	}
-	cmd := strings.TrimSpace(output[idx+len(" "+fields[keyIdx]+" "):])
-	if cmd == "" {
-		return ""
-	}
-
-	return cmd
+	return bindingCommand(output, keyToken)
 }
 
 // safePrefixRe matches the character set guaranteed by beadsPrefixRegexp in

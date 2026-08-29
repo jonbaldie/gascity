@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/spf13/cobra"
@@ -54,76 +55,108 @@ func cmdSessionUnpin(args []string, stdout, stderr io.Writer) int {
 	return cmdSessionSetPin(args, false, stdout, stderr)
 }
 
-func cmdSessionSetPin(args []string, pinned bool, stdout, stderr io.Writer) int {
-	action := "unpin"
+type sessionPinContext struct {
+	store   beads.Store
+	city    string
+	cityErr error
+	cfg     *config.City
+}
+
+func sessionPinAction(pinned bool) string {
 	if pinned {
-		action = "pin"
+		return "pin"
 	}
+	return "unpin"
+}
+
+func loadSessionPinContext(action string, stderr io.Writer) (sessionPinContext, int) {
 	store, code := openCityStore(stderr, "gc session "+action)
 	if store == nil {
-		return code
+		return sessionPinContext{}, code
 	}
-
 	cityPath, cityErr := resolveCity()
 	var cfg *config.City
 	if cityErr == nil {
 		cfg, _ = loadCityConfig(cityPath, stderr)
 	}
+	return sessionPinContext{store: store, city: cityPath, cityErr: cityErr, cfg: cfg}, 0
+}
 
-	var (
-		id                 string
-		err                error
-		materializedForPin bool
-	)
-	if pinned {
-		id, err = resolveSessionIDWithConfig(cityPath, cfg, store, args[0])
-		if err != nil {
-			id, err = resolveSessionIDMaterializingNamedWithMetadata(cityPath, cfg, store, args[0], map[string]string{
-				"pin_awake":            "true",
-				"pending_create_claim": "",
-			})
-			materializedForPin = err == nil
-		}
-	} else {
-		id, err = resolveSessionIDWithConfig(cityPath, cfg, store, args[0])
+func resolveSessionPinTarget(ctx sessionPinContext, target string, pinned bool) (string, bool, error) {
+	if !pinned {
+		id, err := resolveSessionIDWithConfig(ctx.city, ctx.cfg, ctx.store, target)
+		return id, false, err
 	}
-	if err != nil {
-		fmt.Fprintf(stderr, "gc session %s: %v\n", action, err) //nolint:errcheck
-		return 1
+	id, err := resolveSessionIDWithConfig(ctx.city, ctx.cfg, ctx.store, target)
+	if err == nil {
+		return id, false, nil
 	}
+	id, err = resolveSessionIDMaterializingNamedWithMetadata(ctx.city, ctx.cfg, ctx.store, target, map[string]string{
+		"pin_awake":            "true",
+		"pending_create_claim": "",
+	})
+	return id, err == nil, err
+}
 
+func validateSessionPinTarget(store beads.Store, id string) (beads.Bead, error) {
 	b, err := store.Get(id)
 	if err != nil {
-		fmt.Fprintf(stderr, "gc session %s: %v\n", action, err) //nolint:errcheck
-		return 1
+		return beads.Bead{}, err
 	}
 	if !session.IsSessionBeadOrRepairable(b) {
-		fmt.Fprintf(stderr, "gc session %s: %s is not a session\n", action, id) //nolint:errcheck
-		return 1
+		return beads.Bead{}, fmt.Errorf("%s is not a session", id)
 	}
 	session.RepairEmptyType(store, &b)
 	if b.Status == "closed" {
-		fmt.Fprintf(stderr, "gc session %s: session %s is closed\n", action, id) //nolint:errcheck
-		return 1
+		return beads.Bead{}, fmt.Errorf("session %s is closed", id)
 	}
+	return b, nil
+}
 
+func updateSessionPinMetadata(store beads.Store, id string, pinned, materialized bool) error {
+	if materialized {
+		return nil
+	}
 	value := ""
 	if pinned {
 		value = "true"
 	}
-	if !materializedForPin {
-		if err := store.SetMetadata(id, "pin_awake", value); err != nil {
-			fmt.Fprintf(stderr, "gc session %s: updating metadata: %v\n", action, err) //nolint:errcheck
-			return 1
-		}
-	}
-	pokeSessionPinController(cityErr, cityPath)
+	return store.SetMetadata(id, "pin_awake", value)
+}
 
+func writeSessionPinConfirmation(stdout io.Writer, id string, pinned bool) {
 	if pinned {
 		fmt.Fprintf(stdout, "Session %s pinned awake.\n", id) //nolint:errcheck
-	} else {
-		fmt.Fprintf(stdout, "Session %s unpinned.\n", id) //nolint:errcheck
+		return
 	}
+	fmt.Fprintf(stdout, "Session %s unpinned.\n", id) //nolint:errcheck
+}
+
+func cmdSessionSetPin(args []string, pinned bool, stdout, stderr io.Writer) int {
+	action := sessionPinAction(pinned)
+	ctx, code := loadSessionPinContext(action, stderr)
+	if ctx.store == nil {
+		return code
+	}
+
+	id, materializedForPin, err := resolveSessionPinTarget(ctx, args[0], pinned)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc session %s: %v\n", action, err) //nolint:errcheck
+		return 1
+	}
+
+	_, err = validateSessionPinTarget(ctx.store, id)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc session %s: %v\n", action, err) //nolint:errcheck
+		return 1
+	}
+	if err := updateSessionPinMetadata(ctx.store, id, pinned, materializedForPin); err != nil {
+		fmt.Fprintf(stderr, "gc session %s: updating metadata: %v\n", action, err) //nolint:errcheck
+		return 1
+	}
+	pokeSessionPinController(ctx.cityErr, ctx.city)
+
+	writeSessionPinConfirmation(stdout, id, pinned)
 	return 0
 }
 

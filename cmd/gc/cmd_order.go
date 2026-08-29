@@ -311,28 +311,7 @@ func doOrderList(aa []orders.Order, stdout io.Writer) int {
 		fmt.Fprintf(stdout, "%-20s %-8s %-12s %-15s %s\n", "NAME", "TYPE", "TRIGGER", "INTERVAL/SCHED", "TARGET") //nolint:errcheck
 	}
 	for _, a := range aa {
-		typ := "formula"
-		if a.IsExec() {
-			typ = "exec"
-		}
-		timing := a.Interval
-		if timing == "" {
-			timing = a.Schedule
-		}
-		if timing == "" {
-			timing = a.On
-		}
-		if timing == "" {
-			timing = "-"
-		}
-		pool := a.Pool
-		if pool == "" {
-			pool = "-"
-		}
-		rig := a.Rig
-		if rig == "" {
-			rig = "-"
-		}
+		typ, timing, pool, rig := orderListFields(a)
 		if hasRig {
 			fmt.Fprintf(stdout, "%-20s %-8s %-12s %-15s %-15s %s\n", a.Name, typ, a.Trigger, timing, rig, pool) //nolint:errcheck
 		} else {
@@ -340,6 +319,33 @@ func doOrderList(aa []orders.Order, stdout io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// orderListFields returns the display values for one order table row.
+func orderListFields(order orders.Order) (string, string, string, string) {
+	typ := "formula"
+	if order.IsExec() {
+		typ = "exec"
+	}
+	timing := order.Interval
+	if timing == "" {
+		timing = order.Schedule
+	}
+	if timing == "" {
+		timing = order.On
+	}
+	if timing == "" {
+		timing = "-"
+	}
+	pool := order.Pool
+	if pool == "" {
+		pool = "-"
+	}
+	rig := order.Rig
+	if rig == "" {
+		rig = "-"
+	}
+	return typ, timing, pool, rig
 }
 
 // anyOrderHasRig returns true if any order in the list has a non-empty Rig.
@@ -371,36 +377,55 @@ func doOrderShow(aa []orders.Order, name, rig string, stdout, stderr io.Writer) 
 	}
 
 	w := func(s string) { fmt.Fprintln(stdout, s) } //nolint:errcheck // best-effort stdout
-	w(fmt.Sprintf("Order:  %s", a.Name))
-	if a.Rig != "" {
-		w(fmt.Sprintf("Rig:         %s", a.Rig))
+	for _, line := range orderShowIdentityLines(a) {
+		w(line)
 	}
-	if a.Description != "" {
-		w(fmt.Sprintf("Description: %s", a.Description))
+	for _, line := range orderShowTriggerLines(a) {
+		w(line)
 	}
-	if a.IsExec() {
-		w(fmt.Sprintf("Exec:        %s", a.Exec))
-	} else {
-		w(fmt.Sprintf("Formula:     %s", a.Formula))
+	for _, line := range orderShowTargetLines(a) {
+		w(line)
 	}
-	w(fmt.Sprintf("Trigger:     %s", a.Trigger))
-	if a.Interval != "" {
-		w(fmt.Sprintf("Interval:    %s", a.Interval))
-	}
-	if a.Schedule != "" {
-		w(fmt.Sprintf("Schedule:    %s", a.Schedule))
-	}
-	if a.Check != "" {
-		w(fmt.Sprintf("Check:       %s", a.Check))
-	}
-	if a.On != "" {
-		w(fmt.Sprintf("On:          %s", a.On))
-	}
-	if a.Pool != "" {
-		w(fmt.Sprintf("Target:      %s", a.Pool))
-	}
-	w(fmt.Sprintf("Source:      %s", a.Source))
 	return 0
+}
+
+func orderShowIdentityLines(order orders.Order) []string {
+	lines := []string{fmt.Sprintf("Order:  %s", order.Name)}
+	if order.Rig != "" {
+		lines = append(lines, fmt.Sprintf("Rig:         %s", order.Rig))
+	}
+	if order.Description != "" {
+		lines = append(lines, fmt.Sprintf("Description: %s", order.Description))
+	}
+	if order.IsExec() {
+		return append(lines, fmt.Sprintf("Exec:        %s", order.Exec))
+	}
+	return append(lines, fmt.Sprintf("Formula:     %s", order.Formula))
+}
+
+func orderShowTriggerLines(order orders.Order) []string {
+	lines := []string{fmt.Sprintf("Trigger:     %s", order.Trigger)}
+	if order.Interval != "" {
+		lines = append(lines, fmt.Sprintf("Interval:    %s", order.Interval))
+	}
+	if order.Schedule != "" {
+		lines = append(lines, fmt.Sprintf("Schedule:    %s", order.Schedule))
+	}
+	if order.Check != "" {
+		lines = append(lines, fmt.Sprintf("Check:       %s", order.Check))
+	}
+	if order.On != "" {
+		lines = append(lines, fmt.Sprintf("On:          %s", order.On))
+	}
+	return lines
+}
+
+func orderShowTargetLines(order orders.Order) []string {
+	lines := make([]string, 0, 2)
+	if order.Pool != "" {
+		lines = append(lines, fmt.Sprintf("Target:      %s", order.Pool))
+	}
+	return append(lines, fmt.Sprintf("Source:      %s", order.Source))
 }
 
 // --- gc order run ---
@@ -451,88 +476,127 @@ func doOrderRun(aa []orders.Order, name, rig, cityPath string, store beads.Store
 		return doOrderRunExec(a, cityPath, cfg, stdout, stderr)
 	}
 
-	// Capture event head before wisp creation (race-free cursor).
-	var headSeq uint64
-	if a.Trigger == "event" && ep != nil {
-		headSeq, _ = ep.LatestSeq()
+	headSeq := orderRunHeadSeq(a, ep)
+	cfg, cityName, ok := loadOrderRunConfig(cityPath, stderr)
+	if !ok {
+		return 1
+	}
+	recipe, ok := compileOrderRunRecipe(a, stderr)
+	if !ok {
+		return 1
+	}
+	pool, ok := resolveOrderRunPool(a, cfg, stderr)
+	if !ok {
+		return 1
+	}
+	decorateOrderRunRecipe(a, recipe, pool, cityPath, cityName, cfg, store, stderr)
+	rootID, ok := instantiateOrderRun(recipe, store, stderr)
+	if !ok {
+		return 1
 	}
 
 	scoped := a.ScopedName()
-	var cfg *config.City
-	var cityName string
-	if citylayout.HasCityConfig(cityPath) || citylayout.HasRuntimeRoot(cityPath) {
-		var err error
-		cfg, err = loadCityConfig(cityPath, stderr)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		cityName = config.EffectiveCityName(cfg, filepath.Base(cityPath))
-	}
-
-	// Compile wisp from formula so graph workflows can be decorated with
-	// routing metadata before instantiation.
-	var searchPaths []string
-	if a.FormulaLayer != "" {
-		searchPaths = []string{a.FormulaLayer}
-	}
-	recipe, err := formula.CompileWithoutRuntimeVarValidation(context.Background(), a.Formula, searchPaths, nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	if err := molecule.ValidateRecipeRuntimeVars(recipe, molecule.Options{}); err != nil {
-		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-
-	var pool string
-	if a.Pool != "" {
-		pool, err = qualifyOrderPool(a, cfg)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-	}
-
-	if a.Pool != "" && cfg != nil {
-		if err := applyGraphRouting(recipe, nil, pool, nil, "", "", "", "", store, cityName, cityPath, cfg); err != nil {
-			fmt.Fprintf(stderr, "gc order run: routing decoration failed: %v\n", err) //nolint:errcheck // best-effort stderr
-		}
-	}
-
-	cookResult, err := molecule.Instantiate(context.Background(), store, recipe, molecule.Options{})
-	if err != nil {
-		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
-		return 1
-	}
-	rootID := cookResult.RootID
-
-	// Track the spawned root in the same store that created it so manual runs
-	// stay provider-aware and do not fall back to ambient bd CLI state.
-	update := beads.UpdateOpts{
-		Labels: []string{"order-run:" + scoped},
-	}
-	if a.Trigger == "event" && ep != nil {
-		update.Labels = append(update.Labels,
-			"order:"+scoped,
-			fmt.Sprintf("seq:%d", headSeq),
-		)
-	}
-	if a.Pool != "" {
-		update.Metadata = map[string]string{"gc.routed_to": pool}
-	}
+	update := orderRunUpdate(a, scoped, headSeq, pool, ep)
 	if err := store.Update(rootID, update); err != nil {
 		fmt.Fprintf(stderr, "gc order run: labeling wisp: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
 
+	printOrderRunResult(stdout, name, rootID, a.Pool != "", pool)
+	return 0
+}
+
+func orderRunHeadSeq(order orders.Order, ep events.Provider) uint64 {
+	if order.Trigger != "event" || ep == nil {
+		return 0
+	}
+	headSeq, _ := ep.LatestSeq()
+	return headSeq
+}
+
+func loadOrderRunConfig(cityPath string, stderr io.Writer) (*config.City, string, bool) {
+	if !citylayout.HasCityConfig(cityPath) && !citylayout.HasRuntimeRoot(cityPath) {
+		return nil, "", true
+	}
+	cfg, err := loadCityConfig(cityPath, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
+		return nil, "", false
+	}
+	return cfg, config.EffectiveCityName(cfg, filepath.Base(cityPath)), true
+}
+
+func compileOrderRunRecipe(order orders.Order, stderr io.Writer) (*formula.Recipe, bool) {
+	var searchPaths []string
+	if order.FormulaLayer != "" {
+		searchPaths = []string{order.FormulaLayer}
+	}
+	recipe, err := formula.CompileWithoutRuntimeVarValidation(context.Background(), order.Formula, searchPaths, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
+		return nil, false
+	}
+	if err := molecule.ValidateRecipeRuntimeVars(recipe, molecule.Options{}); err != nil {
+		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
+		return nil, false
+	}
+	return recipe, true
+}
+
+func resolveOrderRunPool(order orders.Order, cfg *config.City, stderr io.Writer) (string, bool) {
+	if order.Pool == "" {
+		return "", true
+	}
+	pool, err := qualifyOrderPool(order, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	return pool, true
+}
+
+func decorateOrderRunRecipe(order orders.Order, recipe *formula.Recipe, pool, cityPath, cityName string, cfg *config.City, store beads.Store, stderr io.Writer) {
+	if order.Pool == "" || cfg == nil {
+		return
+	}
+	if err := applyGraphRouting(graphRoutingRequest{
+		recipe:   recipe,
+		routedTo: pool,
+		store:    store,
+		cityName: cityName,
+		cityPath: cityPath,
+		cfg:      cfg,
+	}); err != nil {
+		fmt.Fprintf(stderr, "gc order run: routing decoration failed: %v\n", err) //nolint:errcheck // best-effort stderr
+	}
+}
+
+func instantiateOrderRun(recipe *formula.Recipe, store beads.Store, stderr io.Writer) (string, bool) {
+	cookResult, err := molecule.Instantiate(context.Background(), store, recipe, molecule.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "gc order run: %v\n", err) //nolint:errcheck // best-effort stderr
+		return "", false
+	}
+	return cookResult.RootID, true
+}
+
+func orderRunUpdate(order orders.Order, scoped string, headSeq uint64, pool string, ep events.Provider) beads.UpdateOpts {
+	update := beads.UpdateOpts{Labels: []string{"order-run:" + scoped}}
+	if order.Trigger == "event" && ep != nil {
+		update.Labels = append(update.Labels, "order:"+scoped, fmt.Sprintf("seq:%d", headSeq))
+	}
+	if order.Pool != "" {
+		update.Metadata = map[string]string{"gc.routed_to": pool}
+	}
+	return update
+}
+
+func printOrderRunResult(stdout io.Writer, name, rootID string, routed bool, pool string) {
 	fmt.Fprintf(stdout, "Order %q executed: wisp %s", name, rootID) //nolint:errcheck
-	if a.Pool != "" {
+	if routed {
 		fmt.Fprintf(stdout, " → gc.routed_to=%s", pool) //nolint:errcheck
 	}
 	fmt.Fprintln(stdout) //nolint:errcheck
-	return 0
 }
 
 // doOrderRunExec runs an exec order directly via shell.
@@ -647,6 +711,14 @@ func doOrderCheckWithStoresResolver(aa []orders.Order, now time.Time, ep events.
 	return doOrderCheckWithStoresResolverScoped("", nil, aa, now, ep, resolveStores, stdout, stderr)
 }
 
+type orderCheckContext struct {
+	cityPath      string
+	cfg           *config.City
+	now           time.Time
+	ep            events.Provider
+	resolveStores orderStoresResolver
+}
+
 func doOrderCheckWithStoresResolverScoped(cityPath string, cfg *config.City, aa []orders.Order, now time.Time, ep events.Provider, resolveStores orderStoresResolver, stdout, stderr io.Writer) int {
 	if len(aa) == 0 {
 		fmt.Fprintln(stdout, "No orders found.") //nolint:errcheck // best-effort stdout
@@ -654,64 +726,96 @@ func doOrderCheckWithStoresResolverScoped(cityPath string, cfg *config.City, aa 
 	}
 
 	hasRig := anyOrderHasRig(aa)
-	if hasRig {
-		fmt.Fprintf(stdout, "%-20s %-12s %-15s %-5s %s\n", "NAME", "TRIGGER", "RIG", "DUE", "REASON") //nolint:errcheck
-	} else {
-		fmt.Fprintf(stdout, "%-20s %-12s %-5s %s\n", "NAME", "TRIGGER", "DUE", "REASON") //nolint:errcheck
-	}
+	printOrderCheckHeader(stdout, hasRig)
+	ctx := orderCheckContext{cityPath: cityPath, cfg: cfg, now: now, ep: ep, resolveStores: resolveStores}
 	anyDue := false
 	for _, a := range aa {
-		stores, err := resolveStores(a)
+		result, err := ctx.evaluate(a)
 		if err != nil {
-			fmt.Fprintf(stderr, "gc order check: %v\n", err) //nolint:errcheck // best-effort stderr
+			fmt.Fprintln(stderr, err) //nolint:errcheck // best-effort stderr
 			return 1
 		}
-		baseLastRunFn := orders.LastRunAcrossStores(stores...)
-		var lastRunErr error
-		lastRunFn := func(orderName string) (time.Time, error) {
+		if result.Due {
+			anyDue = true
+		}
+		printOrderCheckRow(stdout, a, result, hasRig)
+	}
+
+	return orderCheckExitCode(anyDue)
+}
+
+func (ctx orderCheckContext) evaluate(order orders.Order) (orders.TriggerResult, error) {
+	stores, err := ctx.resolveStores(order)
+	if err != nil {
+		return orders.TriggerResult{}, fmt.Errorf("gc order check: %w", err)
+	}
+	lastRunFn, lastRunErr := orderCheckLastRunFn(stores)
+	cursorFn, err := ctx.cursorFn(order, stores)
+	if err != nil {
+		return orders.TriggerResult{}, err
+	}
+	triggerOpts, err := orderTriggerOptions(ctx.cityPath, ctx.cfg, order)
+	if err != nil {
+		return orders.TriggerResult{}, fmt.Errorf("gc order check: %w", err)
+	}
+	result := orders.CheckTriggerWithOptions(order, ctx.now, lastRunFn, ctx.ep, cursorFn, triggerOpts)
+	if err := lastRunErr(); err != nil {
+		return orders.TriggerResult{}, fmt.Errorf("gc order check: reading last run for %s: %w", order.ScopedName(), err)
+	}
+	return result, nil
+}
+
+func orderCheckLastRunFn(stores []beads.Store) (orders.LastRunFunc, func() error) {
+	baseLastRunFn := orders.LastRunAcrossStores(stores...)
+	var lastRunErr error
+	return func(orderName string) (time.Time, error) {
 			last, err := baseLastRunFn(orderName)
 			if err != nil {
 				lastRunErr = err
 			}
 			return last, err
+		}, func() error {
+			return lastRunErr
 		}
-		cursorFn := orders.CursorAcrossStores(stores...)
-		if a.Trigger == "event" {
-			cursor, err := bdCursorAcrossStores(a.ScopedName(), stores...)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc order check: reading event cursor for %s: %v\n", a.ScopedName(), err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			cursorFn = func(string) uint64 {
-				return cursor
-			}
-		}
-		triggerOpts, err := orderTriggerOptions(cityPath, cfg, a)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc order check: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		result := orders.CheckTriggerWithOptions(a, now, lastRunFn, ep, cursorFn, triggerOpts)
-		if lastRunErr != nil {
-			fmt.Fprintf(stderr, "gc order check: reading last run for %s: %v\n", a.ScopedName(), lastRunErr) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		due := "no"
-		if result.Due {
-			due = "yes"
-			anyDue = true
-		}
-		if hasRig {
-			rig := a.Rig
-			if rig == "" {
-				rig = "-"
-			}
-			fmt.Fprintf(stdout, "%-20s %-12s %-15s %-5s %s\n", a.Name, a.Trigger, rig, due, result.Reason) //nolint:errcheck
-		} else {
-			fmt.Fprintf(stdout, "%-20s %-12s %-5s %s\n", a.Name, a.Trigger, due, result.Reason) //nolint:errcheck
-		}
-	}
+}
 
+func (ctx orderCheckContext) cursorFn(order orders.Order, stores []beads.Store) (orders.CursorFunc, error) {
+	cursorFn := orders.CursorAcrossStores(stores...)
+	if order.Trigger != "event" {
+		return cursorFn, nil
+	}
+	cursor, err := bdCursorAcrossStores(order.ScopedName(), stores...)
+	if err != nil {
+		return nil, fmt.Errorf("gc order check: reading event cursor for %s: %w", order.ScopedName(), err)
+	}
+	return func(string) uint64 { return cursor }, nil
+}
+
+func printOrderCheckHeader(stdout io.Writer, hasRig bool) {
+	if hasRig {
+		fmt.Fprintf(stdout, "%-20s %-12s %-15s %-5s %s\n", "NAME", "TRIGGER", "RIG", "DUE", "REASON") //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(stdout, "%-20s %-12s %-5s %s\n", "NAME", "TRIGGER", "DUE", "REASON") //nolint:errcheck
+}
+
+func printOrderCheckRow(stdout io.Writer, order orders.Order, result orders.TriggerResult, hasRig bool) {
+	due := "no"
+	if result.Due {
+		due = "yes"
+	}
+	if hasRig {
+		rig := order.Rig
+		if rig == "" {
+			rig = "-"
+		}
+		fmt.Fprintf(stdout, "%-20s %-12s %-15s %-5s %s\n", order.Name, order.Trigger, rig, due, result.Reason) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(stdout, "%-20s %-12s %-5s %s\n", order.Name, order.Trigger, due, result.Reason) //nolint:errcheck
+}
+
+func orderCheckExitCode(anyDue bool) int {
 	if anyDue {
 		return 0
 	}
@@ -747,107 +851,142 @@ func doOrderHistoryWithStoreResolver(name, rig string, aa []orders.Order, resolv
 	}, stdout, stderr)
 }
 
+type orderHistoryEntry struct {
+	order     string
+	rig       string
+	id        string
+	createdAt time.Time
+}
+
 func doOrderHistoryWithStoresResolver(name, rig string, aa []orders.Order, resolveStores orderStoresResolver, stdout, stderr io.Writer) int {
-	// Filter orders if name or rig specified.
-	targets := aa
-	if name != "" || rig != "" {
-		targets = nil
-		for _, a := range aa {
-			if name != "" && a.Name != name {
-				continue
-			}
-			if rig != "" && a.Rig != rig {
-				continue
-			}
-			targets = append(targets, a)
-		}
+	targets := filterOrderHistoryTargets(aa, name, rig)
+	entries, ok := collectOrderHistoryEntries(targets, resolveStores, stderr)
+	if !ok {
+		return 1
 	}
-
-	type historyEntry struct {
-		order     string
-		rig       string
-		id        string
-		createdAt time.Time
-	}
-	var entries []historyEntry
-	seenEntries := make(map[string]bool)
-
-	for _, a := range targets {
-		stores, err := resolveStores(a)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc order history: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		label := "order-run:" + a.ScopedName()
-		for i, store := range stores {
-			if store == nil {
-				continue
-			}
-			results, err := store.List(beads.ListQuery{
-				Label:         label,
-				IncludeClosed: true,
-				Sort:          beads.SortCreatedDesc,
-			})
-			if err != nil {
-				fmt.Fprintf(stderr, "gc order history: %v\n", err) //nolint:errcheck // best-effort stderr
-				if i == 0 {
-					return 1
-				}
-				continue
-			}
-			for _, b := range results {
-				key := a.ScopedName() + "\x00" + b.ID + "\x00" + b.CreatedAt.Format(time.RFC3339Nano) + "\x00" + b.Title
-				if seenEntries[key] {
-					continue
-				}
-				seenEntries[key] = true
-				entries = append(entries, historyEntry{
-					order:     a.Name,
-					rig:       a.Rig,
-					id:        b.ID,
-					createdAt: b.CreatedAt,
-				})
-			}
-		}
-	}
-
 	if len(entries) == 0 {
-		if name != "" {
-			fmt.Fprintf(stdout, "No order history for %q.\n", name) //nolint:errcheck
-		} else {
-			fmt.Fprintln(stdout, "No order history.") //nolint:errcheck
-		}
+		printNoOrderHistory(stdout, name)
 		return 0
 	}
-
 	sort.SliceStable(entries, func(i, j int) bool {
 		return entries[i].createdAt.After(entries[j].createdAt)
 	})
-
-	hasRig := false
-	for _, e := range entries {
-		if e.rig != "" {
-			hasRig = true
-			break
-		}
-	}
-
-	if hasRig {
-		fmt.Fprintf(stdout, "%-20s %-15s %-15s %s\n", "ORDER", "RIG", "BEAD", "EXECUTED") //nolint:errcheck
-		for _, e := range entries {
-			rig := e.rig
-			if rig == "" {
-				rig = "-"
-			}
-			fmt.Fprintf(stdout, "%-20s %-15s %-15s %s\n", e.order, rig, e.id, e.createdAt.Format(time.RFC3339)) //nolint:errcheck
-		}
-	} else {
-		fmt.Fprintf(stdout, "%-20s %-15s %s\n", "ORDER", "BEAD", "EXECUTED") //nolint:errcheck
-		for _, e := range entries {
-			fmt.Fprintf(stdout, "%-20s %-15s %s\n", e.order, e.id, e.createdAt.Format(time.RFC3339)) //nolint:errcheck
-		}
-	}
+	printOrderHistoryTable(stdout, entries)
 	return 0
+}
+
+func filterOrderHistoryTargets(aa []orders.Order, name, rig string) []orders.Order {
+	if name == "" && rig == "" {
+		return aa
+	}
+	targets := make([]orders.Order, 0, len(aa))
+	for _, order := range aa {
+		if orderMatchesHistoryFilter(order, name, rig) {
+			targets = append(targets, order)
+		}
+	}
+	return targets
+}
+
+func orderMatchesHistoryFilter(order orders.Order, name, rig string) bool {
+	if name != "" && order.Name != name {
+		return false
+	}
+	return rig == "" || order.Rig == rig
+}
+
+func collectOrderHistoryEntries(targets []orders.Order, resolveStores orderStoresResolver, stderr io.Writer) ([]orderHistoryEntry, bool) {
+	var entries []orderHistoryEntry
+	seenEntries := make(map[string]bool)
+	for _, order := range targets {
+		stores, err := resolveStores(order)
+		if err != nil {
+			fmt.Fprintf(stderr, "gc order history: %v\n", err) //nolint:errcheck // best-effort stderr
+			return nil, false
+		}
+		orderEntries, ok := collectOrderHistoryForOrder(order, stores, seenEntries, stderr)
+		if !ok {
+			return nil, false
+		}
+		entries = append(entries, orderEntries...)
+	}
+	return entries, true
+}
+
+func collectOrderHistoryForOrder(order orders.Order, stores []beads.Store, seenEntries map[string]bool, stderr io.Writer) ([]orderHistoryEntry, bool) {
+	var entries []orderHistoryEntry
+	label := "order-run:" + order.ScopedName()
+	for i, store := range stores {
+		if store == nil {
+			continue
+		}
+		results, err := store.List(beads.ListQuery{Label: label, IncludeClosed: true, Sort: beads.SortCreatedDesc})
+		if err != nil {
+			fmt.Fprintf(stderr, "gc order history: %v\n", err) //nolint:errcheck // best-effort stderr
+			if i == 0 {
+				return nil, false
+			}
+			continue
+		}
+		entries = append(entries, newOrderHistoryEntries(order, results, seenEntries)...)
+	}
+	return entries, true
+}
+
+func newOrderHistoryEntries(order orders.Order, results []beads.Bead, seenEntries map[string]bool) []orderHistoryEntry {
+	entries := make([]orderHistoryEntry, 0, len(results))
+	for _, bead := range results {
+		key := order.ScopedName() + "\x00" + bead.ID + "\x00" + bead.CreatedAt.Format(time.RFC3339Nano) + "\x00" + bead.Title
+		if seenEntries[key] {
+			continue
+		}
+		seenEntries[key] = true
+		entries = append(entries, orderHistoryEntry{order: order.Name, rig: order.Rig, id: bead.ID, createdAt: bead.CreatedAt})
+	}
+	return entries
+}
+
+func printNoOrderHistory(stdout io.Writer, name string) {
+	if name != "" {
+		fmt.Fprintf(stdout, "No order history for %q.\n", name) //nolint:errcheck
+		return
+	}
+	fmt.Fprintln(stdout, "No order history.") //nolint:errcheck
+}
+
+func printOrderHistoryTable(stdout io.Writer, entries []orderHistoryEntry) {
+	if orderHistoryHasRig(entries) {
+		printOrderHistoryWithRig(stdout, entries)
+		return
+	}
+	printOrderHistoryWithoutRig(stdout, entries)
+}
+
+func orderHistoryHasRig(entries []orderHistoryEntry) bool {
+	for _, entry := range entries {
+		if entry.rig != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func printOrderHistoryWithRig(stdout io.Writer, entries []orderHistoryEntry) {
+	fmt.Fprintf(stdout, "%-20s %-15s %-15s %s\n", "ORDER", "RIG", "BEAD", "EXECUTED") //nolint:errcheck
+	for _, entry := range entries {
+		rig := entry.rig
+		if rig == "" {
+			rig = "-"
+		}
+		fmt.Fprintf(stdout, "%-20s %-15s %-15s %s\n", entry.order, rig, entry.id, entry.createdAt.Format(time.RFC3339)) //nolint:errcheck
+	}
+}
+
+func printOrderHistoryWithoutRig(stdout io.Writer, entries []orderHistoryEntry) {
+	fmt.Fprintf(stdout, "%-20s %-15s %s\n", "ORDER", "BEAD", "EXECUTED") //nolint:errcheck
+	for _, entry := range entries {
+		fmt.Fprintf(stdout, "%-20s %-15s %s\n", entry.order, entry.id, entry.createdAt.Format(time.RFC3339)) //nolint:errcheck
+	}
 }
 
 // findOrder looks up an order by name and optional rig.

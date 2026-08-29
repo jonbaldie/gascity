@@ -65,6 +65,7 @@ gc [flags]
 | [gc unregister](#gc-unregister) | Remove a city from the machine-wide supervisor |
 | [gc version](#gc-version) | Print gc version |
 | [gc wait](#gc-wait) | Inspect and manage durable session waits |
+| [gc worktree](#gc-worktree) | Manage cross-rig worktrees (crew pattern) |
 
 ## gc agent
 
@@ -2869,3 +2870,55 @@ Manually mark a wait ready
 ```
 gc wait ready <wait-id>
 ```
+
+## gc worktree
+
+Manage git worktrees for working in other rigs.
+
+```
+gc worktree
+```
+
+| Subcommand | Description |
+|------------|-------------|
+| [gc worktree add](#gc-worktree-add) | Add a cross-rig worktree |
+| [gc worktree list](#gc-worktree-list) | List cross-rig worktrees |
+| [gc worktree remove](#gc-worktree-remove) | Remove a cross-rig worktree |
+
+## gc worktree add
+
+Add a cross-rig worktree
+
+```
+gc worktree add <target-rig> [flags]
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--agent` | string |  | Agent name (defaults to GC_AGENT or GC_ALIAS) |
+| `--source-rig` | string |  | Source rig name (defaults to GC_RIG) |
+
+## gc worktree list
+
+List cross-rig worktrees
+
+```
+gc worktree list [flags]
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--target-rig` | string |  | Filter by target rig |
+
+## gc worktree remove
+
+Remove a cross-rig worktree
+
+```
+gc worktree remove <target-rig> [flags]
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--agent` | string |  | Agent name (defaults to GC_AGENT or GC_ALIAS) |
+| `--source-rig` | string |  | Source rig name (defaults to GC_RIG) |

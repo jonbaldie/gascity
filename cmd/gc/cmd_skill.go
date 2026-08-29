@@ -155,43 +155,50 @@ type visibilityEntry struct {
 }
 
 func resolveVisibilityAgent(cityPath string, cfg *config.City, store beads.Store, agentName, sessionID string) (*config.Agent, error) {
-	switch {
-	case strings.TrimSpace(agentName) != "":
-		resolved, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
-		if !ok {
-			return nil, fmt.Errorf("unknown agent %q", agentName)
-		}
-		template := resolveAgentTemplate(resolved.QualifiedName(), cfg)
-		agent := findAgentByTemplate(cfg, template)
-		if agent == nil {
-			return nil, fmt.Errorf("unknown agent %q", agentName)
-		}
-		return agent, nil
-	case strings.TrimSpace(sessionID) != "":
-		if store == nil {
-			return nil, fmt.Errorf("session store unavailable")
-		}
-		id, err := resolveSessionIDAllowClosedWithConfig(cityPath, cfg, store, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		bead, err := store.Get(id)
-		if err != nil {
-			return nil, fmt.Errorf("loading session %q: %w", sessionID, err)
-		}
-		template := normalizedSessionTemplate(bead, cfg)
-		if template == "" {
-			template = strings.TrimSpace(bead.Metadata["agent_name"])
-		}
-		template = resolveAgentTemplate(template, cfg)
-		agent := findAgentByTemplate(cfg, template)
-		if agent == nil {
-			return nil, fmt.Errorf("session %q maps to unknown agent template %q", sessionID, template)
-		}
-		return agent, nil
-	default:
-		return nil, nil
+	if strings.TrimSpace(agentName) != "" {
+		return resolveVisibilityAgentByName(cfg, agentName)
 	}
+	if strings.TrimSpace(sessionID) != "" {
+		return resolveVisibilityAgentBySession(cityPath, cfg, store, sessionID)
+	}
+	return nil, nil
+}
+
+func resolveVisibilityAgentByName(cfg *config.City, agentName string) (*config.Agent, error) {
+	resolved, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q", agentName)
+	}
+	template := resolveAgentTemplate(resolved.QualifiedName(), cfg)
+	agent := findAgentByTemplate(cfg, template)
+	if agent == nil {
+		return nil, fmt.Errorf("unknown agent %q", agentName)
+	}
+	return agent, nil
+}
+
+func resolveVisibilityAgentBySession(cityPath string, cfg *config.City, store beads.Store, sessionID string) (*config.Agent, error) {
+	if store == nil {
+		return nil, fmt.Errorf("session store unavailable")
+	}
+	id, err := resolveSessionIDAllowClosedWithConfig(cityPath, cfg, store, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	bead, err := store.Get(id)
+	if err != nil {
+		return nil, fmt.Errorf("loading session %q: %w", sessionID, err)
+	}
+	template := normalizedSessionTemplate(bead, cfg)
+	if template == "" {
+		template = strings.TrimSpace(bead.Metadata["agent_name"])
+	}
+	template = resolveAgentTemplate(template, cfg)
+	agent := findAgentByTemplate(cfg, template)
+	if agent == nil {
+		return nil, fmt.Errorf("session %q maps to unknown agent template %q", sessionID, template)
+	}
+	return agent, nil
 }
 
 func agentAssetRoot(cityPath string, agent *config.Agent) string {
@@ -208,39 +215,57 @@ func discoverSkillEntries(root, source string) []visibilityEntry {
 func discoverImportedSkillEntries(catalogs []config.DiscoveredSkillCatalog) []visibilityEntry {
 	var out []visibilityEntry
 	for _, catalog := range catalogs {
-		source := strings.TrimSpace(catalog.BindingName)
-		if source == "" {
-			source = strings.TrimSpace(catalog.PackName)
-		}
-		entries, err := os.ReadDir(catalog.SourceDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			name := entry.Name()
-			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-				continue
-			}
-			skillPath := filepath.Join(catalog.SourceDir, name, "SKILL.md")
-			if info, err := os.Stat(skillPath); err != nil || info.IsDir() {
-				continue
-			}
-			publicName := name
-			if catalog.BindingName != "" {
-				publicName = catalog.BindingName + "." + name
-			}
-			out = append(out, visibilityEntry{
-				Name:   publicName,
-				Source: source,
-				Path:   filepath.ToSlash(skillPath),
-			})
-		}
+		out = append(out, discoverImportedSkillCatalog(catalog)...)
 	}
 	sortVisibilityEntries(out)
 	return out
+}
+
+func discoverImportedSkillCatalog(catalog config.DiscoveredSkillCatalog) []visibilityEntry {
+	entries, err := os.ReadDir(catalog.SourceDir)
+	if err != nil {
+		return nil
+	}
+	source := importedSkillCatalogSource(catalog)
+	var out []visibilityEntry
+	for _, entry := range entries {
+		if skill, ok := importedSkillEntry(catalog, source, entry); ok {
+			out = append(out, skill)
+		}
+	}
+	return out
+}
+
+func importedSkillCatalogSource(catalog config.DiscoveredSkillCatalog) string {
+	source := strings.TrimSpace(catalog.BindingName)
+	if source == "" {
+		source = strings.TrimSpace(catalog.PackName)
+	}
+	return source
+}
+
+func importedSkillEntry(catalog config.DiscoveredSkillCatalog, source string, entry os.DirEntry) (visibilityEntry, bool) {
+	if !entry.IsDir() {
+		return visibilityEntry{}, false
+	}
+	name := entry.Name()
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return visibilityEntry{}, false
+	}
+	skillPath := filepath.Join(catalog.SourceDir, name, "SKILL.md")
+	info, err := os.Stat(skillPath)
+	if err != nil || info.IsDir() {
+		return visibilityEntry{}, false
+	}
+	publicName := name
+	if catalog.BindingName != "" {
+		publicName = catalog.BindingName + "." + name
+	}
+	return visibilityEntry{
+		Name:   publicName,
+		Source: source,
+		Path:   filepath.ToSlash(skillPath),
+	}, true
 }
 
 func discoverAgentSkillEntries(root, agentName, source string) []visibilityEntry {

@@ -27,6 +27,9 @@ type FactoryConfig struct {
 	ResolveSessionRuntime SessionRuntimeResolver
 }
 
+type handleOps struct{ *Factory }
+type transcriptOps struct{ *Factory }
+
 // Factory centralizes worker-boundary object construction for callers such as
 // the API server and gc CLI.
 type Factory struct {
@@ -36,6 +39,8 @@ type Factory struct {
 	searchPaths           []string
 	recorder              events.Recorder
 	resolveSessionRuntime SessionRuntimeResolver
+	handleOps
+	transcriptOps
 }
 
 // NewFactory constructs a Factory backed by a session.Manager configured for
@@ -68,25 +73,28 @@ func newFactory(manager *sessionpkg.Manager, store beads.Store, provider runtime
 	if manager == nil {
 		return nil, fmt.Errorf("%w: manager is required", ErrHandleConfig)
 	}
-	return &Factory{
+	f := &Factory{
 		manager:               manager,
 		store:                 store,
 		provider:              provider,
 		searchPaths:           append([]string(nil), searchPaths...),
 		recorder:              recorder,
 		resolveSessionRuntime: resolveRuntime,
-	}, nil
+	}
+	f.handleOps.Factory = f
+	f.transcriptOps.Factory = f
+	return f, nil
 }
 
 // Catalog returns a worker-owned session catalog backed by the factory's
 // session manager.
-func (f *Factory) Catalog() (*SessionCatalog, error) {
+func (f *handleOps) Catalog() (*SessionCatalog, error) {
 	return NewSessionCatalog(f.manager)
 }
 
 // Session returns a worker-owned session handle backed by the factory's
 // session manager and transcript search paths.
-func (f *Factory) Session(spec SessionSpec) (*SessionHandle, error) {
+func (f *handleOps) Session(spec SessionSpec) (*SessionHandle, error) {
 	return NewSessionHandle(SessionHandleConfig{
 		Manager:     f.manager,
 		SearchPaths: append([]string(nil), f.searchPaths...),
@@ -97,7 +105,7 @@ func (f *Factory) Session(spec SessionSpec) (*SessionHandle, error) {
 
 // SessionByID rebuilds a session-backed worker handle from persisted session
 // metadata and the factory's optional resolved-runtime hook.
-func (f *Factory) SessionByID(id string) (Handle, error) {
+func (f *handleOps) SessionByID(id string) (Handle, error) {
 	info, err := f.manager.Get(id)
 	if err != nil {
 		return nil, err
@@ -140,41 +148,59 @@ func (f *Factory) SessionByID(id string) (Handle, error) {
 
 // HandleForTarget resolves a session target to a session-backed worker when
 // possible, falling back to a runtime-only handle for legacy live sessions.
-func (f *Factory) HandleForTarget(target string, processNames []string) (Handle, error) {
+func (f *handleOps) HandleForTarget(target string, processNames []string) (Handle, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return nil, sessionpkg.ErrSessionNotFound
 	}
-	if f.store != nil {
-		if id, err := sessionpkg.ResolveSessionIDByExactID(f.store, target); err == nil {
-			return f.SessionByID(id)
-		} else if !errors.Is(err, sessionpkg.ErrSessionNotFound) {
-			return nil, err
-		}
-		if id, err := sessionpkg.ResolveSessionID(f.store, target); err == nil {
-			return f.SessionByID(id)
-		} else if !errors.Is(err, sessionpkg.ErrSessionNotFound) {
-			return nil, err
-		}
-		if f.provider != nil {
-			if sessionID, err := f.provider.GetMeta(target, "GC_SESSION_ID"); err == nil && strings.TrimSpace(sessionID) != "" {
-				return f.SessionByID(strings.TrimSpace(sessionID))
-			}
-		}
+	if handle, handled, err := f.handleFromStoredTarget(target); handled {
+		return handle, err
 	}
 	if f.provider == nil {
 		return nil, sessionpkg.ErrSessionNotFound
 	}
+	return f.RuntimeHandle(target, f.runtimeProviderName(target), "", processNames)
+}
+
+func (f *handleOps) handleFromStoredTarget(target string) (Handle, bool, error) {
+	if f.store == nil {
+		return nil, false, nil
+	}
+	if id, err := sessionpkg.ResolveSessionIDByExactID(f.store, target); err == nil {
+		handle, handleErr := f.SessionByID(id)
+		return handle, true, handleErr
+	} else if !errors.Is(err, sessionpkg.ErrSessionNotFound) {
+		return nil, true, err
+	}
+	if id, err := sessionpkg.ResolveSessionID(f.store, target); err == nil {
+		handle, handleErr := f.SessionByID(id)
+		return handle, true, handleErr
+	} else if !errors.Is(err, sessionpkg.ErrSessionNotFound) {
+		return nil, true, err
+	}
+	if f.provider == nil {
+		return nil, false, nil
+	}
+	sessionID, err := f.provider.GetMeta(target, "GC_SESSION_ID")
+	if err != nil || strings.TrimSpace(sessionID) == "" {
+		return nil, false, nil
+	}
+	handle, handleErr := f.SessionByID(strings.TrimSpace(sessionID))
+	return handle, true, handleErr
+}
+
+func (f *handleOps) runtimeProviderName(target string) string {
 	providerName := strings.TrimSpace(target)
-	if liveProvider, err := f.provider.GetMeta(target, "GC_PROVIDER"); err == nil && strings.TrimSpace(liveProvider) != "" {
+	liveProvider, err := f.provider.GetMeta(target, "GC_PROVIDER")
+	if err == nil && strings.TrimSpace(liveProvider) != "" {
 		providerName = strings.TrimSpace(liveProvider)
 	}
-	return f.RuntimeHandle(target, providerName, "", processNames)
+	return providerName
 }
 
 // RuntimeHandle constructs a runtime-only worker handle using the factory's
 // configured provider and recorder.
-func (f *Factory) RuntimeHandle(sessionName, providerName, transport string, processNames []string) (Handle, error) {
+func (f *handleOps) RuntimeHandle(sessionName, providerName, transport string, processNames []string) (Handle, error) {
 	if f.provider == nil {
 		return nil, sessionpkg.ErrSessionNotFound
 	}
@@ -190,44 +216,44 @@ func (f *Factory) RuntimeHandle(sessionName, providerName, transport string, pro
 
 // Adapter returns a transcript adapter configured with the factory's search
 // paths for callers that need transcript reads outside a session handle.
-func (f *Factory) Adapter() SessionLogAdapter {
+func (f *transcriptOps) Adapter() SessionLogAdapter {
 	return SessionLogAdapter{SearchPaths: append([]string(nil), f.searchPaths...)}
 }
 
 // DiscoverTranscript returns the best available transcript path for a worker.
-func (f *Factory) DiscoverTranscript(provider, workDir, gcSessionID string) string {
+func (f *transcriptOps) DiscoverTranscript(provider, workDir, gcSessionID string) string {
 	return f.Adapter().DiscoverTranscript(provider, workDir, gcSessionID)
 }
 
 // DiscoverWorkDirTranscript resolves the best provider-specific transcript for
 // a workdir without requiring a stable session identifier.
-func (f *Factory) DiscoverWorkDirTranscript(provider, workDir string) string {
+func (f *transcriptOps) DiscoverWorkDirTranscript(provider, workDir string) string {
 	return f.Adapter().DiscoverWorkDirTranscript(provider, workDir)
 }
 
 // TailMeta reads model/context metadata from a discovered transcript path.
-func (f *Factory) TailMeta(path string) (*TranscriptTailMeta, error) {
+func (f *transcriptOps) TailMeta(path string) (*TranscriptTailMeta, error) {
 	return f.Adapter().TailMeta(path)
 }
 
 // AgentMappings lists subagent transcript mappings for a parent transcript.
-func (f *Factory) AgentMappings(path string) ([]AgentMapping, error) {
+func (f *transcriptOps) AgentMappings(path string) ([]AgentMapping, error) {
 	return f.Adapter().AgentMappings(path)
 }
 
 // ReadAgentTranscript loads a subagent transcript while preserving raw
 // message fidelity for worker-owned API surfaces.
-func (f *Factory) ReadAgentTranscript(path, agentID string) (*AgentTranscriptResult, error) {
+func (f *transcriptOps) ReadAgentTranscript(path, agentID string) (*AgentTranscriptResult, error) {
 	return f.Adapter().ReadAgentTranscript(path, agentID)
 }
 
 // ReadTranscript loads a provider transcript while preserving raw pagination
 // and message fidelity for worker-owned API/CLI surfaces.
-func (f *Factory) ReadTranscript(req TranscriptRequest) (*TranscriptResult, error) {
+func (f *transcriptOps) ReadTranscript(req TranscriptRequest) (*TranscriptResult, error) {
 	return f.Adapter().ReadTranscript(req)
 }
 
 // LoadHistory loads and normalizes a provider transcript.
-func (f *Factory) LoadHistory(req LoadRequest) (*HistorySnapshot, error) {
+func (f *transcriptOps) LoadHistory(req LoadRequest) (*HistorySnapshot, error) {
 	return f.Adapter().LoadHistory(req)
 }

@@ -36,97 +36,128 @@ func runStage1SkillMaterialization(cityPath string, cfg *config.City, stderr io.
 	if cfg == nil {
 		return nil
 	}
-	catalogs := make(map[string]materialize.CityCatalog)
-	loadCatalog := func(rigName string) materialize.CityCatalog {
-		if cat, ok := catalogs[rigName]; ok {
-			return cat
-		}
-		result := loadSharedSkillCatalogWithFallback(cityPath, cfg, rigName)
-		cat := result.Catalog
-		if result.Err != nil {
-			if stderr != nil {
-				if rigName == "" {
-					fmt.Fprintf(stderr, "gc: stage-1 materialize-skills: load shared skill catalog for city scope: %v\n", result.Err) //nolint:errcheck // best-effort stderr
-				} else {
-					fmt.Fprintf(stderr, "gc: stage-1 materialize-skills: load shared skill catalog for rig %q: %v\n", rigName, result.Err) //nolint:errcheck // best-effort stderr
-				}
-			}
-			if result.Mode == sharedCatalogLoadDirect {
-				cat.Entries = nil
-				cat.Shadowed = nil
-			}
-			catalogs[rigName] = cat
-			return catalogs[rigName]
-		}
-		catalogs[rigName] = cat
-		return cat
+	materializer := stage1SkillMaterializer{
+		cityPath: cityPath,
+		cfg:      cfg,
+		stderr:   stderr,
+		catalogs: make(map[string]materialize.CityCatalog),
 	}
-
 	for i := range cfg.Agents {
-		agent := &cfg.Agents[i]
-		if !canStage1Materialize(cfg.Session.Provider, agent) {
-			continue
-		}
-		provider := effectiveAgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
-		vendor, ok := materialize.VendorSink(provider)
-		if !ok {
-			continue
-		}
-
-		agentCat, lerr := materialize.LoadAgentCatalog(agent.SkillsDir)
-		if lerr != nil {
-			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills for agent %q: LoadAgentCatalog %q: %v\n", //nolint:errcheck // best-effort stderr
-				agent.QualifiedName(), agent.SkillsDir, lerr)
-			// Continue with empty agent catalog rather than skipping the
-			// whole materialization — the shared catalog still delivers.
-			agentCat = materialize.AgentCatalog{}
-		}
-
-		rigName := agentRigScopeName(agent, cfg.Rigs)
-		cityCat := loadCatalog(rigName)
-		desired := materialize.EffectiveSet(cityCat, agentCat)
-
-		// Resolve the agent's scope root to an absolute path. Use the
-		// un-canonicalized form here so the materializer writes into
-		// the operator-intended location (e.g., /city/rigs/fe even
-		// when it's a symlink to /private/city/...). canonicalisation
-		// happens at comparison time inside MaterializeAgent via
-		// EvalSymlinks, so owner-root matching still works.
-		scopeRoot := resolveAgentScopeRoot(agent, cityPath, cfg.Rigs)
-		if !filepath.IsAbs(scopeRoot) {
-			scopeRoot = filepath.Join(cityPath, scopeRoot)
-		}
-		sinkDir := filepath.Join(scopeRoot, vendor)
-
-		owned := append([]string{}, cityCat.OwnedRoots...)
-		if agentCat.OwnedRoot != "" {
-			owned = append(owned, agentCat.OwnedRoot)
-		}
-		if len(desired) == 0 && len(owned) == 0 {
-			continue
-		}
-
-		res, merr := materialize.Run(materialize.Request{
-			SinkDir:     sinkDir,
-			Desired:     desired,
-			OwnedRoots:  owned,
-			LegacyNames: materialize.LegacyStubNames(),
-		})
-		if merr != nil {
-			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills for agent %q at %s: %v\n", //nolint:errcheck // best-effort stderr
-				agent.QualifiedName(), sinkDir, merr)
-			continue
-		}
-		for _, s := range res.Skipped {
-			fmt.Fprintf(stderr, "gc: agent %q skipped skill %q at %s — %s\n", //nolint:errcheck // best-effort stderr
-				agent.QualifiedName(), s.Name, s.Path, s.Reason)
-		}
-		for _, w := range res.Warnings {
-			fmt.Fprintf(stderr, "gc: agent %q stage-1 materialize warning: %s\n", //nolint:errcheck // best-effort stderr
-				agent.QualifiedName(), w)
-		}
+		materializer.materializeAgent(&cfg.Agents[i])
 	}
 	return nil
+}
+
+type stage1SkillMaterializer struct {
+	cityPath string
+	cfg      *config.City
+	stderr   io.Writer
+	catalogs map[string]materialize.CityCatalog
+}
+
+func (m *stage1SkillMaterializer) materializeAgent(agent *config.Agent) {
+	if !canStage1Materialize(m.cfg.Session.Provider, agent) {
+		return
+	}
+	provider := effectiveAgentProviderFamily(agent, m.cfg.Workspace.Provider, m.cfg.Providers)
+	vendor, ok := materialize.VendorSink(provider)
+	if !ok {
+		return
+	}
+
+	agentCat := m.loadAgentCatalog(agent)
+	rigName := agentRigScopeName(agent, m.cfg.Rigs)
+	cityCat := m.loadCatalog(rigName)
+	desired := materialize.EffectiveSet(cityCat, agentCat)
+	sinkDir := m.agentSinkDir(agent, vendor)
+	owned := stage1OwnedRoots(cityCat, agentCat)
+	if len(desired) == 0 && len(owned) == 0 {
+		return
+	}
+
+	res, err := materialize.Run(materialize.Request{
+		SinkDir:     sinkDir,
+		Desired:     desired,
+		OwnedRoots:  owned,
+		LegacyNames: materialize.LegacyStubNames(),
+	})
+	if err != nil {
+		m.logMaterializationError(agent, sinkDir, err)
+		return
+	}
+	m.logMaterializationResult(agent, res)
+}
+
+func (m *stage1SkillMaterializer) loadCatalog(rigName string) materialize.CityCatalog {
+	if cat, ok := m.catalogs[rigName]; ok {
+		return cat
+	}
+	result := loadSharedSkillCatalogWithFallback(m.cityPath, m.cfg, rigName)
+	cat := result.Catalog
+	m.logCatalogError(rigName, result.Err)
+	if result.Err != nil && result.Mode == sharedCatalogLoadDirect {
+		cat.Entries = nil
+		cat.Shadowed = nil
+	}
+	m.catalogs[rigName] = cat
+	return cat
+}
+
+func (m *stage1SkillMaterializer) loadAgentCatalog(agent *config.Agent) materialize.AgentCatalog {
+	cat, err := materialize.LoadAgentCatalog(agent.SkillsDir)
+	if err == nil {
+		return cat
+	}
+	fmt.Fprintf(m.stderr, "gc: stage-1 materialize-skills for agent %q: LoadAgentCatalog %q: %v\n", //nolint:errcheck // best-effort stderr
+		agent.QualifiedName(), agent.SkillsDir, err)
+	// Continue with an empty agent catalog rather than skipping the whole
+	// materialization — the shared catalog still delivers.
+	return materialize.AgentCatalog{}
+}
+
+func (m *stage1SkillMaterializer) logCatalogError(rigName string, err error) {
+	if err == nil || m.stderr == nil {
+		return
+	}
+	if rigName == "" {
+		fmt.Fprintf(m.stderr, "gc: stage-1 materialize-skills: load shared skill catalog for city scope: %v\n", err) //nolint:errcheck // best-effort stderr
+		return
+	}
+	fmt.Fprintf(m.stderr, "gc: stage-1 materialize-skills: load shared skill catalog for rig %q: %v\n", rigName, err) //nolint:errcheck // best-effort stderr
+}
+
+func (m *stage1SkillMaterializer) agentSinkDir(agent *config.Agent, vendor string) string {
+	// Use the un-canonicalized scope root so materialization writes into the
+	// operator-intended location. Canonicalization happens during comparison.
+	scopeRoot := resolveAgentScopeRoot(agent, m.cityPath, m.cfg.Rigs)
+	if !filepath.IsAbs(scopeRoot) {
+		scopeRoot = filepath.Join(m.cityPath, scopeRoot)
+	}
+	return filepath.Join(scopeRoot, vendor)
+}
+
+func stage1OwnedRoots(cityCat materialize.CityCatalog, agentCat materialize.AgentCatalog) []string {
+	owned := append([]string{}, cityCat.OwnedRoots...)
+	if agentCat.OwnedRoot != "" {
+		owned = append(owned, agentCat.OwnedRoot)
+	}
+	return owned
+}
+
+func (m *stage1SkillMaterializer) logMaterializationError(agent *config.Agent, sinkDir string, err error) {
+	fmt.Fprintf(m.stderr, "gc: stage-1 materialize-skills for agent %q at %s: %v\n", //nolint:errcheck // best-effort stderr
+		agent.QualifiedName(), sinkDir, err)
+}
+
+func (m *stage1SkillMaterializer) logMaterializationResult(agent *config.Agent, res materialize.Result) {
+	for _, skipped := range res.Skipped {
+		fmt.Fprintf(m.stderr, "gc: agent %q skipped skill %q at %s — %s\n", //nolint:errcheck // best-effort stderr
+			agent.QualifiedName(), skipped.Name, skipped.Path, skipped.Reason)
+	}
+	for _, warning := range res.Warnings {
+		fmt.Fprintf(m.stderr, "gc: agent %q stage-1 materialize warning: %s\n", //nolint:errcheck // best-effort stderr
+			agent.QualifiedName(), warning)
+	}
 }
 
 // checkSkillCollisions runs the skill-collision validator before

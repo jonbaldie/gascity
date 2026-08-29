@@ -22,52 +22,78 @@ func stageFiles(ctx context.Context, ops k8sOps, podName string, cfg runtime.Con
 		return err
 	}
 
-	// Copy rig work_dir into the pod.
+	podWorkDir := stagedWorkDir(cfg.WorkDir, ctrlCity)
+	stageRigWorkDir(ctx, ops, podName, cfg.WorkDir, ctrlCity, podWorkDir, warn)
+	stagePackOverlays(ctx, ops, podName, cfg.PackOverlayDirs, warn)
+	stageAgentOverlay(ctx, ops, podName, cfg.OverlayDir, warn)
+	stageCopyFiles(ctx, ops, podName, cfg.CopyFiles, warn)
+	mirrorCityRuntime(ctx, ops, podName, cfg.WorkDir, ctrlCity)
+	return signalStageReady(ctx, ops, podName)
+}
+
+func stagedWorkDir(workDir, ctrlCity string) string {
 	podWorkDir := "/workspace"
-	if ctrlCity != "" && cfg.WorkDir != "" && cfg.WorkDir != ctrlCity {
-		if rel, ok := strings.CutPrefix(cfg.WorkDir, ctrlCity+"/"); ok {
-			podWorkDir = "/workspace/" + rel
-		}
+	if ctrlCity == "" || workDir == "" || workDir == ctrlCity {
+		return podWorkDir
 	}
-	if cfg.WorkDir != "" && cfg.WorkDir != ctrlCity {
-		if err := copyDirToPod(ctx, ops, podName, "stage", cfg.WorkDir, podWorkDir); err != nil {
-			fmt.Fprintf(warn, "gc: warning: staging workdir %s to %s: %v\n", cfg.WorkDir, podWorkDir, err) //nolint:errcheck
-		}
+	if rel, ok := strings.CutPrefix(workDir, ctrlCity+"/"); ok {
+		return "/workspace/" + rel
 	}
+	return podWorkDir
+}
 
-	// Copy pack-level overlays (lower priority, merged additively).
-	for _, od := range cfg.PackOverlayDirs {
-		if err := copyDirToPod(ctx, ops, podName, "stage", od, "/workspace"); err != nil {
-			fmt.Fprintf(warn, "gc: warning: staging pack overlay %s: %v\n", od, err) //nolint:errcheck
+func stageRigWorkDir(ctx context.Context, ops k8sOps, podName, workDir, ctrlCity, podWorkDir string, warn io.Writer) {
+	if workDir == "" || workDir == ctrlCity {
+		return
+	}
+	if err := copyDirToPod(ctx, ops, podName, "stage", workDir, podWorkDir); err != nil {
+		fmt.Fprintf(warn, "gc: warning: staging workdir %s to %s: %v\n", workDir, podWorkDir, err) //nolint:errcheck
+	}
+}
+
+func stagePackOverlays(ctx context.Context, ops k8sOps, podName string, overlayDirs []string, warn io.Writer) {
+	for _, overlayDir := range overlayDirs {
+		if err := copyDirToPod(ctx, ops, podName, "stage", overlayDir, "/workspace"); err != nil {
+			fmt.Fprintf(warn, "gc: warning: staging pack overlay %s: %v\n", overlayDir, err) //nolint:errcheck
 		}
 	}
+}
 
-	// Copy agent overlay_dir (highest priority, overwrites on conflict).
-	if cfg.OverlayDir != "" {
-		if err := copyDirToPod(ctx, ops, podName, "stage", cfg.OverlayDir, "/workspace"); err != nil {
-			fmt.Fprintf(warn, "gc: warning: staging overlay %s: %v\n", cfg.OverlayDir, err) //nolint:errcheck
-		}
+func stageAgentOverlay(ctx context.Context, ops k8sOps, podName, overlayDir string, warn io.Writer) {
+	if overlayDir == "" {
+		return
 	}
+	if err := copyDirToPod(ctx, ops, podName, "stage", overlayDir, "/workspace"); err != nil {
+		fmt.Fprintf(warn, "gc: warning: staging overlay %s: %v\n", overlayDir, err) //nolint:errcheck
+	}
+}
 
-	// Copy each copy_files entry.
-	for _, entry := range cfg.CopyFiles {
-		dst := "/workspace"
-		if entry.RelDst != "" {
-			dst = "/workspace/" + entry.RelDst
-		}
+func stageCopyFiles(ctx context.Context, ops k8sOps, podName string, entries []runtime.CopyEntry, warn io.Writer) {
+	for _, entry := range entries {
+		dst := copyEntryDestination(entry)
 		if err := copyToPod(ctx, ops, podName, "stage", entry.Src, dst); err != nil {
 			fmt.Fprintf(warn, "gc: warning: staging copy_file %s → %s: %v\n", entry.Src, dst, err) //nolint:errcheck
 		}
 	}
+}
 
-	// Mirror .gc/ into city volume when GC_CITY differs from work_dir.
-	if ctrlCity != "" && ctrlCity != cfg.WorkDir {
-		_, _ = ops.execInPod(ctx, podName, "stage",
-			[]string{"sh", "-c", "cp -a /workspace/.gc /city-stage/.gc 2>/dev/null || true"}, nil)
+func copyEntryDestination(entry runtime.CopyEntry) string {
+	if entry.RelDst == "" {
+		return "/workspace"
 	}
+	return "/workspace/" + entry.RelDst
+}
 
-	// Signal init container to exit.
-	_, err := ops.execInPod(ctx, podName, "stage",
+func mirrorCityRuntime(ctx context.Context, ops k8sOps, podName, workDir, ctrlCity string) {
+	if ctrlCity == "" || ctrlCity == workDir {
+		return
+	}
+	_, _ = ops.ExecInPod(ctx, podName, "stage",
+		[]string{"sh", "-c", "cp -a /workspace/.gc /city-stage/.gc 2>/dev/null || true"}, nil)
+}
+
+func signalStageReady(ctx context.Context, ops k8sOps, podName string) error {
+	_, err := ops.ExecInPod(ctx, podName, "stage",
 		[]string{"touch", "/workspace/.gc-ready"}, nil)
 	return err
 }
@@ -76,7 +102,7 @@ func stageFiles(ctx context.Context, ops k8sOps, podName string, cfg runtime.Con
 func waitForInitContainer(ctx context.Context, ops k8sOps, podName string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		pod, err := ops.getPod(ctx, podName)
+		pod, err := ops.GetPod(ctx, podName)
 		if err != nil {
 			time.Sleep(time.Second)
 			continue
@@ -104,7 +130,7 @@ func copyDirToPod(ctx context.Context, ops k8sOps, podName, container, srcDir, d
 	}
 
 	// Create destination directory in the pod.
-	_, _ = ops.execInPod(ctx, podName, container,
+	_, _ = ops.ExecInPod(ctx, podName, container,
 		[]string{"mkdir", "-p", dstDir}, nil)
 
 	// Build tar archive of the source directory.
@@ -114,7 +140,7 @@ func copyDirToPod(ctx context.Context, ops k8sOps, podName, container, srcDir, d
 	}
 
 	// Extract in the pod.
-	_, err = ops.execInPod(ctx, podName, container,
+	_, err = ops.ExecInPod(ctx, podName, container,
 		[]string{"tar", "xf", "-", "-C", dstDir}, &buf)
 	return err
 }
@@ -132,14 +158,14 @@ func copyToPod(ctx context.Context, ops k8sOps, podName, container, src, dst str
 
 	// Single file: create parent dir, write via tar.
 	parentDir := filepath.Dir(dst)
-	_, _ = ops.execInPod(ctx, podName, container,
+	_, _ = ops.ExecInPod(ctx, podName, container,
 		[]string{"mkdir", "-p", parentDir}, nil)
 
 	var buf bytes.Buffer
 	if err := tarFile(src, info, filepath.Base(dst), &buf); err != nil {
 		return fmt.Errorf("creating tar of %s: %w", src, err)
 	}
-	_, err = ops.execInPod(ctx, podName, container,
+	_, err = ops.ExecInPod(ctx, podName, container,
 		[]string{"tar", "xf", "-", "-C", parentDir}, &buf)
 	return err
 }
@@ -150,65 +176,74 @@ func tarDir(dir string, w io.Writer) error {
 	defer func() { _ = tw.Close() }()
 
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-
-		// Dereference symlinks: use the resolved path for both stat and open
-		// to avoid TOCTOU issues if the symlink target changes.
-		if info.Mode()&os.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(path)
-			if err != nil {
-				return nil // skip broken symlinks
-			}
-			info, err = os.Stat(resolved)
-			if err != nil {
-				return nil
-			}
-			path = resolved
-		}
-
-		// Skip sockets and other special file types unsupported by tar.
-		if info.Mode()&(os.ModeSocket|os.ModeNamedPipe|os.ModeDevice) != 0 {
-			return nil
-		}
-
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = rel
-		header.Uid = 0
-		header.Gid = 0
-		header.Uname = ""
-		header.Gname = ""
-
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-
-		if info.IsDir() {
-			return nil
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		// Limit copy to declared header size to avoid "write too long" if
-		// the file grew between stat and read (e.g., events.jsonl).
-		_, err = io.CopyN(tw, f, header.Size)
-		return err
+		return writeTarDirEntry(tw, dir, path, info, err)
 	})
+}
+
+func writeTarDirEntry(tw *tar.Writer, root, path string, info os.FileInfo, walkErr error) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." {
+		return err
+	}
+	path, info, skip := resolvedTarEntry(path, info)
+	if skip {
+		return nil
+	}
+	header, err := normalizedTarHeader(info, rel)
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	return writeTarFileContent(tw, path, info, header)
+}
+
+func resolvedTarEntry(path string, info os.FileInfo) (string, os.FileInfo, bool) {
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", nil, true
+		}
+		info, err = os.Stat(resolved)
+		if err != nil {
+			return "", nil, true
+		}
+		path = resolved
+	}
+	if info.Mode()&(os.ModeSocket|os.ModeNamedPipe|os.ModeDevice) != 0 {
+		return "", nil, true
+	}
+	return path, info, false
+}
+
+func normalizedTarHeader(info os.FileInfo, name string) (*tar.Header, error) {
+	header, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return nil, err
+	}
+	header.Name = name
+	header.Uid = 0
+	header.Gid = 0
+	header.Uname = ""
+	header.Gname = ""
+	return header, nil
+}
+
+func writeTarFileContent(tw *tar.Writer, path string, info os.FileInfo, header *tar.Header) error {
+	if info.IsDir() {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, err = io.CopyN(tw, f, header.Size)
+	return err
 }
 
 // tarFile creates a tar archive containing a single file.
@@ -216,15 +251,10 @@ func tarFile(path string, info os.FileInfo, name string, w io.Writer) error {
 	tw := tar.NewWriter(w)
 	defer func() { _ = tw.Close() }()
 
-	header, err := tar.FileInfoHeader(info, "")
+	header, err := normalizedTarHeader(info, name)
 	if err != nil {
 		return err
 	}
-	header.Name = name
-	header.Uid = 0
-	header.Gid = 0
-	header.Uname = ""
-	header.Gname = ""
 
 	if err := tw.WriteHeader(header); err != nil {
 		return err

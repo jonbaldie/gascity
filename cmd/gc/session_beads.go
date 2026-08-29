@@ -97,14 +97,29 @@ func queueMissingResolvedProviderSessionMetadata(existing map[string]string, que
 	if queue == nil || resolved == nil {
 		return
 	}
+	queueMissingResolvedProviderName(existing, queue, resolved)
+	queueMissingResolvedProviderFamily(existing, queue, resolved)
+	queueMissingResolvedProviderAncestor(existing, queue, resolved)
+}
+
+func queueMissingResolvedProviderName(existing map[string]string, queue func(string, string), resolved *config.ResolvedProvider) {
 	name := strings.TrimSpace(resolved.Name)
 	if existing["provider"] == "" && name != "" {
 		queue("provider", name)
 	}
-	if family := resolvedProviderFamilyMetadata(resolved); existing["provider_kind"] == "" && family != "" {
+}
+
+func queueMissingResolvedProviderFamily(existing map[string]string, queue func(string, string), resolved *config.ResolvedProvider) {
+	family := resolvedProviderFamilyMetadata(resolved)
+	if existing["provider_kind"] == "" && family != "" {
 		queue("provider_kind", family)
 	}
-	if ancestor := strings.TrimSpace(resolved.BuiltinAncestor); existing["builtin_ancestor"] == "" && ancestor != "" && ancestor != name {
+}
+
+func queueMissingResolvedProviderAncestor(existing map[string]string, queue func(string, string), resolved *config.ResolvedProvider) {
+	name := strings.TrimSpace(resolved.Name)
+	ancestor := strings.TrimSpace(resolved.BuiltinAncestor)
+	if existing["builtin_ancestor"] == "" && ancestor != "" && ancestor != name {
 		queue("builtin_ancestor", ancestor)
 	}
 }
@@ -147,88 +162,68 @@ func preserveConfiguredNamedSessionBead(b beads.Bead, cfg *config.City, cityName
 	return strings.TrimSpace(b.Metadata["session_name"]) == spec.SessionName
 }
 
-func reopenClosedConfiguredNamedSessionBead(
-	cityPath string,
-	store beads.Store,
-	cfg *config.City,
-	cityName string,
-	identity string,
-	sessionName string,
-	state string,
-	now time.Time,
-	extraMeta map[string]string,
-	stderr io.Writer,
-) (beads.Bead, bool) {
-	if store == nil || cfg == nil {
+type reopenNamedSessionRequest struct {
+	cityPath    string
+	store       beads.Store
+	cfg         *config.City
+	cityName    string
+	identity    string
+	sessionName string
+	state       string
+	now         time.Time
+	extraMeta   map[string]string
+	stderr      io.Writer
+}
+
+func reopenClosedConfiguredNamedSessionBead(req reopenNamedSessionRequest) (beads.Bead, bool) {
+	if req.store == nil || req.cfg == nil {
 		return beads.Bead{}, false
 	}
-	if stderr == nil {
-		stderr = io.Discard
+	if req.stderr == nil {
+		req.stderr = io.Discard
 	}
-	bead, ok, err := session.FindClosedNamedSessionBeadForSessionName(store, identity, sessionName)
+	bead, ok := findClosedNamedSessionForReopen(req)
+	if !ok || !validNamedSessionReopenCandidate(req, bead) {
+		return beads.Bead{}, false
+	}
+	return reopenNamedSessionUnderLock(req, bead)
+}
+
+func findClosedNamedSessionForReopen(req reopenNamedSessionRequest) (beads.Bead, bool) {
+	bead, ok, err := session.FindClosedNamedSessionBeadForSessionName(req.store, req.identity, req.sessionName)
 	if err != nil {
-		fmt.Fprintf(stderr, "session beads: finding closed configured named session %q: %v\n", identity, err) //nolint:errcheck
+		fmt.Fprintf(req.stderr, "session beads: finding closed configured named session %q: %v\n", req.identity, err) //nolint:errcheck
 		return beads.Bead{}, false
 	}
-	if !ok {
-		return beads.Bead{}, false
-	}
+	return bead, ok
+}
+
+func validNamedSessionReopenCandidate(req reopenNamedSessionRequest, bead beads.Bead) bool {
 	// Explicit gc session close retires the canonical identifiers before
 	// closing. In that case, mint a fresh canonical bead instead of reviving
 	// a deliberately retired runtime identity.
 	if strings.TrimSpace(bead.Metadata["session_name"]) == "" {
-		return beads.Bead{}, false
+		return false
 	}
-	if strings.TrimSpace(bead.Metadata["session_name"]) != strings.TrimSpace(sessionName) {
-		return beads.Bead{}, false
+	if strings.TrimSpace(bead.Metadata["session_name"]) != strings.TrimSpace(req.sessionName) {
+		return false
 	}
-	spec, ok := findNamedSessionSpec(cfg, cityName, identity)
-	if !ok || strings.TrimSpace(spec.SessionName) != strings.TrimSpace(sessionName) {
-		return beads.Bead{}, false
+	spec, ok := findNamedSessionSpec(req.cfg, req.cityName, req.identity)
+	if !ok || strings.TrimSpace(spec.SessionName) != strings.TrimSpace(req.sessionName) {
+		return false
 	}
-	var reopened beads.Bead
-	err = session.WithCitySessionIdentifierLocks(cityPath, []string{identity, sessionName}, func() error {
-		if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, identity, bead.ID, identity); err != nil {
-			fmt.Fprintf(stderr, "session beads: alias %q for %s unavailable during reopen: %v\n", identity, identity, err) //nolint:errcheck
-			return nil
-		}
-		if err := session.EnsureSessionNameAvailableWithConfigForOwner(store, cfg, sessionName, bead.ID, identity); err != nil {
-			fmt.Fprintf(stderr, "session beads: session_name %q for %s unavailable during reopen: %v\n", sessionName, identity, err) //nolint:errcheck
-			return nil
-		}
-		open := "open"
-		if err := store.Update(bead.ID, beads.UpdateOpts{Status: &open}); err != nil {
-			fmt.Fprintf(stderr, "session beads: reopening configured named session %q: %v\n", identity, err) //nolint:errcheck
-			return nil
-		}
-		bead.Status = "open"
-		pendingCreateClaim := ""
-		if state != "active" {
-			pendingCreateClaim = "true"
-		}
-		batch := map[string]string{
-			"state":                state,
-			"close_reason":         "",
-			"closed_at":            "",
-			"pending_create_claim": pendingCreateClaim,
-			"synced_at":            now.Format("2006-01-02T15:04:05Z07:00"),
-		}
-		for k, v := range extraMeta {
-			batch[k] = v
-		}
-		if setMetaBatch(store, bead.ID, batch, stderr) == nil {
-			if bead.Metadata == nil {
-				bead.Metadata = make(map[string]string, len(batch))
-			}
-			for k, v := range batch {
-				bead.Metadata[k] = v
-			}
-		}
-		reopened = bead
-		return nil
+	return true
+}
+
+func reopenNamedSessionUnderLock(req reopenNamedSessionRequest, bead beads.Bead) (beads.Bead, bool) {
+	reopened := beads.Bead{}
+	err := session.WithCitySessionIdentifierLocks(req.cityPath, []string{req.identity, req.sessionName}, func() error {
+		var err error
+		reopened, err = reopenNamedSessionLocked(req, bead)
+		return err
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "session beads: locking identifiers for %q reopen: %v\n", identity, err) //nolint:errcheck
+		fmt.Fprintf(req.stderr, "session beads: locking identifiers for %q reopen: %v\n", req.identity, err) //nolint:errcheck
 	}
 	if reopened.ID == "" {
 		return beads.Bead{}, false
@@ -236,21 +231,78 @@ func reopenClosedConfiguredNamedSessionBead(
 	return reopened, true
 }
 
-func retireDuplicateConfiguredNamedSessionBeads(
-	store beads.Store,
-	rigStores map[string]beads.Store,
-	sp runtime.Provider,
-	cfg *config.City,
-	cityName string,
-	openBeads []beads.Bead,
-	bySessionName map[string]beads.Bead,
-	indexBySessionName map[string]int,
-	now time.Time,
-	stderr io.Writer,
-) []beads.Bead {
-	if store == nil || cfg == nil {
+func reopenNamedSessionLocked(req reopenNamedSessionRequest, bead beads.Bead) (beads.Bead, error) {
+	if err := session.EnsureAliasAvailableWithConfigForOwner(req.store, req.cfg, req.identity, bead.ID, req.identity); err != nil {
+		fmt.Fprintf(req.stderr, "session beads: alias %q for %s unavailable during reopen: %v\n", req.identity, req.identity, err) //nolint:errcheck
+		return beads.Bead{}, nil
+	}
+	if err := session.EnsureSessionNameAvailableWithConfigForOwner(req.store, req.cfg, req.sessionName, bead.ID, req.identity); err != nil {
+		fmt.Fprintf(req.stderr, "session beads: session_name %q for %s unavailable during reopen: %v\n", req.sessionName, req.identity, err) //nolint:errcheck
+		return beads.Bead{}, nil
+	}
+	open := "open"
+	if err := req.store.Update(bead.ID, beads.UpdateOpts{Status: &open}); err != nil {
+		fmt.Fprintf(req.stderr, "session beads: reopening configured named session %q: %v\n", req.identity, err) //nolint:errcheck
+		return beads.Bead{}, nil
+	}
+	bead.Status = "open"
+	batch := reopenNamedSessionMetadata(req)
+	if setMetaBatch(req.store, bead.ID, batch, req.stderr) == nil {
+		if bead.Metadata == nil {
+			bead.Metadata = make(map[string]string, len(batch))
+		}
+		for k, v := range batch {
+			bead.Metadata[k] = v
+		}
+	}
+	return bead, nil
+}
+
+func reopenNamedSessionMetadata(req reopenNamedSessionRequest) map[string]string {
+	pendingCreateClaim := ""
+	if req.state != "active" {
+		pendingCreateClaim = "true"
+	}
+	batch := map[string]string{
+		"state":                req.state,
+		"close_reason":         "",
+		"closed_at":            "",
+		"pending_create_claim": pendingCreateClaim,
+		"synced_at":            req.now.Format("2006-01-02T15:04:05Z07:00"),
+	}
+	for k, v := range req.extraMeta {
+		batch[k] = v
+	}
+	return batch
+}
+
+type duplicateSessionRepair struct {
+	store              beads.Store
+	rigStores          map[string]beads.Store
+	sp                 runtime.Provider
+	cfg                *config.City
+	cityName           string
+	bySessionName      map[string]beads.Bead
+	indexBySessionName map[string]int
+	now                time.Time
+	stderr             io.Writer
+}
+
+func retireDuplicateConfiguredNamedSessionBeads(repair duplicateSessionRepair, openBeads []beads.Bead) []beads.Bead {
+	if repair.store == nil || repair.cfg == nil {
 		return openBeads
 	}
+	byIdentity := duplicateNamedSessionIndexes(repair, openBeads)
+	for identity, indexes := range byIdentity {
+		if len(indexes) < 2 {
+			continue
+		}
+		openBeads = repairDuplicateNamedSessionGroup(repair, openBeads, identity, indexes)
+	}
+	return openBeads
+}
+
+func duplicateNamedSessionIndexes(repair duplicateSessionRepair, openBeads []beads.Bead) map[string][]int {
 	byIdentity := make(map[string][]int)
 	for i, b := range openBeads {
 		if b.Status == "closed" || !isNamedSessionBead(b) || !namedSessionContinuityEligible(b) {
@@ -260,92 +312,127 @@ func retireDuplicateConfiguredNamedSessionBeads(
 		if identity == "" {
 			continue
 		}
-		if _, ok := findNamedSessionSpec(cfg, cityName, identity); !ok {
+		if _, ok := findNamedSessionSpec(repair.cfg, repair.cityName, identity); !ok {
 			continue
 		}
 		byIdentity[identity] = append(byIdentity[identity], i)
 	}
-	for identity, indexes := range byIdentity {
-		if len(indexes) < 2 {
+	return byIdentity
+}
+
+func repairDuplicateNamedSessionGroup(repair duplicateSessionRepair, openBeads []beads.Bead, identity string, indexes []int) []beads.Bead {
+	spec, _ := findNamedSessionSpec(repair.cfg, repair.cityName, identity)
+	winner := selectDuplicateNamedSessionWinner(openBeads, indexes, spec.SessionName)
+	winnerSessionName := strings.TrimSpace(openBeads[winner].Metadata["session_name"])
+	for _, idx := range indexes {
+		if idx == winner {
 			continue
 		}
-		spec, _ := findNamedSessionSpec(cfg, cityName, identity)
-		winner := indexes[0]
-		for _, idx := range indexes[1:] {
-			if namedSessionBeadWinsCanonicalRepair(openBeads[idx], openBeads[winner], spec.SessionName) {
-				winner = idx
-			}
+		b, ok := retireDuplicateNamedSession(repair, openBeads[idx], openBeads[winner].ID, identity, winnerSessionName)
+		if !ok {
+			continue
 		}
-		winnerSessionName := strings.TrimSpace(openBeads[winner].Metadata["session_name"])
-		for _, idx := range indexes {
-			if idx == winner {
-				continue
-			}
-			b := openBeads[idx]
-			oldSessionName := strings.TrimSpace(b.Metadata["session_name"])
-			running := false
-			if oldSessionName != "" && oldSessionName != winnerSessionName && sp != nil {
-				running, _ = workerSessionTargetRunningWithConfig("", store, sp, cfg, oldSessionName)
-			}
-			if running {
-				if err := workerKillSessionTargetWithConfig("", store, sp, cfg, oldSessionName); err != nil {
-					fmt.Fprintf(stderr, "session beads: stopping duplicate named session %q: %v\n", oldSessionName, err) //nolint:errcheck
-				}
-			}
-			batch := session.RetireNamedSessionPatch(now, "duplicate-repair", identity)
-			if setMetaBatch(store, b.ID, batch, stderr) != nil {
-				continue
-			}
-			status := "open"
-			if err := store.Update(b.ID, beads.UpdateOpts{Status: &status}); err != nil {
-				fmt.Fprintf(stderr, "session beads: archiving duplicate named session %s: %v\n", b.ID, err) //nolint:errcheck
-				continue
-			}
-			reassignWorkAssignedToRetiredSessionBead(store, rigStores, b, openBeads[winner].ID, stderr)
-			reassignStateAssignedToRetiredSessionBead(store, b.ID, openBeads[winner].ID, now, stderr)
-			if b.Metadata == nil {
-				b.Metadata = make(map[string]string, len(batch))
-			}
-			for k, v := range batch {
-				b.Metadata[k] = v
-			}
-			b.Status = status
-			openBeads[idx] = b
-			if oldSessionName != "" {
-				delete(bySessionName, oldSessionName)
-				delete(indexBySessionName, oldSessionName)
-			}
-		}
-		winnerBead := openBeads[winner]
-		if sn := strings.TrimSpace(winnerBead.Metadata["session_name"]); sn != "" {
-			bySessionName[sn] = winnerBead
-			indexBySessionName[sn] = winner
-		}
+		openBeads[idx] = b
 	}
+	updateDuplicateSessionIndexes(repair, openBeads[winner], winner)
 	return openBeads
 }
 
+func selectDuplicateNamedSessionWinner(openBeads []beads.Bead, indexes []int, canonicalSessionName string) int {
+	winner := indexes[0]
+	for _, idx := range indexes[1:] {
+		if namedSessionBeadWinsCanonicalRepair(openBeads[idx], openBeads[winner], canonicalSessionName) {
+			winner = idx
+		}
+	}
+	return winner
+}
+
+func retireDuplicateNamedSession(repair duplicateSessionRepair, bead beads.Bead, winnerID, identity, winnerSessionName string) (beads.Bead, bool) {
+	oldSessionName := strings.TrimSpace(bead.Metadata["session_name"])
+	stopDuplicateNamedSession(repair, oldSessionName, winnerSessionName)
+	batch := session.RetireNamedSessionPatch(repair.now, "duplicate-repair", identity)
+	if setMetaBatch(repair.store, bead.ID, batch, repair.stderr) != nil {
+		return beads.Bead{}, false
+	}
+	status := "open"
+	if err := repair.store.Update(bead.ID, beads.UpdateOpts{Status: &status}); err != nil {
+		fmt.Fprintf(repair.stderr, "session beads: archiving duplicate named session %s: %v\n", bead.ID, err) //nolint:errcheck
+		return beads.Bead{}, false
+	}
+	reassignWorkAssignedToRetiredSessionBead(repair.store, repair.rigStores, bead, winnerID, repair.stderr)
+	reassignStateAssignedToRetiredSessionBead(repair.store, bead.ID, winnerID, repair.now, repair.stderr)
+	if bead.Metadata == nil {
+		bead.Metadata = make(map[string]string, len(batch))
+	}
+	for k, v := range batch {
+		bead.Metadata[k] = v
+	}
+	bead.Status = status
+	if oldSessionName != "" {
+		delete(repair.bySessionName, oldSessionName)
+		delete(repair.indexBySessionName, oldSessionName)
+	}
+	return bead, true
+}
+
+func stopDuplicateNamedSession(repair duplicateSessionRepair, oldSessionName, winnerSessionName string) {
+	if oldSessionName == "" || oldSessionName == winnerSessionName || repair.sp == nil {
+		return
+	}
+	running, _ := workerSessionTargetRunningWithConfig("", repair.store, repair.sp, repair.cfg, oldSessionName)
+	if !running {
+		return
+	}
+	if err := workerKillSessionTargetWithConfig("", repair.store, repair.sp, repair.cfg, oldSessionName); err != nil {
+		fmt.Fprintf(repair.stderr, "session beads: stopping duplicate named session %q: %v\n", oldSessionName, err) //nolint:errcheck
+	}
+}
+
+func updateDuplicateSessionIndexes(repair duplicateSessionRepair, winner beads.Bead, winnerIndex int) {
+	if sn := strings.TrimSpace(winner.Metadata["session_name"]); sn != "" {
+		repair.bySessionName[sn] = winner
+		repair.indexBySessionName[sn] = winnerIndex
+	}
+}
+
 func namedSessionBeadWinsCanonicalRepair(candidate, incumbent beads.Bead, canonicalSessionName string) bool {
-	cg, cOK := strconv.Atoi(strings.TrimSpace(candidate.Metadata["generation"]))
-	ig, iOK := strconv.Atoi(strings.TrimSpace(incumbent.Metadata["generation"]))
-	if cOK == nil && iOK == nil && cg != ig {
-		return cg > ig
+	if wins, decided := sessionGenerationWins(candidate, incumbent); decided {
+		return wins
 	}
-	if cOK == nil && iOK != nil {
-		return true
-	}
-	if cOK != nil && iOK == nil {
-		return false
-	}
-	cCanonical := strings.TrimSpace(candidate.Metadata["session_name"]) == canonicalSessionName
-	iCanonical := strings.TrimSpace(incumbent.Metadata["session_name"]) == canonicalSessionName
-	if cCanonical != iCanonical {
-		return cCanonical
+	if wins, decided := canonicalSessionNameWins(candidate, incumbent, canonicalSessionName); decided {
+		return wins
 	}
 	if !candidate.CreatedAt.Equal(incumbent.CreatedAt) {
 		return candidate.CreatedAt.After(incumbent.CreatedAt)
 	}
 	return candidate.ID > incumbent.ID
+}
+
+func sessionGenerationWins(candidate, incumbent beads.Bead) (bool, bool) {
+	cg, cErr := strconv.Atoi(strings.TrimSpace(candidate.Metadata["generation"]))
+	ig, iErr := strconv.Atoi(strings.TrimSpace(incumbent.Metadata["generation"]))
+	cOK := cErr == nil
+	iOK := iErr == nil
+	switch {
+	case cOK && iOK && cg != ig:
+		return cg > ig, true
+	case cOK && !iOK:
+		return true, true
+	case !cOK && iOK:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func canonicalSessionNameWins(candidate, incumbent beads.Bead, canonicalSessionName string) (bool, bool) {
+	cCanonical := strings.TrimSpace(candidate.Metadata["session_name"]) == canonicalSessionName
+	iCanonical := strings.TrimSpace(incumbent.Metadata["session_name"]) == canonicalSessionName
+	if cCanonical == iCanonical {
+		return false, false
+	}
+	return cCanonical, true
 }
 
 func retireRemovedConfiguredNamedSessionBead(
@@ -448,43 +535,29 @@ func unclaimWorkAssignedToRetiredSessionBead(
 	}
 	empty := ""
 	open := "open"
-	identifiers := sessionAssignmentIdentifiers(sessionBead)
-	seen := make(map[string]struct{})
-	for storeIndex, ownerStore := range workAssignmentStores(store, rigStores) {
-		for _, status := range []string{"open", "in_progress"} {
-			for _, assignee := range identifiers {
-				work, err := ownerStore.List(beads.ListQuery{Assignee: assignee, Status: status, Live: true})
-				if err != nil {
-					fmt.Fprintf(stderr, "session beads: listing work assigned to retired session %s via %q: %v\n", sessionBead.ID, assignee, err) //nolint:errcheck
-					continue
-				}
-				for _, item := range work {
-					if session.IsSessionBeadOrRepairable(item) {
-						continue
-					}
-					key := strconv.Itoa(storeIndex) + "\x00" + item.ID
-					if _, ok := seen[key]; ok {
-						continue
-					}
-					seen[key] = struct{}{}
-					update := beads.UpdateOpts{Assignee: &empty}
-					// Clearing assignee on an in_progress bead leaves it invisible to
-					// the work_query: Tier 1 needs an assignee match, Tiers 2/3 only
-					// match "ready" status. Reset to "open" so a fresh worker can
-					// re-claim via the routed queue (gc.routed_to + --unassigned).
-					if item.Status == "in_progress" {
-						update.Status = &open
-					}
-					if fallbackRoute != "" && strings.TrimSpace(item.Metadata["gc.routed_to"]) == "" {
-						update.Metadata = map[string]string{"gc.routed_to": fallbackRoute}
-					}
-					if err := ownerStore.Update(item.ID, update); err != nil {
-						fmt.Fprintf(stderr, "session beads: unclaiming work %s assigned to retired session %s: %v\n", item.ID, sessionBead.ID, err) //nolint:errcheck
-					}
-				}
+	scanRetiredSessionWork(retiredSessionWorkScan{
+		store:       store,
+		rigStores:   rigStores,
+		sessionID:   sessionBead.ID,
+		identifiers: sessionAssignmentIdentifiers(sessionBead),
+		stderr:      stderr,
+		onItem: func(ownerStore beads.Store, item beads.Bead) {
+			update := beads.UpdateOpts{Assignee: &empty}
+			// Clearing assignee on an in_progress bead leaves it invisible to
+			// the work_query: Tier 1 needs an assignee match, Tiers 2/3 only
+			// match "ready" status. Reset to "open" so a fresh worker can
+			// re-claim via the routed queue (gc.routed_to + --unassigned).
+			if item.Status == "in_progress" {
+				update.Status = &open
 			}
-		}
-	}
+			if fallbackRoute != "" && strings.TrimSpace(item.Metadata["gc.routed_to"]) == "" {
+				update.Metadata = map[string]string{"gc.routed_to": fallbackRoute}
+			}
+			if err := ownerStore.Update(item.ID, update); err != nil {
+				fmt.Fprintf(stderr, "session beads: unclaiming work %s assigned to retired session %s: %v\n", item.ID, sessionBead.ID, err) //nolint:errcheck
+			}
+		},
+	})
 }
 
 func reassignWorkAssignedToRetiredSessionBead(
@@ -500,17 +573,40 @@ func reassignWorkAssignedToRetiredSessionBead(
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	identifiers := sessionAssignmentIdentifiers(retiredSession)
+	scanRetiredSessionWork(retiredSessionWorkScan{
+		store:       store,
+		rigStores:   rigStores,
+		sessionID:   retiredSession.ID,
+		identifiers: sessionAssignmentIdentifiers(retiredSession),
+		stderr:      stderr,
+		onItem: func(ownerStore beads.Store, item beads.Bead) {
+			if err := ownerStore.Update(item.ID, beads.UpdateOpts{Assignee: &newSessionID}); err != nil {
+				fmt.Fprintf(stderr, "session beads: reassigning work %s from retired session %s to %s: %v\n", item.ID, retiredSession.ID, newSessionID, err) //nolint:errcheck
+			}
+		},
+	})
+}
+
+type retiredSessionWorkScan struct {
+	store       beads.Store
+	rigStores   map[string]beads.Store
+	sessionID   string
+	identifiers []string
+	stderr      io.Writer
+	onItem      func(beads.Store, beads.Bead)
+}
+
+func scanRetiredSessionWork(scan retiredSessionWorkScan) {
 	seen := make(map[string]struct{})
-	for storeIndex, ownerStore := range workAssignmentStores(store, rigStores) {
+	for storeIndex, ownerStore := range workAssignmentStores(scan.store, scan.rigStores) {
 		for _, status := range []string{"open", "in_progress"} {
-			for _, assignee := range identifiers {
-				work, err := ownerStore.List(beads.ListQuery{Assignee: assignee, Status: status, Live: true})
+			for _, assignee := range scan.identifiers {
+				items, err := ownerStore.List(beads.ListQuery{Assignee: assignee, Status: status, Live: true})
 				if err != nil {
-					fmt.Fprintf(stderr, "session beads: listing work assigned to retired session %s via %q: %v\n", retiredSession.ID, assignee, err) //nolint:errcheck
+					fmt.Fprintf(scan.stderr, "session beads: listing work assigned to retired session %s via %q: %v\n", scan.sessionID, assignee, err) //nolint:errcheck
 					continue
 				}
-				for _, item := range work {
+				for _, item := range items {
 					if session.IsSessionBeadOrRepairable(item) {
 						continue
 					}
@@ -519,9 +615,7 @@ func reassignWorkAssignedToRetiredSessionBead(
 						continue
 					}
 					seen[key] = struct{}{}
-					if err := ownerStore.Update(item.ID, beads.UpdateOpts{Assignee: &newSessionID}); err != nil {
-						fmt.Fprintf(stderr, "session beads: reassigning work %s from retired session %s to %s: %v\n", item.ID, retiredSession.ID, newSessionID, err) //nolint:errcheck
-					}
+					scan.onItem(ownerStore, item)
 				}
 			}
 		}
@@ -586,588 +680,767 @@ func syncSessionBeads(
 	stderr io.Writer,
 	skipClose bool,
 ) map[string]string {
-	openIndex, _ := syncSessionBeadsWithSnapshotAndRigStores(
-		cityPath, store, nil, desiredState, sp, configuredNames, cfg, clk, stderr, skipClose, nil,
-	)
+	openIndex, _ := syncSessionBeadsWithSnapshotAndRigStores(sessionBeadSyncRequest{
+		cityPath: cityPath, store: store, desiredState: desiredState, sp: sp,
+		configuredNames: configuredNames, cfg: cfg, clk: clk, stderr: stderr,
+		skipClose: skipClose,
+	})
 	return openIndex
 }
 
-func syncSessionBeadsWithSnapshot(
-	cityPath string,
-	store beads.Store,
-	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	configuredNames map[string]bool,
-	cfg *config.City,
-	clk clock.Clock,
-	stderr io.Writer,
-	skipClose bool,
-	sessionBeads *sessionBeadSnapshot,
-) (map[string]string, *sessionBeadSnapshot) {
-	return syncSessionBeadsWithSnapshotAndRigStores(
-		cityPath, store, nil, desiredState, sp, configuredNames, cfg, clk, stderr, skipClose, sessionBeads,
-	)
+type sessionBeadSyncRequest struct {
+	cityPath        string
+	store           beads.Store
+	rigStores       map[string]beads.Store
+	desiredState    map[string]TemplateParams
+	sp              runtime.Provider
+	configuredNames map[string]bool
+	cfg             *config.City
+	clk             clock.Clock
+	stderr          io.Writer
+	skipClose       bool
+	sessionBeads    *sessionBeadSnapshot
 }
 
-func syncSessionBeadsWithSnapshotAndRigStores(
-	cityPath string,
-	store beads.Store,
-	rigStores map[string]beads.Store,
-	desiredState map[string]TemplateParams,
-	sp runtime.Provider,
-	configuredNames map[string]bool,
-	cfg *config.City,
-	clk clock.Clock,
-	stderr io.Writer,
-	skipClose bool,
-	sessionBeads *sessionBeadSnapshot,
-) (map[string]string, *sessionBeadSnapshot) {
-	if store == nil {
+type sessionBeadSyncState struct {
+	sessionBeadSyncRequest
+	existing           []beads.Bead
+	openBeads          []beads.Bead
+	bySessionName      map[string]beads.Bead
+	indexBySessionName map[string]int
+	openIndex          map[string]string
+	now                time.Time
+	cityName           string
+}
+
+func syncSessionBeadsWithSnapshot(req sessionBeadSyncRequest) (map[string]string, *sessionBeadSnapshot) {
+	return syncSessionBeadsWithSnapshotAndRigStores(req)
+}
+
+func syncSessionBeadsWithSnapshotAndRigStores(req sessionBeadSyncRequest) (map[string]string, *sessionBeadSnapshot) {
+	if req.store == nil {
 		return nil, nil
 	}
-	if stderr == nil {
-		stderr = io.Discard
+	if req.stderr == nil {
+		req.stderr = io.Discard
 	}
 
-	existing, err := snapshotOrLoadSessionBeads(store, sessionBeads)
+	existing, err := snapshotOrLoadSessionBeads(req.store, req.sessionBeads)
 	if err != nil {
-		fmt.Fprintf(stderr, "session beads: listing existing: %v\n", err) //nolint:errcheck
-		return nil, sessionBeads
+		fmt.Fprintf(req.stderr, "session beads: listing existing: %v\n", err) //nolint:errcheck
+		return nil, req.sessionBeads
 	}
+	state := newSessionBeadSyncState(req, existing)
+	repairEmptySessionBeadTypes(state)
+	indexSessionBeads(state)
+	closeDuplicateSessionBeads(state)
+	reconcileConfiguredNamedSessionBeads(state)
+	syncDesiredSessionBeads(state)
+	state.openBeads = syncDesiredPoolSlots(state.store, state.desiredState, state.openBeads, state.indexBySessionName, state.cfg, state.now, state.stderr)
+	closeUndesiredSessionBeads(state)
+	return state.openIndex, newSessionBeadSnapshot(state.openBeads)
+}
+
+func newSessionBeadSyncState(req sessionBeadSyncRequest, existing []beads.Bead) *sessionBeadSyncState {
+	return &sessionBeadSyncState{
+		sessionBeadSyncRequest: req,
+		existing:               existing,
+		openIndex:              make(map[string]string, len(req.desiredState)),
+		now:                    req.clk.Now().UTC(),
+		cityName:               config.EffectiveCityName(req.cfg, filepath.Base(req.cityPath)),
+	}
+}
+
+func repairEmptySessionBeadTypes(state *sessionBeadSyncState) {
 
 	// Repair session beads with empty types. The gc:session label (used by
 	// ListByLabel) is authoritative — if a bead has the label, it's a
 	// session bead. Empty types can occur after bd schema migrations or
 	// crashes that leave partially-written records.
-	for i, b := range existing {
+	for i, b := range state.existing {
 		if b.Type != "" || b.Status == "closed" {
 			continue
 		}
 		t := sessionBeadType
-		if err := store.Update(b.ID, beads.UpdateOpts{Type: &t}); err != nil {
-			fmt.Fprintf(stderr, "session beads: repairing type for %s: %v\n", b.ID, err) //nolint:errcheck
+		if err := state.store.Update(b.ID, beads.UpdateOpts{Type: &t}); err != nil {
+			fmt.Fprintf(state.stderr, "session beads: repairing type for %s: %v\n", b.ID, err) //nolint:errcheck
 		} else {
-			existing[i].Type = sessionBeadType
+			state.existing[i].Type = sessionBeadType
 		}
 	}
+}
 
+func indexSessionBeads(state *sessionBeadSyncState) {
 	// Index by session_name for O(1) lookup. Skip closed beads — a closed
 	// bead is a completed lifecycle record, not a live session. If an agent
 	// restarts after its bead was closed, we create a fresh bead.
-	bySessionName := make(map[string]beads.Bead, len(existing))
-	indexBySessionName := make(map[string]int, len(existing))
-	openBeads := make([]beads.Bead, len(existing))
-	copy(openBeads, existing)
-	for _, b := range existing {
+	state.bySessionName = make(map[string]beads.Bead, len(state.existing))
+	state.indexBySessionName = make(map[string]int, len(state.existing))
+	state.openBeads = make([]beads.Bead, len(state.existing))
+	copy(state.openBeads, state.existing)
+	for _, b := range state.existing {
 		if b.Status == "closed" {
 			continue
 		}
 		if sn := b.Metadata["session_name"]; sn != "" {
-			bySessionName[sn] = b
+			state.bySessionName[sn] = b
 		}
 	}
-	for i, b := range openBeads {
+	for i, b := range state.openBeads {
 		if b.Status == "closed" {
 			continue
 		}
 		if sn := b.Metadata["session_name"]; sn != "" {
-			indexBySessionName[sn] = i
+			state.indexBySessionName[sn] = i
 		}
 	}
+}
 
+func closeDuplicateSessionBeads(state *sessionBeadSyncState) {
 	// Close duplicate open beads: only the last bead per session_name
 	// (the one in bySessionName) should remain open. This prevents bead
 	// accumulation when multiple beads are created for the same session
 	// across restarts or config-drift cycles.
-	for i, b := range openBeads {
-		if b.Status == "closed" {
+	for i, bead := range state.openBeads {
+		if bead.Status == "closed" {
 			continue
 		}
-		sn := b.Metadata["session_name"]
-		if sn == "" {
+		sessionName := bead.Metadata["session_name"]
+		if sessionName == "" {
 			continue
 		}
-		canonical, ok := bySessionName[sn]
-		if ok && canonical.ID != b.ID {
-			if closeSessionBeadIfUnassigned(store, rigStores, b, "duplicate", clk.Now().UTC(), stderr) {
-				openBeads[i].Status = "closed"
-			}
+		canonical, ok := state.bySessionName[sessionName]
+		if ok && canonical.ID != bead.ID && closeSessionBeadIfUnassigned(state.store, state.rigStores, bead, "duplicate", state.now, state.stderr) {
+			state.openBeads[i].Status = "closed"
 		}
 	}
+}
 
-	// Track open bead IDs for the returned index.
-	openIndex := make(map[string]string, len(desiredState))
-
-	now := clk.Now().UTC()
-	cityName := config.EffectiveCityName(cfg, filepath.Base(cityPath))
-
-	if cfg != nil {
-		for i, b := range openBeads {
-			if b.Status == "closed" || !isNamedSessionBead(b) {
-				continue
-			}
-			identity := namedSessionIdentity(b)
-			spec, ok := findNamedSessionSpec(cfg, cityName, identity)
-			if !ok {
-				continue
-			}
-			if strings.TrimSpace(b.Metadata["session_name"]) == spec.SessionName {
-				continue
-			}
-			if closeSessionBeadIfUnassigned(store, rigStores, b, "reconfigured", now, stderr) {
-				if sn := strings.TrimSpace(b.Metadata["session_name"]); sn != "" {
-					running, _ := workerSessionTargetRunningWithConfig("", store, sp, cfg, sn)
-					if running {
-						if err := workerKillSessionTargetWithConfig("", store, sp, cfg, sn); err != nil {
-							fmt.Fprintf(stderr, "session beads: stopping drifted named session %q: %v\n", sn, err) //nolint:errcheck
-						}
-					}
-				}
-				existing[i].Status = "closed"
-				openBeads[i].Status = "closed"
-			}
-		}
-		openBeads = retireDuplicateConfiguredNamedSessionBeads(
-			store, rigStores, sp, cfg, cityName, openBeads, bySessionName, indexBySessionName, now, stderr,
-		)
+func reconcileConfiguredNamedSessionBeads(state *sessionBeadSyncState) {
+	if state.cfg == nil {
+		return
 	}
-
-	for sn, tp := range desiredState {
-		agentCfg := templateParamsToConfig(tp)
-		liveHash := runtime.LiveFingerprint(agentCfg)
-		managedAlias := strings.TrimSpace(tp.Alias)
-		isConfiguredNamed := strings.TrimSpace(tp.ConfiguredNamedIdentity) != ""
-		origin := templateParamsSessionOrigin(tp)
-
-		agentName := tp.TemplateName
-		// For pool instances, use the qualified instance name as the agent_name.
-		if slot := resolvePoolSlot(tp.InstanceName, tp.TemplateName); slot > 0 {
-			agentName = tp.InstanceName
-		} else if tp.InstanceName != "" && tp.InstanceName != tp.TemplateName {
-			agentName = tp.InstanceName
-		}
-		isManagedPool := origin == "ephemeral"
-
-		b, exists := bySessionName[sn]
-		state := syncSessionCachedState(sn, b, exists, sp)
-		if !exists && isConfiguredNamed {
-			if reopened, ok := reopenClosedConfiguredNamedSessionBead(cityPath, store, cfg, cityName, tp.ConfiguredNamedIdentity, sn, state, now, nil, stderr); ok {
-				b = reopened
-				exists = true
-				state = syncSessionCachedState(sn, b, exists, sp)
-				bySessionName[sn] = reopened
-				openBeads = append(openBeads, reopened)
-				indexBySessionName[sn] = len(openBeads) - 1
-			}
-		}
-		if !exists {
-			// Create a new session bead.
-			meta := map[string]string{
-				"session_name":       sn,
-				"agent_name":         agentName,
-				"live_hash":          liveHash,
-				"session_origin":     origin,
-				"generation":         strconv.Itoa(session.DefaultGeneration),
-				"continuation_epoch": strconv.Itoa(session.DefaultContinuationEpoch),
-				"instance_token":     session.NewInstanceToken(),
-				"state":              state,
-				"synced_at":          now.Format("2006-01-02T15:04:05Z07:00"),
-			}
-			if state != "active" {
-				meta["pending_create_claim"] = "true"
-			}
-			if tp.DependencyOnly {
-				meta["dependency_only"] = boolMetadata(true)
-			}
-			if isManagedPool {
-				meta[poolManagedMetadataKey] = boolMetadata(true)
-			}
-			// Generate session_key for providers that support --session-id.
-			// Without this, transcript lookup falls back to workdir-based
-			// matching which is ambiguous when multiple sessions share a dir.
-			if tp.ResolvedProvider != nil && tp.ResolvedProvider.SessionIDFlag != "" {
-				if key, err := session.GenerateSessionKey(); err == nil {
-					meta["session_key"] = key
-				}
-			}
-			if tp.WorkDir != "" {
-				meta["work_dir"] = tp.WorkDir
-			}
-			if tp.WakeMode != "" && tp.WakeMode != "resume" {
-				meta["wake_mode"] = tp.WakeMode
-			}
-			if isConfiguredNamed {
-				meta[namedSessionMetadataKey] = boolMetadata(true)
-				meta[namedSessionIdentityMetadata] = tp.ConfiguredNamedIdentity
-				meta[namedSessionModeMetadata] = tp.ConfiguredNamedMode
-			}
-			// Store the qualified template name so the API can derive the
-			// rig from it (e.g., "tower-of-hanoi/polecat" not just "polecat").
-			if tp.RigName != "" && !strings.Contains(tp.TemplateName, "/") {
-				meta["template"] = tp.RigName + "/" + tp.TemplateName
-			} else {
-				meta["template"] = tp.TemplateName
-			}
-			if tp.PoolSlot > 0 {
-				meta["pool_slot"] = strconv.Itoa(tp.PoolSlot)
-			} else if slot := resolvePoolSlot(tp.InstanceName, tp.TemplateName); slot > 0 {
-				meta["pool_slot"] = strconv.Itoa(slot)
-			}
-			// Store command and resume fields so gc session attach can
-			// reconstruct the resume command from bead metadata alone.
-			if tp.Command != "" {
-				meta["command"] = tp.Command
-			}
-			if tp.ResolvedProvider != nil {
-				stampResolvedProviderSessionMetadata(meta, tp.ResolvedProvider)
-				if tp.ResolvedProvider.ResumeFlag != "" {
-					meta["resume_flag"] = tp.ResolvedProvider.ResumeFlag
-				}
-				if tp.ResolvedProvider.ResumeStyle != "" {
-					meta["resume_style"] = tp.ResolvedProvider.ResumeStyle
-				}
-				if tp.ResolvedProvider.ResumeCommand != "" {
-					meta["resume_command"] = tp.ResolvedProvider.ResumeCommand
-				}
-			}
-			createBead := func() (beads.Bead, error) {
-				return store.Create(beads.Bead{
-					Title:    agentName,
-					Type:     sessionBeadType,
-					Labels:   []string{sessionBeadLabel, "agent:" + agentName},
-					Metadata: meta,
-				})
-			}
-			var (
-				newBead   beads.Bead
-				createErr error
-				created   bool
-				blocked   bool
-			)
-			if managedAlias != "" {
-				lockFn := func() error {
-					if err := session.EnsureAliasAvailableWithConfigForOwner(store, cfg, managedAlias, "", managedAlias); err != nil {
-						fmt.Fprintf(stderr, "session beads: alias %q for %s unavailable: %v\n", managedAlias, agentName, err) //nolint:errcheck
-						if isConfiguredNamed {
-							createErr = err
-							blocked = true
-							return nil
-						}
-					} else {
-						meta["alias"] = managedAlias
-					}
-					if isConfiguredNamed {
-						if err := session.EnsureSessionNameAvailableWithConfigForOwner(store, cfg, sn, "", managedAlias); err != nil {
-							fmt.Fprintf(stderr, "session beads: session_name %q for %s unavailable: %v\n", sn, agentName, err) //nolint:errcheck
-							createErr = err
-							blocked = true
-							return nil
-						}
-					}
-					newBead, createErr = createBead()
-					created = true
-					return nil
-				}
-				var lockErr error
-				if isConfiguredNamed {
-					lockErr = session.WithCitySessionIdentifierLocks(cityPath, []string{managedAlias, sn}, lockFn)
-				} else {
-					lockErr = session.WithCitySessionAliasLock(cityPath, managedAlias, lockFn)
-				}
-				if lockErr != nil {
-					fmt.Fprintf(stderr, "session beads: locking alias %q for %s: %v\n", managedAlias, agentName, lockErr) //nolint:errcheck
-				}
-			}
-			if !created && !blocked {
-				newBead, createErr = createBead()
-			}
-			if createErr != nil {
-				fmt.Fprintf(stderr, "session beads: creating bead for %s: %v\n", agentName, createErr) //nolint:errcheck
-			} else {
-				openIndex[sn] = newBead.ID
-				openBeads = append(openBeads, newBead)
-				indexBySessionName[sn] = len(openBeads) - 1
-				if liveAlias := strings.TrimSpace(meta["alias"]); liveAlias != "" && state == "active" {
-					if err := session.SyncRuntimeAlias(sp, sn, liveAlias); err != nil {
-						fmt.Fprintf(stderr, "session beads: syncing runtime alias %q for %s: %v\n", liveAlias, agentName, err) //nolint:errcheck
-					}
-				}
-			}
+	for i, bead := range state.openBeads {
+		if bead.Status == "closed" || !isNamedSessionBead(bead) {
 			continue
 		}
-
-		if isConfiguredNamed && (!isNamedSessionBead(b) || namedSessionIdentity(b) != tp.ConfiguredNamedIdentity) && !canRebindConfiguredNamedSession(b, tp.ConfiguredNamedIdentity, sn, tp.TemplateName) {
-			fmt.Fprintf(stderr, "session beads: configured named session %q conflicts with live bead %s\n", tp.ConfiguredNamedIdentity, b.ID) //nolint:errcheck
+		identity := namedSessionIdentity(bead)
+		spec, ok := findNamedSessionSpec(state.cfg, state.cityName, identity)
+		if !ok || strings.TrimSpace(bead.Metadata["session_name"]) == spec.SessionName {
 			continue
 		}
+		if !closeSessionBeadIfUnassigned(state.store, state.rigStores, bead, "reconfigured", state.now, state.stderr) {
+			continue
+		}
+		stopDriftedNamedSession(state, bead)
+		state.existing[i].Status = "closed"
+		state.openBeads[i].Status = "closed"
+	}
+	state.openBeads = retireDuplicateConfiguredNamedSessionBeads(
+		duplicateSessionRepair{
+			store: state.store, rigStores: state.rigStores, sp: state.sp, cfg: state.cfg, cityName: state.cityName,
+			bySessionName: state.bySessionName, indexBySessionName: state.indexBySessionName,
+			now: state.now, stderr: state.stderr,
+		}, state.openBeads,
+	)
+}
 
-		// Record existing open bead in index.
-		openIndex[sn] = b.ID
+func stopDriftedNamedSession(state *sessionBeadSyncState, bead beads.Bead) {
+	sessionName := strings.TrimSpace(bead.Metadata["session_name"])
+	if sessionName == "" {
+		return
+	}
+	running, _ := workerSessionTargetRunningWithConfig("", state.store, state.sp, state.cfg, sessionName)
+	if !running {
+		return
+	}
+	if err := workerKillSessionTargetWithConfig("", state.store, state.sp, state.cfg, sessionName); err != nil {
+		fmt.Fprintf(state.stderr, "session beads: stopping drifted named session %q: %v\n", sessionName, err) //nolint:errcheck
+	}
+}
 
-		// Backfill/update metadata in a single batch. On Dolt-backed stores,
-		// per-key writes are expensive enough to stall unrelated reconciler
-		// work during city startup.
-		batch := map[string]string{}
-		queueMeta := func(key, value string) {
-			batch[key] = value
-		}
+type desiredSessionSyncContext struct {
+	state           *sessionBeadSyncState
+	sessionName     string
+	params          TemplateParams
+	agentName       string
+	lifecycleState  string
+	origin          string
+	liveHash        string
+	managedAlias    string
+	configuredNamed bool
+	managedPool     bool
+}
 
-		// Backfill template and pool_slot metadata for beads created
-		// before Phase 2f. Also upgrade unqualified template names to
-		// qualified form so the API can derive the rig.
-		qualifiedTemplate := tp.TemplateName
-		if tp.RigName != "" && !strings.Contains(tp.TemplateName, "/") {
-			qualifiedTemplate = tp.RigName + "/" + tp.TemplateName
+type desiredSessionCreation struct {
+	bead     beads.Bead
+	metadata map[string]string
+	err      error
+}
+
+func newDesiredSessionSyncContext(state *sessionBeadSyncState, sessionName string, params TemplateParams) desiredSessionSyncContext {
+	origin := templateParamsSessionOrigin(params)
+	return desiredSessionSyncContext{
+		state: state, sessionName: sessionName, params: params,
+		agentName: desiredSessionAgentName(params),
+		origin:    origin, liveHash: runtime.LiveFingerprint(templateParamsToConfig(params)),
+		managedAlias:    strings.TrimSpace(params.Alias),
+		configuredNamed: strings.TrimSpace(params.ConfiguredNamedIdentity) != "",
+		managedPool:     origin == "ephemeral",
+	}
+}
+
+func desiredSessionAgentName(params TemplateParams) string {
+	if slot := resolvePoolSlot(params.InstanceName, params.TemplateName); slot > 0 {
+		return params.InstanceName
+	}
+	if params.InstanceName != "" && params.InstanceName != params.TemplateName {
+		return params.InstanceName
+	}
+	return params.TemplateName
+}
+
+func desiredSessionMetadata(ctx desiredSessionSyncContext) map[string]string {
+	metadata := map[string]string{
+		"session_name":       ctx.sessionName,
+		"agent_name":         ctx.agentName,
+		"live_hash":          ctx.liveHash,
+		"session_origin":     ctx.origin,
+		"generation":         strconv.Itoa(session.DefaultGeneration),
+		"continuation_epoch": strconv.Itoa(session.DefaultContinuationEpoch),
+		"instance_token":     session.NewInstanceToken(),
+		"state":              ctx.lifecycleState,
+		"synced_at":          ctx.state.now.Format("2006-01-02T15:04:05Z07:00"),
+	}
+	addDesiredLifecycleMetadata(metadata, ctx)
+	addDesiredSessionConfigMetadata(metadata, ctx)
+	addDesiredProviderSessionMetadata(metadata, ctx.params.ResolvedProvider)
+	return metadata
+}
+
+func addDesiredLifecycleMetadata(metadata map[string]string, ctx desiredSessionSyncContext) {
+	if ctx.lifecycleState != "active" {
+		metadata["pending_create_claim"] = "true"
+	}
+	if ctx.params.DependencyOnly {
+		metadata["dependency_only"] = boolMetadata(true)
+	}
+	if ctx.managedPool {
+		metadata[poolManagedMetadataKey] = boolMetadata(true)
+	}
+}
+
+func addDesiredSessionConfigMetadata(metadata map[string]string, ctx desiredSessionSyncContext) {
+	params := ctx.params
+	if params.WorkDir != "" {
+		metadata["work_dir"] = params.WorkDir
+	}
+	if params.WakeMode != "" && params.WakeMode != "resume" {
+		metadata["wake_mode"] = params.WakeMode
+	}
+	if ctx.configuredNamed {
+		metadata[namedSessionMetadataKey] = boolMetadata(true)
+		metadata[namedSessionIdentityMetadata] = params.ConfiguredNamedIdentity
+		metadata[namedSessionModeMetadata] = params.ConfiguredNamedMode
+	}
+	metadata["template"] = desiredSessionTemplateName(params)
+	addDesiredPoolSlot(metadata, params)
+	if params.Command != "" {
+		metadata["command"] = params.Command
+	}
+}
+
+func addDesiredPoolSlot(metadata map[string]string, params TemplateParams) {
+	if params.PoolSlot > 0 {
+		metadata["pool_slot"] = strconv.Itoa(params.PoolSlot)
+		return
+	}
+	if slot := resolvePoolSlot(params.InstanceName, params.TemplateName); slot > 0 {
+		metadata["pool_slot"] = strconv.Itoa(slot)
+	}
+}
+
+func addDesiredProviderSessionMetadata(metadata map[string]string, provider *config.ResolvedProvider) {
+	if provider == nil {
+		return
+	}
+	stampResolvedProviderSessionMetadata(metadata, provider)
+	if provider.ResumeFlag != "" {
+		metadata["resume_flag"] = provider.ResumeFlag
+	}
+	if provider.ResumeStyle != "" {
+		metadata["resume_style"] = provider.ResumeStyle
+	}
+	if provider.ResumeCommand != "" {
+		metadata["resume_command"] = provider.ResumeCommand
+	}
+	if provider.SessionIDFlag != "" {
+		if key, err := session.GenerateSessionKey(); err == nil {
+			metadata["session_key"] = key
 		}
-		if b.Metadata["template"] == "" || (tp.RigName != "" && !strings.Contains(b.Metadata["template"], "/")) {
-			queueMeta("template", qualifiedTemplate)
+	}
+}
+
+func desiredSessionTemplateName(params TemplateParams) string {
+	if params.RigName != "" && !strings.Contains(params.TemplateName, "/") {
+		return params.RigName + "/" + params.TemplateName
+	}
+	return params.TemplateName
+}
+
+func syncExistingDesiredSessionBead(ctx desiredSessionSyncContext, bead beads.Bead) beads.Bead {
+	batch := make(map[string]string)
+	queueDesiredTemplateMetadata(ctx, bead, batch)
+	queueDesiredIdentityMetadata(ctx, bead, batch)
+	queueDesiredNamedMetadata(ctx, bead, batch)
+	queueDesiredRuntimeMetadata(ctx, bead, batch)
+	if hasClosedSessionMetadata(bead) {
+		batch["close_reason"] = ""
+		batch["closed_at"] = ""
+	}
+	applyBatch := func() {
+		applyDesiredSessionMetadata(ctx, &bead, batch)
+	}
+	if bead.Metadata["alias"] != ctx.managedAlias {
+		if applyDesiredAliasWithLock(ctx, &bead, batch, applyBatch) {
+			return bead
 		}
-		if b.Metadata["session_origin"] != origin {
-			queueMeta("session_origin", origin)
+	}
+	applyBatch()
+	return bead
+}
+
+func queueDesiredTemplateMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string) {
+	params := ctx.params
+	qualifiedTemplate := desiredSessionTemplateName(params)
+	queueDesiredTemplateIdentity(ctx, bead, batch, qualifiedTemplate)
+	if !ctx.configuredNamed {
+		queueDesiredPoolSlotMetadata(ctx, bead, batch)
+		return
+	}
+	queueDesiredNamedPoolCleanup(bead, batch)
+}
+
+func queueDesiredTemplateIdentity(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string, qualifiedTemplate string) {
+	if bead.Metadata["template"] == "" || (ctx.params.RigName != "" && !strings.Contains(bead.Metadata["template"], "/")) {
+		batch["template"] = qualifiedTemplate
+	}
+	if bead.Metadata["session_origin"] != ctx.origin {
+		batch["session_origin"] = ctx.origin
+	}
+	if ctx.managedPool && bead.Metadata[poolManagedMetadataKey] != boolMetadata(true) {
+		batch[poolManagedMetadataKey] = boolMetadata(true)
+	}
+}
+
+func queueDesiredNamedPoolCleanup(bead beads.Bead, batch map[string]string) {
+	if bead.Metadata[poolManagedMetadataKey] != "" {
+		batch[poolManagedMetadataKey] = ""
+	}
+	if bead.Metadata["pool_slot"] != "" {
+		batch["pool_slot"] = ""
+	}
+}
+
+func queueDesiredPoolSlotMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string) {
+	if bead.Metadata["pool_slot"] != "" {
+		return
+	}
+	if ctx.params.PoolSlot > 0 {
+		batch["pool_slot"] = strconv.Itoa(ctx.params.PoolSlot)
+		return
+	}
+	if slot := resolvePoolSlot(ctx.params.InstanceName, ctx.params.TemplateName); slot > 0 {
+		batch["pool_slot"] = strconv.Itoa(slot)
+	}
+}
+
+func queueDesiredIdentityMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string) {
+	params := ctx.params
+	existingAgentName := strings.TrimSpace(bead.Metadata["agent_name"])
+	legacyTemplateIdentity := ctx.agentName != "" && ctx.agentName != params.TemplateName &&
+		(existingAgentName == params.TemplateName || existingAgentName == targetBasename(params.TemplateName))
+	legacyNeedsConcreteIdentity := existingAgentName == "" || legacyTemplateIdentity
+	if params.WorkDir != "" {
+		queueDesiredWorkDirMetadata(ctx, bead, batch, legacyNeedsConcreteIdentity)
+	}
+	if legacyNeedsConcreteIdentity && ctx.agentName != "" {
+		batch["agent_name"] = ctx.agentName
+	}
+	if bead.Metadata["dependency_only"] != boolMetadata(params.DependencyOnly) {
+		batch["dependency_only"] = boolMetadata(params.DependencyOnly)
+	}
+}
+
+func queueDesiredWorkDirMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string, legacyNeedsConcreteIdentity bool) {
+	if bead.Metadata["work_dir"] == "" {
+		if !legacyNeedsConcreteIdentity || ctx.lifecycleState != "active" {
+			batch["work_dir"] = ctx.params.WorkDir
 		}
-		if isManagedPool && b.Metadata[poolManagedMetadataKey] != boolMetadata(true) {
-			queueMeta(poolManagedMetadataKey, boolMetadata(true))
+		return
+	}
+	if legacyNeedsConcreteIdentity && bead.Metadata["work_dir"] != ctx.params.WorkDir && ctx.lifecycleState != "active" {
+		batch["work_dir"] = ctx.params.WorkDir
+	}
+}
+
+func queueDesiredNamedMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string) {
+	if ctx.configuredNamed {
+		if bead.Metadata[namedSessionMetadataKey] != boolMetadata(true) {
+			batch[namedSessionMetadataKey] = boolMetadata(true)
 		}
-		if isConfiguredNamed {
-			if b.Metadata[poolManagedMetadataKey] != "" {
-				queueMeta(poolManagedMetadataKey, "")
-			}
-			if b.Metadata["pool_slot"] != "" {
-				queueMeta("pool_slot", "")
-			}
+		if bead.Metadata[namedSessionIdentityMetadata] != ctx.params.ConfiguredNamedIdentity {
+			batch[namedSessionIdentityMetadata] = ctx.params.ConfiguredNamedIdentity
 		}
-		if b.Metadata["pool_slot"] == "" {
-			if tp.PoolSlot > 0 {
-				queueMeta("pool_slot", strconv.Itoa(tp.PoolSlot))
-			} else if slot := resolvePoolSlot(tp.InstanceName, tp.TemplateName); slot > 0 {
-				queueMeta("pool_slot", strconv.Itoa(slot))
-			}
+		if bead.Metadata[namedSessionModeMetadata] != ctx.params.ConfiguredNamedMode {
+			batch[namedSessionModeMetadata] = ctx.params.ConfiguredNamedMode
 		}
-		existingAgentName := strings.TrimSpace(b.Metadata["agent_name"])
-		legacyTemplateIdentity := agentName != "" &&
-			agentName != tp.TemplateName &&
-			(existingAgentName == tp.TemplateName || existingAgentName == targetBasename(tp.TemplateName))
-		legacyNeedsConcreteIdentity := existingAgentName == "" || legacyTemplateIdentity
-		if tp.WorkDir != "" {
-			switch {
-			case b.Metadata["work_dir"] == "":
-				// Legacy active sessions are still running in their original
-				// work_dir. Don't repoint metadata until the session stops.
-				if !legacyNeedsConcreteIdentity || state != "active" {
-					queueMeta("work_dir", tp.WorkDir)
-				}
-			case legacyNeedsConcreteIdentity && b.Metadata["work_dir"] != tp.WorkDir && state != "active":
-				queueMeta("work_dir", tp.WorkDir)
-			}
+		return
+	}
+	for _, key := range []string{namedSessionMetadataKey, namedSessionIdentityMetadata, namedSessionModeMetadata} {
+		if bead.Metadata[key] != "" {
+			batch[key] = ""
 		}
-		if legacyNeedsConcreteIdentity && agentName != "" {
-			queueMeta("agent_name", agentName)
+	}
+}
+
+func queueDesiredRuntimeMetadata(ctx desiredSessionSyncContext, bead beads.Bead, batch map[string]string) {
+	params := ctx.params
+	if bead.Metadata["wake_mode"] != params.WakeMode {
+		batch["wake_mode"] = params.WakeMode
+	}
+	if bead.Metadata["session_key"] == "" && params.ResolvedProvider != nil && params.ResolvedProvider.SessionIDFlag != "" {
+		if key, err := session.GenerateSessionKey(); err == nil {
+			batch["session_key"] = key
 		}
-		if b.Metadata["dependency_only"] != boolMetadata(tp.DependencyOnly) {
-			queueMeta("dependency_only", boolMetadata(tp.DependencyOnly))
+	}
+	if bead.Metadata["continuation_epoch"] == "" {
+		batch["continuation_epoch"] = strconv.Itoa(session.DefaultContinuationEpoch)
+	}
+	if params.Command != "" && bead.Metadata["command"] != params.Command {
+		batch["command"] = params.Command
+	}
+	queueExistingProviderMetadata(bead, batch, params.ResolvedProvider)
+}
+
+func queueExistingProviderMetadata(bead beads.Bead, batch map[string]string, provider *config.ResolvedProvider) {
+	if provider == nil {
+		return
+	}
+	queueMissingResolvedProviderSessionMetadata(bead.Metadata, func(key, value string) { batch[key] = value }, provider)
+	if bead.Metadata["resume_flag"] == "" && provider.ResumeFlag != "" {
+		batch["resume_flag"] = provider.ResumeFlag
+	}
+	if bead.Metadata["resume_style"] == "" && provider.ResumeStyle != "" {
+		batch["resume_style"] = provider.ResumeStyle
+	}
+	if bead.Metadata["resume_command"] == "" && provider.ResumeCommand != "" {
+		batch["resume_command"] = provider.ResumeCommand
+	}
+}
+
+func hasClosedSessionMetadata(bead beads.Bead) bool {
+	return bead.Metadata["close_reason"] != "" || bead.Metadata["closed_at"] != ""
+}
+
+func applyDesiredSessionMetadata(ctx desiredSessionSyncContext, bead *beads.Bead, batch map[string]string) {
+	if len(batch) == 0 {
+		return
+	}
+	batch["synced_at"] = ctx.state.now.Format("2006-01-02T15:04:05Z07:00")
+	if setMetaBatch(ctx.state.store, bead.ID, batch, ctx.state.stderr) != nil {
+		return
+	}
+	if bead.Metadata == nil {
+		bead.Metadata = make(map[string]string, len(batch))
+	}
+	for key, value := range batch {
+		bead.Metadata[key] = value
+	}
+	if aliasValue, ok := batch["alias"]; ok && ctx.lifecycleState == "active" {
+		if err := session.SyncRuntimeAlias(ctx.state.sp, ctx.sessionName, aliasValue); err != nil {
+			fmt.Fprintf(ctx.state.stderr, "session beads: syncing runtime alias %q for %s: %v\n", aliasValue, ctx.agentName, err) //nolint:errcheck
 		}
-		if isConfiguredNamed {
-			if b.Metadata[namedSessionMetadataKey] != boolMetadata(true) {
-				queueMeta(namedSessionMetadataKey, boolMetadata(true))
-			}
-			if b.Metadata[namedSessionIdentityMetadata] != tp.ConfiguredNamedIdentity {
-				queueMeta(namedSessionIdentityMetadata, tp.ConfiguredNamedIdentity)
-			}
-			if b.Metadata[namedSessionModeMetadata] != tp.ConfiguredNamedMode {
-				queueMeta(namedSessionModeMetadata, tp.ConfiguredNamedMode)
-			}
+	}
+}
+
+func applyDesiredAliasWithLock(ctx desiredSessionSyncContext, bead *beads.Bead, batch map[string]string, apply func()) bool {
+	lockAlias := ctx.managedAlias
+	if lockAlias == "" {
+		lockAlias = strings.TrimSpace(bead.Metadata["alias"])
+	}
+	lockErr := session.WithCitySessionAliasLock(ctx.state.cityPath, lockAlias, func() error {
+		var err error
+		if ctx.configuredNamed {
+			err = session.EnsureAliasAvailableWithConfigForOwner(ctx.state.store, ctx.state.cfg, ctx.managedAlias, bead.ID, ctx.params.ConfiguredNamedIdentity)
 		} else {
-			if b.Metadata[namedSessionMetadataKey] != "" {
-				queueMeta(namedSessionMetadataKey, "")
-			}
-			if b.Metadata[namedSessionIdentityMetadata] != "" {
-				queueMeta(namedSessionIdentityMetadata, "")
-			}
-			if b.Metadata[namedSessionModeMetadata] != "" {
-				queueMeta(namedSessionModeMetadata, "")
+			err = session.EnsureAliasAvailableWithConfig(ctx.state.store, ctx.state.cfg, ctx.managedAlias, bead.ID)
+		}
+		if err != nil {
+			fmt.Fprintf(ctx.state.stderr, "session beads: alias %q for %s unavailable: %v\n", ctx.managedAlias, ctx.agentName, err) //nolint:errcheck
+		} else {
+			for key, value := range session.UpdatedAliasMetadata(bead.Metadata, ctx.managedAlias) {
+				batch[key] = value
 			}
 		}
-		needsAliasSync := b.Metadata["alias"] != managedAlias
-		if b.Metadata["wake_mode"] != tp.WakeMode {
-			queueMeta("wake_mode", tp.WakeMode)
-		}
-		// Backfill session_key for beads created before this fix.
-		if b.Metadata["session_key"] == "" &&
-			tp.ResolvedProvider != nil && tp.ResolvedProvider.SessionIDFlag != "" {
-			if key, err := session.GenerateSessionKey(); err == nil {
-				queueMeta("session_key", key)
-			}
-		}
-		if b.Metadata["continuation_epoch"] == "" {
-			queueMeta("continuation_epoch", strconv.Itoa(session.DefaultContinuationEpoch))
-		}
-		// Refresh command and resume fields. The stored command is used for
-		// `gc session attach` and — on legacy code paths — can act as the
-		// authoritative command source for respawn. If agent config changes
-		// (e.g., adding `[option_defaults] model = "opus"`), the freshly
-		// resolved tp.Command will differ from the stored value; sync here
-		// so the bead matches the current config. An empty tp.Command is
-		// ignored to avoid clobbering the stored value when resolution fails
-		// transiently.
-		if tp.Command != "" && b.Metadata["command"] != tp.Command {
-			queueMeta("command", tp.Command)
-		}
-		if tp.ResolvedProvider != nil {
-			queueMissingResolvedProviderSessionMetadata(b.Metadata, queueMeta, tp.ResolvedProvider)
-			if b.Metadata["resume_flag"] == "" && tp.ResolvedProvider.ResumeFlag != "" {
-				queueMeta("resume_flag", tp.ResolvedProvider.ResumeFlag)
-			}
-			if b.Metadata["resume_style"] == "" && tp.ResolvedProvider.ResumeStyle != "" {
-				queueMeta("resume_style", tp.ResolvedProvider.ResumeStyle)
-			}
-			if b.Metadata["resume_command"] == "" && tp.ResolvedProvider.ResumeCommand != "" {
-				queueMeta("resume_command", tp.ResolvedProvider.ResumeCommand)
-			}
-		}
-
-		// Update existing bead metadata.
-		// live_hash is NOT updated here — it records what config the
-		// session was STARTED with. The reconciler detects drift by
-		// comparing started_config_hash / started_live_hash against
-		// desired config.
-		changed := false
-
-		// Existing session beads use "state" as reconciler-owned runtime state
-		// (awake/asleep/orphaned/suspended). Do not rewrite it here based only on
-		// provider liveness, or sync and reconcile will flap the field every tick.
-
-		if b.Metadata["close_reason"] != "" || b.Metadata["closed_at"] != "" {
-			queueMeta("close_reason", "")
-			queueMeta("closed_at", "")
-			changed = true
-		}
-
-		applyBatch := func() {
-			if len(batch) > 0 {
-				batch["synced_at"] = now.Format("2006-01-02T15:04:05Z07:00")
-				if setMetaBatch(store, b.ID, batch, stderr) == nil {
-					if b.Metadata == nil {
-						b.Metadata = make(map[string]string, len(batch))
-					}
-					for k, v := range batch {
-						b.Metadata[k] = v
-					}
-					if idx, ok := indexBySessionName[sn]; ok {
-						openBeads[idx] = b
-					}
-					if aliasValue, ok := batch["alias"]; ok && state == "active" {
-						if err := session.SyncRuntimeAlias(sp, sn, aliasValue); err != nil {
-							fmt.Fprintf(stderr, "session beads: syncing runtime alias %q for %s: %v\n", aliasValue, agentName, err) //nolint:errcheck
-						}
-					}
-				}
-				return
-			}
-			if changed {
-				// Defensive fallback; current callers should always have queued at
-				// least one metadata write when changed=true.
-				setMeta(store, b.ID, "synced_at", now.Format("2006-01-02T15:04:05Z07:00"), stderr) //nolint:errcheck
-			}
-		}
-		if needsAliasSync {
-			lockAlias := managedAlias
-			if lockAlias == "" {
-				lockAlias = strings.TrimSpace(b.Metadata["alias"])
-			}
-			appliedWithLock := false
-			lockErr := session.WithCitySessionAliasLock(cityPath, lockAlias, func() error {
-				var err error
-				if isConfiguredNamed {
-					err = session.EnsureAliasAvailableWithConfigForOwner(store, cfg, managedAlias, b.ID, tp.ConfiguredNamedIdentity)
-				} else {
-					err = session.EnsureAliasAvailableWithConfig(store, cfg, managedAlias, b.ID)
-				}
-				if err != nil {
-					fmt.Fprintf(stderr, "session beads: alias %q for %s unavailable: %v\n", managedAlias, agentName, err) //nolint:errcheck
-				} else {
-					for key, value := range session.UpdatedAliasMetadata(b.Metadata, managedAlias) {
-						queueMeta(key, value)
-					}
-				}
-				applyBatch()
-				appliedWithLock = true
-				return nil
-			})
-			if lockErr != nil {
-				fmt.Fprintf(stderr, "session beads: locking alias %q for %s: %v\n", lockAlias, agentName, lockErr) //nolint:errcheck
-			}
-			if appliedWithLock {
-				continue
-			}
-		}
-		applyBatch()
+		apply()
+		return nil
+	})
+	if lockErr != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: locking alias %q for %s: %v\n", lockAlias, ctx.agentName, lockErr) //nolint:errcheck
+		return false
 	}
-	openBeads = syncDesiredPoolSlots(store, desiredState, openBeads, indexBySessionName, cfg, now, stderr)
+	return true
+}
 
-	// Classify and close beads with no matching desired entry.
-	if !skipClose {
-		for _, b := range openBeads {
-			sn := b.Metadata["session_name"]
-			if sn == "" {
-				continue
-			}
-			if _, hasDesired := desiredState[sn]; hasDesired {
-				continue
-			}
-			if b.Status == "closed" {
-				continue
-			}
-			if isNamedSessionBead(b) {
-				identity := namedSessionIdentity(b)
-				if identity != "" && (cfg == nil || config.FindNamedSession(cfg, identity) == nil) {
-					if retireRemovedConfiguredNamedSessionBead(store, rigStores, sp, b, now, stderr) {
-						if idx, ok := indexBySessionName[sn]; ok {
-							openBeads[idx].Status = "open"
-							if openBeads[idx].Metadata == nil {
-								openBeads[idx].Metadata = map[string]string{}
-							}
-							for k, v := range session.RetireNamedSessionPatch(now, "removed-configured-named-session", identity) {
-								openBeads[idx].Metadata[k] = v
-							}
-						}
-					}
-					continue
-				}
-			}
-			if preserveConfiguredNamedSessionBead(b, cfg, cityName) {
-				continue
-			}
-			if spec, conflict, err := findConflictingNamedSessionSpecForBead(cfg, cityName, b); err != nil {
-				fmt.Fprintf(stderr, "session beads: checking named-session conflict for %s: %v\n", b.ID, err) //nolint:errcheck
-			} else if conflict {
-				fmt.Fprintf(stderr, "session beads: live bead %s blocks configured named session %q; leaving it open\n", b.ID, spec.Identity) //nolint:errcheck
-				continue
-			}
-			if configuredNames[sn] {
-				if closeSessionBeadIfUnassigned(store, rigStores, b, "suspended", now, stderr) {
-					if idx, ok := indexBySessionName[sn]; ok {
-						openBeads[idx].Status = "closed"
-					}
-				}
-			} else {
-				if cfg != nil {
-					template := strings.TrimSpace(b.Metadata["template"])
-					if template != "" {
-						if agentCfg := config.FindAgent(cfg, template); agentCfg != nil && !isEphemeralSessionBead(b) && config.FindNamedSession(cfg, template) == nil {
-							fmt.Fprintf(stderr, "session beads: plain template session %s (%s) is no longer controller-managed; declare [[named_session]] to keep a canonical alias-backed session\n", b.ID, template) //nolint:errcheck
-						}
-					}
-				}
-				if closeSessionBeadIfUnassigned(store, rigStores, b, "orphaned", now, stderr) {
-					if idx, ok := indexBySessionName[sn]; ok {
-						openBeads[idx].Status = "closed"
-					}
-				}
-			}
+func createDesiredSessionBead(ctx desiredSessionSyncContext) desiredSessionCreation {
+	metadata := desiredSessionMetadata(ctx)
+	create := func() (beads.Bead, error) {
+		return ctx.state.store.Create(beads.Bead{
+			Title:    ctx.agentName,
+			Type:     sessionBeadType,
+			Labels:   []string{sessionBeadLabel, "agent:" + ctx.agentName},
+			Metadata: metadata,
+		})
+	}
+	if ctx.managedAlias == "" {
+		bead, err := create()
+		return desiredSessionCreation{bead: bead, metadata: metadata, err: err}
+	}
+	return createDesiredSessionBeadWithAlias(ctx, metadata, create)
+}
+
+func createDesiredSessionBeadWithAlias(ctx desiredSessionSyncContext, metadata map[string]string, create func() (beads.Bead, error)) desiredSessionCreation {
+	var (
+		bead      beads.Bead
+		createErr error
+		created   bool
+		blocked   bool
+	)
+	lockFn := func() error {
+		if err := prepareDesiredSessionAlias(ctx, metadata); err != nil {
+			createErr = err
+			blocked = true
+			return nil
+		}
+		bead, createErr = create()
+		created = true
+		return nil
+	}
+	var lockErr error
+	if ctx.configuredNamed {
+		lockErr = session.WithCitySessionIdentifierLocks(ctx.state.cityPath, []string{ctx.managedAlias, ctx.sessionName}, lockFn)
+	} else {
+		lockErr = session.WithCitySessionAliasLock(ctx.state.cityPath, ctx.managedAlias, lockFn)
+	}
+	if lockErr != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: locking alias %q for %s: %v\n", ctx.managedAlias, ctx.agentName, lockErr) //nolint:errcheck
+	}
+	if !created && !blocked {
+		bead, createErr = create()
+	}
+	return desiredSessionCreation{bead: bead, metadata: metadata, err: createErr}
+}
+
+func prepareDesiredSessionAlias(ctx desiredSessionSyncContext, metadata map[string]string) error {
+	err := session.EnsureAliasAvailableWithConfigForOwner(ctx.state.store, ctx.state.cfg, ctx.managedAlias, "", ctx.managedAlias)
+	if err != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: alias %q for %s unavailable: %v\n", ctx.managedAlias, ctx.agentName, err) //nolint:errcheck
+		if ctx.configuredNamed {
+			return err
+		}
+	} else {
+		metadata["alias"] = ctx.managedAlias
+	}
+	if !ctx.configuredNamed {
+		return nil
+	}
+	if err := session.EnsureSessionNameAvailableWithConfigForOwner(ctx.state.store, ctx.state.cfg, ctx.sessionName, "", ctx.managedAlias); err != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: session_name %q for %s unavailable: %v\n", ctx.sessionName, ctx.agentName, err) //nolint:errcheck
+		return err
+	}
+	return nil
+}
+
+func syncDesiredSessionBead(state *sessionBeadSyncState, sessionName string, params TemplateParams) {
+	ctx := newDesiredSessionSyncContext(state, sessionName, params)
+	bead, exists := state.bySessionName[sessionName]
+	ctx.lifecycleState = syncSessionCachedState(sessionName, bead, exists, state.sp)
+	bead, exists = reopenDesiredNamedSession(&ctx, bead, exists)
+	if !exists {
+		createAndRecordDesiredSession(&ctx)
+		return
+	}
+	if desiredSessionConflict(ctx, bead) {
+		fmt.Fprintf(state.stderr, "session beads: configured named session %q conflicts with live bead %s\n", params.ConfiguredNamedIdentity, bead.ID) //nolint:errcheck
+		return
+	}
+	state.openIndex[sessionName] = bead.ID
+	updated := syncExistingDesiredSessionBead(ctx, bead)
+	if idx, ok := state.indexBySessionName[sessionName]; ok {
+		state.openBeads[idx] = updated
+	}
+}
+
+func reopenDesiredNamedSession(ctx *desiredSessionSyncContext, bead beads.Bead, exists bool) (beads.Bead, bool) {
+	if exists || !ctx.configuredNamed {
+		return bead, exists
+	}
+	params := ctx.params
+	reopened, ok := reopenClosedConfiguredNamedSessionBead(reopenNamedSessionRequest{
+		cityPath: ctx.state.cityPath, store: ctx.state.store, cfg: ctx.state.cfg, cityName: ctx.state.cityName,
+		identity: params.ConfiguredNamedIdentity, sessionName: ctx.sessionName, state: ctx.lifecycleState,
+		now: ctx.state.now, stderr: ctx.state.stderr,
+	})
+	if !ok {
+		return bead, false
+	}
+	ctx.lifecycleState = syncSessionCachedState(ctx.sessionName, reopened, true, ctx.state.sp)
+	ctx.state.bySessionName[ctx.sessionName] = reopened
+	ctx.state.openBeads = append(ctx.state.openBeads, reopened)
+	ctx.state.indexBySessionName[ctx.sessionName] = len(ctx.state.openBeads) - 1
+	return reopened, true
+}
+
+func createAndRecordDesiredSession(ctx *desiredSessionSyncContext) {
+	creation := createDesiredSessionBead(*ctx)
+	if creation.err != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: creating bead for %s: %v\n", ctx.agentName, creation.err) //nolint:errcheck
+		return
+	}
+	ctx.state.openIndex[ctx.sessionName] = creation.bead.ID
+	ctx.state.openBeads = append(ctx.state.openBeads, creation.bead)
+	ctx.state.indexBySessionName[ctx.sessionName] = len(ctx.state.openBeads) - 1
+	syncCreatedSessionAlias(*ctx, creation.metadata)
+}
+
+func syncCreatedSessionAlias(ctx desiredSessionSyncContext, metadata map[string]string) {
+	if ctx.lifecycleState != "active" {
+		return
+	}
+	liveAlias := strings.TrimSpace(metadata["alias"])
+	if liveAlias == "" {
+		return
+	}
+	if err := session.SyncRuntimeAlias(ctx.state.sp, ctx.sessionName, liveAlias); err != nil {
+		fmt.Fprintf(ctx.state.stderr, "session beads: syncing runtime alias %q for %s: %v\n", liveAlias, ctx.agentName, err) //nolint:errcheck
+	}
+}
+
+func desiredSessionConflict(ctx desiredSessionSyncContext, bead beads.Bead) bool {
+	if !ctx.configuredNamed || isNamedSessionBead(bead) && namedSessionIdentity(bead) == ctx.params.ConfiguredNamedIdentity {
+		return false
+	}
+	return !canRebindConfiguredNamedSession(bead, ctx.params.ConfiguredNamedIdentity, ctx.sessionName, ctx.params.TemplateName)
+}
+
+func syncDesiredSessionBeads(state *sessionBeadSyncState) {
+	for sessionName, params := range state.desiredState {
+		syncDesiredSessionBead(state, sessionName, params)
+	}
+}
+func closeUndesiredSessionBeads(state *sessionBeadSyncState) {
+	if state.skipClose {
+		return
+	}
+	for _, bead := range state.openBeads {
+		if skipUndesiredSessionBead(state, bead) {
+			continue
+		}
+		closeUndesiredSessionBead(state, bead)
+	}
+}
+
+func skipUndesiredSessionBead(state *sessionBeadSyncState, bead beads.Bead) bool {
+	sessionName := bead.Metadata["session_name"]
+	return sessionName == "" || hasDesiredSession(state.desiredState, sessionName) || bead.Status == "closed"
+}
+
+func closeUndesiredSessionBead(state *sessionBeadSyncState, bead beads.Bead) {
+	sessionName := bead.Metadata["session_name"]
+	if retireRemovedNamedSessionIfNeeded(state, bead, sessionName) {
+		return
+	}
+	if preserveConfiguredNamedSessionBead(bead, state.cfg, state.cityName) || namedSessionConflictBlocksClose(state, bead) {
+		return
+	}
+	if state.configuredNames[sessionName] {
+		closeSuspendedSessionBead(state, bead, sessionName)
+		return
+	}
+	warnAboutUnmanagedTemplate(state, bead)
+	closeOrphanedSessionBead(state, bead, sessionName)
+}
+
+func hasDesiredSession(desiredState map[string]TemplateParams, sessionName string) bool {
+	_, ok := desiredState[sessionName]
+	return ok
+}
+
+func retireRemovedNamedSessionIfNeeded(state *sessionBeadSyncState, bead beads.Bead, sessionName string) bool {
+	if !isNamedSessionBead(bead) {
+		return false
+	}
+	identity := namedSessionIdentity(bead)
+	if identity == "" || (state.cfg != nil && config.FindNamedSession(state.cfg, identity) != nil) {
+		return false
+	}
+	if !retireRemovedConfiguredNamedSessionBead(state.store, state.rigStores, state.sp, bead, state.now, state.stderr) {
+		return true
+	}
+	if idx, ok := state.indexBySessionName[sessionName]; ok {
+		state.openBeads[idx].Status = "open"
+		if state.openBeads[idx].Metadata == nil {
+			state.openBeads[idx].Metadata = map[string]string{}
+		}
+		for key, value := range session.RetireNamedSessionPatch(state.now, "removed-configured-named-session", identity) {
+			state.openBeads[idx].Metadata[key] = value
 		}
 	}
+	return true
+}
 
-	return openIndex, newSessionBeadSnapshot(openBeads)
+func namedSessionConflictBlocksClose(state *sessionBeadSyncState, bead beads.Bead) bool {
+	spec, conflict, err := findConflictingNamedSessionSpecForBead(state.cfg, state.cityName, bead)
+	if err != nil {
+		fmt.Fprintf(state.stderr, "session beads: checking named-session conflict for %s: %v\n", bead.ID, err) //nolint:errcheck
+		return false
+	}
+	if conflict {
+		fmt.Fprintf(state.stderr, "session beads: live bead %s blocks configured named session %q; leaving it open\n", bead.ID, spec.Identity) //nolint:errcheck
+	}
+	return conflict
+}
+
+func closeSuspendedSessionBead(state *sessionBeadSyncState, bead beads.Bead, sessionName string) {
+	if !closeSessionBeadIfUnassigned(state.store, state.rigStores, bead, "suspended", state.now, state.stderr) {
+		return
+	}
+	if idx, ok := state.indexBySessionName[sessionName]; ok {
+		state.openBeads[idx].Status = "closed"
+	}
+}
+
+func warnAboutUnmanagedTemplate(state *sessionBeadSyncState, bead beads.Bead) {
+	if state.cfg == nil {
+		return
+	}
+	template := strings.TrimSpace(bead.Metadata["template"])
+	if template == "" {
+		return
+	}
+	if agentCfg := config.FindAgent(state.cfg, template); agentCfg != nil && !isEphemeralSessionBead(bead) && config.FindNamedSession(state.cfg, template) == nil {
+		fmt.Fprintf(state.stderr, "session beads: plain template session %s (%s) is no longer controller-managed; declare [[named_session]] to keep a canonical alias-backed session\n", bead.ID, template) //nolint:errcheck
+	}
+}
+
+func closeOrphanedSessionBead(state *sessionBeadSyncState, bead beads.Bead, sessionName string) {
+	if !closeSessionBeadIfUnassigned(state.store, state.rigStores, bead, "orphaned", state.now, state.stderr) {
+		return
+	}
+	if idx, ok := state.indexBySessionName[sessionName]; ok {
+		state.openBeads[idx].Status = "closed"
+	}
 }
 
 func syncDesiredPoolSlots(
@@ -1183,12 +1456,18 @@ func syncDesiredPoolSlots(
 		return openBeads
 	}
 
+	for _, names := range desiredPoolTemplateNames(desiredState, cfg) {
+		slotByName := assignDesiredPoolSlots(names, openBeads, indexBySessionName)
+		openBeads = syncDesiredPoolTemplateSlots(store, names, slotByName, openBeads, indexBySessionName, now, stderr)
+	}
+
+	return openBeads
+}
+
+func desiredPoolTemplateNames(desiredState map[string]TemplateParams, cfg *config.City) map[string][]string {
 	desiredByTemplate := make(map[string][]string)
 	for sn, tp := range desiredState {
-		if tp.ManualSession {
-			continue
-		}
-		if strings.TrimSpace(tp.ConfiguredNamedIdentity) != "" {
+		if tp.ManualSession || strings.TrimSpace(tp.ConfiguredNamedIdentity) != "" {
 			continue
 		}
 		agentCfg := findAgentByTemplate(cfg, tp.TemplateName)
@@ -1197,69 +1476,104 @@ func syncDesiredPoolSlots(
 		}
 		desiredByTemplate[tp.TemplateName] = append(desiredByTemplate[tp.TemplateName], sn)
 	}
+	return desiredByTemplate
+}
 
-	for template, names := range desiredByTemplate {
-		sort.Strings(names)
-		usedSlots := make(map[int]string)
-		slotByName := make(map[string]int, len(names))
-		for _, sn := range names {
-			idx, ok := indexBySessionName[sn]
-			if !ok {
-				continue
-			}
-			slot, _ := strconv.Atoi(openBeads[idx].Metadata["pool_slot"])
-			if slot <= 0 || slot > len(names) || usedSlots[slot] != "" {
-				continue
-			}
-			usedSlots[slot] = sn
-			slotByName[sn] = slot
+func assignDesiredPoolSlots(names []string, openBeads []beads.Bead, indexBySessionName map[string]int) map[string]int {
+	sort.Strings(names)
+	usedSlots := make(map[int]string)
+	slotByName := make(map[string]int, len(names))
+	for _, sn := range names {
+		assignExistingPoolSlot(sn, len(names), openBeads, indexBySessionName, usedSlots, slotByName)
+	}
+	nextSlot := 1
+	for _, sn := range names {
+		if slotByName[sn] != 0 {
+			continue
 		}
+		nextSlot = nextAvailablePoolSlot(nextSlot, usedSlots)
+		usedSlots[nextSlot] = sn
+		slotByName[sn] = nextSlot
+	}
+	return slotByName
+}
 
-		nextSlot := 1
-		for _, sn := range names {
-			if slotByName[sn] != 0 {
-				continue
-			}
-			for usedSlots[nextSlot] != "" {
-				nextSlot++
-			}
-			usedSlots[nextSlot] = sn
-			slotByName[sn] = nextSlot
+func assignExistingPoolSlot(
+	sessionName string,
+	poolSize int,
+	openBeads []beads.Bead,
+	indexBySessionName map[string]int,
+	usedSlots map[int]string,
+	slotByName map[string]int,
+) {
+	idx, ok := indexBySessionName[sessionName]
+	if !ok || idx < 0 || idx >= len(openBeads) {
+		return
+	}
+	slot, _ := strconv.Atoi(openBeads[idx].Metadata["pool_slot"])
+	if slot <= 0 || slot > poolSize || usedSlots[slot] != "" {
+		return
+	}
+	usedSlots[slot] = sessionName
+	slotByName[sessionName] = slot
+}
+
+func nextAvailablePoolSlot(nextSlot int, usedSlots map[int]string) int {
+	for usedSlots[nextSlot] != "" {
+		nextSlot++
+	}
+	return nextSlot
+}
+
+func syncDesiredPoolTemplateSlots(
+	store beads.Store,
+	names []string,
+	slotByName map[string]int,
+	openBeads []beads.Bead,
+	indexBySessionName map[string]int,
+	now time.Time,
+	stderr io.Writer,
+) []beads.Bead {
+	for _, sn := range names {
+		idx, ok := indexBySessionName[sn]
+		if !ok || idx < 0 || idx >= len(openBeads) {
+			continue
 		}
-
-		for _, sn := range names {
-			idx, ok := indexBySessionName[sn]
-			if !ok {
-				continue
-			}
-			bead := openBeads[idx]
-			wantSlot := strconv.Itoa(slotByName[sn])
-			batch := map[string]string{}
-			if bead.Metadata[poolManagedMetadataKey] != boolMetadata(true) {
-				batch[poolManagedMetadataKey] = boolMetadata(true)
-			}
-			if bead.Metadata["pool_slot"] != wantSlot {
-				batch["pool_slot"] = wantSlot
-			}
-			if len(batch) == 0 {
-				continue
-			}
-			batch["synced_at"] = now.Format("2006-01-02T15:04:05Z07:00")
-			if setMetaBatch(store, bead.ID, batch, stderr) != nil {
-				continue
-			}
-			if bead.Metadata == nil {
-				bead.Metadata = make(map[string]string, len(batch))
-			}
-			for key, value := range batch {
-				bead.Metadata[key] = value
-			}
+		bead, changed := syncDesiredPoolSlotBead(store, openBeads[idx], strconv.Itoa(slotByName[sn]), now, stderr)
+		if changed {
 			openBeads[idx] = bead
 		}
-		_ = template
 	}
-
 	return openBeads
+}
+
+func syncDesiredPoolSlotBead(store beads.Store, bead beads.Bead, wantSlot string, now time.Time, stderr io.Writer) (beads.Bead, bool) {
+	batch := desiredPoolSlotMetadata(bead, wantSlot)
+	if len(batch) == 0 {
+		return bead, false
+	}
+	batch["synced_at"] = now.Format("2006-01-02T15:04:05Z07:00")
+	if setMetaBatch(store, bead.ID, batch, stderr) != nil {
+		return bead, false
+	}
+	if bead.Metadata == nil {
+		bead.Metadata = make(map[string]string, len(batch))
+	}
+	for key, value := range batch {
+		bead.Metadata[key] = value
+	}
+	return bead, true
+}
+
+func desiredPoolSlotMetadata(bead beads.Bead, wantSlot string) map[string]string {
+	batch := make(map[string]string, 2)
+	if bead.Metadata[poolManagedMetadataKey] != boolMetadata(true) {
+		batch[poolManagedMetadataKey] = boolMetadata(true)
+	}
+	if bead.Metadata["pool_slot"] != wantSlot {
+		batch["pool_slot"] = wantSlot
+	}
+	return batch
 }
 
 // configuredSessionNames builds the set of controller-owned configured session
@@ -1361,40 +1675,8 @@ func reapStaleSessionBeads(
 	now := clk.Now()
 	reaped := 0
 	for _, b := range open {
-		sn := b.Metadata["session_name"]
-		if sn == "" {
-			continue
-		}
-		// Only reap beads stuck in the creating state after their one-shot
-		// pending_create_claim has already been cleared. The pending create
-		// claim is authoritative across the lifecycle model: it keeps an
-		// in-flight or partially-healed start eligible for retry even when
-		// the bead's cached state has already moved past creating.
-		state := strings.TrimSpace(b.Metadata["state"])
-		pendingCreate := strings.TrimSpace(b.Metadata["pending_create_claim"]) == "true"
-		if state != "creating" || pendingCreate {
-			continue
-		}
-		// Don't reap beads with an active drain — the drainTracker is
-		// managing their lifecycle and the tmux session may have just died
-		// as part of the drain sequence.
-		if dt != nil && dt.get(b.ID) != nil {
-			continue
-		}
-		// Configured named-session beads are controller-owned identities.
-		// They may legitimately be stopped between supervisor restarts; the
-		// named-session reconciler is responsible for preserving, waking, or
-		// retiring them after desired state is rebuilt from config.
-		if isNamedSessionBead(b) {
-			continue
-		}
-		// Session is alive — nothing to reap.
-		if sp.IsRunning(sn) {
-			continue
-		}
-		// Startup grace: don't reap beads younger than the creating-state
-		// timeout. Zero CreatedAt means unknown age — skip conservatively.
-		if b.CreatedAt.IsZero() || now.Sub(b.CreatedAt) < staleCreatingStateTimeout {
+		sn, ok := staleSessionBeadName(b, dt, sp, now)
+		if !ok {
 			continue
 		}
 		if closeBead(store, b.ID, "stale-session", now.UTC(), stderr) {
@@ -1403,6 +1685,45 @@ func reapStaleSessionBeads(
 		}
 	}
 	return reaped
+}
+
+func staleSessionBeadName(b beads.Bead, dt *drainTracker, sp runtime.Provider, now time.Time) (string, bool) {
+	sn := b.Metadata["session_name"]
+	if sn == "" {
+		return "", false
+	}
+	// Only reap beads stuck in the creating state after their one-shot
+	// pending_create_claim has already been cleared. The pending create
+	// claim is authoritative across the lifecycle model: it keeps an
+	// in-flight or partially-healed start eligible for retry even when
+	// the bead's cached state has already moved past creating.
+	state := strings.TrimSpace(b.Metadata["state"])
+	pendingCreate := strings.TrimSpace(b.Metadata["pending_create_claim"]) == "true"
+	if state != "creating" || pendingCreate {
+		return "", false
+	}
+	// Don't reap beads with an active drain — the drainTracker is managing
+	// their lifecycle and the tmux session may have just died as part of
+	// the drain sequence.
+	if staleSessionBeadBlocked(b, dt, sp, sn) {
+		return "", false
+	}
+	// Startup grace: don't reap beads younger than the creating-state
+	// timeout. Zero CreatedAt means unknown age — skip conservatively.
+	if b.CreatedAt.IsZero() || now.Sub(b.CreatedAt) < staleCreatingStateTimeout {
+		return "", false
+	}
+	return sn, true
+}
+
+func staleSessionBeadBlocked(b beads.Bead, dt *drainTracker, sp runtime.Provider, sessionName string) bool {
+	// Don't reap beads with an active drain. Configured named-session beads
+	// are also controller-owned identities, and a live runtime session is
+	// never stale.
+	if dt != nil && dt.get(b.ID) != nil {
+		return true
+	}
+	return isNamedSessionBead(b) || sp.IsRunning(sessionName)
 }
 
 // closeBead sets final metadata on a session bead and closes it.

@@ -71,6 +71,53 @@ func TestCancelWaits_CancelsLegacyWaitBeadsWithoutLegacyTypeQuery(t *testing.T) 
 	}
 }
 
+func TestReassignWaits_MovesOnlyOpenWaitsForSourceSession(t *testing.T) {
+	store := beads.NewMemStore()
+	moved, err := store.Create(beads.Bead{
+		Type:   WaitBeadType,
+		Labels: []string{WaitBeadLabel, "session:source"},
+		Metadata: map[string]string{
+			"session_id": "source",
+			"state":      "pending",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create movable wait: %v", err)
+	}
+	terminal, err := store.Create(beads.Bead{
+		Type:   WaitBeadType,
+		Labels: []string{WaitBeadLabel, "session:source"},
+		Metadata: map[string]string{
+			"session_id": "source",
+			"state":      waitStateCanceled,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create terminal wait: %v", err)
+	}
+
+	if err := ReassignWaits(store, "source", "target"); err != nil {
+		t.Fatalf("ReassignWaits: %v", err)
+	}
+	updated, err := store.Get(moved.ID)
+	if err != nil {
+		t.Fatalf("Get(moved): %v", err)
+	}
+	if got := updated.Metadata["session_id"]; got != "target" {
+		t.Fatalf("moved session_id = %q, want target", got)
+	}
+	if !beadHasLabel(updated, "session:target") || beadHasLabel(updated, "session:source") {
+		t.Fatalf("moved labels = %#v, want target label only", updated.Labels)
+	}
+	unchanged, err := store.Get(terminal.ID)
+	if err != nil {
+		t.Fatalf("Get(terminal): %v", err)
+	}
+	if got := unchanged.Metadata["session_id"]; got != "source" {
+		t.Fatalf("terminal session_id = %q, want source", got)
+	}
+}
+
 func TestWakeSessionRejectsArchivedHistoricalBead(t *testing.T) {
 	store := beads.NewMemStore()
 	sessionBead, err := store.Create(beads.Bead{

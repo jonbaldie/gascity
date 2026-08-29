@@ -34,56 +34,74 @@ func ExecCommandRunner() CommandRunner {
 // inherited values from the parent process.
 func ExecCommandRunnerWithEnv(env map[string]string) CommandRunner {
 	return func(dir, name string, args ...string) ([]byte, error) {
-		start := time.Now()
-		trace := func(status string, err error) {
-			path := strings.TrimSpace(os.Getenv("GC_BD_TRACE"))
-			if path == "" {
-				return
-			}
-			f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-			if openErr != nil {
-				return
-			}
-			defer f.Close() //nolint:errcheck // best-effort trace log
-			msg := ""
-			if err != nil {
-				msg = err.Error()
-			}
-			fmt.Fprintf(f, "%s status=%s dur=%s dir=%s cmd=%s args=%q err=%q\n", //nolint:errcheck // best-effort trace log
-				time.Now().UTC().Format(time.RFC3339Nano), status, time.Since(start), dir, name, args, msg)
-		}
-		trace("start", nil)
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.WaitDelay = 2 * time.Second
-		cmd.Dir = dir
-		if len(env) > 0 {
-			cmd.Env = mergeEnv(os.Environ(), env)
-		}
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if name == "bd" {
-			telemetry.RecordBDCall(context.Background(),
-				args, float64(time.Since(start).Milliseconds()),
-				err, out, stderr.String())
-		}
-		if ctx.Err() == context.DeadlineExceeded {
-			timeoutErr := fmt.Errorf("timed out after 120s")
-			trace("timeout", timeoutErr)
-			if stderr.Len() > 0 {
-				return out, fmt.Errorf("%w: %s", timeoutErr, stderr.String())
-			}
-			return out, timeoutErr
-		}
-		if err != nil && stderr.Len() > 0 {
-			trace("error", err)
-			return out, fmt.Errorf("%w: %s", err, stderr.String())
-		}
-		trace("done", err)
-		return out, err
+		return executeCommand(env, dir, name, args...)
 	}
+}
+
+type commandTrace struct {
+	start     time.Time
+	dir, name string
+	args      []string
+}
+
+func executeCommand(env map[string]string, dir, name string, args ...string) ([]byte, error) {
+	trace := commandTrace{start: time.Now(), dir: dir, name: name, args: args}
+	trace.log("start", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	out, stderr, err := runCommand(ctx, env, dir, name, args...)
+	if name == "bd" {
+		telemetry.RecordBDCall(context.Background(), args, float64(time.Since(trace.start).Milliseconds()), err, out, stderr)
+	}
+	return trace.result(ctx.Err(), out, stderr, err)
+}
+
+func runCommand(ctx context.Context, env map[string]string, dir, name string, args ...string) ([]byte, string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), env)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	return out, stderr.String(), err
+}
+
+func (t commandTrace) result(contextErr error, out []byte, stderr string, err error) ([]byte, error) {
+	if errors.Is(contextErr, context.DeadlineExceeded) {
+		timeoutErr := fmt.Errorf("timed out after 120s")
+		t.log("timeout", timeoutErr)
+		if stderr != "" {
+			return out, fmt.Errorf("%w: %s", timeoutErr, stderr)
+		}
+		return out, timeoutErr
+	}
+	if err != nil && stderr != "" {
+		t.log("error", err)
+		return out, fmt.Errorf("%w: %s", err, stderr)
+	}
+	t.log("done", err)
+	return out, err
+}
+
+func (t commandTrace) log(status string, err error) {
+	path := strings.TrimSpace(os.Getenv("GC_BD_TRACE"))
+	if path == "" {
+		return
+	}
+	f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if openErr != nil {
+		return
+	}
+	defer f.Close() //nolint:errcheck // best-effort trace log
+	message := ""
+	if err != nil {
+		message = err.Error()
+	}
+	fmt.Fprintf(f, "%s status=%s dur=%s dir=%s cmd=%s args=%q err=%q\n", //nolint:errcheck // best-effort trace log
+		time.Now().UTC().Format(time.RFC3339Nano), status, time.Since(t.start), t.dir, t.name, t.args, message)
 }
 
 // PurgeRunnerFunc executes a bd purge command with custom dir and env.
@@ -99,21 +117,55 @@ type PurgeResult struct {
 // BdStore implements Store by shelling out to the bd CLI (beads v0.55.1+).
 // It delegates all persistence to bd's embedded Dolt database.
 type BdStore struct {
-	dir         string          // city root directory (where .beads/ lives)
-	runner      CommandRunner   // injectable for testing
+	bdStoreAdmin
+	bdStoreCreate
+	bdStoreRead
+	bdStoreUpdate
+	bdStoreLifecycle
+	bdStoreQuery
+	bdStoreDeps
+	bdStorePurge
+	bdStoreGraph
+}
+
+type bdStoreState struct {
+	dir    string        // city root directory (where .beads/ lives)
+	runner CommandRunner // injectable for testing
+}
+
+type bdStoreAdmin struct{ bdStoreState }
+type bdStoreCreate struct{ bdStoreState }
+type bdStoreRead struct{ bdStoreState }
+type bdStoreUpdate struct{ bdStoreState }
+type bdStoreLifecycle struct{ bdStoreState }
+type bdStoreQuery struct{ bdStoreState }
+type bdStoreDeps struct{ bdStoreState }
+type bdStorePurge struct {
 	purgeRunner PurgeRunnerFunc // injectable for testing; nil uses exec default
 }
+type bdStoreGraph struct{ bdStoreState }
 
 // NewBdStore creates a BdStore rooted at dir using the given runner.
 func NewBdStore(dir string, runner CommandRunner) *BdStore {
-	return &BdStore{dir: dir, runner: runner}
+	state := bdStoreState{dir: dir, runner: runner}
+	return &BdStore{
+		bdStoreAdmin:     bdStoreAdmin{bdStoreState: state},
+		bdStoreCreate:    bdStoreCreate{bdStoreState: state},
+		bdStoreRead:      bdStoreRead{bdStoreState: state},
+		bdStoreUpdate:    bdStoreUpdate{bdStoreState: state},
+		bdStoreLifecycle: bdStoreLifecycle{bdStoreState: state},
+		bdStoreQuery:     bdStoreQuery{bdStoreState: state},
+		bdStoreDeps:      bdStoreDeps{bdStoreState: state},
+		bdStorePurge:     bdStorePurge{},
+		bdStoreGraph:     bdStoreGraph{bdStoreState: state},
+	}
 }
 
 // Init initializes a beads database via bd init --server. This is an admin
 // operation on BdStore directly, not part of the Store interface (MemStore/
 // FileStore don't need it). If host is non-empty, --server-host (and
 // optionally --server-port) are added to connect to a remote dolt server.
-func (s *BdStore) Init(prefix, host, port string) error {
+func (s *bdStoreAdmin) Init(prefix, host, port string) error {
 	args := []string{"init", "--server", "-p", prefix, "--skip-hooks"}
 	if host != "" {
 		args = append(args, "--server-host", host)
@@ -129,7 +181,7 @@ func (s *BdStore) Init(prefix, host, port string) error {
 }
 
 // ConfigSet sets a bd config key/value pair via bd config set.
-func (s *BdStore) ConfigSet(key, value string) error {
+func (s *bdStoreAdmin) ConfigSet(key, value string) error {
 	_, err := s.runner(s.dir, "bd", "config", "set", key, value)
 	if err != nil {
 		return fmt.Errorf("bd config set: %w", err)
@@ -139,14 +191,14 @@ func (s *BdStore) ConfigSet(key, value string) error {
 
 // SetPurgeRunner overrides the default exec-based purge implementation.
 // Used in tests to inject a fake runner.
-func (s *BdStore) SetPurgeRunner(fn PurgeRunnerFunc) {
+func (s *bdStorePurge) SetPurgeRunner(fn PurgeRunnerFunc) {
 	s.purgeRunner = fn
 }
 
 // Purge runs "bd purge" to remove closed ephemeral beads from the given
 // beads directory. Uses a 60-second timeout as a safety circuit breaker.
 // The beadsDir is the .beads/ directory path; bd runs from its parent.
-func (s *BdStore) Purge(beadsDir string, dryRun bool) (PurgeResult, error) {
+func (s *bdStorePurge) Purge(beadsDir string, dryRun bool) (PurgeResult, error) {
 	args := []string{"purge", "--json"}
 	if dryRun {
 		args = append(args, "--dry-run")
@@ -397,31 +449,35 @@ func (b *bdIssue) normalizedDependencies() []Dep {
 	}
 	deps := make([]Dep, 0, len(b.Dependencies))
 	for _, raw := range b.Dependencies {
-		issueID := strings.TrimSpace(raw.IssueID)
-		if issueID == "" && raw.ID != "" {
-			issueID = b.ID
-		}
-		dependsOnID := strings.TrimSpace(raw.DependsOnID)
-		if dependsOnID == "" {
-			dependsOnID = strings.TrimSpace(raw.ID)
-		}
-		depType := strings.TrimSpace(raw.Type)
-		if depType == "" {
-			depType = strings.TrimSpace(raw.DependencyType)
-		}
-		if issueID == "" || dependsOnID == "" {
+		dep, ok := normalizeBDIssueDependency(raw, b.ID)
+		if !ok {
 			continue
 		}
-		if depType == "" {
-			depType = "blocks"
-		}
-		deps = append(deps, Dep{
-			IssueID:     issueID,
-			DependsOnID: dependsOnID,
-			Type:        depType,
-		})
+		deps = append(deps, dep)
 	}
 	return deps
+}
+
+func normalizeBDIssueDependency(raw bdIssueDep, defaultIssueID string) (Dep, bool) {
+	issueID := strings.TrimSpace(raw.IssueID)
+	if issueID == "" && raw.ID != "" {
+		issueID = defaultIssueID
+	}
+	dependsOnID := strings.TrimSpace(raw.DependsOnID)
+	if dependsOnID == "" {
+		dependsOnID = strings.TrimSpace(raw.ID)
+	}
+	if issueID == "" || dependsOnID == "" {
+		return Dep{}, false
+	}
+	depType := strings.TrimSpace(raw.Type)
+	if depType == "" {
+		depType = strings.TrimSpace(raw.DependencyType)
+	}
+	if depType == "" {
+		depType = "blocks"
+	}
+	return Dep{IssueID: issueID, DependsOnID: dependsOnID, Type: depType}, true
 }
 
 // isBdNotFound returns true if the error from bd CLI indicates a "not found" condition.
@@ -449,12 +505,39 @@ func mapBdStatus(s string) string {
 }
 
 // Create persists a new bead via bd create.
-func (s *BdStore) Create(b Bead) (Bead, error) {
+func (s *bdStoreCreate) Create(b Bead) (Bead, error) {
+	args, metadata, err := bdCreateArgs(b)
+	if err != nil {
+		return Bead{}, err
+	}
+	out, err := s.runner(s.dir, "bd", args...)
+	if err != nil {
+		return Bead{}, fmt.Errorf("bd create: %w", err)
+	}
+	return decodeCreatedBead(out, b, metadata)
+}
+
+func bdCreateArgs(b Bead) ([]string, map[string]string, error) {
 	typ := b.Type
 	if typ == "" {
 		typ = "task"
 	}
-	args := []string{"create", "--json", b.Title, "-t", typ}
+	args := appendCreateFields([]string{"create", "--json", b.Title, "-t", typ}, b)
+	metadata, err := bdCreateMetadata(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(metadata) > 0 {
+		metaJSON, err := json.Marshal(metadata)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bd create: marshaling metadata: %w", err)
+		}
+		args = append(args, "--metadata", string(metaJSON))
+	}
+	return args, metadata, nil
+}
+
+func appendCreateFields(args []string, b Bead) []string {
 	if b.Priority != nil {
 		args = append(args, "--priority", strconv.Itoa(*b.Priority))
 	}
@@ -473,26 +556,24 @@ func (s *BdStore) Create(b Bead) (Bead, error) {
 	if b.ParentID != "" {
 		args = append(args, "--parent", b.ParentID)
 	}
+	return args
+}
+
+func bdCreateMetadata(b Bead) (map[string]string, error) {
 	metadata := maps.Clone(b.Metadata)
-	if b.From != "" {
-		if metadata == nil {
-			metadata = make(map[string]string, 1)
-		}
-		if metadata["from"] == "" {
-			metadata["from"] = b.From
-		}
+	if b.From == "" {
+		return metadata, nil
 	}
-	if len(metadata) > 0 {
-		metaJSON, err := json.Marshal(metadata)
-		if err != nil {
-			return Bead{}, fmt.Errorf("bd create: marshaling metadata: %w", err)
-		}
-		args = append(args, "--metadata", string(metaJSON))
+	if metadata == nil {
+		metadata = make(map[string]string, 1)
 	}
-	out, err := s.runner(s.dir, "bd", args...)
-	if err != nil {
-		return Bead{}, fmt.Errorf("bd create: %w", err)
+	if metadata["from"] == "" {
+		metadata["from"] = b.From
 	}
+	return metadata, nil
+}
+
+func decodeCreatedBead(out []byte, b Bead, metadata map[string]string) (Bead, error) {
 	var issue bdIssue
 	if err := json.Unmarshal(extractJSON(out), &issue); err != nil {
 		return Bead{}, fmt.Errorf("bd create: parsing JSON: %w", err)
@@ -516,8 +597,12 @@ func (s *BdStore) Create(b Bead) (Bead, error) {
 }
 
 // Get retrieves a bead by ID via bd show.
-func (s *BdStore) Get(id string) (Bead, error) {
-	out, err := s.runner(s.dir, "bd", "show", "--json", id)
+func (s *bdStoreRead) Get(id string) (Bead, error) {
+	return bdStoreGet(s.bdStoreState, id)
+}
+
+func bdStoreGet(state bdStoreState, id string) (Bead, error) {
+	out, err := state.runner(state.dir, "bd", "show", "--json", id)
 	if err != nil {
 		if isBdNotFound(err) {
 			return Bead{}, fmt.Errorf("getting bead %q: %w", id, ErrNotFound)
@@ -535,8 +620,22 @@ func (s *BdStore) Get(id string) (Bead, error) {
 }
 
 // Update modifies fields of an existing bead via bd update.
-func (s *BdStore) Update(id string, opts UpdateOpts) error {
-	args := []string{"update", "--json", id}
+func (s *bdStoreUpdate) Update(id string, opts UpdateOpts) error {
+	args := bdUpdateArgs(id, opts)
+	// No fields to update — no-op (bd errors on empty update).
+	if len(args) == 3 {
+		return nil
+	}
+	return runBdUpdate(s.bdStoreState, id, args)
+}
+
+func bdUpdateArgs(id string, opts UpdateOpts) []string {
+	args := appendUpdateFields([]string{"update", "--json", id}, opts)
+	args = appendUpdateMetadata(args, opts.Metadata)
+	return appendUpdateLabels(args, opts.Labels, opts.RemoveLabels)
+}
+
+func appendUpdateFields(args []string, opts UpdateOpts) []string {
 	if opts.Title != nil {
 		args = append(args, "--title", *opts.Title)
 	}
@@ -558,27 +657,36 @@ func (s *BdStore) Update(id string, opts UpdateOpts) error {
 	if opts.Assignee != nil {
 		args = append(args, "--assignee", *opts.Assignee)
 	}
-	if len(opts.Metadata) > 0 {
-		keys := make([]string, 0, len(opts.Metadata))
-		for k := range opts.Metadata {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			args = append(args, "--set-metadata", k+"="+opts.Metadata[k])
-		}
+	return args
+}
+
+func appendUpdateMetadata(args []string, metadata map[string]string) []string {
+	if len(metadata) == 0 {
+		return args
 	}
-	for _, l := range opts.Labels {
+	keys := make([]string, 0, len(metadata))
+	for k := range metadata {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "--set-metadata", k+"="+metadata[k])
+	}
+	return args
+}
+
+func appendUpdateLabels(args []string, labels, removeLabels []string) []string {
+	for _, l := range labels {
 		args = append(args, "--add-label", l)
 	}
-	for _, l := range opts.RemoveLabels {
+	for _, l := range removeLabels {
 		args = append(args, "--remove-label", l)
 	}
-	// No fields to update — no-op (bd errors on empty update).
-	if len(args) == 3 {
-		return nil
-	}
-	_, err := s.runner(s.dir, "bd", args...)
+	return args
+}
+
+func runBdUpdate(state bdStoreState, id string, args []string) error {
+	_, err := state.runner(state.dir, "bd", args...)
 	if err != nil {
 		if isBdNotFound(err) {
 			return fmt.Errorf("updating bead %q: %w", id, ErrNotFound)
@@ -589,7 +697,7 @@ func (s *BdStore) Update(id string, opts UpdateOpts) error {
 }
 
 // SetMetadata sets a key-value metadata pair on a bead via bd update.
-func (s *BdStore) SetMetadata(id, key, value string) error {
+func (s *bdStoreUpdate) SetMetadata(id, key, value string) error {
 	_, err := s.runner(s.dir, "bd", "update", "--json", id,
 		"--set-metadata", key+"="+value)
 	if err != nil {
@@ -604,7 +712,7 @@ func (s *BdStore) SetMetadata(id, key, value string) error {
 // SetMetadataBatch sets multiple key-value metadata pairs on a bead via
 // sequential bd update calls. Note: not truly atomic for external stores,
 // but each individual call is idempotent.
-func (s *BdStore) SetMetadataBatch(id string, kvs map[string]string) error {
+func (s *bdStoreLifecycle) SetMetadataBatch(id string, kvs map[string]string) error {
 	if len(kvs) == 0 {
 		return nil
 	}
@@ -628,7 +736,7 @@ func (s *BdStore) SetMetadataBatch(id string, kvs map[string]string) error {
 }
 
 // Ping verifies the bd binary is accessible by running a no-op command.
-func (s *BdStore) Ping() error {
+func (s *bdStoreAdmin) Ping() error {
 	_, err := s.runner(s.dir, "bd", "list", "--json", "--limit", "0")
 	if err != nil {
 		return fmt.Errorf("bd store ping: %w", err)
@@ -638,7 +746,7 @@ func (s *BdStore) Ping() error {
 
 // CloseAll closes multiple beads in batch and sets metadata on each.
 // Idempotent: closing an already-closed bead returns nil.
-func (s *BdStore) CloseAll(ids []string, metadata map[string]string) (int, error) {
+func (s *bdStoreLifecycle) CloseAll(ids []string, metadata map[string]string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -677,13 +785,13 @@ func (s *BdStore) CloseAll(ids []string, metadata map[string]string) (int, error
 
 // Close sets a bead's status to closed via bd close.
 // Idempotent: closing an already-closed bead returns nil.
-func (s *BdStore) Close(id string) error {
+func (s *bdStoreLifecycle) Close(id string) error {
 	_, err := s.runner(s.dir, "bd", "close", "--json", id)
 	if err != nil {
 		// Some bd error paths collapse to a bare exit status without a helpful
 		// not-found string. Re-read the bead to distinguish "already closed" from
 		// true not-found and map both cases deterministically.
-		if b, getErr := s.Get(id); getErr == nil && b.Status == "closed" {
+		if b, getErr := bdStoreGet(s.bdStoreState, id); getErr == nil && b.Status == "closed" {
 			return nil
 		} else if getErr != nil && (isBdNotFound(err) || errors.Is(getErr, ErrNotFound)) {
 			return fmt.Errorf("closing bead %q: %w", id, ErrNotFound)
@@ -694,7 +802,7 @@ func (s *BdStore) Close(id string) error {
 }
 
 // Delete permanently removes a bead from the store via bd delete.
-func (s *BdStore) Delete(id string) error {
+func (s *bdStoreLifecycle) Delete(id string) error {
 	_, err := s.runner(s.dir, "bd", "delete", "--force", "--json", id)
 	if err != nil {
 		if isBdNotFound(err) {
@@ -706,16 +814,33 @@ func (s *BdStore) Delete(id string) error {
 }
 
 // List returns beads matching the query via bd list.
-func (s *BdStore) List(query ListQuery) ([]Bead, error) {
+func (s *bdStoreQuery) List(query ListQuery) ([]Bead, error) {
+	args, err := bdListArgs(query)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.runner(s.dir, "bd", args...)
+	if err != nil {
+		return nil, fmt.Errorf("bd list: %w", err)
+	}
+	return decodeBdList(out, query)
+}
+
+func bdListArgs(query ListQuery) ([]string, error) {
 	if !query.HasFilter() && !query.AllowScan {
 		return nil, fmt.Errorf("bd list: %w", ErrQueryRequiresScan)
 	}
-
 	limit := query.Limit
 	if query.Sort == SortCreatedAsc {
 		limit = 0
 	}
 	args := []string{"list", "--json"}
+	args = appendListFilters(args, query)
+	args = appendListWindow(args, query, limit)
+	return appendListMetadata(args, query.Metadata), nil
+}
+
+func appendListFilters(args []string, query ListQuery) []string {
 	if query.Label != "" {
 		args = append(args, "--label="+query.Label)
 	}
@@ -731,6 +856,10 @@ func (s *BdStore) List(query ListQuery) ([]Bead, error) {
 	if query.IncludeClosed || query.Status == "closed" {
 		args = append(args, "--all")
 	}
+	return args
+}
+
+func appendListWindow(args []string, query ListQuery, limit int) []string {
 	if !query.CreatedBefore.IsZero() {
 		args = append(args, "--created-before", query.CreatedBefore.Format(time.RFC3339Nano))
 	}
@@ -738,21 +867,24 @@ func (s *BdStore) List(query ListQuery) ([]Bead, error) {
 	if query.ParentID != "" {
 		args = append(args, "--parent", query.ParentID)
 	}
-	if len(query.Metadata) > 0 {
-		keys := make([]string, 0, len(query.Metadata))
-		for k := range query.Metadata {
+	return args
+}
+
+func appendListMetadata(args []string, metadata map[string]string) []string {
+	if len(metadata) > 0 {
+		keys := make([]string, 0, len(metadata))
+		for k := range metadata {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			args = append(args, "--metadata-field", k+"="+query.Metadata[k])
+			args = append(args, "--metadata-field", k+"="+metadata[k])
 		}
 	}
+	return args
+}
 
-	out, err := s.runner(s.dir, "bd", args...)
-	if err != nil {
-		return nil, fmt.Errorf("bd list: %w", err)
-	}
+func decodeBdList(out []byte, query ListQuery) ([]Bead, error) {
 	issues, parseErr := parseIssuesTolerant(extractJSON(out))
 	result := make([]Bead, len(issues))
 	for i := range issues {
@@ -769,7 +901,7 @@ func (s *BdStore) List(query ListQuery) ([]Bead, error) {
 }
 
 // ListOpen returns non-closed beads via bd list. Pass a status to filter further.
-func (s *BdStore) ListOpen(status ...string) ([]Bead, error) {
+func (s *bdStoreQuery) ListOpen(status ...string) ([]Bead, error) {
 	query := ListQuery{AllowScan: true}
 	if len(status) > 0 {
 		query.Status = status[0]
@@ -780,7 +912,7 @@ func (s *BdStore) ListOpen(status ...string) ([]Bead, error) {
 // ListByLabel returns beads matching an exact label via bd list --label.
 // Limit controls max results (0 = unlimited). Results are ordered by bd's
 // default sort (newest first). Pass IncludeClosed to include closed beads.
-func (s *BdStore) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead, error) {
+func (s *bdStoreQuery) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead, error) {
 	return s.List(ListQuery{
 		Label:         label,
 		Limit:         limit,
@@ -791,7 +923,7 @@ func (s *BdStore) ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead
 
 // ListByAssignee returns beads assigned to the given agent with the specified
 // status via bd list --assignee --status. Limit controls max results (0 = unlimited).
-func (s *BdStore) ListByAssignee(assignee, status string, limit int) ([]Bead, error) {
+func (s *bdStoreQuery) ListByAssignee(assignee, status string, limit int) ([]Bead, error) {
 	return s.List(ListQuery{
 		Assignee: assignee,
 		Status:   status,
@@ -803,7 +935,7 @@ func (s *BdStore) ListByAssignee(assignee, status string, limit int) ([]Bead, er
 // ListByMetadata returns beads matching all given metadata key=value filters.
 // Limit controls max results (0 = unlimited). Results use bd's default order.
 // Pass IncludeClosed to include closed beads.
-func (s *BdStore) ListByMetadata(filters map[string]string, limit int, opts ...QueryOpt) ([]Bead, error) {
+func (s *bdStoreQuery) ListByMetadata(filters map[string]string, limit int, opts ...QueryOpt) ([]Bead, error) {
 	return s.List(ListQuery{
 		Metadata:      filters,
 		Limit:         limit,
@@ -814,7 +946,7 @@ func (s *BdStore) ListByMetadata(filters map[string]string, limit int, opts ...Q
 
 // Children returns beads whose ParentID matches the given ID. Pass
 // IncludeClosed to include closed children.
-func (s *BdStore) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
+func (s *bdStoreQuery) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
 	return s.List(ListQuery{
 		ParentID:      parentID,
 		IncludeClosed: HasOpt(opts, IncludeClosed),
@@ -823,7 +955,7 @@ func (s *BdStore) Children(parentID string, opts ...QueryOpt) ([]Bead, error) {
 }
 
 // Ready returns all open beads via bd ready.
-func (s *BdStore) Ready() ([]Bead, error) {
+func (s *bdStoreQuery) Ready() ([]Bead, error) {
 	out, err := s.runner(s.dir, "bd", "ready", "--json", "--limit", "0")
 	if err != nil {
 		return nil, fmt.Errorf("bd ready: %w", err)
@@ -847,9 +979,9 @@ func (s *BdStore) Ready() ([]Bead, error) {
 }
 
 // DepAdd records a dependency via bd dep add.
-func (s *BdStore) DepAdd(issueID, dependsOnID, depType string) error {
+func (s *bdStoreDeps) DepAdd(issueID, dependsOnID, depType string) error {
 	if depType == "parent-child" {
-		bead, err := s.Get(issueID)
+		bead, err := bdStoreGet(s.bdStoreState, issueID)
 		if err == nil && bead.ParentID == dependsOnID {
 			return nil
 		}
@@ -862,7 +994,7 @@ func (s *BdStore) DepAdd(issueID, dependsOnID, depType string) error {
 }
 
 // DepRemove removes a dependency via bd dep remove.
-func (s *BdStore) DepRemove(issueID, dependsOnID string) error {
+func (s *bdStoreDeps) DepRemove(issueID, dependsOnID string) error {
 	_, err := s.runner(s.dir, "bd", "dep", "remove", issueID, dependsOnID)
 	if err != nil {
 		return fmt.Errorf("removing dep %s→%s: %w", issueID, dependsOnID, err)
@@ -871,14 +1003,15 @@ func (s *BdStore) DepRemove(issueID, dependsOnID string) error {
 }
 
 // bdDepIssue is the JSON shape returned by bd dep list --json.
-// It's a bdIssue with an added dependency_type field.
 type bdDepIssue struct {
-	bdIssue
-	DepType string `json:"dependency_type"`
+	ID          string `json:"id"`
+	IssueID     string `json:"issue_id"`
+	DependsOnID string `json:"depends_on_id"`
+	DepType     string `json:"dependency_type"`
 }
 
 // DepList returns dependencies via bd dep list --json.
-func (s *BdStore) DepList(id, direction string) ([]Dep, error) {
+func (s *bdStoreDeps) DepList(id, direction string) ([]Dep, error) {
 	args := []string{"dep", "list", id, "--json"}
 	if direction == "up" {
 		args = append(args, "--direction=up")
@@ -901,25 +1034,27 @@ func (s *BdStore) DepList(id, direction string) ([]Dep, error) {
 	}
 	result := make([]Dep, len(depIssues))
 	for i, di := range depIssues {
-		depType := di.DepType
-		if depType == "" {
-			depType = "blocks"
-		}
-		switch direction {
-		case "up":
-			// "up" query on id: returned issues depend on id.
-			result[i] = Dep{IssueID: di.ID, DependsOnID: id, Type: depType}
-		default:
-			// "down" query on id: id depends on returned issues.
-			result[i] = Dep{IssueID: id, DependsOnID: di.ID, Type: depType}
-		}
+		result[i] = depFromBDDepIssue(di, id, direction)
 	}
 	return result, nil
 }
 
+func depFromBDDepIssue(issue bdDepIssue, id, direction string) Dep {
+	depType := issue.DepType
+	if depType == "" {
+		depType = "blocks"
+	}
+	if direction == "up" {
+		// "up" query on id: returned issues depend on id.
+		return Dep{IssueID: issue.ID, DependsOnID: id, Type: depType}
+	}
+	// "down" query on id: id depends on returned issues.
+	return Dep{IssueID: id, DependsOnID: issue.ID, Type: depType}
+}
+
 // DepListBatch fetches "down" deps for multiple issue IDs in a single bd
 // subprocess call. Returns a map from issue ID to its deps.
-func (s *BdStore) DepListBatch(ids []string) (map[string][]Dep, error) {
+func (s *bdStoreDeps) DepListBatch(ids []string) (map[string][]Dep, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}

@@ -173,24 +173,32 @@ func canFallbackStoredSessionLogByWorkDir(store beads.Store, logCtx sessionLogCo
 	if err != nil {
 		return false
 	}
+	return storedSessionLogWorkDirMatchCount(all, logCtx) == 1
+}
+
+func storedSessionLogWorkDirMatchCount(all []beads.Bead, logCtx sessionLogContext) int {
 	matches := 0
 	for _, b := range all {
-		if strings.TrimSpace(b.Metadata["work_dir"]) != logCtx.workDir {
-			continue
-		}
-		provider := strings.TrimSpace(b.Metadata["provider_kind"])
-		if provider == "" {
-			provider = strings.TrimSpace(b.Metadata["provider"])
-		}
-		if logCtx.provider != "" && provider != "" && provider != logCtx.provider {
+		if !storedSessionLogWorkDirMatches(b, logCtx) {
 			continue
 		}
 		matches++
 		if matches > 1 {
-			return false
+			return matches
 		}
 	}
-	return matches == 1
+	return matches
+}
+
+func storedSessionLogWorkDirMatches(b beads.Bead, logCtx sessionLogContext) bool {
+	if strings.TrimSpace(b.Metadata["work_dir"]) != logCtx.workDir {
+		return false
+	}
+	provider := strings.TrimSpace(b.Metadata["provider_kind"])
+	if provider == "" {
+		provider = strings.TrimSpace(b.Metadata["provider"])
+	}
+	return logCtx.provider == "" || provider == "" || provider == logCtx.provider
 }
 
 func resolveConfiguredSessionLogContext(cityPath string, cfg *config.City, identifier string) (string, bool) {
@@ -202,14 +210,26 @@ func resolveConfiguredSessionLogContext(cityPath string, cfg *config.City, ident
 		return "", false
 	}
 	cityName := loadedCityName(cfg, cityPath)
-	if spec, ok, _ := findNamedSessionSpecForTarget(cfg, cityName, identifier); ok && spec.Agent != nil {
-		workDirQualifiedName := workdirutil.SessionQualifiedName(cityPath, *spec.Agent, cfg.Rigs, spec.Identity, "")
-		workDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, spec.Agent, workDirQualifiedName)
-		if err != nil || strings.TrimSpace(workDir) == "" {
-			return "", false
-		}
-		return workDir, true
+	if workDir, matched, ok := resolveConfiguredNamedSessionLogContext(cityPath, cfg, cityName, identifier); matched {
+		return workDir, ok
 	}
+	return resolveConfiguredAgentSessionLogContext(cityPath, cfg, identifier)
+}
+
+func resolveConfiguredNamedSessionLogContext(cityPath string, cfg *config.City, cityName, identifier string) (string, bool, bool) {
+	spec, ok, _ := findNamedSessionSpecForTarget(cfg, cityName, identifier)
+	if !ok || spec.Agent == nil {
+		return "", false, false
+	}
+	workDirQualifiedName := workdirutil.SessionQualifiedName(cityPath, *spec.Agent, cfg.Rigs, spec.Identity, "")
+	workDir, err := resolveWorkDirForQualifiedName(cityPath, cfg, spec.Agent, workDirQualifiedName)
+	if err != nil || strings.TrimSpace(workDir) == "" {
+		return "", true, false
+	}
+	return workDir, true, true
+}
+
+func resolveConfiguredAgentSessionLogContext(cityPath string, cfg *config.City, identifier string) (string, bool) {
 	for i := range cfg.Agents {
 		agentCfg := cfg.Agents[i]
 		if agentCfg.SupportsInstanceExpansion() || strings.TrimSpace(agentCfg.QualifiedName()) != identifier {
@@ -255,22 +275,28 @@ func runSessionLogs(factory *worker.Factory, provider, path string, follow bool,
 		return 1
 	}
 
-	seen := make(map[string]bool)
-	// Seed 'seen' with ALL existing messages so that any entries trimmed by
-	// --tail do not get replayed on subsequent follow-mode re-reads, and so
-	// follow-mode only surfaces entries that arrive AFTER the initial snapshot.
-	for _, msg := range sess.Messages {
-		seen[msg.UUID] = true
-	}
-
-	for _, msg := range tailMessages(sess.Messages, tail) {
-		printLogEntry(stdout, msg)
-	}
-
+	seen := seedSessionLogMessages(sess.Messages)
+	printSessionLogTail(stdout, sess.Messages, tail)
 	if !follow {
 		return 0
 	}
+	return followSessionLogs(factory, provider, path, stdout, stderr, sleep, read, seen)
+}
 
+func seedSessionLogMessages(messages []*worker.TranscriptEntry) map[string]bool {
+	seen := make(map[string]bool, len(messages))
+	for _, msg := range messages {
+		seen[msg.UUID] = true
+	}
+	return seen
+}
+
+func printSessionLogTail(stdout io.Writer, messages []*worker.TranscriptEntry, tail int) {
+	for _, msg := range tailMessages(messages, tail) {
+		printLogEntry(stdout, msg)
+	}
+}
+func followSessionLogs(factory *worker.Factory, provider, path string, stdout, stderr io.Writer, sleep func(time.Duration), read sessionLogsReader, seen map[string]bool) int {
 	// Follow mode: poll every 2 seconds for new messages.
 	// Use tail=0 (all) for re-reads so compaction boundaries don't cause
 	// missed messages. The seen map prevents re-printing.
@@ -279,7 +305,7 @@ func runSessionLogs(factory *worker.Factory, provider, path string, follow bool,
 	for {
 		sleep(2 * time.Second)
 
-		sess, readErr = read(factory, provider, path)
+		sess, readErr := read(factory, provider, path)
 		if readErr != nil {
 			consecErrors++
 			if consecErrors >= maxConsecErrors {
@@ -353,59 +379,79 @@ func printLogEntry(w io.Writer, e *worker.TranscriptEntry) {
 		return
 	}
 
-	// Timestamp prefix.
+	ts, typeStr := sessionLogEntryPrefix(e)
+
+	mc := resolveMessage(e.Message)
+	if mc == nil {
+		printUnresolvedLogEntry(w, ts, typeStr, e.Message)
+		return
+	}
+
+	if printResolvedLogMessage(w, ts, typeStr, mc) {
+		return
+	}
+
+	printRawLogContent(w, ts, typeStr, mc.Content)
+}
+
+func sessionLogEntryPrefix(e *worker.TranscriptEntry) (string, string) {
 	ts := ""
 	if !e.Timestamp.IsZero() {
 		ts = e.Timestamp.Format("15:04:05") + " "
 	}
+	return ts, strings.ToUpper(e.Type)
+}
 
-	// Type badge.
-	typeStr := strings.ToUpper(e.Type)
-
-	mc := resolveMessage(e.Message)
-	if mc == nil {
-		// Unparseable message — print raw truncated.
-		if len(e.Message) > 0 {
-			raw := string(e.Message)
-			if len(raw) > 200 {
-				raw = raw[:200] + "..."
-			}
-			fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, raw) //nolint:errcheck
-		}
+func printUnresolvedLogEntry(w io.Writer, ts, typeStr string, raw json.RawMessage) {
+	if len(raw) == 0 {
 		return
 	}
+	fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, truncateLogContent(raw)) //nolint:errcheck
+}
 
-	// Try content as plain string.
+func printResolvedLogMessage(w io.Writer, ts, typeStr string, mc *worker.TranscriptMessageContent) bool {
 	var text string
 	if json.Unmarshal(mc.Content, &text) == nil && text != "" {
 		fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, text) //nolint:errcheck
-		return
+		return true
 	}
+	return printLogContentBlocks(w, ts, typeStr, mc.Content)
+}
 
-	// Try content as array of blocks.
+func printLogContentBlocks(w io.Writer, ts, typeStr string, raw json.RawMessage) bool {
 	var blocks []worker.TranscriptContentBlock
-	if json.Unmarshal(mc.Content, &blocks) == nil && len(blocks) > 0 {
-		for _, b := range blocks {
-			switch b.Type {
-			case "text":
-				if b.Text != "" {
-					fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, b.Text) //nolint:errcheck
-				}
-			case "tool_use":
-				fmt.Fprintf(w, "%s[%s] tool_use: %s\n", ts, typeStr, b.Name) //nolint:errcheck
-			case "tool_result":
-				if b.IsError {
-					fmt.Fprintf(w, "%s[%s] tool_result: error\n", ts, typeStr) //nolint:errcheck
-				}
-			}
-		}
-		return
+	if json.Unmarshal(raw, &blocks) != nil || len(blocks) == 0 {
+		return false
 	}
+	for _, block := range blocks {
+		printLogContentBlock(w, ts, typeStr, block)
+	}
+	return true
+}
 
-	// Fallback: print raw content truncated.
-	raw := string(mc.Content)
-	if len(raw) > 200 {
-		raw = raw[:200] + "..."
+func printLogContentBlock(w io.Writer, ts, typeStr string, block worker.TranscriptContentBlock) {
+	switch block.Type {
+	case "text":
+		if block.Text != "" {
+			fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, block.Text) //nolint:errcheck
+		}
+	case "tool_use":
+		fmt.Fprintf(w, "%s[%s] tool_use: %s\n", ts, typeStr, block.Name) //nolint:errcheck
+	case "tool_result":
+		if block.IsError {
+			fmt.Fprintf(w, "%s[%s] tool_result: error\n", ts, typeStr) //nolint:errcheck
+		}
 	}
-	fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, raw) //nolint:errcheck
+}
+
+func printRawLogContent(w io.Writer, ts, typeStr string, raw json.RawMessage) {
+	fmt.Fprintf(w, "%s[%s] %s\n", ts, typeStr, truncateLogContent(raw)) //nolint:errcheck
+}
+
+func truncateLogContent(raw json.RawMessage) string {
+	content := string(raw)
+	if len(content) > 200 {
+		return content[:200] + "..."
+	}
+	return content
 }

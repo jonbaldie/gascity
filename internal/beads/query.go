@@ -61,32 +61,44 @@ func (q ListQuery) IncludesClosed() bool {
 
 // Matches reports whether the bead satisfies the query.
 func (q ListQuery) Matches(b Bead) bool {
+	return q.matchesStatus(b) &&
+		q.matchesType(b) &&
+		q.matchesLabel(b) &&
+		q.matchesAssignee(b) &&
+		q.matchesParent(b) &&
+		q.matchesMetadataFilter(b) &&
+		q.matchesCreatedBefore(b)
+}
+
+func (q ListQuery) matchesStatus(b Bead) bool {
 	if q.Status != "" {
-		if b.Status != q.Status {
-			return false
-		}
-	} else if !q.IncludeClosed && b.Status == "closed" {
-		return false
+		return b.Status == q.Status
 	}
-	if q.Type != "" && b.Type != q.Type {
-		return false
-	}
-	if q.Label != "" && !beadHasLabel(b, q.Label) {
-		return false
-	}
-	if q.Assignee != "" && b.Assignee != q.Assignee {
-		return false
-	}
-	if q.ParentID != "" && b.ParentID != q.ParentID {
-		return false
-	}
-	if len(q.Metadata) > 0 && !matchesMetadata(b, q.Metadata) {
-		return false
-	}
-	if !q.CreatedBefore.IsZero() && !b.CreatedAt.Before(q.CreatedBefore) {
-		return false
-	}
-	return true
+	return q.IncludeClosed || b.Status != "closed"
+}
+
+func (q ListQuery) matchesType(b Bead) bool {
+	return q.Type == "" || b.Type == q.Type
+}
+
+func (q ListQuery) matchesLabel(b Bead) bool {
+	return q.Label == "" || beadHasLabel(b, q.Label)
+}
+
+func (q ListQuery) matchesAssignee(b Bead) bool {
+	return q.Assignee == "" || b.Assignee == q.Assignee
+}
+
+func (q ListQuery) matchesParent(b Bead) bool {
+	return q.ParentID == "" || b.ParentID == q.ParentID
+}
+
+func (q ListQuery) matchesMetadataFilter(b Bead) bool {
+	return len(q.Metadata) == 0 || matchesMetadata(b, q.Metadata)
+}
+
+func (q ListQuery) matchesCreatedBefore(b Bead) bool {
+	return q.CreatedBefore.IsZero() || b.CreatedAt.Before(q.CreatedBefore)
 }
 
 func beadHasLabel(b Bead, want string) bool {

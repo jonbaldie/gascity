@@ -16,26 +16,43 @@ type managedDoltWaitReadyReport struct {
 
 func waitForManagedDoltReady(cityPath, host, port, user string, pid int, timeout time.Duration, checkDeleted bool) (managedDoltWaitReadyReport, error) {
 	report := managedDoltWaitReadyReport{}
-	if pid <= 0 {
-		return report, fmt.Errorf("invalid pid %d", pid)
-	}
 	port = strings.TrimSpace(port)
+	if err := validateManagedDoltWaitReady(pid, port, timeout); err != nil {
+		return report, err
+	}
+
+	dataDir, err := managedDoltWaitReadyDataDir(cityPath, checkDeleted)
+	if err != nil {
+		return report, err
+	}
+	return pollManagedDoltReady(cityPath, host, port, user, pid, timeout, checkDeleted, dataDir, report)
+}
+
+func validateManagedDoltWaitReady(pid int, port string, timeout time.Duration) error {
+	if pid <= 0 {
+		return fmt.Errorf("invalid pid %d", pid)
+	}
 	if port == "" {
-		return report, fmt.Errorf("missing port")
+		return fmt.Errorf("missing port")
 	}
 	if timeout <= 0 {
-		return report, fmt.Errorf("invalid timeout %s", timeout)
+		return fmt.Errorf("invalid timeout %s", timeout)
 	}
+	return nil
+}
 
-	dataDir := ""
-	if checkDeleted {
-		layout, err := resolveManagedDoltRuntimeLayout(cityPath)
-		if err != nil {
-			return report, err
-		}
-		dataDir = layout.DataDir
+func managedDoltWaitReadyDataDir(cityPath string, checkDeleted bool) (string, error) {
+	if !checkDeleted {
+		return "", nil
 	}
+	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	if err != nil {
+		return "", err
+	}
+	return layout.DataDir, nil
+}
 
+func pollManagedDoltReady(cityPath, host, port, user string, pid int, timeout time.Duration, checkDeleted bool, dataDir string, report managedDoltWaitReadyReport) (managedDoltWaitReadyReport, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		report.PIDAlive = pidAlive(pid)
@@ -46,19 +63,26 @@ func waitForManagedDoltReady(cityPath, host, port, user string, pid int, timeout
 			report.DeletedInodes = true
 			return report, fmt.Errorf("pid %d holds deleted data inodes under %s", pid, dataDir)
 		}
-		if managedDoltTCPReachable(host, port) {
-			if err := managedDoltQueryProbe(host, port, user); err == nil {
-				if stable, stableErr := confirmManagedDoltStillReady(cityPath, host, port, user, pid, checkDeleted, time.Second); stableErr == nil && stable {
-					report.Ready = true
-					return report, nil
-				}
-			}
+		if managedDoltReadyProbe(cityPath, host, port, user, pid, checkDeleted) {
+			report.Ready = true
+			return report, nil
 		}
 		if time.Now().After(deadline) {
 			return report, fmt.Errorf("timed out waiting for Dolt on %s:%s", managedDoltConnectHost(host), port)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+func managedDoltReadyProbe(cityPath, host, port, user string, pid int, checkDeleted bool) bool {
+	if !managedDoltTCPReachable(host, port) {
+		return false
+	}
+	if err := managedDoltQueryProbe(host, port, user); err != nil {
+		return false
+	}
+	stable, err := confirmManagedDoltStillReady(cityPath, host, port, user, pid, checkDeleted, time.Second)
+	return err == nil && stable
 }
 
 func confirmManagedDoltStillReady(cityPath, host, port, user string, pid int, checkDeleted bool, grace time.Duration) (bool, error) {

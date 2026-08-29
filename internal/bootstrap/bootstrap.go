@@ -68,12 +68,10 @@ func EnsureBootstrap(gcHome string) error {
 // user-declared [imports.<name>], it returns an error and leaves the
 // compatibility state untouched.
 func EnsureBootstrapForCity(gcHome string, userImports map[string]config.Import) error {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("GC_BOOTSTRAP")), "skip") {
+	if !bootstrapEnabled() {
 		return nil
 	}
-	if strings.TrimSpace(gcHome) == "" {
-		gcHome = defaultGCHome()
-	}
+	gcHome = resolveBootstrapHome(gcHome)
 	if strings.TrimSpace(gcHome) == "" {
 		return nil
 	}
@@ -83,65 +81,15 @@ func EnsureBootstrapForCity(gcHome string, userImports map[string]config.Import)
 	if err != nil {
 		return err
 	}
-	updated := false
-
-	for _, retired := range RetiredBootstrapPacks {
-		existing, ok := imports[retired.Name]
-		if !ok {
-			continue
-		}
-		if config.NormalizeRemoteSource(existing.Source) != config.NormalizeRemoteSource(retired.Source) {
-			continue
-		}
-		delete(imports, retired.Name)
-		updated = true
+	updated := retireBootstrapImports(imports)
+	if err := bootstrapCollisionError(userImports); err != nil {
+		return err
 	}
-
-	if collisions := CollidesWithBootstrapPack(userImports, PackNames()); len(collisions) > 0 {
-		quoted := make([]string, len(collisions))
-		for i, name := range collisions {
-			quoted[i] = fmt.Sprintf("%q", name)
-		}
-		return fmt.Errorf(
-			"gc init: cannot add implicit import(s) %s - conflicts with city's [imports.<name>] of the same name; rename one side",
-			strings.Join(quoted, ", "),
-		)
+	materialized, err := materializeBootstrapPacks(gcHome, imports)
+	if err != nil {
+		return err
 	}
-
-	if len(BootstrapPacks) > 0 {
-		cacheRoot := filepath.Join(gcHome, "cache", "repos")
-		if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
-			return fmt.Errorf("creating bootstrap cache root: %w", err)
-		}
-		for _, entry := range BootstrapPacks {
-			commit, err := bootstrapPackRevision(entry)
-			if err != nil {
-				return fmt.Errorf("bootstrapping %q: %w", entry.Name, err)
-			}
-
-			cacheDir := config.GlobalRepoCachePath(gcHome, entry.Source, commit)
-			if _, err := config.WithRepoCacheWriteLock(cacheRoot, func() (string, error) {
-				if _, err := os.Stat(filepath.Join(cacheDir, "pack.toml")); err != nil {
-					if err := materializeBootstrapPack(cacheDir, entry); err != nil {
-						return "", err
-					}
-				}
-				return cacheDir, nil
-			}); err != nil {
-				return fmt.Errorf("bootstrapping %q: %w", entry.Name, err)
-			}
-
-			next := implicitImport{
-				Source:  entry.Source,
-				Version: entry.Version,
-				Commit:  commit,
-			}
-			if imports[entry.Name] != next {
-				imports[entry.Name] = next
-				updated = true
-			}
-		}
-	}
+	updated = updated || materialized
 
 	if updated {
 		if err := writeImplicitFile(implicitPath, imports); err != nil {
@@ -149,6 +97,92 @@ func EnsureBootstrapForCity(gcHome string, userImports map[string]config.Import)
 		}
 	}
 	return nil
+}
+
+func bootstrapEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("GC_BOOTSTRAP")), "skip")
+}
+
+func resolveBootstrapHome(gcHome string) string {
+	if strings.TrimSpace(gcHome) == "" {
+		return defaultGCHome()
+	}
+	return gcHome
+}
+
+func retireBootstrapImports(imports map[string]implicitImport) bool {
+	updated := false
+	for _, retired := range RetiredBootstrapPacks {
+		existing, ok := imports[retired.Name]
+		if !ok || config.NormalizeRemoteSource(existing.Source) != config.NormalizeRemoteSource(retired.Source) {
+			continue
+		}
+		delete(imports, retired.Name)
+		updated = true
+	}
+	return updated
+}
+
+func bootstrapCollisionError(userImports map[string]config.Import) error {
+	collisions := CollidesWithBootstrapPack(userImports, PackNames())
+	if len(collisions) == 0 {
+		return nil
+	}
+	quoted := make([]string, len(collisions))
+	for i, name := range collisions {
+		quoted[i] = fmt.Sprintf("%q", name)
+	}
+	return fmt.Errorf(
+		"gc init: cannot add implicit import(s) %s - conflicts with city's [imports.<name>] of the same name; rename one side",
+		strings.Join(quoted, ", "),
+	)
+}
+
+func materializeBootstrapPacks(gcHome string, imports map[string]implicitImport) (bool, error) {
+	if len(BootstrapPacks) == 0 {
+		return false, nil
+	}
+	cacheRoot := filepath.Join(gcHome, "cache", "repos")
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
+		return false, fmt.Errorf("creating bootstrap cache root: %w", err)
+	}
+	updated := false
+	for _, entry := range BootstrapPacks {
+		changed, err := materializeBootstrapEntry(gcHome, cacheRoot, imports, entry)
+		if err != nil {
+			return false, err
+		}
+		updated = updated || changed
+	}
+	return updated, nil
+}
+
+func materializeBootstrapEntry(gcHome, cacheRoot string, imports map[string]implicitImport, entry Entry) (bool, error) {
+	commit, err := bootstrapPackRevision(entry)
+	if err != nil {
+		return false, fmt.Errorf("bootstrapping %q: %w", entry.Name, err)
+	}
+
+	cacheDir := config.GlobalRepoCachePath(gcHome, entry.Source, commit)
+	if _, err := config.WithRepoCacheWriteLock(cacheRoot, func() (string, error) {
+		return cacheDir, materializeBootstrapCache(cacheDir, entry)
+	}); err != nil {
+		return false, fmt.Errorf("bootstrapping %q: %w", entry.Name, err)
+	}
+
+	next := implicitImport{Source: entry.Source, Version: entry.Version, Commit: commit}
+	if imports[entry.Name] == next {
+		return false, nil
+	}
+	imports[entry.Name] = next
+	return true, nil
+}
+
+func materializeBootstrapCache(cacheDir string, entry Entry) error {
+	if _, err := os.Stat(filepath.Join(cacheDir, "pack.toml")); err == nil {
+		return nil
+	}
+	return materializeBootstrapPack(cacheDir, entry)
 }
 
 func defaultGCHome() string {
@@ -318,6 +352,27 @@ func writeImplicitFile(path string, imports map[string]implicitImport) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating implicit-import dir: %w", err)
 	}
+	contents := renderImplicitImports(imports)
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
+	if err != nil {
+		return fmt.Errorf("creating implicit-import temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath) //nolint:errcheck // best-effort cleanup
+	if _, err := tmpFile.WriteString(contents); err != nil {
+		tmpFile.Close() //nolint:errcheck // best effort
+		return fmt.Errorf("writing implicit-import.toml: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("closing implicit-import.toml temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replacing implicit-import.toml: %w", err)
+	}
+	return nil
+}
+
+func renderImplicitImports(imports map[string]implicitImport) string {
 	var names []string
 	for name := range imports {
 		names = append(names, name)
@@ -338,22 +393,5 @@ func writeImplicitFile(path string, imports map[string]implicitImport) error {
 			fmt.Fprintf(&b, "commit = %q\n", imp.Commit) //nolint:errcheck
 		}
 	}
-
-	tmpFile, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
-	if err != nil {
-		return fmt.Errorf("creating implicit-import temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath) //nolint:errcheck // best-effort cleanup
-	if _, err := tmpFile.WriteString(b.String()); err != nil {
-		tmpFile.Close() //nolint:errcheck // best effort
-		return fmt.Errorf("writing implicit-import.toml: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("closing implicit-import.toml temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replacing implicit-import.toml: %w", err)
-	}
-	return nil
+	return b.String()
 }

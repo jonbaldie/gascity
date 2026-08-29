@@ -27,7 +27,16 @@ var _ runtime.Provider = (*Provider)(nil)
 // Eliminates subprocess overhead by making direct API calls over reused
 // HTTP/2 connections. Pod manifests are compatible with gc-session-k8s.
 type Provider struct {
-	ops                k8sOps
+	lifecycleProvider
+	interactionProvider
+	metadataProvider
+	inspectionProvider
+
+	ops k8sOps
+	providerConfig
+}
+
+type providerConfig struct {
 	namespace          string
 	image              string
 	k8sContext         string
@@ -41,6 +50,33 @@ type Provider struct {
 	prebaked           bool          // skip staging + init container for prebaked images
 	postStartSettle    time.Duration // settle time before post-start liveness check
 	stderr             io.Writer     // warning output (default os.Stderr)
+}
+
+// lifecycleProvider implements session lifecycle operations for Provider.
+type lifecycleProvider struct {
+	*Provider
+}
+
+// interactionProvider implements session interaction operations for Provider.
+type interactionProvider struct {
+	*Provider
+}
+
+// metadataProvider implements session metadata operations for Provider.
+type metadataProvider struct {
+	*Provider
+}
+
+// inspectionProvider implements session inspection operations for Provider.
+type inspectionProvider struct {
+	*Provider
+}
+
+func bindProviderDelegates(p *Provider) {
+	p.lifecycleProvider.Provider = p
+	p.interactionProvider.Provider = p
+	p.metadataProvider.Provider = p
+	p.inspectionProvider.Provider = p
 }
 
 // NewProvider creates a K8s session provider.
@@ -79,186 +115,76 @@ func NewProvider() (*Provider, error) {
 		return nil, err
 	}
 
-	return &Provider{
+	p := &Provider{
 		ops: &realK8sOps{
 			clientset:  clientset,
 			restConfig: restConfig,
 			namespace:  namespace,
 		},
-		namespace:          namespace,
-		image:              image,
-		k8sContext:         k8sContext,
-		managedServiceHost: managedServiceHost,
-		managedServicePort: managedServicePort,
-		cpuRequest:         envOrDefault("GC_K8S_CPU_REQUEST", "500m"),
-		memRequest:         envOrDefault("GC_K8S_MEM_REQUEST", "1Gi"),
-		cpuLimit:           envOrDefault("GC_K8S_CPU_LIMIT", "2"),
-		memLimit:           envOrDefault("GC_K8S_MEM_LIMIT", "4Gi"),
-		serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
-		prebaked:           os.Getenv("GC_K8S_PREBAKED") == "true",
-		postStartSettle:    3 * time.Second,
-		stderr:             os.Stderr,
-	}, nil
+		providerConfig: providerConfig{
+			namespace:          namespace,
+			image:              image,
+			k8sContext:         k8sContext,
+			managedServiceHost: managedServiceHost,
+			managedServicePort: managedServicePort,
+			cpuRequest:         envOrDefault("GC_K8S_CPU_REQUEST", "500m"),
+			memRequest:         envOrDefault("GC_K8S_MEM_REQUEST", "1Gi"),
+			cpuLimit:           envOrDefault("GC_K8S_CPU_LIMIT", "2"),
+			memLimit:           envOrDefault("GC_K8S_MEM_LIMIT", "4Gi"),
+			serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
+			prebaked:           os.Getenv("GC_K8S_PREBAKED") == "true",
+			postStartSettle:    3 * time.Second,
+			stderr:             os.Stderr,
+		},
+	}
+	bindProviderDelegates(p)
+	return p, nil
 }
 
 // newProviderWithOps creates a provider with a custom k8sOps (for testing).
 func newProviderWithOps(ops k8sOps) *Provider {
-	return &Provider{
-		ops:                ops,
-		namespace:          "test-ns",
-		image:              "test-image:latest",
-		managedServiceHost: podManagedDoltHost,
-		managedServicePort: podManagedDoltPort,
-		cpuRequest:         "500m",
-		memRequest:         "1Gi",
-		cpuLimit:           "2",
-		memLimit:           "4Gi",
-		stderr:             io.Discard,
+	p := &Provider{
+		ops: ops,
+		providerConfig: providerConfig{
+			namespace:          "test-ns",
+			image:              "test-image:latest",
+			managedServiceHost: podManagedDoltHost,
+			managedServicePort: podManagedDoltPort,
+			cpuRequest:         "500m",
+			memRequest:         "1Gi",
+			cpuLimit:           "2",
+			memLimit:           "4Gi",
+			stderr:             io.Discard,
+		},
 	}
+	bindProviderDelegates(p)
+	return p
 }
 
 // Start creates a new K8s pod running a tmux session with the agent command.
-func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
+func (p *lifecycleProvider) Start(ctx context.Context, name string, cfg runtime.Config) error {
+	return startK8sSession(p.Provider, ctx, name, cfg)
+}
+
+func startK8sSession(p *Provider, ctx context.Context, name string, cfg runtime.Config) error {
 	if p.image == "" {
 		return fmt.Errorf("starting session %q: GC_K8S_IMAGE is required", name)
 	}
 	podName := SanitizeName(name)
 	label := SanitizeLabel(name)
 
-	// Check for existing pod (any phase).
-	existing, err := p.ops.listPods(ctx, "gc-session="+label, "")
-	if err == nil && len(existing) > 0 {
-		pod := &existing[0]
-		if pod.Status.Phase == corev1.PodRunning {
-			// Check if tmux is alive — stale pod detection.
-			_, tmuxErr := p.ops.execInPod(ctx, pod.Name, "agent",
-				[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
-			if tmuxErr == nil {
-				return fmt.Errorf("%w: session %q (pod: %s)", runtime.ErrSessionExists, name, pod.Name)
-			}
-			// tmux dead — but if the pod is young, workspace init may still
-			// be blocking the tmux server from starting. Don't delete pods
-			// that are still within the startup window.
-			if time.Since(pod.CreationTimestamp.Time) < startupGracePeriod {
-				return fmt.Errorf("%w: session %q (pod: %s)", runtime.ErrSessionInitializing, name, pod.Name)
-			}
-			// Stale pod — tmux dead and past grace period, recreate.
-		}
-		// Clean up existing pod.
-		_ = p.ops.deletePod(ctx, pod.Name, 5)
-		_ = waitForDeletion(ctx, p.ops, pod.Name, 30*time.Second)
+	if err := prepareExistingK8sPod(ctx, p, name, label); err != nil {
+		return err
 	}
 
-	// Build and create pod.
-	pod, err := buildPod(name, cfg, p)
+	_, err := createK8sPod(ctx, p, name, cfg)
 	if err != nil {
-		return fmt.Errorf("building pod for session %q: %w", name, err)
-	}
-	_, err = p.ops.createPod(ctx, pod)
-	if err != nil {
-		return fmt.Errorf("creating pod for session %q: %w", name, err)
+		return err
 	}
 
-	// cleanup deletes the pod on any startup failure after creation.
-	// Uses a fresh background context so cleanup succeeds even if the
-	// original ctx was canceled (which is the common failure path).
-	cleanup := func(_ string) {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = p.ops.deletePod(cleanupCtx, podName, 5)
-	}
-
-	ctrlCity := cfg.Env["GC_CITY"]
-
-	if !p.prebaked {
-		// Stage files via init container if needed.
-		if needsStaging(cfg, ctrlCity) {
-			if err := stageFiles(ctx, p.ops, podName, cfg, ctrlCity, p.stderr); err != nil {
-				cleanup("staging failed")
-				return fmt.Errorf("staging files for session %q: %w", name, err)
-			}
-		}
-	}
-
-	// Wait for main container to be running.
-	if err := waitForPodRunning(ctx, p.ops, podName, 120*time.Second); err != nil {
-		cleanup("pod not running")
-		return fmt.Errorf("waiting for pod %q: %w", podName, err)
-	}
-
-	if !p.prebaked {
-		// Initialize the city inside the pod.
-		if ctrlCity != "" {
-			if err := initCityInPod(ctx, p.ops, podName, ctrlCity); err != nil {
-				fmt.Fprintf(p.stderr, "gc: warning: initCityInPod for %s: %v\n", podName, err) //nolint:errcheck
-			}
-		}
-
-		// Signal entrypoint to proceed.
-		if _, err := p.ops.execInPod(ctx, podName, "agent",
-			[]string{"touch", "/workspace/.gc-workspace-ready"}, nil); err != nil {
-			fmt.Fprintf(p.stderr, "gc: warning: touch .gc-workspace-ready in %s: %v\n", podName, err) //nolint:errcheck
-		}
-	}
-
-	// Ensure .beads/ inside the pod. This remains warning-only so older staged
-	// or prebaked workspaces can self-heal instead of failing session startup.
-	podWorkDir := projectedPodWorkDir(cfg)
-	if err := initBeadsInPod(ctx, p.ops, podName, cfg, podWorkDir, p.managedServiceHost, p.managedServicePort); err != nil {
-		fmt.Fprintf(p.stderr, "gc: warning: initBeadsInPod for %s: %v\n", podName, err) //nolint:errcheck
-	}
-
-	// Wait for tmux session.
-	if err := waitForTmux(ctx, p.ops, podName, 60*time.Second); err != nil {
-		cleanup("tmux not ready")
-		return fmt.Errorf("waiting for tmux in pod %q: %w", podName, err)
-	}
-
-	// Enable pane logging for diagnostics.
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
-		[]string{"tmux", "pipe-pane", "-t", tmuxSession, "-o", "cat >> /tmp/agent-output.log"}, nil)
-
-	// Run session_setup commands inside the pod.
-	for _, cmd := range cfg.SessionSetup {
-		if cmd == "" {
-			continue
-		}
-		_, _ = p.ops.execInPod(ctx, podName, "agent",
-			[]string{"sh", "-c", cmd}, nil)
-	}
-
-	// Run session_setup_script.
-	if cfg.SessionSetupScript != "" {
-		script, err := os.ReadFile(cfg.SessionSetupScript)
-		if err != nil {
-			fmt.Fprintf(p.stderr, "gc: warning: reading session_setup_script %q for %s: %v\n", cfg.SessionSetupScript, podName, err) //nolint:errcheck
-		} else {
-			_, _ = p.ops.execInPod(ctx, podName, "agent",
-				[]string{"sh"}, strings.NewReader(string(script)))
-		}
-	}
-
-	// Post-start liveness check: verify the session survived startup.
-	// Agents that fail immediately (e.g. --resume with a stale session key)
-	// exit within a second. A brief settle lets us detect this before
-	// returning success to the reconciler, which triggers recordWakeFailure
-	// and the crash-loop recovery (clear session_key, bump continuation_epoch).
-	if p.postStartSettle > 0 {
-		timer := time.NewTimer(p.postStartSettle)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			cleanup("post-start settle canceled")
-			return fmt.Errorf("waiting for post-start settle for session %q: %w", name, ctx.Err())
-		case <-timer.C:
-		}
-	}
-	_, tmuxErr := p.ops.execInPod(ctx, podName, "agent",
-		[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
-	if tmuxErr != nil {
-		cleanup("session died immediately after startup")
-		return fmt.Errorf("%w: session %q died immediately after startup: %w",
-			runtime.ErrSessionDiedDuringStartup, name, tmuxErr)
+	cleanup := k8sStartupCleanup(p, podName)
+	if err := runK8sStartup(ctx, p, name, podName, cfg, cleanup); err != nil {
+		return err
 	}
 
 	// Send initial nudge if configured (matches tmux adapter step 6).
@@ -269,55 +195,220 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 	return nil
 }
 
+func createK8sPod(ctx context.Context, p *Provider, name string, cfg runtime.Config) (*corev1.Pod, error) {
+	pod, err := buildPod(name, cfg, p)
+	if err != nil {
+		return nil, fmt.Errorf("building pod for session %q: %w", name, err)
+	}
+	if _, err := p.ops.CreatePod(ctx, pod); err != nil {
+		return nil, fmt.Errorf("creating pod for session %q: %w", name, err)
+	}
+	return pod, nil
+}
+
+func k8sStartupCleanup(p *Provider, podName string) func(string) {
+	return func(_ string) {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = p.ops.DeletePod(cleanupCtx, podName, 5)
+	}
+}
+
+func runK8sStartup(ctx context.Context, p *Provider, name, podName string, cfg runtime.Config, cleanup func(string)) error {
+	ctrlCity := cfg.Env["GC_CITY"]
+	if err := stageK8sWorkspace(ctx, p, podName, cfg, ctrlCity); err != nil {
+		cleanup("staging failed")
+		return fmt.Errorf("staging files for session %q: %w", name, err)
+	}
+	if err := waitForK8sWorkspace(ctx, p, podName, cleanup); err != nil {
+		return err
+	}
+	initializeK8sWorkspace(ctx, p, podName, ctrlCity)
+	warnK8sBeadsInit(ctx, p, podName, cfg)
+	if err := waitForK8sTmux(ctx, p, podName, cleanup); err != nil {
+		return err
+	}
+	configureK8sSession(ctx, p, podName, cfg)
+	return verifyK8sSession(ctx, p, name, podName, cleanup)
+}
+
+func stageK8sWorkspace(ctx context.Context, p *Provider, podName string, cfg runtime.Config, ctrlCity string) error {
+	if p.prebaked || !needsStaging(cfg, ctrlCity) {
+		return nil
+	}
+	return stageFiles(ctx, p.ops, podName, cfg, ctrlCity, p.stderr)
+}
+
+func waitForK8sWorkspace(ctx context.Context, p *Provider, podName string, cleanup func(string)) error {
+	if err := waitForPodRunning(ctx, p.ops, podName, 120*time.Second); err != nil {
+		cleanup("pod not running")
+		return fmt.Errorf("waiting for pod %q: %w", podName, err)
+	}
+	return nil
+}
+
+func initializeK8sWorkspace(ctx context.Context, p *Provider, podName, ctrlCity string) {
+	if p.prebaked {
+		return
+	}
+	if ctrlCity != "" {
+		if err := initCityInPod(ctx, p.ops, podName, ctrlCity); err != nil {
+			fmt.Fprintf(p.stderr, "gc: warning: initCityInPod for %s: %v\n", podName, err) //nolint:errcheck
+		}
+	}
+	if _, err := p.ops.ExecInPod(ctx, podName, "agent",
+		[]string{"touch", "/workspace/.gc-workspace-ready"}, nil); err != nil {
+		fmt.Fprintf(p.stderr, "gc: warning: touch .gc-workspace-ready in %s: %v\n", podName, err) //nolint:errcheck
+	}
+}
+
+func warnK8sBeadsInit(ctx context.Context, p *Provider, podName string, cfg runtime.Config) {
+	podWorkDir := projectedPodWorkDir(cfg)
+	if err := initBeadsInPod(ctx, p.ops, podName, cfg, podWorkDir, p.managedServiceHost, p.managedServicePort); err != nil {
+		fmt.Fprintf(p.stderr, "gc: warning: initBeadsInPod for %s: %v\n", podName, err) //nolint:errcheck
+	}
+}
+
+func waitForK8sTmux(ctx context.Context, p *Provider, podName string, cleanup func(string)) error {
+	if err := waitForTmux(ctx, p.ops, podName, 60*time.Second); err != nil {
+		cleanup("tmux not ready")
+		return fmt.Errorf("waiting for tmux in pod %q: %w", podName, err)
+	}
+	return nil
+}
+
+func configureK8sSession(ctx context.Context, p *Provider, podName string, cfg runtime.Config) {
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
+		[]string{"tmux", "pipe-pane", "-t", tmuxSession, "-o", "cat >> /tmp/agent-output.log"}, nil)
+	for _, command := range cfg.SessionSetup {
+		if command == "" {
+			continue
+		}
+		_, _ = p.ops.ExecInPod(ctx, podName, "agent",
+			[]string{"sh", "-c", command}, nil)
+	}
+	configureK8sSessionScript(ctx, p, podName, cfg.SessionSetupScript)
+}
+
+func configureK8sSessionScript(ctx context.Context, p *Provider, podName, path string) {
+	if path == "" {
+		return
+	}
+	script, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(p.stderr, "gc: warning: reading session_setup_script %q for %s: %v\n", path, podName, err) //nolint:errcheck
+		return
+	}
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent", []string{"sh"}, strings.NewReader(string(script)))
+}
+
+func verifyK8sSession(ctx context.Context, p *Provider, name, podName string, cleanup func(string)) error {
+	if err := waitForK8sPostStartSettle(ctx, p, name, cleanup); err != nil {
+		return err
+	}
+	_, tmuxErr := p.ops.ExecInPod(ctx, podName, "agent",
+		[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
+	if tmuxErr != nil {
+		cleanup("session died immediately after startup")
+		return fmt.Errorf("%w: session %q died immediately after startup: %w",
+			runtime.ErrSessionDiedDuringStartup, name, tmuxErr)
+	}
+	return nil
+}
+
+func waitForK8sPostStartSettle(ctx context.Context, p *Provider, name string, cleanup func(string)) error {
+	if p.postStartSettle <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(p.postStartSettle)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		cleanup("post-start settle canceled")
+		return fmt.Errorf("waiting for post-start settle for session %q: %w", name, ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+func prepareExistingK8sPod(ctx context.Context, p *Provider, name, label string) error {
+	existing, err := p.ops.ListPods(ctx, "gc-session="+label, "")
+	if err != nil || len(existing) == 0 {
+		return nil
+	}
+	pod := &existing[0]
+	if err := existingK8sPodStartError(ctx, p, pod, name); err != nil {
+		return err
+	}
+	_ = p.ops.DeletePod(ctx, pod.Name, 5)
+	_ = waitForDeletion(ctx, p.ops, pod.Name, 30*time.Second)
+	return nil
+}
+
+func existingK8sPodStartError(ctx context.Context, p *Provider, pod *corev1.Pod, name string) error {
+	if pod.Status.Phase != corev1.PodRunning {
+		return nil
+	}
+	_, tmuxErr := p.ops.ExecInPod(ctx, pod.Name, "agent",
+		[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
+	if tmuxErr == nil {
+		return fmt.Errorf("%w: session %q (pod: %s)", runtime.ErrSessionExists, name, pod.Name)
+	}
+	if time.Since(pod.CreationTimestamp.Time) < startupGracePeriod {
+		return fmt.Errorf("%w: session %q (pod: %s)", runtime.ErrSessionInitializing, name, pod.Name)
+	}
+	return nil
+}
+
 // Stop deletes the pod for the named session. Idempotent.
-func (p *Provider) Stop(name string) error {
+func (p *lifecycleProvider) Stop(name string) error {
 	ctx := context.Background()
 	label := SanitizeLabel(name)
 
-	pods, err := p.ops.listPods(ctx, "gc-session="+label, "")
+	pods, err := p.ops.ListPods(ctx, "gc-session="+label, "")
 	if err != nil {
 		return nil // best-effort
 	}
 	for i := range pods {
-		_ = p.ops.deletePod(ctx, pods[i].Name, 5)
+		_ = p.ops.DeletePod(ctx, pods[i].Name, 5)
 	}
 	return nil
 }
 
 // Interrupt sends Ctrl-C to the tmux session inside the pod.
-func (p *Provider) Interrupt(name string) error {
+func (p *lifecycleProvider) Interrupt(name string) error {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "send-keys", "-t", tmuxSession, "C-c"}, nil)
 	return nil
 }
 
 // IsRunning reports whether the session has a running pod with a live tmux session.
-func (p *Provider) IsRunning(name string) bool {
+func (p *lifecycleProvider) IsRunning(name string) bool {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return false
 	}
 	// Pod Running + tmux session alive.
-	_, err = p.ops.execInPod(ctx, podName, "agent",
+	_, err = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
 	return err == nil
 }
 
 // IsAttached reports whether a user terminal is connected to the tmux
 // session inside the pod.
-func (p *Provider) IsAttached(name string) bool {
+func (p *lifecycleProvider) IsAttached(name string) bool {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return false
 	}
-	output, err := p.ops.execInPod(ctx, podName, "agent",
+	output, err := p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "display-message", "-t", tmuxSession, "-p", "#{session_attached}"}, nil)
 	if err != nil {
 		return false
@@ -326,9 +417,9 @@ func (p *Provider) IsAttached(name string) bool {
 }
 
 // Attach shells out to kubectl exec -it for full TTY passthrough.
-func (p *Provider) Attach(name string) error {
+func (p *lifecycleProvider) Attach(name string) error {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return fmt.Errorf("attach: no running pod for session %q", name)
 	}
@@ -348,14 +439,14 @@ func (p *Provider) Attach(name string) error {
 }
 
 // ProcessAlive checks if the named processes are running inside the pod.
-func (p *Provider) ProcessAlive(name string, processNames []string) bool {
+func (p *lifecycleProvider) ProcessAlive(name string, processNames []string) bool {
 	if len(processNames) == 0 {
 		return true
 	}
 	ctx := context.Background()
 	label := SanitizeLabel(name)
 
-	pods, err := p.ops.listPods(ctx, "gc-session="+label, "")
+	pods, err := p.ops.ListPods(ctx, "gc-session="+label, "")
 	if err != nil || len(pods) == 0 {
 		return false
 	}
@@ -370,7 +461,7 @@ func (p *Provider) ProcessAlive(name string, processNames []string) bool {
 	}
 
 	for _, pname := range processNames {
-		_, err := p.ops.execInPod(ctx, pod.Name, "agent",
+		_, err := p.ops.ExecInPod(ctx, pod.Name, "agent",
 			[]string{"pgrep", "-f", pname}, nil)
 		if err == nil {
 			return true
@@ -382,61 +473,61 @@ func (p *Provider) ProcessAlive(name string, processNames []string) bool {
 // Nudge types a message into the tmux session followed by Enter.
 // Uses -l (literal mode) so tmux key names in the message text are not
 // interpreted as keystrokes. Content blocks are flattened to text.
-func (p *Provider) Nudge(name string, content []runtime.ContentBlock) error {
+func (p *interactionProvider) Nudge(name string, content []runtime.ContentBlock) error {
 	message := runtime.FlattenText(content)
 	if message == "" {
 		return nil
 	}
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "send-keys", "-t", tmuxSession, "-l", message}, nil)
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "send-keys", "-t", tmuxSession, "Enter"}, nil)
 	return nil
 }
 
 // SendKeys sends bare keystrokes to the tmux session.
-func (p *Provider) SendKeys(name string, keys ...string) error {
+func (p *interactionProvider) SendKeys(name string, keys ...string) error {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
 	args := []string{"tmux", "send-keys", "-t", tmuxSession}
 	args = append(args, keys...)
-	_, _ = p.ops.execInPod(ctx, podName, "agent", args, nil)
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent", args, nil)
 	return nil
 }
 
 // RunLive re-applies session_live commands. Not yet supported for K8s.
-func (p *Provider) RunLive(_ string, _ runtime.Config) error {
+func (p *interactionProvider) RunLive(_ string, _ runtime.Config) error {
 	return nil
 }
 
 // SetMeta stores a key-value pair in the tmux environment.
-func (p *Provider) SetMeta(name, key, value string) error {
+func (p *metadataProvider) SetMeta(name, key, value string) error {
 	ctx := context.Background()
-	podName, err := p.findPod(ctx, name)
+	podName, err := findPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "set-environment", "-t", tmuxSession, key, value}, nil)
 	return nil
 }
 
 // GetMeta retrieves a metadata value from the tmux environment.
-func (p *Provider) GetMeta(name, key string) (string, error) {
+func (p *metadataProvider) GetMeta(name, key string) (string, error) {
 	ctx := context.Background()
-	podName, err := p.findPod(ctx, name)
+	podName, err := findPod(ctx, p.Provider, name)
 	if err != nil {
 		return "", nil
 	}
-	output, err := p.ops.execInPod(ctx, podName, "agent",
+	output, err := p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "show-environment", "-t", tmuxSession, key}, nil)
 	if err != nil {
 		return "", nil
@@ -453,21 +544,21 @@ func (p *Provider) GetMeta(name, key string) (string, error) {
 }
 
 // RemoveMeta removes a metadata key from the tmux environment.
-func (p *Provider) RemoveMeta(name, key string) error {
+func (p *metadataProvider) RemoveMeta(name, key string) error {
 	ctx := context.Background()
-	podName, err := p.findPod(ctx, name)
+	podName, err := findPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "set-environment", "-t", tmuxSession, "-u", key}, nil)
 	return nil
 }
 
 // Peek captures the last N lines of tmux pane output.
-func (p *Provider) Peek(name string, lines int) (string, error) {
+func (p *inspectionProvider) Peek(name string, lines int) (string, error) {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return "", nil
 	}
@@ -477,7 +568,7 @@ func (p *Provider) Peek(name string, lines int) (string, error) {
 	} else {
 		cmd = []string{"tmux", "capture-pane", "-t", tmuxSession, "-p", "-S", "-"}
 	}
-	output, err := p.ops.execInPod(ctx, podName, "agent", cmd, nil)
+	output, err := p.ops.ExecInPod(ctx, podName, "agent", cmd, nil)
 	if err != nil {
 		return "", nil
 	}
@@ -485,9 +576,9 @@ func (p *Provider) Peek(name string, lines int) (string, error) {
 }
 
 // ListRunning returns names of all running sessions with the given prefix.
-func (p *Provider) ListRunning(prefix string) ([]string, error) {
+func (p *inspectionProvider) ListRunning(prefix string) ([]string, error) {
 	ctx := context.Background()
-	pods, err := p.ops.listPods(ctx, "app=gc-agent", "status.phase=Running")
+	pods, err := p.ops.ListPods(ctx, "app=gc-agent", "status.phase=Running")
 	if err != nil {
 		return nil, err
 	}
@@ -510,13 +601,13 @@ func (p *Provider) ListRunning(prefix string) ([]string, error) {
 }
 
 // GetLastActivity returns the time of the last I/O in the tmux session.
-func (p *Provider) GetLastActivity(name string) (time.Time, error) {
+func (p *inspectionProvider) GetLastActivity(name string) (time.Time, error) {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return time.Time{}, nil
 	}
-	output, err := p.ops.execInPod(ctx, podName, "agent",
+	output, err := p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "display-message", "-t", tmuxSession, "-p", "#{session_activity}"}, nil)
 	if err != nil {
 		return time.Time{}, nil
@@ -533,13 +624,13 @@ func (p *Provider) GetLastActivity(name string) (time.Time, error) {
 }
 
 // ClearScrollback clears the tmux scrollback buffer.
-func (p *Provider) ClearScrollback(name string) error {
+func (p *inspectionProvider) ClearScrollback(name string) error {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
-	_, _ = p.ops.execInPod(ctx, podName, "agent",
+	_, _ = p.ops.ExecInPod(ctx, podName, "agent",
 		[]string{"tmux", "clear-history", "-t", tmuxSession}, nil)
 	return nil
 }
@@ -547,7 +638,7 @@ func (p *Provider) ClearScrollback(name string) error {
 // Capabilities reports K8s provider capabilities. The K8s provider
 // supports activity tracking via tmux session_activity but does not
 // support attachment detection from the controller host.
-func (p *Provider) Capabilities() runtime.ProviderCapabilities {
+func (p *inspectionProvider) Capabilities() runtime.ProviderCapabilities {
 	return runtime.ProviderCapabilities{
 		CanReportActivity: true,
 	}
@@ -555,14 +646,14 @@ func (p *Provider) Capabilities() runtime.ProviderCapabilities {
 
 // SleepCapability reports that k8s sessions can participate in timed-only
 // idle sleep. The controller cannot observe attachment state from the host.
-func (p *Provider) SleepCapability(string) runtime.SessionSleepCapability {
+func (p *inspectionProvider) SleepCapability(string) runtime.SessionSleepCapability {
 	return runtime.SessionSleepCapabilityTimedOnly
 }
 
 // CopyTo copies a local file/directory into the pod via tar.
-func (p *Provider) CopyTo(name, src, relDst string) error {
+func (p *inspectionProvider) CopyTo(name, src, relDst string) error {
 	ctx := context.Background()
-	podName, err := p.findRunningPod(ctx, name)
+	podName, err := findRunningPod(ctx, p.Provider, name)
 	if err != nil {
 		return nil // best-effort
 	}
@@ -576,9 +667,9 @@ func (p *Provider) CopyTo(name, src, relDst string) error {
 // --- Internal helpers ---
 
 // findRunningPod finds a running pod by session label.
-func (p *Provider) findRunningPod(ctx context.Context, name string) (string, error) {
+func findRunningPod(ctx context.Context, p *Provider, name string) (string, error) {
 	label := SanitizeLabel(name)
-	pods, err := p.ops.listPods(ctx, "gc-session="+label, "status.phase=Running")
+	pods, err := p.ops.ListPods(ctx, "gc-session="+label, "status.phase=Running")
 	if err != nil {
 		return "", err
 	}
@@ -589,9 +680,9 @@ func (p *Provider) findRunningPod(ctx context.Context, name string) (string, err
 }
 
 // findPod finds a pod by session label (any phase).
-func (p *Provider) findPod(ctx context.Context, name string) (string, error) {
+func findPod(ctx context.Context, p *Provider, name string) (string, error) {
 	label := SanitizeLabel(name)
-	pods, err := p.ops.listPods(ctx, "gc-session="+label, "")
+	pods, err := p.ops.ListPods(ctx, "gc-session="+label, "")
 	if err != nil {
 		return "", err
 	}
@@ -610,7 +701,7 @@ func waitForDeletion(ctx context.Context, ops k8sOps, name string, timeout time.
 			return ctx.Err()
 		default:
 		}
-		_, err := ops.getPod(ctx, name)
+		_, err := ops.GetPod(ctx, name)
 		if err != nil {
 			return nil // gone
 		}
@@ -627,33 +718,42 @@ func waitForDeletion(ctx context.Context, ops k8sOps, name string, timeout time.
 func waitForPodRunning(ctx context.Context, ops k8sOps, name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		pod, err := ops.getPod(ctx, name)
+		running, err := podRunningProbe(ctx, ops, name)
 		if err != nil {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
-			}
-			continue
+			return err
 		}
-		switch pod.Status.Phase {
-		case corev1.PodRunning:
+		if running {
 			return nil
-		case corev1.PodFailed:
-			return fmt.Errorf("pod %s failed", name)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
+		if err := waitForK8sPoll(ctx); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("pod %s not running after %s", name, timeout)
+}
+
+func podRunningProbe(ctx context.Context, ops k8sOps, name string) (bool, error) {
+	pod, err := ops.GetPod(ctx, name)
+	if err != nil {
+		return false, nil
+	}
+	switch pod.Status.Phase {
+	case corev1.PodRunning:
+		return true, nil
+	case corev1.PodFailed:
+		return false, fmt.Errorf("pod %s failed", name)
+	default:
+		return false, nil
+	}
+}
+
+func waitForK8sPoll(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return nil
+	}
 }
 
 // waitForTmux waits for the tmux session to be available inside the pod.
@@ -665,7 +765,7 @@ func waitForTmux(ctx context.Context, ops k8sOps, name string, timeout time.Dura
 			return ctx.Err()
 		default:
 		}
-		_, err := ops.execInPod(ctx, name, "agent",
+		_, err := ops.ExecInPod(ctx, name, "agent",
 			[]string{"tmux", "has-session", "-t", tmuxSession}, nil)
 		if err == nil {
 			return nil
@@ -688,13 +788,13 @@ func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity string) er
 	// Run gc init --from with GC_DOLT=skip so gc init does not attempt to
 	// start a local Dolt server. Pod sessions consume the projected GC_DOLT_*
 	// connection target through env; they do not rewrite canonical .beads files.
-	_, err := ops.execInPod(ctx, podName, "agent",
+	_, err := ops.ExecInPod(ctx, podName, "agent",
 		[]string{"env", "GC_DOLT=skip", "gc", "init", "--from", "/tmp/city-src", "/workspace"}, nil)
 	if err != nil {
 		return err
 	}
 	// Clean up.
-	_, _ = ops.execInPod(ctx, podName, "agent",
+	_, _ = ops.ExecInPod(ctx, podName, "agent",
 		[]string{"rm", "-rf", "/tmp/city-src"}, nil)
 	return nil
 }
@@ -752,7 +852,7 @@ func initBeadsInPod(ctx context.Context, ops k8sOps, podName string, cfg runtime
 		base64.StdEncoding.EncodeToString([]byte(doltHost)),
 		base64.StdEncoding.EncodeToString([]byte(doltPort)),
 	)
-	_, err = ops.execInPod(ctx, podName, "agent", []string{"sh", "-c", patchCmd}, nil)
+	_, err = ops.ExecInPod(ctx, podName, "agent", []string{"sh", "-c", patchCmd}, nil)
 	return err
 }
 
@@ -769,7 +869,7 @@ func verifyBeadsInPod(ctx context.Context, ops k8sOps, podName string, cfg runti
 	if len(projected) == 0 {
 		return nil
 	}
-	_, err = ops.execInPod(ctx, podName, "agent", []string{
+	_, err = ops.ExecInPod(ctx, podName, "agent", []string{
 		"sh", "-c",
 		`cd "$1" && test -f .beads/metadata.json && test -f .beads/config.yaml`,
 		"sh", storeRoot,

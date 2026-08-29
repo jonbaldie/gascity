@@ -17,14 +17,34 @@ type Worktree struct {
 	Branch string
 }
 
+type repositoryOps struct{ *Git }
+type branchOps struct{ *Git }
+type worktreeOps struct{ *Git }
+type safetyOps struct{ *Git }
+type remoteOps struct{ *Git }
+type statusOps struct{ *Git }
+
 // Git wraps git operations scoped to a working directory.
 type Git struct {
 	workDir string
+	repositoryOps
+	branchOps
+	worktreeOps
+	safetyOps
+	remoteOps
+	statusOps
 }
 
 // New returns a Git instance scoped to the given directory.
 func New(workDir string) *Git {
-	return &Git{workDir: workDir}
+	g := &Git{workDir: workDir}
+	g.repositoryOps.Git = g
+	g.branchOps.Git = g
+	g.worktreeOps.Git = g
+	g.safetyOps.Git = g
+	g.remoteOps.Git = g
+	g.statusOps.Git = g
+	return g
 }
 
 // IsRepo reports whether workDir is inside a git repository.
@@ -33,7 +53,7 @@ func (g *Git) IsRepo() bool {
 }
 
 // IsRepoCtx is like IsRepo but accepts a context for cancellation.
-func (g *Git) IsRepoCtx(ctx context.Context) bool {
+func (g *repositoryOps) IsRepoCtx(ctx context.Context) bool {
 	_, err := g.runCtx(ctx, "rev-parse", "--git-dir")
 	return err == nil
 }
@@ -44,7 +64,7 @@ func (g *Git) CurrentBranch() (string, error) {
 }
 
 // CurrentBranchCtx is like CurrentBranch but accepts a context.
-func (g *Git) CurrentBranchCtx(ctx context.Context) (string, error) {
+func (g *branchOps) CurrentBranchCtx(ctx context.Context) (string, error) {
 	out, err := g.runCtx(ctx, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("getting current branch: %w", err)
@@ -54,7 +74,7 @@ func (g *Git) CurrentBranchCtx(ctx context.Context) (string, error) {
 
 // DefaultBranch returns the default branch name via the origin HEAD symref.
 // Falls back to "main" if no remote is configured.
-func (g *Git) DefaultBranch() (string, error) {
+func (g *branchOps) DefaultBranch() (string, error) {
 	out, err := g.run("symbolic-ref", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "main", nil
@@ -68,7 +88,7 @@ func (g *Git) DefaultBranch() (string, error) {
 
 // WorktreeRemove removes a worktree. If force is true, removes even with
 // uncommitted changes.
-func (g *Git) WorktreeRemove(path string, force bool) error {
+func (g *worktreeOps) WorktreeRemove(path string, force bool) error {
 	args := []string{"worktree", "remove", path}
 	if force {
 		args = append(args, "--force")
@@ -81,7 +101,7 @@ func (g *Git) WorktreeRemove(path string, force bool) error {
 }
 
 // WorktreeList returns all worktrees in porcelain format.
-func (g *Git) WorktreeList() ([]Worktree, error) {
+func (g *worktreeOps) WorktreeList() ([]Worktree, error) {
 	out, err := g.run("worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, fmt.Errorf("listing worktrees: %w", err)
@@ -92,7 +112,7 @@ func (g *Git) WorktreeList() ([]Worktree, error) {
 // HasUncommittedWork reports whether the working directory has uncommitted
 // changes (staged or unstaged) or untracked files. Used as a safety check
 // before removing a worktree to avoid losing in-progress work.
-func (g *Git) HasUncommittedWork() bool {
+func (g *safetyOps) HasUncommittedWork() bool {
 	out, err := g.run("status", "--porcelain")
 	if err != nil {
 		return true // assume dirty on error (safe default)
@@ -103,7 +123,7 @@ func (g *Git) HasUncommittedWork() bool {
 // HasUnpushedCommits reports whether HEAD has commits not reachable from
 // any remote tracking branch. Used as a safety check before removing a
 // worktree — unpushed commits represent completed work that would be lost.
-func (g *Git) HasUnpushedCommits() bool {
+func (g *safetyOps) HasUnpushedCommits() bool {
 	out, err := g.run("log", "HEAD", "--oneline", "--not", "--remotes")
 	if err != nil {
 		return false // can't determine; assume clean
@@ -112,7 +132,7 @@ func (g *Git) HasUnpushedCommits() bool {
 }
 
 // HasStashes reports whether the repository has stashed work.
-func (g *Git) HasStashes() bool {
+func (g *safetyOps) HasStashes() bool {
 	out, err := g.run("stash", "list")
 	if err != nil {
 		return false // can't determine; assume clean
@@ -123,7 +143,7 @@ func (g *Git) HasStashes() bool {
 // SubmoduleInit initializes and updates submodules recursively.
 // No-op if the repo has no submodules. Best-effort — errors are returned
 // but callers may choose to ignore them.
-func (g *Git) SubmoduleInit() error {
+func (g *remoteOps) SubmoduleInit() error {
 	_, err := g.run("submodule", "update", "--init", "--recursive")
 	if err != nil {
 		return fmt.Errorf("initializing submodules: %w", err)
@@ -132,7 +152,7 @@ func (g *Git) SubmoduleInit() error {
 }
 
 // WorktreePrune removes stale worktree entries.
-func (g *Git) WorktreePrune() error {
+func (g *worktreeOps) WorktreePrune() error {
 	_, err := g.run("worktree", "prune")
 	if err != nil {
 		return fmt.Errorf("pruning worktrees: %w", err)
@@ -141,7 +161,7 @@ func (g *Git) WorktreePrune() error {
 }
 
 // Fetch runs git fetch origin to update remote tracking branches.
-func (g *Git) Fetch() error {
+func (g *remoteOps) Fetch() error {
 	_, err := g.run("fetch", "origin")
 	if err != nil {
 		return fmt.Errorf("fetching origin: %w", err)
@@ -150,7 +170,7 @@ func (g *Git) Fetch() error {
 }
 
 // Stash pushes uncommitted changes (including untracked files) onto the stash.
-func (g *Git) Stash(message string) error {
+func (g *remoteOps) Stash(message string) error {
 	_, err := g.run("stash", "push", "-u", "-m", message)
 	if err != nil {
 		return fmt.Errorf("stashing changes: %w", err)
@@ -159,7 +179,7 @@ func (g *Git) Stash(message string) error {
 }
 
 // StashPop restores the most recent stash entry and removes it from the stash.
-func (g *Git) StashPop() error {
+func (g *remoteOps) StashPop() error {
 	_, err := g.run("stash", "pop")
 	if err != nil {
 		return fmt.Errorf("popping stash: %w", err)
@@ -168,7 +188,7 @@ func (g *Git) StashPop() error {
 }
 
 // PullRebase runs git pull --rebase from the specified remote and branch.
-func (g *Git) PullRebase(remote, branch string) error {
+func (g *remoteOps) PullRebase(remote, branch string) error {
 	_, err := g.run("pull", "--rebase", remote, branch)
 	if err != nil {
 		return fmt.Errorf("pulling with rebase from %s/%s: %w", remote, branch, err)
@@ -183,7 +203,7 @@ func (g *Git) StatusPorcelain() (string, error) {
 }
 
 // StatusPorcelainCtx is like StatusPorcelain but accepts a context.
-func (g *Git) StatusPorcelainCtx(ctx context.Context) (string, error) {
+func (g *statusOps) StatusPorcelainCtx(ctx context.Context) (string, error) {
 	out, err := g.runCtx(ctx, "status", "--porcelain")
 	if err != nil {
 		return "", fmt.Errorf("getting status: %w", err)
@@ -198,7 +218,7 @@ func (g *Git) AheadBehind() (ahead, behind int, err error) {
 }
 
 // AheadBehindCtx is like AheadBehind but accepts a context.
-func (g *Git) AheadBehindCtx(ctx context.Context) (ahead, behind int, err error) {
+func (g *statusOps) AheadBehindCtx(ctx context.Context) (ahead, behind int, err error) {
 	out, err := g.runCtx(ctx, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
 	if err != nil {
 		return 0, 0, err

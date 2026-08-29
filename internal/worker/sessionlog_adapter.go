@@ -112,12 +112,7 @@ func (a SessionLogAdapter) ReadAgentTranscript(path, agentID string) (*AgentTran
 	result := &AgentTranscriptResult{
 		TranscriptPath: filepath.Clean(path),
 		Session:        sess,
-		RawMessages:    make([]json.RawMessage, 0, len(sess.Messages)),
-	}
-	for _, entry := range sess.Messages {
-		if len(entry.Raw) > 0 {
-			result.RawMessages = append(result.RawMessages, entry.Raw)
-		}
+		RawMessages:    rawMessagesFromEntries(sess.Messages),
 	}
 	return result, nil
 }
@@ -130,21 +125,7 @@ func (a SessionLogAdapter) ReadTranscript(req TranscriptRequest) (*TranscriptRes
 		return nil, fmt.Errorf("transcript path is required")
 	}
 
-	var (
-		sess *sessionlog.Session
-		err  error
-	)
-	beforeID := strings.TrimSpace(req.BeforeEntryID)
-	switch {
-	case req.Raw && beforeID != "":
-		sess, err = sessionlog.ReadProviderFileRawOlder(req.Provider, path, req.TailCompactions, beforeID)
-	case req.Raw:
-		sess, err = sessionlog.ReadProviderFileRaw(req.Provider, path, req.TailCompactions)
-	case beforeID != "":
-		sess, err = sessionlog.ReadProviderFileOlder(req.Provider, path, req.TailCompactions, beforeID)
-	default:
-		sess, err = sessionlog.ReadProviderFile(req.Provider, path, req.TailCompactions)
-	}
+	sess, err := readTranscriptSession(req, path)
 	if err != nil {
 		return nil, err
 	}
@@ -155,14 +136,33 @@ func (a SessionLogAdapter) ReadTranscript(req TranscriptRequest) (*TranscriptRes
 		Session:        sess,
 	}
 	if req.Raw && sess != nil {
-		result.RawMessages = make([]json.RawMessage, 0, len(sess.Messages))
-		for _, entry := range sess.Messages {
-			if len(entry.Raw) > 0 {
-				result.RawMessages = append(result.RawMessages, entry.Raw)
-			}
-		}
+		result.RawMessages = rawMessagesFromEntries(sess.Messages)
 	}
 	return result, nil
+}
+
+func readTranscriptSession(req TranscriptRequest, path string) (*sessionlog.Session, error) {
+	beforeID := strings.TrimSpace(req.BeforeEntryID)
+	switch {
+	case req.Raw && beforeID != "":
+		return sessionlog.ReadProviderFileRawOlder(req.Provider, path, req.TailCompactions, beforeID)
+	case req.Raw:
+		return sessionlog.ReadProviderFileRaw(req.Provider, path, req.TailCompactions)
+	case beforeID != "":
+		return sessionlog.ReadProviderFileOlder(req.Provider, path, req.TailCompactions, beforeID)
+	default:
+		return sessionlog.ReadProviderFile(req.Provider, path, req.TailCompactions)
+	}
+}
+
+func rawMessagesFromEntries(entries []*sessionlog.Entry) []json.RawMessage {
+	rawMessages := make([]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
+		if len(entry.Raw) > 0 {
+			rawMessages = append(rawMessages, entry.Raw)
+		}
+	}
+	return rawMessages
 }
 
 // LoadHistory loads and normalizes a provider transcript.
@@ -172,29 +172,17 @@ func (a SessionLogAdapter) LoadHistory(req LoadRequest) (*HistorySnapshot, error
 		return nil, fmt.Errorf("transcript path is required")
 	}
 
-	session, err := sessionlog.ReadProviderFileRaw(req.Provider, path, req.TailCompactions)
+	session, err := loadHistorySession(req, path)
 	if err != nil {
 		return nil, err
 	}
 
-	info, err := os.Stat(path)
+	info, err := statHistoryTranscript(path)
 	if err != nil {
-		return nil, fmt.Errorf("stat transcript: %w", err)
+		return nil, err
 	}
 
-	entries := make([]HistoryEntry, 0, len(session.Messages))
-	compactionCount := 0
-	lastEntryID := ""
-	for idx, entry := range session.Messages {
-		normalized := normalizeEntry(req.Provider, path, session.ID, idx, entry)
-		if normalized.ID != "" {
-			lastEntryID = normalized.ID
-		}
-		if entry.IsCompactBoundary() {
-			compactionCount++
-		}
-		entries = append(entries, normalized)
-	}
+	entries, compactionCount, lastEntryID := normalizeHistoryEntries(req.Provider, path, session)
 
 	tailMeta, err := sessionlog.ExtractTailMeta(path)
 	if err != nil {
@@ -203,33 +191,46 @@ func (a SessionLogAdapter) LoadHistory(req LoadRequest) (*HistorySnapshot, error
 	// Tail metadata is a heuristic fast path; full parser diagnostics are the
 	// authority for degradation so large valid JSONL entries do not look torn.
 
+	diagnostics := historyDiagnostics(session.Diagnostics)
+	return buildHistorySnapshot(req, path, session, info, tailMeta, entries, compactionCount, lastEntryID, diagnostics), nil
+}
+
+func loadHistorySession(req LoadRequest, path string) (*sessionlog.Session, error) {
+	return sessionlog.ReadProviderFileRaw(req.Provider, path, req.TailCompactions)
+}
+
+func statHistoryTranscript(path string) (os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat transcript: %w", err)
+	}
+	return info, nil
+}
+
+func normalizeHistoryEntries(provider, path string, session *sessionlog.Session) ([]HistoryEntry, int, string) {
+	entries := make([]HistoryEntry, 0, len(session.Messages))
+	compactionCount := 0
+	lastEntryID := ""
+	for idx, entry := range session.Messages {
+		normalized := normalizeEntry(provider, path, session.ID, idx, entry)
+		if normalized.ID != "" {
+			lastEntryID = normalized.ID
+		}
+		if entry.IsCompactBoundary() {
+			compactionCount++
+		}
+		entries = append(entries, normalized)
+	}
+	return entries, compactionCount, lastEntryID
+}
+
+func buildHistorySnapshot(req LoadRequest, path string, session *sessionlog.Session, info os.FileInfo, tailMeta *sessionlog.TailMeta, entries []HistoryEntry, compactionCount int, lastEntryID string, diagnostics []HistoryDiagnostic) *HistorySnapshot {
 	logicalConversationID := strings.TrimSpace(req.LogicalConversationID)
 	if logicalConversationID == "" {
 		logicalConversationID = firstNonEmpty(strings.TrimSpace(req.GCSessionID), session.ID)
 	}
-
-	openToolUseIDs := sortedKeys(session.OrphanedToolUseIDs)
-	pendingIDs := pendingInteractionIDs(entries)
-	diagnostics := historyDiagnostics(session.Diagnostics)
-	continuity := Continuity{
-		Status:          ContinuityStatusContinuous,
-		CompactionCount: compactionCount,
-		HasBranches:     session.HasBranches,
-	}
-	if compactionCount > 0 {
-		continuity.Status = ContinuityStatusCompacted
-	}
-	if len(entries) == 0 {
-		continuity.Status = ContinuityStatusUnknown
-	}
-	if len(diagnostics) > 0 {
-		continuity.Note = diagnostics[0].Message
-		if len(entries) > 0 {
-			continuity.Status = ContinuityStatusDegraded
-		}
-	}
-	tailDegradedReason := tailDegradedReason(session.Diagnostics)
-
+	continuity := historyContinuity(compactionCount, session.HasBranches, len(entries), diagnostics)
+	degradedReason := tailDegradedReason(session.Diagnostics)
 	return &HistorySnapshot{
 		GCSessionID:           req.GCSessionID,
 		LogicalConversationID: logicalConversationID,
@@ -246,14 +247,35 @@ func (a SessionLogAdapter) LoadHistory(req LoadRequest) (*HistorySnapshot, error
 		TailState: TailState{
 			Activity:              tailActivity(tailMeta),
 			LastEntryID:           lastEntryID,
-			OpenToolUseIDs:        openToolUseIDs,
-			PendingInteractionIDs: pendingIDs,
-			Degraded:              tailDegradedReason != "",
-			DegradedReason:        tailDegradedReason,
+			OpenToolUseIDs:        sortedKeys(session.OrphanedToolUseIDs),
+			PendingInteractionIDs: pendingInteractionIDs(entries),
+			Degraded:              degradedReason != "",
+			DegradedReason:        degradedReason,
 		},
 		Diagnostics: diagnostics,
 		Entries:     entries,
-	}, nil
+	}
+}
+
+func historyContinuity(compactionCount int, hasBranches bool, entryCount int, diagnostics []HistoryDiagnostic) Continuity {
+	continuity := Continuity{
+		Status:          ContinuityStatusContinuous,
+		CompactionCount: compactionCount,
+		HasBranches:     hasBranches,
+	}
+	if compactionCount > 0 {
+		continuity.Status = ContinuityStatusCompacted
+	}
+	if entryCount == 0 {
+		continuity.Status = ContinuityStatusUnknown
+	}
+	if len(diagnostics) > 0 {
+		continuity.Note = diagnostics[0].Message
+		if entryCount > 0 {
+			continuity.Status = ContinuityStatusDegraded
+		}
+	}
+	return continuity
 }
 
 func normalizeEntry(provider, path, sessionID string, order int, entry *sessionlog.Entry) HistoryEntry {
@@ -334,7 +356,30 @@ func normalizeBlocks(entry *sessionlog.Entry) []HistoryBlock {
 }
 
 func actorForEntry(entry *sessionlog.Entry) Actor {
-	switch strings.ToLower(strings.TrimSpace(entry.Type)) {
+	if actor := actorForRole(entry.Type); actor != ActorUnknown {
+		return actor
+	}
+	if len(entry.Message) > 0 {
+		var message struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(entry.Message, &message); err == nil {
+			return actorForMessageRole(message.Role)
+		}
+	}
+	return ActorUnknown
+}
+
+func actorForMessageRole(role string) Actor {
+	actor := actorForRole(role)
+	if actor == ActorTool {
+		return ActorUnknown
+	}
+	return actor
+}
+
+func actorForRole(role string) Actor {
+	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "assistant":
 		return ActorAssistant
 	case "user", "result":
@@ -343,22 +388,6 @@ func actorForEntry(entry *sessionlog.Entry) Actor {
 		return ActorTool
 	case "system":
 		return ActorSystem
-	}
-
-	if len(entry.Message) > 0 {
-		var message struct {
-			Role string `json:"role"`
-		}
-		if err := json.Unmarshal(entry.Message, &message); err == nil {
-			switch strings.ToLower(strings.TrimSpace(message.Role)) {
-			case "assistant":
-				return ActorAssistant
-			case "user":
-				return ActorUser
-			case "system":
-				return ActorSystem
-			}
-		}
 	}
 	return ActorUnknown
 }

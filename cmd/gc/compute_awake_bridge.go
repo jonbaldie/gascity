@@ -35,8 +35,16 @@ func buildAwakeInputFromReconciler(
 		ChatIdleTimeout:  cfg.ChatSessions.IdleTimeoutDuration(),
 		Now:              clk,
 	}
+	input.Agents = awakeAgentsFromConfig(cfg)
+	input.NamedSessions = awakeNamedSessionsFromConfig(cfg)
+	input.WorkBeads = awakeWorkBeads(assignedWorkBeads)
+	input.SessionBeads = awakeSessionBeads(sessionBeads, clk)
+	populateAwakeRuntimeState(&input, wakeTargets, sp)
+	return input
+}
 
-	// Agents
+func awakeAgentsFromConfig(cfg *config.City) []AwakeAgent {
+	var agents []AwakeAgent
 	for i := range cfg.Agents {
 		a := &cfg.Agents[i]
 		agent := AwakeAgent{
@@ -47,67 +55,83 @@ func buildAwakeInputFromReconciler(
 		if len(a.DependsOn) > 0 {
 			agent.DependsOn = a.DependsOn
 		}
-		input.Agents = append(input.Agents, agent)
+		agents = append(agents, agent)
 	}
+	return agents
+}
 
-	// Named sessions
+func awakeNamedSessionsFromConfig(cfg *config.City) []AwakeNamedSession {
+	var namedSessions []AwakeNamedSession
 	for i := range cfg.NamedSessions {
 		ns := &cfg.NamedSessions[i]
-		input.NamedSessions = append(input.NamedSessions, AwakeNamedSession{
+		namedSessions = append(namedSessions, AwakeNamedSession{
 			Identity: ns.QualifiedName(),
 			Template: ns.TemplateQualifiedName(),
 			Mode:     ns.Mode,
 		})
 	}
+	return namedSessions
+}
 
-	// Work beads
+func awakeWorkBeads(assignedWorkBeads []beads.Bead) []AwakeWorkBead {
+	var workBeads []AwakeWorkBead
 	for _, wb := range assignedWorkBeads {
 		a := strings.TrimSpace(wb.Assignee)
 		if a != "" && (wb.Status == "open" || wb.Status == "in_progress") {
-			input.WorkBeads = append(input.WorkBeads, AwakeWorkBead{
+			workBeads = append(workBeads, AwakeWorkBead{
 				ID: wb.ID, Assignee: a, Status: wb.Status,
 			})
 		}
 	}
+	return workBeads
+}
 
-	// Session beads
+func awakeSessionBeads(sessionBeads []beads.Bead, clk time.Time) []AwakeSessionBead {
+	var awakeBeads []AwakeSessionBead
 	for i := range sessionBeads {
-		b := &sessionBeads[i]
-		if b.Status == "closed" {
-			continue
+		if bead, ok := awakeSessionBead(&sessionBeads[i], clk); ok {
+			awakeBeads = append(awakeBeads, bead)
 		}
-		name := strings.TrimSpace(b.Metadata["session_name"])
-		if name == "" {
-			continue
-		}
-		lifecycle := session.ProjectLifecycle(session.LifecycleInput{
-			Status:   b.Status,
-			Metadata: b.Metadata,
-			Now:      clk,
-		})
-		bead := AwakeSessionBead{
-			ID:             b.ID,
-			SessionName:    name,
-			Template:       b.Metadata["template"],
-			State:          string(lifecycle.CompatState),
-			SleepReason:    b.Metadata["sleep_reason"],
-			ManualSession:  isManualSessionBead(*b),
-			PendingCreate:  lifecycle.HasWakeCause(session.WakeCausePendingCreate),
-			DependencyOnly: b.Metadata["dependency_only"] == "true",
-			NamedIdentity:  lifecycle.NamedIdentity,
-			Pinned:         lifecycle.HasWakeCause(session.WakeCausePinned),
-			Drained:        lifecycle.BaseState == session.BaseStateDrained,
-			WaitHold:       b.Metadata["wait_hold"] == "true",
-		}
-		bead.HeldUntil = lifecycle.HeldUntil
-		bead.QuarantinedUntil = lifecycle.QuarantinedUntil
-		if t, err := time.Parse(time.RFC3339, b.Metadata["detached_at"]); err == nil && !t.IsZero() {
-			bead.IdleSince = t
-		}
-		input.SessionBeads = append(input.SessionBeads, bead)
 	}
+	return awakeBeads
+}
 
-	// Runtime state from wakeTargets (already computed, no extra tmux calls)
+func awakeSessionBead(b *beads.Bead, clk time.Time) (AwakeSessionBead, bool) {
+	if b.Status == "closed" {
+		return AwakeSessionBead{}, false
+	}
+	name := strings.TrimSpace(b.Metadata["session_name"])
+	if name == "" {
+		return AwakeSessionBead{}, false
+	}
+	lifecycle := session.ProjectLifecycle(session.LifecycleInput{
+		Status:   b.Status,
+		Metadata: b.Metadata,
+		Now:      clk,
+	})
+	bead := AwakeSessionBead{
+		ID:             b.ID,
+		SessionName:    name,
+		Template:       b.Metadata["template"],
+		State:          string(lifecycle.CompatState),
+		SleepReason:    b.Metadata["sleep_reason"],
+		ManualSession:  isManualSessionBead(*b),
+		PendingCreate:  lifecycle.HasWakeCause(session.WakeCausePendingCreate),
+		DependencyOnly: b.Metadata["dependency_only"] == "true",
+		NamedIdentity:  lifecycle.NamedIdentity,
+		Pinned:         lifecycle.HasWakeCause(session.WakeCausePinned),
+		Drained:        lifecycle.BaseState == session.BaseStateDrained,
+		WaitHold:       b.Metadata["wait_hold"] == "true",
+	}
+	bead.HeldUntil = lifecycle.HeldUntil
+	bead.QuarantinedUntil = lifecycle.QuarantinedUntil
+	if t, err := time.Parse(time.RFC3339, b.Metadata["detached_at"]); err == nil && !t.IsZero() {
+		bead.IdleSince = t
+	}
+	return bead, true
+}
+
+func populateAwakeRuntimeState(input *AwakeInput, wakeTargets []wakeTarget, sp runtime.Provider) {
 	for _, target := range wakeTargets {
 		name := strings.TrimSpace(target.session.Metadata["session_name"])
 		if name == "" {
@@ -123,8 +147,6 @@ func buildAwakeInputFromReconciler(
 			input.PendingSessions[name] = true
 		}
 	}
-
-	return input
 }
 
 // awakeSetToWakeEvals converts ComputeAwakeSet output to wakeEvaluation map
@@ -136,31 +158,34 @@ func awakeSetToWakeEvals(decisions map[string]AwakeDecision, sessionBeads []Awak
 		if !ok {
 			continue
 		}
-		var reasons []WakeReason
-		if d.ShouldWake {
-			switch d.Reason {
-			case "pending-create":
-				reasons = []WakeReason{WakeCreate}
-			case "attached":
-				reasons = []WakeReason{WakeAttached}
-			case "pending":
-				reasons = []WakeReason{WakePending}
-			case "pin":
-				reasons = []WakeReason{WakePin}
-			case "wait-ready":
-				reasons = []WakeReason{WakeWait}
-			case "assigned-work", "work-query":
-				reasons = []WakeReason{WakeWork}
-			default:
-				reasons = []WakeReason{WakeConfig}
-			}
-		}
 		evals[bead.ID] = wakeEvaluation{
-			Reasons:          reasons,
+			Reasons:          wakeReasonsForDecision(d),
 			ConfigSuppressed: d.Reason == "idle-sleep",
 		}
 	}
 	return evals
+}
+
+func wakeReasonsForDecision(d AwakeDecision) []WakeReason {
+	if !d.ShouldWake {
+		return nil
+	}
+	switch d.Reason {
+	case "pending-create":
+		return []WakeReason{WakeCreate}
+	case "attached":
+		return []WakeReason{WakeAttached}
+	case "pending":
+		return []WakeReason{WakePending}
+	case "pin":
+		return []WakeReason{WakePin}
+	case "wait-ready":
+		return []WakeReason{WakeWait}
+	case "assigned-work", "work-query":
+		return []WakeReason{WakeWork}
+	default:
+		return []WakeReason{WakeConfig}
+	}
 }
 
 func parseSleepDuration(s string) time.Duration {

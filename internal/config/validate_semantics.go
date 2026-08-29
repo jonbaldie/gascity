@@ -11,39 +11,58 @@ import (
 // warnings are non-fatal — they indicate likely misconfigurations but don't
 // prevent the system from starting.
 func ValidateSemantics(cfg *City, source string) []string {
+	knownProviders := semanticKnownProviders(cfg)
 	var warnings []string
+	warnings = append(warnings, semanticAgentProviderWarnings(cfg, source, knownProviders)...)
+	warnings = append(warnings, semanticWorkspaceProviderWarnings(cfg, source, knownProviders)...)
+	warnings = append(warnings, semanticSessionWarnings(cfg, source)...)
+	warnings = append(warnings, semanticNamepoolWarnings(cfg, source)...)
+	warnings = append(warnings, semanticIdleWarnings(cfg, source)...)
+	warnings = append(warnings, semanticProviderNameWarnings(cfg, source)...)
+	warnings = append(warnings, semanticBaseWarnings(cfg, source)...)
+	warnings = append(warnings, semanticOptionsMergeWarnings(cfg, source)...)
+	warnings = append(warnings, semanticPromptWarnings(cfg, source)...)
+	return warnings
+}
 
-	// Build known provider name set: built-in + city-defined.
-	knownProviders := make(map[string]bool)
+func semanticKnownProviders(cfg *City) map[string]bool {
+	known := make(map[string]bool)
 	for name := range BuiltinProviders() {
-		knownProviders[name] = true
+		known[name] = true
 	}
 	for name := range cfg.Providers {
-		knownProviders[name] = true
+		known[name] = true
 	}
+	return known
+}
 
-	// Check provider references on agents.
+func semanticAgentProviderWarnings(cfg *City, source string, known map[string]bool) []string {
+	var warnings []string
 	for _, a := range cfg.Agents {
 		if a.Provider == "" || a.StartCommand != "" {
-			continue // no provider lookup needed
+			continue
 		}
-		if !knownProviders[a.Provider] {
+		if !known[a.Provider] {
 			warnings = append(warnings, fmt.Sprintf(
 				"%s: agent %q: provider %q is not a built-in or city-defined provider",
 				source, a.QualifiedName(), a.Provider))
 		}
 	}
+	return warnings
+}
 
-	// Check workspace default provider.
-	if p := cfg.Workspace.Provider; p != "" {
-		if !knownProviders[p] {
-			warnings = append(warnings, fmt.Sprintf(
-				"%s: [workspace] provider %q is not a built-in or city-defined provider",
-				source, p))
-		}
+func semanticWorkspaceProviderWarnings(cfg *City, source string, known map[string]bool) []string {
+	p := cfg.Workspace.Provider
+	if p == "" || known[p] {
+		return nil
 	}
+	return []string{fmt.Sprintf(
+		"%s: [workspace] provider %q is not a built-in or city-defined provider",
+		source, p)}
+}
 
-	// Check agent session field.
+func semanticSessionWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for _, a := range cfg.Agents {
 		if a.Session != "" && a.Session != "acp" {
 			warnings = append(warnings, fmt.Sprintf(
@@ -51,9 +70,11 @@ func ValidateSemantics(cfg *City, source string) []string {
 				source, a.QualifiedName(), a.Session))
 		}
 	}
+	return warnings
+}
 
-	// Check namepool on unlimited pools (discovery uses prefix matching,
-	// which won't find themed names).
+func semanticNamepoolWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for _, a := range cfg.Agents {
 		if a.Namepool != "" && a.MaxActiveSessions != nil && *a.MaxActiveSessions < 0 {
 			warnings = append(warnings, fmt.Sprintf(
@@ -61,8 +82,11 @@ func ValidateSemantics(cfg *City, source string) []string {
 				source, a.QualifiedName()))
 		}
 	}
+	return warnings
+}
 
-	// Check overlapping idle lifecycle controls.
+func semanticIdleWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for _, a := range cfg.Agents {
 		if a.IdleTimeout != "" && a.SleepAfterIdle != "" {
 			warnings = append(warnings, fmt.Sprintf(
@@ -70,9 +94,11 @@ func ValidateSemantics(cfg *City, source string) []string {
 				source, a.QualifiedName()))
 		}
 	}
+	return warnings
+}
 
-	// Custom provider names must not contain the reserved ":" character
-	// (used by the base = "builtin:..." / "provider:..." namespace prefixes).
+func semanticProviderNameWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for name := range cfg.Providers {
 		if strings.Contains(name, ":") {
 			warnings = append(warnings, fmt.Sprintf(
@@ -80,51 +106,53 @@ func ValidateSemantics(cfg *City, source string) []string {
 				source, name))
 		}
 	}
+	return warnings
+}
 
-	// Validate base field grammar when set.
+func semanticBaseWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for name, spec := range cfg.Providers {
-		if spec.Base == nil {
+		if spec.Base == nil || *spec.Base == "" {
 			continue
 		}
 		bv := *spec.Base
-		if bv == "" {
-			continue // explicit standalone opt-out is valid
-		}
 		switch {
 		case strings.HasPrefix(bv, BasePrefixBuiltin):
-			suffix := strings.TrimPrefix(bv, BasePrefixBuiltin)
-			if suffix == "" {
+			if strings.TrimPrefix(bv, BasePrefixBuiltin) == "" {
 				warnings = append(warnings, fmt.Sprintf(
 					"%s: [providers.%s] base %q has empty suffix after %q prefix",
 					source, name, bv, BasePrefixBuiltin))
 			}
 		case strings.HasPrefix(bv, BasePrefixProvider):
-			suffix := strings.TrimPrefix(bv, BasePrefixProvider)
-			if suffix == "" {
+			if strings.TrimPrefix(bv, BasePrefixProvider) == "" {
 				warnings = append(warnings, fmt.Sprintf(
 					"%s: [providers.%s] base %q has empty suffix after %q prefix",
 					source, name, bv, BasePrefixProvider))
 			}
 		}
 	}
+	return warnings
+}
 
-	// Validate options_schema_merge grammar.
+func semanticOptionsMergeWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for name, spec := range cfg.Providers {
 		switch spec.OptionsSchemaMerge {
 		case "", "replace", "by_key":
-			// valid
 		default:
 			warnings = append(warnings, fmt.Sprintf(
 				"%s: [providers.%s] options_schema_merge must be \"replace\" or \"by_key\", got %q",
 				source, name, spec.OptionsSchemaMerge))
 		}
 	}
+	return warnings
+}
 
-	// Check PromptMode on city-defined providers.
+func semanticPromptWarnings(cfg *City, source string) []string {
+	var warnings []string
 	for name, spec := range cfg.Providers {
 		switch spec.PromptMode {
 		case "", "arg", "flag", "none":
-			// valid
 		default:
 			warnings = append(warnings, fmt.Sprintf(
 				"%s: [providers.%s] prompt_mode must be \"arg\", \"flag\", \"none\", or empty, got %q",
@@ -136,6 +164,5 @@ func ValidateSemantics(cfg *City, source string) []string {
 				source, name))
 		}
 	}
-
 	return warnings
 }

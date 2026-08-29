@@ -25,51 +25,73 @@ func DetectLegacyProviderInheritance(cfg *City, source string) []string {
 		return nil
 	}
 	builtins := BuiltinProviders()
-	names := make([]string, 0, len(cfg.Providers))
-	for name := range cfg.Providers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
+	names := sortedProviderNames(cfg.Providers)
 	var warnings []string
 	for _, name := range names {
 		spec := cfg.Providers[name]
 		if spec.Base != nil {
 			continue // user declared something (opt-in or opt-out); no warning
 		}
-		// Determine which legacy rule would fire.
-		_, nameMatch := builtins[name]
-		var cmdMatch string
-		if spec.Command != "" {
-			if _, ok := builtins[spec.Command]; ok {
-				cmdMatch = spec.Command
-			}
-		}
-		if !nameMatch && cmdMatch == "" {
+		suggest, reason, matched := legacyProviderMatch(name, spec.Command, builtins)
+		if !matched {
 			continue
 		}
-		suggest := name
-		if !nameMatch && cmdMatch != "" {
-			suggest = cmdMatch
-		}
-		var reason string
-		switch {
-		case nameMatch && cmdMatch != "" && cmdMatch != name:
-			reason = fmt.Sprintf("name matches built-in %q and command %q matches built-in %q (name-match wins)", name, spec.Command, cmdMatch)
-		case nameMatch:
-			reason = fmt.Sprintf("name matches built-in %q", name)
-		case cmdMatch != "":
-			reason = fmt.Sprintf("command %q matches built-in %q", spec.Command, cmdMatch)
-		}
-		warnings = append(warnings, fmt.Sprintf(
-			"%s: [providers.%s] relying on legacy auto-inheritance: %s. "+
-				"This becomes a hard error in a future release. Fix: add "+
-				"`base = \"builtin:%s\"` to the provider block. If this "+
-				"provider should NOT inherit from the built-in, add "+
-				"`base = \"\"` to explicitly opt out.",
-			source, name, reason, suggest))
+		warnings = append(warnings, formatLegacyInheritanceWarning(source, name, reason, suggest))
 	}
 	return warnings
+}
+
+func sortedProviderNames(providers map[string]ProviderSpec) []string {
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func legacyProviderMatch(name, command string, builtins map[string]ProviderSpec) (string, string, bool) {
+	_, nameMatch := builtins[name]
+	cmdMatch := legacyCommandMatch(command, builtins)
+	if !nameMatch && cmdMatch == "" {
+		return "", "", false
+	}
+	suggest := name
+	if !nameMatch {
+		suggest = cmdMatch
+	}
+	return suggest, legacyProviderReason(name, command, nameMatch, cmdMatch), true
+}
+
+func legacyCommandMatch(command string, builtins map[string]ProviderSpec) string {
+	if command == "" {
+		return ""
+	}
+	if _, ok := builtins[command]; ok {
+		return command
+	}
+	return ""
+}
+
+func legacyProviderReason(name, command string, nameMatch bool, cmdMatch string) string {
+	switch {
+	case nameMatch && cmdMatch != "" && cmdMatch != name:
+		return fmt.Sprintf("name matches built-in %q and command %q matches built-in %q (name-match wins)", name, command, cmdMatch)
+	case nameMatch:
+		return fmt.Sprintf("name matches built-in %q", name)
+	default:
+		return fmt.Sprintf("command %q matches built-in %q", command, cmdMatch)
+	}
+}
+
+func formatLegacyInheritanceWarning(source, name, reason, suggest string) string {
+	return fmt.Sprintf(
+		"%s: [providers.%s] relying on legacy auto-inheritance: %s. "+
+			"This becomes a hard error in a future release. Fix: add "+
+			"`base = \"builtin:%s\"` to the provider block. If this "+
+			"provider should NOT inherit from the built-in, add "+
+			"`base = \"\"` to explicitly opt out.",
+		source, name, reason, suggest)
 }
 
 // HasLegacyInheritanceWarning reports whether any Provenance warning
@@ -98,11 +120,13 @@ func stringContains(s, substr string) bool {
 }
 
 func indexOf(s, substr string) int {
-	if len(substr) == 0 {
+	substrLength := len(substr)
+	if substrLength == 0 {
 		return 0
 	}
-	for i := 0; i+len(substr) <= len(s); i++ {
-		if s[i:i+len(substr)] == substr {
+	stringLength := len(s)
+	for i := 0; i+substrLength <= stringLength; i++ {
+		if s[i:i+substrLength] == substr {
 			return i
 		}
 	}

@@ -37,13 +37,29 @@ type DagResult struct {
 //  5. Collect all tool_result IDs from entire session
 //  6. Find orphaned tool_use blocks on active branch
 func BuildDag(entries []*Entry) *DagResult {
+	nodeMap, childrenMap := buildDagMaps(entries)
+	tips := dagTips(nodeMap, childrenMap)
+	if len(tips) == 0 {
+		return &DagResult{}
+	}
+	best := selectDagTip(tips)
+	activeBranch, compactionCount := activeDagBranch(best.node, nodeMap)
+	allToolResultIDs := collectAllToolResultIDs(entries)
+
+	return &DagResult{
+		ActiveBranch:       activeBranch,
+		OrphanedToolUseIDs: findOrphanedToolUses(activeBranch, allToolResultIDs),
+		HasBranches:        len(tips) > 1,
+		CompactionCount:    compactionCount,
+	}
+}
+
+func buildDagMaps(entries []*Entry) (map[string]*dagNode, map[string][]string) {
 	nodeMap := make(map[string]*dagNode)
 	childrenMap := make(map[string][]string) // parentUuid → child uuids
-
-	// Build node and children maps.
 	for i, e := range entries {
 		if e.UUID == "" {
-			continue // skip entries without UUID (file-history-snapshot, etc.)
+			continue
 		}
 		node := &dagNode{
 			uuid:      e.UUID,
@@ -54,27 +70,25 @@ func BuildDag(entries []*Entry) *DagResult {
 		nodeMap[e.UUID] = node
 		childrenMap[e.ParentUUID] = append(childrenMap[e.ParentUUID], e.UUID)
 	}
+	return nodeMap, childrenMap
+}
 
-	// Find tips (nodes with no children).
-	type tipInfo struct {
-		node   *dagNode
-		length int
-	}
-	var tips []tipInfo
+type dagTip struct {
+	node   *dagNode
+	length int
+}
+
+func dagTips(nodeMap map[string]*dagNode, childrenMap map[string][]string) []dagTip {
+	var tips []dagTip
 	for _, node := range nodeMap {
-		children := childrenMap[node.uuid]
-		if len(children) == 0 {
-			length := walkBranchLength(node.uuid, nodeMap)
-			tips = append(tips, tipInfo{node: node, length: length})
+		if len(childrenMap[node.uuid]) == 0 {
+			tips = append(tips, dagTip{node: node, length: walkBranchLength(node.uuid, nodeMap)})
 		}
 	}
+	return tips
+}
 
-	if len(tips) == 0 {
-		return &DagResult{}
-	}
-
-	// Select active tip: latest timestamp wins, then longest branch,
-	// then latest lineIndex.
+func selectDagTip(tips []dagTip) dagTip {
 	best := tips[0]
 	for _, t := range tips[1:] {
 		bestTs := best.node.entry.Timestamp
@@ -92,61 +106,47 @@ func BuildDag(entries []*Entry) *DagResult {
 			}
 		}
 	}
+	return best
+}
 
-	// Walk from tip to root.
+func activeDagBranch(tip *dagNode, nodeMap map[string]*dagNode) ([]*Entry, int) {
 	var activeBranch []*Entry
-	activeBranchUUIDs := make(map[string]bool)
 	visited := make(map[string]bool)
 	compactionCount := 0
 
-	current := best.node
+	current := tip
 	for current != nil && !visited[current.uuid] {
 		visited[current.uuid] = true
 		activeBranch = append(activeBranch, current.entry)
-		activeBranchUUIDs[current.uuid] = true
-
 		if current.entry.IsCompactBoundary() {
 			compactionCount++
 		}
 
-		// Determine next: parentUuid, or logicalParentUuid for compact boundaries.
-		nextID := current.parentID
-		if nextID == "" && current.entry.LogicalParentUUID != "" {
-			nextID = current.entry.LogicalParentUUID
-		}
-
-		if nextID == "" {
-			break
-		}
-
-		next, ok := nodeMap[nextID]
-		if !ok && current.entry.LogicalParentUUID != "" {
-			// logicalParentUuid references a message not in this file.
-			// Fallback: find the node with highest lineIndex before current.
-			next = findFallbackParent(current.lineIndex, nodeMap, visited)
-		} else if !ok {
-			break
-		}
-		current = next
+		current = activeDagParent(current, nodeMap, visited)
 	}
 
-	// Reverse to get root → tip order.
 	for i, j := 0, len(activeBranch)-1; i < j; i, j = i+1, j-1 {
 		activeBranch[i], activeBranch[j] = activeBranch[j], activeBranch[i]
 	}
+	return activeBranch, compactionCount
+}
 
-	// Collect all tool_result IDs from entire session (not just active branch).
-	allToolResultIDs := collectAllToolResultIDs(entries)
-
-	// Find orphaned tool_use blocks on active branch.
-	orphaned := findOrphanedToolUses(activeBranch, allToolResultIDs)
-
-	return &DagResult{
-		ActiveBranch:       activeBranch,
-		OrphanedToolUseIDs: orphaned,
-		HasBranches:        len(tips) > 1,
-		CompactionCount:    compactionCount,
+func activeDagParent(current *dagNode, nodeMap map[string]*dagNode, visited map[string]bool) *dagNode {
+	nextID := current.parentID
+	if nextID == "" {
+		nextID = current.entry.LogicalParentUUID
 	}
+	if nextID == "" {
+		return nil
+	}
+	next, ok := nodeMap[nextID]
+	if ok {
+		return next
+	}
+	if current.entry.LogicalParentUUID == "" {
+		return nil
+	}
+	return findFallbackParent(current.lineIndex, nodeMap, visited)
 }
 
 // conversationTypes are message types that count toward branch length.
@@ -162,7 +162,10 @@ func walkBranchLength(tipUUID string, nodeMap map[string]*dagNode) int {
 	visited := make(map[string]bool)
 	currentID := tipUUID
 
-	for currentID != "" && !visited[currentID] {
+	for currentID != "" {
+		if visited[currentID] {
+			break
+		}
 		visited[currentID] = true
 		node, ok := nodeMap[currentID]
 		if !ok {
@@ -171,22 +174,24 @@ func walkBranchLength(tipUUID string, nodeMap map[string]*dagNode) int {
 		if conversationTypes[node.entry.Type] {
 			count++
 		}
-		nextID := node.parentID
-		if nextID == "" && node.entry.LogicalParentUUID != "" {
-			nextID = node.entry.LogicalParentUUID
-		}
-		if nextID != "" && nodeMap[nextID] == nil && node.entry.LogicalParentUUID != "" {
-			fb := findFallbackParent(node.lineIndex, nodeMap, visited)
-			if fb != nil {
-				currentID = fb.uuid
-			} else {
-				break
-			}
-		} else {
-			currentID = nextID
-		}
+		currentID = nextBranchNodeID(node, nodeMap, visited)
 	}
 	return count
+}
+
+func nextBranchNodeID(node *dagNode, nodeMap map[string]*dagNode, visited map[string]bool) string {
+	nextID := node.parentID
+	if nextID == "" {
+		nextID = node.entry.LogicalParentUUID
+	}
+	if nextID == "" || nodeMap[nextID] != nil || node.entry.LogicalParentUUID == "" {
+		return nextID
+	}
+	fallback := findFallbackParent(node.lineIndex, nodeMap, visited)
+	if fallback == nil {
+		return ""
+	}
+	return fallback.uuid
 }
 
 // findFallbackParent returns the node with the highest lineIndex before

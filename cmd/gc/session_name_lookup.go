@@ -179,24 +179,11 @@ func findSessionNameByMetadata(store beads.Store, key, value string, agentNameMa
 func chooseSessionNameForTemplate(store beads.Store, items []beads.Bead, agentNameMatch bool, key, value string) string {
 	var fallback string
 	for _, b := range items {
-		if !sessionpkg.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
+		sessionName, canonical, ok := sessionNameCandidate(store, b, agentNameMatch, key, value)
+		if !ok {
 			continue
 		}
-		sessionpkg.RepairEmptyType(store, &b)
-		if key != "" && strings.TrimSpace(b.Metadata[key]) != value {
-			continue
-		}
-		if agentNameMatch && isPoolManagedSessionBead(b) && sessionBeadAgentName(b) == b.Metadata["template"] {
-			continue
-		}
-		if !agentNameMatch && isPoolManagedSessionBead(b) {
-			continue
-		}
-		sessionName := strings.TrimSpace(b.Metadata["session_name"])
-		if sessionName == "" {
-			continue
-		}
-		if strings.TrimSpace(b.Metadata["configured_named_identity"]) != "" {
+		if canonical {
 			return sessionName
 		}
 		if fallback == "" {
@@ -204,6 +191,26 @@ func chooseSessionNameForTemplate(store beads.Store, items []beads.Bead, agentNa
 		}
 	}
 	return fallback
+}
+
+func sessionNameCandidate(store beads.Store, bead beads.Bead, agentNameMatch bool, key, value string) (string, bool, bool) {
+	if !sessionpkg.IsSessionBeadOrRepairable(bead) || bead.Status == "closed" {
+		return "", false, false
+	}
+	sessionpkg.RepairEmptyType(store, &bead)
+	if key != "" && strings.TrimSpace(bead.Metadata[key]) != value {
+		return "", false, false
+	}
+	poolManaged := isPoolManagedSessionBead(bead)
+	if poolManaged && (!agentNameMatch || sessionBeadAgentName(bead) == bead.Metadata["template"]) {
+		return "", false, false
+	}
+	sessionName := strings.TrimSpace(bead.Metadata["session_name"])
+	if sessionName == "" {
+		return "", false, false
+	}
+	canonical := strings.TrimSpace(bead.Metadata["configured_named_identity"]) != ""
+	return sessionName, true, canonical
 }
 
 // lookupSessionName resolves a qualified agent name to its bead-derived
@@ -249,26 +256,27 @@ func lookupPoolSessionNames(store beads.Store, template string) (map[string]stri
 		return result, err
 	}
 	for _, b := range all {
-		if !sessionpkg.IsSessionBeadOrRepairable(b) {
-			continue
-		}
-		if b.Status == "closed" || b.Metadata["pool_slot"] == "" {
-			continue
-		}
-		agentName := sessionBeadAgentName(b)
-		if b.Metadata["template"] != template && resolvePoolSlot(agentName, template) == 0 {
-			continue
-		}
-		sessionName := b.Metadata["session_name"]
-		if sessionName == "" {
-			continue
-		}
-		if agentName == "" {
-			agentName = template + "-" + b.Metadata["pool_slot"]
-		}
-		if agentName != "" {
-			result[agentName] = sessionName
-		}
+		addPoolSessionName(result, b, template)
 	}
 	return result, nil
+}
+
+func addPoolSessionName(result map[string]string, bead beads.Bead, template string) {
+	if !sessionpkg.IsSessionBeadOrRepairable(bead) || bead.Status == "closed" || bead.Metadata["pool_slot"] == "" {
+		return
+	}
+	agentName := sessionBeadAgentName(bead)
+	if bead.Metadata["template"] != template && resolvePoolSlot(agentName, template) == 0 {
+		return
+	}
+	sessionName := bead.Metadata["session_name"]
+	if sessionName == "" {
+		return
+	}
+	if agentName == "" {
+		agentName = template + "-" + bead.Metadata["pool_slot"]
+	}
+	if agentName != "" {
+		result[agentName] = sessionName
+	}
 }

@@ -32,10 +32,35 @@ type Config struct {
 
 // Section holds the [supervisor] table fields.
 type Section struct {
-	Port           int    `toml:"port,omitempty"`
-	Bind           string `toml:"bind,omitempty"`
+	SectionNetwork
+	SectionPatrol
+	SectionMutations
+}
+
+// SectionNetwork holds the supervisor listener settings.
+type SectionNetwork struct {
+	SectionPort
+	SectionBind
+}
+
+// SectionPort holds the supervisor listener port.
+type SectionPort struct {
+	Port int `toml:"port,omitempty"`
+}
+
+// SectionBind holds the supervisor listener bind address.
+type SectionBind struct {
+	Bind string `toml:"bind,omitempty"`
+}
+
+// SectionPatrol holds the supervisor health-patrol interval.
+type SectionPatrol struct {
 	PatrolInterval string `toml:"patrol_interval,omitempty"`
-	AllowMutations bool   `toml:"allow_mutations,omitempty"`
+}
+
+// SectionMutations holds supervisor mutation permissions.
+type SectionMutations struct {
+	AllowMutations bool `toml:"allow_mutations,omitempty"`
 }
 
 // PublicationConfig holds machine-wide publication policy for workspace
@@ -54,7 +79,7 @@ type PublicationTenantAuthConfig struct {
 }
 
 // BindOrDefault returns the bind address, defaulting to "127.0.0.1".
-func (s Section) BindOrDefault() string {
+func (s SectionBind) BindOrDefault() string {
 	if s.Bind == "" {
 		return "127.0.0.1"
 	}
@@ -62,7 +87,7 @@ func (s Section) BindOrDefault() string {
 }
 
 // PortOrDefault returns the API port, defaulting to 8372.
-func (s Section) PortOrDefault() int {
+func (s SectionPort) PortOrDefault() int {
 	if s.Port <= 0 {
 		return 8372
 	}
@@ -71,7 +96,7 @@ func (s Section) PortOrDefault() int {
 
 // PatrolIntervalDuration returns the patrol interval as a time.Duration.
 // Defaults to 10s on empty or unparseable values.
-func (s Section) PatrolIntervalDuration() time.Duration {
+func (s SectionPatrol) PatrolIntervalDuration() time.Duration {
 	if s.PatrolInterval == "" {
 		return 10 * time.Second
 	}
@@ -83,17 +108,17 @@ func (s Section) PatrolIntervalDuration() time.Duration {
 }
 
 // ProviderOrDefault returns the normalized publication provider.
-func (p PublicationConfig) ProviderOrDefault() string {
+func ProviderOrDefault(p PublicationConfig) string {
 	return strings.ToLower(strings.TrimSpace(p.Provider))
 }
 
 // Enabled reports whether machine publication is configured.
-func (p PublicationConfig) Enabled() bool {
-	return p.ProviderOrDefault() != ""
+func Enabled(p PublicationConfig) bool {
+	return ProviderOrDefault(p) != ""
 }
 
 // BaseDomainForVisibility returns the base domain for a publication visibility.
-func (p PublicationConfig) BaseDomainForVisibility(visibility string) string {
+func BaseDomainForVisibility(p PublicationConfig, visibility string) string {
 	switch strings.ToLower(strings.TrimSpace(visibility)) {
 	case "public":
 		return normalizePublicationDomain(p.PublicBaseDomain)
@@ -105,7 +130,7 @@ func (p PublicationConfig) BaseDomainForVisibility(visibility string) string {
 }
 
 // TenantSlugOrDefault returns the normalized tenant slug.
-func (p PublicationConfig) TenantSlugOrDefault() string {
+func TenantSlugOrDefault(p PublicationConfig) string {
 	return normalizePublicationDomain(p.TenantSlug)
 }
 

@@ -145,37 +145,41 @@ func parseGitHubTreeURL(s string) (source, subpath, ref string) {
 func resolvePackRef(ref, declDir, cityRoot string) (string, error) {
 	if isGitHubTreeURL(ref) {
 		source, subpath, gitRef := parseGitHubTreeURL(ref)
-		cacheDir, err := fetchRemoteInclude(source, gitRef, cityRoot)
-		if err != nil {
-			return "", err
-		}
-		if subpath != "" {
-			return filepath.Join(cacheDir, subpath), nil
-		}
-		return cacheDir, nil
+		return fetchRemotePackPath(source, subpath, gitRef, cityRoot)
 	}
 	if isRemoteInclude(ref) {
-		source, subpath, gitRef := parseRemoteInclude(ref)
-		if gitRef == "" {
-			if cacheDir, ok, err := resolveLockedRemoteImport(ref, cityRoot); err != nil {
-				return "", err
-			} else if ok {
-				if subpath != "" {
-					return filepath.Join(cacheDir, subpath), nil
-				}
-				return cacheDir, nil
-			}
-		}
-		cacheDir, err := fetchRemoteInclude(source, gitRef, cityRoot)
+		return resolveRemotePackRef(ref, cityRoot)
+	}
+	return resolveConfigPath(ref, declDir, cityRoot), nil
+}
+
+func fetchRemotePackPath(source, subpath, gitRef, cityRoot string) (string, error) {
+	cacheDir, err := fetchRemoteInclude(source, gitRef, cityRoot)
+	if err != nil {
+		return "", err
+	}
+	return remotePackSubpath(cacheDir, subpath), nil
+}
+
+func resolveRemotePackRef(ref, cityRoot string) (string, error) {
+	source, subpath, gitRef := parseRemoteInclude(ref)
+	if gitRef == "" {
+		cacheDir, locked, err := resolveLockedRemoteImport(ref, cityRoot)
 		if err != nil {
 			return "", err
 		}
-		if subpath != "" {
-			return filepath.Join(cacheDir, subpath), nil
+		if locked {
+			return remotePackSubpath(cacheDir, subpath), nil
 		}
-		return cacheDir, nil
 	}
-	return resolveConfigPath(ref, declDir, cityRoot), nil
+	return fetchRemotePackPath(source, subpath, gitRef, cityRoot)
+}
+
+func remotePackSubpath(cacheDir, subpath string) string {
+	if subpath == "" {
+		return cacheDir
+	}
+	return filepath.Join(cacheDir, subpath)
 }
 
 type remoteImportLockfile struct {
@@ -205,25 +209,11 @@ func resolveLockedRemoteImport(source, cityRoot string) (string, bool, error) {
 		return "", false, nil
 	}
 
-	home, err := os.UserHomeDir()
+	cacheRoot, cacheDir, err := remoteImportCacheLocation(source, entry.Commit)
 	if err != nil {
-		return "", false, fmt.Errorf("resolving home dir: %w", err)
+		return "", false, err
 	}
-
-	cacheRoot := filepath.Join(home, ".gc", "cache", "repos")
-	cacheDir := filepath.Join(cacheRoot, RepoCacheKey(source, entry.Commit))
-	if err := WithRepoCacheReadLock(cacheRoot, func() error {
-		if _, err := os.Stat(filepath.Join(cacheDir, ".git")); err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("remote import %s is locked but not cached at %s; run \"gc import install\"", source, cacheDir)
-			}
-			return fmt.Errorf("checking cached import %s: %w", source, err)
-		}
-		if err := validateLockedRemoteCache(source, cacheDir, entry.Commit); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
+	if err := validateLockedRemoteImportCache(cacheRoot, source, cacheDir, entry.Commit); err != nil {
 		return "", false, err
 	}
 	return cacheDir, true, nil
@@ -248,28 +238,35 @@ func resolveInstalledRemoteImport(source, cityRoot string) (string, error) {
 		return "", fmt.Errorf("remote import %s is not installed (missing packs.lock entry); run \"gc import install\"", source)
 	}
 
+	cacheRoot, cacheDir, err := remoteImportCacheLocation(source, entry.Commit)
+	if err != nil {
+		return "", err
+	}
+	if err := validateLockedRemoteImportCache(cacheRoot, source, cacheDir, entry.Commit); err != nil {
+		return "", err
+	}
+	return cacheDir, nil
+}
+
+func remoteImportCacheLocation(source, commit string) (string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("resolving home dir: %w", err)
+		return "", "", fmt.Errorf("resolving home dir: %w", err)
 	}
-
 	cacheRoot := filepath.Join(home, ".gc", "cache", "repos")
-	cacheDir := filepath.Join(cacheRoot, RepoCacheKey(source, entry.Commit))
-	if err := WithRepoCacheReadLock(cacheRoot, func() error {
+	return cacheRoot, filepath.Join(cacheRoot, RepoCacheKey(source, commit)), nil
+}
+
+func validateLockedRemoteImportCache(cacheRoot, source, cacheDir, commit string) error {
+	return WithRepoCacheReadLock(cacheRoot, func() error {
 		if _, err := os.Stat(filepath.Join(cacheDir, ".git")); err != nil {
 			if os.IsNotExist(err) {
 				return fmt.Errorf("remote import %s is locked but not cached at %s; run \"gc import install\"", source, cacheDir)
 			}
 			return fmt.Errorf("checking cached import %s: %w", source, err)
 		}
-		if err := validateLockedRemoteCache(source, cacheDir, entry.Commit); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		return "", err
-	}
-	return cacheDir, nil
+		return validateLockedRemoteCache(source, cacheDir, commit)
+	})
 }
 
 func validateLockedRemoteCache(source, cacheDir, commit string) error {

@@ -340,39 +340,74 @@ func writeSSEFrame(
 	idLine string,
 	data any,
 ) error {
-	w, ok := bw.(interface {
-		Write([]byte) (int, error)
-	})
-	if !ok {
-		return fmt.Errorf("sse: body writer does not implement io.Writer")
-	}
-	if idLine != "" {
-		if _, err := w.Write([]byte(idLine)); err != nil {
-			return err
-		}
-	}
-	event, ok := typeToEvent[derefType(reflect.TypeOf(data))]
-	if !ok {
-		return fmt.Errorf("unknown event type %T", data)
-	}
-	if event != "" && event != "message" {
-		if _, err := fmt.Fprintf(anyWriter{w}, "event: %s\n", event); err != nil {
-			return err
-		}
-	}
-	if _, err := w.Write([]byte("data: ")); err != nil {
+	w, err := sseFrameWriterFor(bw)
+	if err != nil {
 		return err
 	}
-	if err := encoder.Encode(data); err != nil {
+	if err := writeSSEFrameID(w, idLine); err != nil {
 		return err
 	}
-	if _, err := w.Write([]byte("\n")); err != nil {
+	event, err := sseEventName(typeToEvent, data)
+	if err != nil {
+		return err
+	}
+	if err := writeSSEEventHeader(w, event); err != nil {
+		return err
+	}
+	if err := writeSSEData(w, encoder, data); err != nil {
 		return err
 	}
 	if flusher != nil {
 		flusher.Flush()
 	}
 	return nil
+}
+
+type sseFrameWriter interface {
+	Write([]byte) (int, error)
+}
+
+func sseFrameWriterFor(bw any) (sseFrameWriter, error) {
+	w, ok := bw.(sseFrameWriter)
+	if !ok {
+		return nil, fmt.Errorf("sse: body writer does not implement io.Writer")
+	}
+	return w, nil
+}
+
+func writeSSEFrameID(w sseFrameWriter, idLine string) error {
+	if idLine == "" {
+		return nil
+	}
+	_, err := w.Write([]byte(idLine))
+	return err
+}
+
+func sseEventName(typeToEvent map[reflect.Type]string, data any) (string, error) {
+	event, ok := typeToEvent[derefType(reflect.TypeOf(data))]
+	if !ok {
+		return "", fmt.Errorf("unknown event type %T", data)
+	}
+	return event, nil
+}
+
+func writeSSEEventHeader(w sseFrameWriter, event string) error {
+	if event == "" || event == "message" {
+		return nil
+	}
+	_, err := fmt.Fprintf(anyWriter{w}, "event: %s\n", event)
+	return err
+}
+
+func writeSSEData(w sseFrameWriter, encoder *json.Encoder, data any) error {
+	if _, err := w.Write([]byte("data: ")); err != nil {
+		return err
+	}
+	if err := encoder.Encode(data); err != nil {
+		return err
+	}
+	_, err := w.Write([]byte("\n"))
+	return err
 }
 
 // anyWriter adapts an io.Writer-like `any` so fmt.Fprintf can target it.

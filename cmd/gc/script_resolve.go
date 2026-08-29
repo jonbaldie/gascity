@@ -68,75 +68,109 @@ func legacyShimLinks(targetDir string, legacySourceDirs []string, fallbackRoots 
 	return legacyShimLinksFS(targetDir, legacySourceDirs, fsys.OSFS{}, fallbackRoots...)
 }
 
+type legacyShimWalkResult struct {
+	symlinks    []string
+	sawReal     bool
+	usedOrigins map[string]struct{}
+}
+
 func legacyShimLinksFS(targetDir string, legacySourceDirs []string, sourceFS fsys.FS, fallbackRoots ...string) ([]string, bool, error) {
-	scriptsDir := filepath.Join(targetDir, "scripts")
-	if _, err := os.Stat(scriptsDir); os.IsNotExist(err) {
-		return nil, false, nil
-	} else if err != nil {
-		return nil, false, fmt.Errorf("stat %q: %w", scriptsDir, err)
+	scriptsDir, exists, err := resolveLegacyScriptsDir(targetDir)
+	if err != nil || !exists {
+		return nil, false, err
 	}
 	winners, err := legacyShimWinnersFS(sourceFS, legacySourceDirs)
 	if err != nil {
 		return nil, false, err
 	}
 
-	var symlinks []string
-	var sawReal bool
-	usedOrigins := make(map[string]struct{}, len(legacySourceDirs))
 	fallbackRoots = normalizedFallbackRoots(targetDir, fallbackRoots)
-	err = filepath.WalkDir(scriptsDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		fi, lErr := os.Lstat(path)
-		if lErr != nil {
-			return lErr
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			rel, rErr := filepath.Rel(scriptsDir, path)
-			if rErr != nil {
-				return rErr
-			}
-			target, matchedWinner := legacyWinnerTarget(path, rel, winners)
-			matchesLegacy := matchedWinner ||
-				(len(winners) == 0 && symlinkMatchesLegacyShape(path, scriptsDir, rel, fallbackRoots))
-			if !matchesLegacy {
-				sawReal = true
-				return nil
-			}
-			if matchedWinner {
-				origin := legacySourceDirForTarget(target, legacySourceDirs)
-				if origin == "" {
-					sawReal = true
-					return nil
-				}
-				usedOrigins[origin] = struct{}{}
-			}
-			symlinks = append(symlinks, path)
-			return nil
-		}
-		sawReal = true
-		return nil
+	result, err := collectLegacyShimLinks(scriptsDir, winners, legacySourceDirs, fallbackRoots)
+	if err != nil {
+		return nil, false, err
+	}
+	return finalizeLegacyShimLinks(result, winners, sourceFS, legacySourceDirs)
+}
+
+func resolveLegacyScriptsDir(targetDir string) (string, bool, error) {
+	scriptsDir := filepath.Join(targetDir, "scripts")
+	if _, err := os.Stat(scriptsDir); os.IsNotExist(err) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, fmt.Errorf("stat %q: %w", scriptsDir, err)
+	}
+	return scriptsDir, true, nil
+}
+
+func collectLegacyShimLinks(scriptsDir string, winners map[string]string, legacySourceDirs, fallbackRoots []string) (legacyShimWalkResult, error) {
+	result := legacyShimWalkResult{usedOrigins: make(map[string]struct{}, len(legacySourceDirs))}
+	err := filepath.WalkDir(scriptsDir, func(path string, d os.DirEntry, walkErr error) error {
+		return collectLegacyShimEntry(path, d, walkErr, scriptsDir, winners, legacySourceDirs, fallbackRoots, &result)
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("walking %q: %w", scriptsDir, err)
+		return legacyShimWalkResult{}, fmt.Errorf("walking %q: %w", scriptsDir, err)
 	}
-	if sawReal || len(symlinks) == 0 {
+	return result, nil
+}
+
+func collectLegacyShimEntry(path string, d os.DirEntry, walkErr error, scriptsDir string, winners map[string]string, legacySourceDirs, fallbackRoots []string, result *legacyShimWalkResult) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if d.IsDir() {
+		return nil
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		result.sawReal = true
+		return nil
+	}
+	return collectLegacyShimSymlink(path, scriptsDir, winners, legacySourceDirs, fallbackRoots, result)
+}
+
+func collectLegacyShimSymlink(path, scriptsDir string, winners map[string]string, legacySourceDirs, fallbackRoots []string, result *legacyShimWalkResult) error {
+	rel, err := filepath.Rel(scriptsDir, path)
+	if err != nil {
+		return err
+	}
+	target, matchedWinner := legacyWinnerTarget(path, rel, winners)
+	matchesLegacy := matchedWinner || (len(winners) == 0 && symlinkMatchesLegacyShape(path, scriptsDir, rel, fallbackRoots))
+	if !matchesLegacy {
+		result.sawReal = true
+		return nil
+	}
+	if matchedWinner {
+		origin := legacySourceDirForTarget(target, legacySourceDirs)
+		if origin == "" {
+			result.sawReal = true
+			return nil
+		}
+		result.usedOrigins[origin] = struct{}{}
+	}
+	result.symlinks = append(result.symlinks, path)
+	return nil
+}
+
+func finalizeLegacyShimLinks(result legacyShimWalkResult, winners map[string]string, sourceFS fsys.FS, legacySourceDirs []string) ([]string, bool, error) {
+	if result.sawReal || len(result.symlinks) == 0 {
 		return nil, false, nil
 	}
 	if len(winners) == 0 {
-		return symlinks, true, nil
+		return result.symlinks, true, nil
 	}
 
-	scopedOrigins := filterLegacyOrigins(legacySourceDirs, usedOrigins)
+	scopedOrigins := filterLegacyOrigins(legacySourceDirs, result.usedOrigins)
 	scopedWinners, err := legacyShimWinnersFS(sourceFS, scopedOrigins)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(symlinks) != len(scopedWinners) {
+	if len(result.symlinks) != len(scopedWinners) {
 		return nil, false, nil
 	}
-	return symlinks, true, nil
+	return result.symlinks, true, nil
 }
 
 func legacyShimWinnersFS(fs fsys.FS, legacySourceDirs []string) (map[string]string, error) {
@@ -294,32 +328,39 @@ func filterLegacyOrigins(legacySourceDirs []string, usedOrigins map[string]struc
 }
 
 func symlinkMatchesLegacyShape(linkPath, scriptsDir, rel string, fallbackRoots []string) bool {
+	origin, ok := legacySymlinkOrigin(linkPath, scriptsDir, rel)
+	if !ok || !legacyOriginUnderRoots(origin, fallbackRoots) {
+		return false
+	}
+	return filepath.Base(origin) == "scripts"
+}
+
+func legacySymlinkOrigin(linkPath, scriptsDir, rel string) (string, bool) {
 	target, err := os.Readlink(linkPath)
 	if err != nil || !filepath.IsAbs(target) {
-		return false
+		return "", false
 	}
 	target = filepath.Clean(target)
 	scriptsDir = filepath.Clean(scriptsDir)
 	rel = filepath.Clean(rel)
 	suffix := string(os.PathSeparator) + rel
 	if !strings.HasSuffix(target, suffix) {
-		return false
+		return "", false
 	}
 	origin := filepath.Clean(strings.TrimSuffix(target, suffix))
 	if origin == scriptsDir || strings.HasPrefix(origin, scriptsDir+string(os.PathSeparator)) {
-		return false
+		return "", false
 	}
-	var underAllowedRoot bool
+	return origin, true
+}
+
+func legacyOriginUnderRoots(origin string, fallbackRoots []string) bool {
 	for _, root := range fallbackRoots {
 		if origin == root || strings.HasPrefix(origin, root+string(os.PathSeparator)) {
-			underAllowedRoot = true
-			break
+			return true
 		}
 	}
-	if !underAllowedRoot {
-		return false
-	}
-	return filepath.Base(origin) == "scripts"
+	return false
 }
 
 // removeEmptyDirsInclusive removes empty directories bottom-up, including root.

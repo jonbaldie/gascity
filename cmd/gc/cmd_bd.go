@@ -153,32 +153,40 @@ func extractBdScopeFlags(args []string) (string, string, []string) {
 	var cityName string
 	var rigName string
 	var rest []string
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--city" && i+1 < len(args):
-			cityName = args[i+1]
-			i++
-			continue
-		case strings.HasPrefix(args[i], "--city="):
-			cityName = strings.TrimPrefix(args[i], "--city=")
-			continue
-		case args[i] == "--rig" && i+1 < len(args):
-			rigName = args[i+1]
-			i++
-			continue
-		case strings.HasPrefix(args[i], "--rig="):
-			rigName = strings.TrimPrefix(args[i], "--rig=")
+	argCount := len(args)
+	for i := 0; i < argCount; i++ {
+		flag, value, consumed := parseBdScopeFlag(args, i)
+		if consumed > 0 {
+			if flag == "--city" {
+				cityName = value
+			} else {
+				rigName = value
+			}
+			i += consumed - 1
 			continue
 		}
 		rest = append(rest, args[i])
 	}
-	if cityName == "" && cityFlag != "" {
-		cityName = cityFlag
+	if cityName == "" && cityFlag.String() != "" {
+		cityName = cityFlag.String()
 	}
-	if rigName == "" && rigFlag != "" {
-		rigName = rigFlag
+	if rigName == "" && rigFlag.String() != "" {
+		rigName = rigFlag.String()
 	}
 	return cityName, rigName, rest
+}
+
+func parseBdScopeFlag(args []string, index int) (string, string, int) {
+	arg := args[index]
+	for _, flag := range []string{"--city", "--rig"} {
+		if arg == flag && index+1 < len(args) {
+			return flag, args[index+1], 2
+		}
+		if strings.HasPrefix(arg, flag+"=") {
+			return flag, strings.TrimPrefix(arg, flag+"="), 1
+		}
+	}
+	return "", "", 0
 }
 
 // extractRigFlag extracts --rig <name> from the argument list and returns
@@ -194,33 +202,10 @@ func extractRigFlag(args []string) (string, []string) {
 func resolveBdScopeTarget(cfg *config.City, cityPath, rigName string, args []string) (execStoreTarget, error) {
 	resolveRigPaths(cityPath, cfg.Rigs)
 	if rigName != "" {
-		rig, ok := rigByName(cfg, rigName)
-		if !ok {
-			return execStoreTarget{}, fmt.Errorf("rig %q not found", rigName)
-		}
-		if strings.TrimSpace(rig.Path) == "" {
-			return execStoreTarget{}, fmt.Errorf("rig %q is declared but has no path binding — run `gc rig add <dir> --name %s` to bind it before scoping bd commands", rig.Name, rig.Name)
-		}
-		return bdRigScopeTarget(cityPath, rig), nil
+		return namedBdRigScopeTarget(cfg, cityPath, rigName)
 	}
-
-	// Auto-detect from bead IDs in args, but only accept candidates that
-	// actually exist in the resolved rig store. This keeps hyphenated flag
-	// values and other non-ID args from silently retargeting the command.
-	// Unbound rigs are skipped so we don't alias them to the city store.
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			continue
-		}
-		if rig, ok := bdRigForArg(cfg, arg); ok {
-			if strings.TrimSpace(rig.Path) == "" {
-				continue
-			}
-			target := bdRigScopeTarget(cityPath, rig)
-			if bdBeadExists(cityPath, target, arg) {
-				return target, nil
-			}
-		}
+	if target, ok := bdScopeTargetForArgs(cfg, cityPath, args); ok {
+		return target, nil
 	}
 
 	if rig, ok, err := bdRigFromCwd(cfg, cityPath); err != nil {
@@ -236,6 +221,38 @@ func resolveBdScopeTarget(cfg *config.City, cityPath, rigName string, args []str
 		ScopeKind: "city",
 		Prefix:    config.EffectiveHQPrefix(cfg),
 	}, nil
+}
+
+// namedBdRigScopeTarget resolves an explicitly requested rig scope.
+func namedBdRigScopeTarget(cfg *config.City, cityPath, rigName string) (execStoreTarget, error) {
+	rig, ok := rigByName(cfg, rigName)
+	if !ok {
+		return execStoreTarget{}, fmt.Errorf("rig %q not found", rigName)
+	}
+	if strings.TrimSpace(rig.Path) == "" {
+		return execStoreTarget{}, fmt.Errorf("rig %q is declared but has no path binding — run `gc rig add <dir> --name %s` to bind it before scoping bd commands", rig.Name, rig.Name)
+	}
+	return bdRigScopeTarget(cityPath, rig), nil
+}
+
+// bdScopeTargetForArgs finds a rig target from a bead ID in command arguments.
+func bdScopeTargetForArgs(cfg *config.City, cityPath string, args []string) (execStoreTarget, bool) {
+	// Only accept candidates that exist in the resolved rig store. This keeps
+	// hyphenated flag values and other non-ID args from changing the target.
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		rig, ok := bdRigForArg(cfg, arg)
+		if !ok || strings.TrimSpace(rig.Path) == "" {
+			continue
+		}
+		target := bdRigScopeTarget(cityPath, rig)
+		if bdBeadExists(cityPath, target, arg) {
+			return target, true
+		}
+	}
+	return execStoreTarget{}, false
 }
 
 func bdRigForArg(cfg *config.City, arg string) (config.Rig, bool) {

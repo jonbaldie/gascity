@@ -47,116 +47,98 @@ func ApplyExpansionsWithVars(steps []*Step, compose *ComposeRules, parser *Parse
 		return steps, nil
 	}
 
-	// Build a map of step ID -> step for quick lookup
-	stepMap := buildStepMap(steps)
-
-	// Track which steps have been expanded (to avoid double expansion)
-	expanded := make(map[string]bool)
-
-	// Apply expand rules first (specific targets)
 	result := steps
+	expanded := make(map[string]bool)
+	stepMap := buildStepMap(result)
+	var err error
 	for _, rule := range compose.Expand {
-		targetStep, ok := stepMap[rule.Target]
-		if !ok {
-			return nil, fmt.Errorf("expand: target step %q not found", rule.Target)
-		}
-
-		if expanded[rule.Target] {
-			continue // Already expanded
-		}
-
-		expFormula, err := loadResolvedExpansionFormula(parser, rule.With, "expand")
+		result, stepMap, err = applyExpandRule(result, stepMap, expanded, rule, parser, parentVars)
 		if err != nil {
 			return nil, err
 		}
-
-		// Merge formula default vars with rule overrides
-		vars := mergeVars(expFormula, resolveOverrideVars(rule.Vars, parentVars))
-
-		// Expand the target step (start at depth 0)
-		expandedSteps, err := expandStep(targetStep, expFormula.Template, 0, vars)
-		if err != nil {
-			return nil, fmt.Errorf("expand %q: %w", rule.Target, err)
-		}
-		expandedSteps, err = materializeExpandedStepConditions(expandedSteps, mergeConditionVars(parentVars, vars))
-		if err != nil {
-			return nil, fmt.Errorf("expand %q: %w", rule.Target, err)
-		}
-		if err := validateExpandedStepTimeouts(expandedSteps, fmt.Sprintf("expand %q", rule.Target)); err != nil {
-			return nil, err
-		}
-
-		// Propagate target step's dependencies to root steps of the expansion.
-		// Root steps are those whose needs/dependsOn only reference IDs within
-		// the expansion (or are empty) — they are the entry points.
-		propagateTargetDeps(targetStep, expandedSteps)
-
-		// Replace the target step with expanded steps
-		result = replaceStep(result, rule.Target, expandedSteps)
-		expanded[rule.Target] = true
-
-		// Update dependencies: any step that depended on the target should now
-		// depend on the last step of the expansion
-		if len(expandedSteps) > 0 {
-			lastStepID := expandedSteps[len(expandedSteps)-1].ID
-			result = UpdateDependenciesForExpansion(result, rule.Target, lastStepID)
-		}
-
-		// Rebuild stepMap from result so subsequent iterations see resolved deps
-		stepMap = buildStepMap(result)
 	}
-
-	// Apply map rules (pattern matching)
 	for _, rule := range compose.Map {
-		expFormula, err := loadResolvedExpansionFormula(parser, rule.With, "map")
+		result, err = applyMapRule(result, expanded, rule, parser, parentVars)
 		if err != nil {
 			return nil, err
 		}
+	}
+	return validateExpansionResult(result, parentVars)
+}
 
-		// Merge formula default vars with rule overrides
-		vars := mergeVars(expFormula, resolveOverrideVars(rule.Vars, parentVars))
-
-		// Find all matching steps (including nested children)
-		// Rebuild stepMap to capture any changes from previous expansions
-		stepMap = buildStepMap(result)
-		var toExpand []*Step
-		for id, step := range stepMap {
-			if MatchGlob(rule.Select, id) && !expanded[id] {
-				toExpand = append(toExpand, step)
-			}
-		}
-
-		// Expand each matching step
-		for _, targetStep := range toExpand {
-			expandedSteps, err := expandStep(targetStep, expFormula.Template, 0, vars)
-			if err != nil {
-				return nil, fmt.Errorf("map %q -> %q: %w", rule.Select, targetStep.ID, err)
-			}
-			expandedSteps, err = materializeExpandedStepConditions(expandedSteps, mergeConditionVars(parentVars, vars))
-			if err != nil {
-				return nil, fmt.Errorf("map %q -> %q: %w", rule.Select, targetStep.ID, err)
-			}
-			if err := validateExpandedStepTimeouts(expandedSteps, fmt.Sprintf("map %q -> %q", rule.Select, targetStep.ID)); err != nil {
-				return nil, err
-			}
-
-			// Propagate target step's dependencies to root steps of the expansion
-			propagateTargetDeps(targetStep, expandedSteps)
-
-			result = replaceStep(result, targetStep.ID, expandedSteps)
-			expanded[targetStep.ID] = true
-
-			// Update dependencies: any step that depended on the target should now
-			// depend on the last step of the expansion
-			if len(expandedSteps) > 0 {
-				lastStepID := expandedSteps[len(expandedSteps)-1].ID
-				result = UpdateDependenciesForExpansion(result, targetStep.ID, lastStepID)
-			}
-
-			// stepMap is rebuilt at the top of the outer loop (line 125)
-		}
+func applyExpandRule(result []*Step, stepMap map[string]*Step, expanded map[string]bool, rule *ExpandRule, parser *Parser, parentVars map[string]string) ([]*Step, map[string]*Step, error) {
+	targetStep, ok := stepMap[rule.Target]
+	if !ok {
+		return nil, nil, fmt.Errorf("expand: target step %q not found", rule.Target)
+	}
+	if expanded[rule.Target] {
+		return result, stepMap, nil
 	}
 
+	expFormula, err := loadResolvedExpansionFormula(parser, rule.With, "expand")
+	if err != nil {
+		return nil, nil, err
+	}
+	vars := mergeVars(expFormula, resolveOverrideVars(rule.Vars, parentVars))
+	context := fmt.Sprintf("expand %q", rule.Target)
+	expandedSteps, err := expandConfiguredStep(targetStep, expFormula.Template, vars, mergeConditionVars(parentVars, vars), context)
+	if err != nil {
+		return nil, nil, err
+	}
+	propagateTargetDeps(targetStep, expandedSteps)
+	result = replaceExpandedStep(result, rule.Target, expandedSteps)
+	expanded[rule.Target] = true
+	return result, buildStepMap(result), nil
+}
+
+func applyMapRule(result []*Step, expanded map[string]bool, rule *MapRule, parser *Parser, parentVars map[string]string) ([]*Step, error) {
+	expFormula, err := loadResolvedExpansionFormula(parser, rule.With, "map")
+	if err != nil {
+		return nil, err
+	}
+	vars := mergeVars(expFormula, resolveOverrideVars(rule.Vars, parentVars))
+	stepMap := buildStepMap(result)
+	for id, targetStep := range stepMap {
+		if !MatchGlob(rule.Select, id) || expanded[id] {
+			continue
+		}
+		context := fmt.Sprintf("map %q -> %q", rule.Select, targetStep.ID)
+		expandedSteps, err := expandConfiguredStep(targetStep, expFormula.Template, vars, mergeConditionVars(parentVars, vars), context)
+		if err != nil {
+			return nil, err
+		}
+		propagateTargetDeps(targetStep, expandedSteps)
+		result = replaceExpandedStep(result, targetStep.ID, expandedSteps)
+		expanded[targetStep.ID] = true
+	}
+	return result, nil
+}
+
+func expandConfiguredStep(target *Step, template []*Step, vars, conditionVars map[string]string, context string) ([]*Step, error) {
+	expandedSteps, err := expandStep(target, template, 0, vars)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", context, err)
+	}
+	expandedSteps, err = materializeExpandedStepConditions(expandedSteps, conditionVars)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", context, err)
+	}
+	if err := validateExpandedStepTimeouts(expandedSteps, context); err != nil {
+		return nil, err
+	}
+	return expandedSteps, nil
+}
+
+func replaceExpandedStep(steps []*Step, targetID string, expandedSteps []*Step) []*Step {
+	result := replaceStep(steps, targetID, expandedSteps)
+	if len(expandedSteps) == 0 {
+		return result
+	}
+	lastStepID := expandedSteps[len(expandedSteps)-1].ID
+	return UpdateDependenciesForExpansion(result, targetID, lastStepID)
+}
+
+func validateExpansionResult(result []*Step, parentVars map[string]string) ([]*Step, error) {
 	validationSteps := result
 	if parentVars != nil {
 		filteredSteps, err := FilterStepsByCondition(result, parentVars)
@@ -165,12 +147,9 @@ func ApplyExpansionsWithVars(steps []*Step, compose *ComposeRules, parser *Parse
 		}
 		validationSteps = filteredSteps
 	}
-
-	// Validate no duplicate step IDs after expansion.
 	if dups := findDuplicateStepIDs(validationSteps); len(dups) > 0 {
 		return nil, fmt.Errorf("duplicate step IDs after expansion: %v", dups)
 	}
-
 	return result, nil
 }
 
@@ -248,102 +227,134 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 	}
 
 	result := make([]*Step, 0, len(template))
-
 	for _, tmpl := range template {
-		expanded := cloneStep(tmpl)
-		expanded.ID = substituteVars(substituteTargetPlaceholders(tmpl.ID, target), vars)
-		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
-		expanded.Description = substituteVars(substituteTargetPlaceholders(tmpl.Description, target), vars)
-		expanded.Notes = substituteVars(substituteTargetPlaceholders(tmpl.Notes, target), vars)
-		expanded.Assignee = substituteVars(tmpl.Assignee, vars)
-		// Keep condition expressions intact for the normal condition-filtering
-		// pass, which understands the {{var}} syntax. Eager single-brace var
-		// substitution here can corrupt "!{{flag}}" into "!{value}".
-		expanded.Condition = substituteTargetPlaceholders(tmpl.Condition, target)
-		expanded.Expand = substituteVars(substituteTargetPlaceholders(tmpl.Expand, target), vars)
-		expanded.WaitsFor = substituteVars(substituteTargetPlaceholders(tmpl.WaitsFor, target), vars)
-		expanded.Timeout = substituteVars(substituteTargetPlaceholders(tmpl.Timeout, target), vars)
-
-		// Substitute placeholders in labels
-		if len(expanded.Labels) > 0 {
-			for i, l := range expanded.Labels {
-				expanded.Labels[i] = substituteVars(substituteTargetPlaceholders(l, target), vars)
-			}
+		expanded, err := expandTemplateStep(target, tmpl, depth, vars)
+		if err != nil {
+			return nil, err
 		}
-
-		// Substitute placeholders in dependencies
-		if len(expanded.DependsOn) > 0 {
-			for i, d := range expanded.DependsOn {
-				expanded.DependsOn[i] = substituteVars(substituteTargetPlaceholders(d, target), vars)
-			}
-		}
-
-		if len(expanded.Needs) > 0 {
-			for i, n := range expanded.Needs {
-				expanded.Needs[i] = substituteVars(substituteTargetPlaceholders(n, target), vars)
-			}
-		}
-
-		if len(expanded.Metadata) > 0 {
-			for k, v := range expanded.Metadata {
-				expanded.Metadata[k] = substituteVars(substituteTargetPlaceholders(v, target), vars)
-			}
-		}
-
-		if len(expanded.ExpandVars) > 0 {
-			for k, v := range expanded.ExpandVars {
-				expanded.ExpandVars[k] = substituteVars(substituteTargetPlaceholders(v, target), vars)
-			}
-		}
-
-		if expanded.Gate != nil {
-			expanded.Gate.Type = substituteVars(substituteTargetPlaceholders(expanded.Gate.Type, target), vars)
-			expanded.Gate.ID = substituteVars(substituteTargetPlaceholders(expanded.Gate.ID, target), vars)
-			expanded.Gate.Timeout = substituteVars(substituteTargetPlaceholders(expanded.Gate.Timeout, target), vars)
-		}
-
-		if expanded.Loop != nil {
-			expanded.Loop.Until = substituteVars(substituteTargetPlaceholders(expanded.Loop.Until, target), vars)
-			expanded.Loop.Range = substituteVars(substituteTargetPlaceholders(expanded.Loop.Range, target), vars)
-			expanded.Loop.Var = substituteVars(substituteTargetPlaceholders(expanded.Loop.Var, target), vars)
-			if len(expanded.Loop.Body) > 0 {
-				body, err := expandStep(target, expanded.Loop.Body, depth+1, vars)
-				if err != nil {
-					return nil, err
-				}
-				expanded.Loop.Body = body
-			}
-		}
-
-		if expanded.OnComplete != nil {
-			expanded.OnComplete.ForEach = substituteVars(substituteTargetPlaceholders(expanded.OnComplete.ForEach, target), vars)
-			expanded.OnComplete.Bond = substituteVars(substituteTargetPlaceholders(expanded.OnComplete.Bond, target), vars)
-			if len(expanded.OnComplete.Vars) > 0 {
-				for k, v := range expanded.OnComplete.Vars {
-					expanded.OnComplete.Vars[k] = substituteVars(substituteTargetPlaceholders(v, target), vars)
-				}
-			}
-		}
-
-		if expanded.Ralph != nil && expanded.Ralph.Check != nil {
-			expanded.Ralph.Check.Mode = substituteVars(substituteTargetPlaceholders(expanded.Ralph.Check.Mode, target), vars)
-			expanded.Ralph.Check.Path = substituteVars(substituteTargetPlaceholders(expanded.Ralph.Check.Path, target), vars)
-			expanded.Ralph.Check.Timeout = substituteVars(substituteTargetPlaceholders(expanded.Ralph.Check.Timeout, target), vars)
-		}
-
-		// Handle children recursively with depth tracking
-		if len(expanded.Children) > 0 {
-			children, err := expandStep(target, expanded.Children, depth+1, vars)
-			if err != nil {
-				return nil, err
-			}
-			expanded.Children = children
-		}
-
 		result = append(result, expanded)
 	}
-
 	return result, nil
+}
+
+func expandTemplateStep(target, tmpl *Step, depth int, vars map[string]string) (*Step, error) {
+	expanded := cloneStep(tmpl)
+	substituteExpandedStepText(expanded, tmpl, target, vars)
+	substituteExpandedStepCollections(expanded, target, vars)
+	if err := substituteExpandedStepControls(expanded, target, depth, vars); err != nil {
+		return nil, err
+	}
+	return expanded, nil
+}
+
+func substituteExpandedStepText(expanded, tmpl, target *Step, vars map[string]string) {
+	expanded.ID = substituteVars(substituteTargetPlaceholders(tmpl.ID, target), vars)
+	expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
+	expanded.Description = substituteVars(substituteTargetPlaceholders(tmpl.Description, target), vars)
+	expanded.Notes = substituteVars(substituteTargetPlaceholders(tmpl.Notes, target), vars)
+	expanded.Assignee = substituteVars(tmpl.Assignee, vars)
+	// Keep condition expressions intact for the normal condition-filtering
+	// pass, which understands the {{var}} syntax. Eager single-brace var
+	// substitution here can corrupt "!{{flag}}" into "!{value}".
+	expanded.Condition = substituteTargetPlaceholders(tmpl.Condition, target)
+	expanded.Expand = substituteVars(substituteTargetPlaceholders(tmpl.Expand, target), vars)
+	expanded.WaitsFor = substituteVars(substituteTargetPlaceholders(tmpl.WaitsFor, target), vars)
+	expanded.Timeout = substituteVars(substituteTargetPlaceholders(tmpl.Timeout, target), vars)
+}
+
+func substituteExpandedStepCollections(expanded, target *Step, vars map[string]string) {
+	expanded.Labels = substituteExpandedStepStrings(expanded.Labels, target, vars)
+	expanded.DependsOn = substituteExpandedStepStrings(expanded.DependsOn, target, vars)
+	expanded.Needs = substituteExpandedStepStrings(expanded.Needs, target, vars)
+	expanded.Metadata = substituteExpandedStepStringMap(expanded.Metadata, target, vars)
+	expanded.ExpandVars = substituteExpandedStepStringMap(expanded.ExpandVars, target, vars)
+}
+
+func substituteExpandedStepStrings(values []string, target *Step, vars map[string]string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	result := make([]string, len(values))
+	for i, value := range values {
+		result[i] = substituteVars(substituteTargetPlaceholders(value, target), vars)
+	}
+	return result
+}
+
+func substituteExpandedStepStringMap(values map[string]string, target *Step, vars map[string]string) map[string]string {
+	if len(values) == 0 {
+		return values
+	}
+	result := make(map[string]string, len(values))
+	for key, value := range values {
+		result[key] = substituteVars(substituteTargetPlaceholders(value, target), vars)
+	}
+	return result
+}
+
+func substituteExpandedStepControls(expanded, target *Step, depth int, vars map[string]string) error {
+	substituteExpandedStepGate(expanded.Gate, target, vars)
+	if err := substituteExpandedStepLoop(expanded.Loop, target, depth, vars); err != nil {
+		return err
+	}
+	substituteExpandedStepOnComplete(expanded.OnComplete, target, vars)
+	substituteExpandedStepRalph(expanded.Ralph, target, vars)
+	if len(expanded.Children) == 0 {
+		return nil
+	}
+	children, err := expandStep(target, expanded.Children, depth+1, vars)
+	if err != nil {
+		return err
+	}
+	expanded.Children = children
+	return nil
+}
+
+func substituteExpandedStepGate(gate *Gate, target *Step, vars map[string]string) {
+	if gate == nil {
+		return
+	}
+	gate.Type = substituteVars(substituteTargetPlaceholders(gate.Type, target), vars)
+	gate.ID = substituteVars(substituteTargetPlaceholders(gate.ID, target), vars)
+	gate.Timeout = substituteVars(substituteTargetPlaceholders(gate.Timeout, target), vars)
+}
+
+func substituteExpandedStepLoop(loop *LoopSpec, target *Step, depth int, vars map[string]string) error {
+	if loop == nil {
+		return nil
+	}
+	loop.Until = substituteVars(substituteTargetPlaceholders(loop.Until, target), vars)
+	loop.Range = substituteVars(substituteTargetPlaceholders(loop.Range, target), vars)
+	loop.Var = substituteVars(substituteTargetPlaceholders(loop.Var, target), vars)
+	if len(loop.Body) == 0 {
+		return nil
+	}
+	body, err := expandStep(target, loop.Body, depth+1, vars)
+	if err != nil {
+		return err
+	}
+	loop.Body = body
+	return nil
+}
+
+func substituteExpandedStepOnComplete(onComplete *OnCompleteSpec, target *Step, vars map[string]string) {
+	if onComplete == nil {
+		return
+	}
+	onComplete.ForEach = substituteVars(substituteTargetPlaceholders(onComplete.ForEach, target), vars)
+	onComplete.Bond = substituteVars(substituteTargetPlaceholders(onComplete.Bond, target), vars)
+	for key, value := range onComplete.Vars {
+		onComplete.Vars[key] = substituteVars(substituteTargetPlaceholders(value, target), vars)
+	}
+}
+
+func substituteExpandedStepRalph(ralph *RalphSpec, target *Step, vars map[string]string) {
+	if ralph == nil || ralph.Check == nil {
+		return
+	}
+	ralph.Check.Mode = substituteVars(substituteTargetPlaceholders(ralph.Check.Mode, target), vars)
+	ralph.Check.Path = substituteVars(substituteTargetPlaceholders(ralph.Check.Path, target), vars)
+	ralph.Check.Timeout = substituteVars(substituteTargetPlaceholders(ralph.Check.Timeout, target), vars)
 }
 
 func validateExpandedStepTimeouts(steps []*Step, context string) error {
@@ -377,36 +388,44 @@ func materializeExpandedStepConditions(steps []*Step, vars map[string]string) ([
 
 	result := make([]*Step, 0, len(steps))
 	for _, step := range steps {
-		resolvable, err := canResolveStepCondition(step.Condition, vars)
+		clone, include, err := materializeExpandedStepCondition(step, vars)
 		if err != nil {
-			return nil, fmt.Errorf("step %q: %w", step.ID, err)
+			return nil, err
 		}
-
-		if resolvable {
-			include, err := EvaluateStepCondition(step.Condition, vars)
-			if err != nil {
-				return nil, fmt.Errorf("step %q: %w", step.ID, err)
-			}
-			if !include {
-				continue
-			}
+		if include {
+			result = append(result, clone)
 		}
-
-		clone := cloneStep(step)
-		if resolvable {
-			clone.Condition = ""
-		}
-		if len(step.Children) > 0 {
-			children, err := materializeExpandedStepConditions(step.Children, vars)
-			if err != nil {
-				return nil, err
-			}
-			clone.Children = children
-		}
-		result = append(result, clone)
 	}
 
 	return result, nil
+}
+
+func materializeExpandedStepCondition(step *Step, vars map[string]string) (*Step, bool, error) {
+	resolvable, err := canResolveStepCondition(step.Condition, vars)
+	if err != nil {
+		return nil, false, fmt.Errorf("step %q: %w", step.ID, err)
+	}
+	if resolvable {
+		include, err := EvaluateStepCondition(step.Condition, vars)
+		if err != nil {
+			return nil, false, fmt.Errorf("step %q: %w", step.ID, err)
+		}
+		if !include {
+			return nil, false, nil
+		}
+	}
+	clone := cloneStep(step)
+	if resolvable {
+		clone.Condition = ""
+	}
+	if len(step.Children) > 0 {
+		children, err := materializeExpandedStepConditions(step.Children, vars)
+		if err != nil {
+			return nil, false, err
+		}
+		clone.Children = children
+	}
+	return clone, true, nil
 }
 
 func canResolveStepCondition(condition string, vars map[string]string) (bool, error) {
@@ -560,30 +579,32 @@ func propagateTargetDeps(target *Step, expandedSteps []*Step) {
 	}
 
 	for _, s := range expandedSteps {
-		isRoot := true
-		for _, n := range s.Needs {
-			if expandedIDs[n] {
-				isRoot = false
-				break
-			}
+		if isExpansionRoot(s, expandedIDs) {
+			prependTargetDeps(target, s)
 		}
-		if isRoot {
-			for _, d := range s.DependsOn {
-				if expandedIDs[d] {
-					isRoot = false
-					break
-				}
-			}
+	}
+}
+
+func isExpansionRoot(step *Step, expandedIDs map[string]bool) bool {
+	for _, need := range step.Needs {
+		if expandedIDs[need] {
+			return false
 		}
-		if isRoot {
-			// Prepend target's deps (new slice to avoid aliasing)
-			if len(target.Needs) > 0 {
-				s.Needs = append(append([]string{}, target.Needs...), s.Needs...)
-			}
-			if len(target.DependsOn) > 0 {
-				s.DependsOn = append(append([]string{}, target.DependsOn...), s.DependsOn...)
-			}
+	}
+	for _, dependency := range step.DependsOn {
+		if expandedIDs[dependency] {
+			return false
 		}
+	}
+	return true
+}
+
+func prependTargetDeps(target, expanded *Step) {
+	if len(target.Needs) > 0 {
+		expanded.Needs = append(append([]string{}, target.Needs...), expanded.Needs...)
+	}
+	if len(target.DependsOn) > 0 {
+		expanded.DependsOn = append(append([]string{}, target.DependsOn...), expanded.DependsOn...)
 	}
 }
 
@@ -688,58 +709,55 @@ func applyInlineExpansionsRecursive(steps []*Step, parser *Parser, vars map[stri
 	}
 
 	var result []*Step
-
 	for _, step := range steps {
-		// Check if this step has an inline expansion
 		if step.Expand != "" {
-			expFormula, err := loadResolvedExpansionFormula(parser, step.Expand, fmt.Sprintf("inline expand on step %q", step.ID))
+			processedSteps, err := expandInlineStep(step, parser, vars, depth)
 			if err != nil {
 				return nil, err
 			}
-
-			// Merge formula default vars with step's ExpandVars overrides
-			expansionVars := mergeVars(expFormula, step.ExpandVars)
-
-			// Expand the step using the template (reuse existing expandStep)
-			expandedSteps, err := expandStep(step, expFormula.Template, 0, expansionVars)
-			if err != nil {
-				return nil, fmt.Errorf("inline expand on step %q: %w", step.ID, err)
-			}
-			conditionVars := mergeConditionVars(vars, expansionVars)
-			expandedSteps, err = materializeExpandedStepConditions(expandedSteps, conditionVars)
-			if err != nil {
-				return nil, fmt.Errorf("inline expand on step %q: %w", step.ID, err)
-			}
-			if err := validateExpandedStepTimeouts(expandedSteps, fmt.Sprintf("inline expand on step %q", step.ID)); err != nil {
-				return nil, err
-			}
-
-			// Propagate the original step's dependencies to root steps of the expansion
-			propagateTargetDeps(step, expandedSteps)
-
-			// Recursively process expanded steps for nested inline expansions
-			processedSteps, err := applyInlineExpansionsRecursive(expandedSteps, parser, conditionVars, depth+1)
-			if err != nil {
-				return nil, err
-			}
-
 			result = append(result, processedSteps...)
-		} else {
-			// No inline expansion - keep the step, but process children recursively
-			clone := cloneStep(step)
-
-			if len(step.Children) > 0 {
-				processedChildren, err := applyInlineExpansionsRecursive(step.Children, parser, vars, depth)
-				if err != nil {
-					return nil, err
-				}
-				clone.Children = processedChildren
-			}
-
-			result = append(result, clone)
+			continue
 		}
+		clone, err := cloneInlineStep(step, parser, vars, depth)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, clone)
 	}
 
+	return validateInlineExpansionResult(result, vars)
+}
+
+func expandInlineStep(step *Step, parser *Parser, vars map[string]string, depth int) ([]*Step, error) {
+	context := fmt.Sprintf("inline expand on step %q", step.ID)
+	expFormula, err := loadResolvedExpansionFormula(parser, step.Expand, context)
+	if err != nil {
+		return nil, err
+	}
+	expansionVars := mergeVars(expFormula, step.ExpandVars)
+	conditionVars := mergeConditionVars(vars, expansionVars)
+	expandedSteps, err := expandConfiguredStep(step, expFormula.Template, expansionVars, conditionVars, context)
+	if err != nil {
+		return nil, err
+	}
+	propagateTargetDeps(step, expandedSteps)
+	return applyInlineExpansionsRecursive(expandedSteps, parser, conditionVars, depth+1)
+}
+
+func cloneInlineStep(step *Step, parser *Parser, vars map[string]string, depth int) (*Step, error) {
+	clone := cloneStep(step)
+	if len(step.Children) == 0 {
+		return clone, nil
+	}
+	processedChildren, err := applyInlineExpansionsRecursive(step.Children, parser, vars, depth)
+	if err != nil {
+		return nil, err
+	}
+	clone.Children = processedChildren
+	return clone, nil
+}
+
+func validateInlineExpansionResult(result []*Step, vars map[string]string) ([]*Step, error) {
 	validationSteps := result
 	if vars != nil {
 		filteredSteps, err := FilterStepsByCondition(result, vars)
@@ -748,10 +766,8 @@ func applyInlineExpansionsRecursive(steps []*Step, parser *Parser, vars map[stri
 		}
 		validationSteps = filteredSteps
 	}
-
 	if dups := findDuplicateStepIDs(validationSteps); len(dups) > 0 {
 		return nil, fmt.Errorf("duplicate step IDs after inline expansion: %v", dups)
 	}
-
 	return result, nil
 }

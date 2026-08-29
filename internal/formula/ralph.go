@@ -220,41 +220,10 @@ func markRalphBodyOutputSinks(steps []*Step) {
 		return
 	}
 
-	byID := make(map[string]*Step, len(steps))
-	referenced := make(map[string]struct{}, len(steps))
+	byID := indexRalphBodySteps(steps)
+	referenced := referencedRalphBodySteps(steps, byID)
 	for _, step := range steps {
-		if step == nil {
-			continue
-		}
-		byID[step.ID] = step
-	}
-	for _, step := range steps {
-		if step == nil {
-			continue
-		}
-		for _, dep := range step.DependsOn {
-			if _, ok := byID[dep]; ok {
-				referenced[dep] = struct{}{}
-			}
-		}
-		for _, need := range step.Needs {
-			if _, ok := byID[need]; ok {
-				referenced[need] = struct{}{}
-			}
-		}
-	}
-	for _, step := range steps {
-		if step == nil {
-			continue
-		}
-		switch step.Metadata["gc.kind"] {
-		case "scope", "scope-check", "workflow-finalize", "fanout", "check", "ralph", "spec":
-			continue
-		}
-		if step.Metadata["gc.scope_role"] == "teardown" {
-			continue
-		}
-		if _, ok := referenced[step.ID]; ok {
+		if !isRalphOutputSink(step, referenced) {
 			continue
 		}
 		if step.Metadata == nil {
@@ -262,6 +231,51 @@ func markRalphBodyOutputSinks(steps []*Step) {
 		}
 		step.Metadata["gc.output_json_required"] = "true"
 	}
+}
+
+func indexRalphBodySteps(steps []*Step) map[string]*Step {
+	byID := make(map[string]*Step, len(steps))
+	for _, step := range steps {
+		if step != nil {
+			byID[step.ID] = step
+		}
+	}
+	return byID
+}
+
+func referencedRalphBodySteps(steps []*Step, byID map[string]*Step) map[string]struct{} {
+	referenced := make(map[string]struct{}, len(steps))
+	for _, step := range steps {
+		if step == nil {
+			continue
+		}
+		markReferencedRalphSteps(step.DependsOn, byID, referenced)
+		markReferencedRalphSteps(step.Needs, byID, referenced)
+	}
+	return referenced
+}
+
+func markReferencedRalphSteps(ids []string, byID map[string]*Step, referenced map[string]struct{}) {
+	for _, id := range ids {
+		if _, ok := byID[id]; ok {
+			referenced[id] = struct{}{}
+		}
+	}
+}
+
+func isRalphOutputSink(step *Step, referenced map[string]struct{}) bool {
+	if step == nil {
+		return false
+	}
+	switch step.Metadata["gc.kind"] {
+	case "scope", "scope-check", "workflow-finalize", "fanout", "check", "ralph", "spec":
+		return false
+	}
+	if step.Metadata["gc.scope_role"] == "teardown" {
+		return false
+	}
+	_, found := referenced[step.ID]
+	return !found
 }
 
 func rewriteRalphBodyDependencies(deps []string, iterationID string, bodyIDs map[string]bool) []string {

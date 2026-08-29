@@ -28,6 +28,25 @@ import (
 // produces the same hash regardless of map iteration order.
 func canonicalConfigHash(params TemplateParams, overlay map[string]string) string {
 	h := sha256.New()
+	hashCanonicalCommand(h, params, overlay)
+	hashCanonicalPrompt(h, params, overlay)
+	hashCanonicalEnvironment(h, params, overlay)
+	hashCanonicalWorkDir(h, params, overlay)
+	hashCanonicalHints(h, params)
+	hashCanonicalExtras(h, params)
+
+	sum := fmt.Sprintf("%x", h.Sum(nil))
+	if len(sum) > 16 {
+		return sum[:16]
+	}
+	return sum
+}
+
+type configHashWriter interface {
+	Write([]byte) (int, error)
+}
+
+func hashCanonicalCommand(h configHashWriter, params TemplateParams, overlay map[string]string) {
 
 	// Command — may be overridden by overlay.
 	command := params.Command
@@ -36,7 +55,9 @@ func canonicalConfigHash(params TemplateParams, overlay map[string]string) strin
 	}
 	h.Write([]byte(command)) //nolint:errcheck
 	h.Write([]byte{0})       //nolint:errcheck
+}
 
+func hashCanonicalPrompt(h configHashWriter, params TemplateParams, overlay map[string]string) {
 	// Prompt — strip the beacon prefix before hashing. resolveTemplate
 	// prepends a time-stamped beacon line ("[city] agent • timestamp\n\n...").
 	// The beacon changes every tick; hashing it would cause false drift.
@@ -49,7 +70,9 @@ func canonicalConfigHash(params TemplateParams, overlay map[string]string) strin
 	}
 	h.Write([]byte(prompt)) //nolint:errcheck
 	h.Write([]byte{0})      //nolint:errcheck
+}
 
+func hashCanonicalEnvironment(h configHashWriter, params TemplateParams, overlay map[string]string) {
 	// Environment — merge params.Env with overlay env entries (overlay.env.KEY).
 	env := make(map[string]string, len(params.Env))
 	for k, v := range params.Env {
@@ -61,7 +84,9 @@ func canonicalConfigHash(params TemplateParams, overlay map[string]string) strin
 		}
 	}
 	hashSortedStringMap(h, env)
+}
 
+func hashCanonicalWorkDir(h configHashWriter, params TemplateParams, overlay map[string]string) {
 	// WorkDir.
 	workDir := params.WorkDir
 	if v, ok := overlay["work_dir"]; ok && v != "" {
@@ -69,14 +94,18 @@ func canonicalConfigHash(params TemplateParams, overlay map[string]string) strin
 	}
 	h.Write([]byte(workDir)) //nolint:errcheck
 	h.Write([]byte{0})       //nolint:errcheck
+}
 
+func hashCanonicalHints(h configHashWriter, params TemplateParams) {
 	// PreStart.
 	for _, ps := range params.Hints.PreStart {
 		h.Write([]byte(ps)) //nolint:errcheck
 		h.Write([]byte{0})  //nolint:errcheck
 	}
 	h.Write([]byte{1}) //nolint:errcheck
+}
 
+func hashCanonicalExtras(h configHashWriter, params TemplateParams) {
 	// SessionSetup.
 	for _, ss := range params.Hints.SessionSetup {
 		h.Write([]byte(ss)) //nolint:errcheck
@@ -113,12 +142,6 @@ func canonicalConfigHash(params TemplateParams, overlay map[string]string) strin
 		h.Write([]byte{0})    //nolint:errcheck
 		hashSortedStringMap(h, params.FPExtra)
 	}
-
-	sum := fmt.Sprintf("%x", h.Sum(nil))
-	if len(sum) > 16 {
-		return sum[:16]
-	}
-	return sum
 }
 
 // stripBeaconPrefix removes the time-stamped beacon line from a prompt.

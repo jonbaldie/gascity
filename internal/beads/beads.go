@@ -134,35 +134,35 @@ type Store interface {
 	// Create persists a new bead. The caller provides Title and optionally
 	// Type; the store fills in ID, Status, and CreatedAt. Returns the
 	// complete bead.
-	Create(b Bead) (Bead, error)
+	Create(_ Bead) (Bead, error)
 
 	// Get retrieves a bead by ID. Returns ErrNotFound (possibly wrapped)
 	// if the ID does not exist.
-	Get(id string) (Bead, error)
+	Get(_ string) (Bead, error)
 
 	// Update modifies fields of an existing bead. Only non-nil fields in opts
 	// are applied. Returns ErrNotFound if the bead does not exist.
-	Update(id string, opts UpdateOpts) error
+	Update(_ string, _ UpdateOpts) error
 
 	// Close sets a bead's status to "closed". Returns ErrNotFound if the ID
 	// does not exist. Closing an already-closed bead is a no-op.
-	Close(id string) error
+	Close(_ string) error
 
 	// CloseAll closes multiple beads in a single batch operation and sets
 	// the given metadata on each. Already-closed beads are skipped.
 	// Returns the number of beads actually closed.
-	CloseAll(ids []string, metadata map[string]string) (int, error)
+	CloseAll(_ []string, _ map[string]string) (int, error)
 
 	// List returns beads matching the query. Queries must include at least
 	// one filter unless AllowScan is set explicitly.
-	List(query ListQuery) ([]Bead, error)
+	List(_ ListQuery) ([]Bead, error)
 
 	// Legacy helper; prefer List with ListQuery in new code.
 	// ListOpen returns non-closed beads by default. With a status argument
 	// (e.g., "in_progress" or "closed"), returns only beads matching that
 	// status. In-process stores return creation order; external stores may not
 	// guarantee order.
-	ListOpen(status ...string) ([]Bead, error)
+	ListOpen(_ ...string) ([]Bead, error)
 
 	// Ready returns open, unblocked beads representing actionable work.
 	// Infrastructure types (molecule, message, gate, etc.) are excluded
@@ -173,29 +173,29 @@ type Store interface {
 	// Legacy helper; prefer List with ListQuery in new code.
 	// Children returns all beads whose ParentID matches the given ID,
 	// in creation order. Pass IncludeClosed to include closed children.
-	Children(parentID string, opts ...QueryOpt) ([]Bead, error)
+	Children(_ string, _ ...QueryOpt) ([]Bead, error)
 
 	// Legacy helper; prefer List with ListQuery in new code.
 	// ListByLabel returns beads matching an exact label string.
 	// Limit controls max results (0 = unlimited). Results are ordered
 	// newest first where supported; in-process stores return creation order.
 	// Pass IncludeClosed to include closed beads.
-	ListByLabel(label string, limit int, opts ...QueryOpt) ([]Bead, error)
+	ListByLabel(_ string, _ int, _ ...QueryOpt) ([]Bead, error)
 
 	// Legacy helper; prefer List with ListQuery in new code.
 	// ListByAssignee returns beads assigned to the given agent with the
 	// specified status. Limit controls max results (0 = unlimited).
-	ListByAssignee(assignee, status string, limit int) ([]Bead, error)
+	ListByAssignee(_ string, _ string, _ int) ([]Bead, error)
 
 	// Legacy helper; prefer List with ListQuery in new code.
 	// ListByMetadata returns beads whose metadata contains all key-value pairs
 	// in filters. Limit controls max results (0 = unlimited). Pass
 	// IncludeClosed to include closed beads.
-	ListByMetadata(filters map[string]string, limit int, opts ...QueryOpt) ([]Bead, error)
+	ListByMetadata(_ map[string]string, _ int, _ ...QueryOpt) ([]Bead, error)
 
 	// SetMetadata sets a key-value metadata pair on a bead. Returns
 	// ErrNotFound if the bead does not exist.
-	SetMetadata(id, key, value string) error
+	SetMetadata(_ string, _ string, _ string) error
 
 	// SetMetadataBatch sets multiple key-value metadata pairs on a bead.
 	// In-memory stores (MemStore, FileStore) apply all writes atomically.
@@ -203,11 +203,11 @@ type Store interface {
 	// application is possible on mid-batch failure. Callers should design
 	// batch contents to be idempotent and tolerate partial writes.
 	// Returns ErrNotFound if the bead does not exist.
-	SetMetadataBatch(id string, kvs map[string]string) error
+	SetMetadataBatch(_ string, _ map[string]string) error
 
 	// Delete permanently removes a bead from the store. The bead should be
 	// closed first. Returns ErrNotFound if the bead does not exist.
-	Delete(id string) error
+	Delete(_ string) error
 
 	// Ping verifies that the store is operational. Returns nil on success,
 	// or an error describing why the store is unavailable.
@@ -216,13 +216,13 @@ type Store interface {
 	// DepAdd records a dependency: issueID depends on (is blocked by)
 	// dependsOnID. The depType describes the relationship ("blocks",
 	// "tracks", "relates-to", etc.).
-	DepAdd(issueID, dependsOnID, depType string) error
+	DepAdd(_ string, _ string, _ string) error
 
 	// DepRemove removes a dependency between two beads.
-	DepRemove(issueID, dependsOnID string) error
+	DepRemove(_ string, _ string) error
 
 	// DepList returns dependencies for a bead. Direction controls the
 	// query: "down" returns what this bead depends on (default),
 	// "up" returns what depends on this bead.
-	DepList(id, direction string) ([]Dep, error)
+	DepList(_ string, _ string) ([]Dep, error)
 }

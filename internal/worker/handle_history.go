@@ -155,7 +155,7 @@ func mergeConversationHistorySnapshots(previous, current *HistorySnapshot) *Hist
 		return cloneHistorySnapshot(previous)
 	}
 	merged := cloneHistorySnapshot(current)
-	if previous == nil || !sameHistoryConversation(previous, current) {
+	if !sameHistoryConversation(previous, current) {
 		return merged
 	}
 
@@ -165,6 +165,12 @@ func mergeConversationHistorySnapshots(previous, current *HistorySnapshot) *Hist
 	}
 
 	merged.Entries = mergeHistoryEntries(previous.Entries, current.Entries)
+	inheritHistoryIdentity(merged, previous)
+	inheritHistoryCursor(merged)
+	return merged
+}
+
+func inheritHistoryIdentity(merged, previous *HistorySnapshot) {
 	if merged.GCSessionID == "" {
 		merged.GCSessionID = previous.GCSessionID
 	}
@@ -174,13 +180,15 @@ func mergeConversationHistorySnapshots(previous, current *HistorySnapshot) *Hist
 	if merged.ProviderSessionID == "" {
 		merged.ProviderSessionID = previous.ProviderSessionID
 	}
+}
+
+func inheritHistoryCursor(merged *HistorySnapshot) {
 	if merged.Cursor.AfterEntryID == "" && len(merged.Entries) > 0 {
 		merged.Cursor.AfterEntryID = merged.Entries[len(merged.Entries)-1].ID
 	}
 	if merged.TailState.LastEntryID == "" {
 		merged.TailState.LastEntryID = merged.Cursor.AfterEntryID
 	}
-	return merged
 }
 
 func sameHistoryConversation(previous, current *HistorySnapshot) bool {

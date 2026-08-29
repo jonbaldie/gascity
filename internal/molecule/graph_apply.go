@@ -121,79 +121,116 @@ func buildRecipeApplyPlan(recipe *formula.Recipe, opts Options) (*beads.GraphApp
 		Edges:         make([]beads.GraphApplyEdge, 0, len(recipe.Deps)),
 	}
 
-	for i, step := range recipe.Steps {
-		if recipe.RootOnly && i > 0 {
-			break
-		}
-		node, err := recipeStepToGraphNode(step, vars, priorityOverride)
-		if err != nil {
-			return nil, false, "", err
-		}
-		if opts.DeferAssignees {
-			deferGraphNodeRouting(&node)
-		}
-		if step.IsRoot {
-			rootIncluded = true
-			if !opts.PreserveRootType && step.Metadata["gc.kind"] != "workflow" {
-				node.Type = "molecule"
-			}
-			if opts.Title != "" {
-				node.Title = formula.Substitute(opts.Title, vars)
-			}
-			if opts.ParentID != "" && step.Metadata["gc.kind"] != "workflow" {
-				node.ParentID = opts.ParentID
-			}
-			if opts.IdempotencyKey != "" {
-				if node.Metadata == nil {
-					node.Metadata = make(map[string]string, 1)
-				}
-				node.Metadata["idempotency_key"] = opts.IdempotencyKey
-			}
-		} else {
-			if node.Metadata == nil {
-				node.Metadata = make(map[string]string, 1)
-			}
-			if node.Metadata["gc.step_ref"] == "" {
-				node.Metadata["gc.step_ref"] = step.ID
-			}
-			if (graphWorkflow || step.Metadata["gc.kind"] != "") && node.Metadata["gc.root_bead_id"] == "" {
-				if node.MetadataRefs == nil {
-					node.MetadataRefs = make(map[string]string, 1)
-				}
-				node.MetadataRefs["gc.root_bead_id"] = rootKey
-			}
-			if logicalStepID, ok := logicalRecipeStepID(step); ok {
-				if node.MetadataRefs == nil {
-					node.MetadataRefs = make(map[string]string, 1)
-				}
-				node.MetadataRefs["gc.logical_bead_id"] = logicalStepID
-			}
-			if node.Assignee != "" {
-				node.AssignAfterCreate = true
-			}
-		}
-		// Same residual-var guard as Instantiate — see #618.
-		if strings.Contains(node.Title, "{{") {
-			if residual := formula.CheckResidualVars(node.Title); len(residual) > 0 {
-				return nil, false, "", fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", step.ID, strings.Join(residual, ", "))
-			}
-		}
-		if err := validateTimeoutMetadataVars(step.ID, node.Metadata); err != nil {
-			return nil, false, "", err
-		}
-
-		plan.Nodes = append(plan.Nodes, node)
+	nodes, rootIncluded, err := buildRecipeApplyNodes(recipe, opts, vars, priorityOverride, graphWorkflow, rootKey)
+	if err != nil {
+		return nil, false, "", err
 	}
+	plan.Nodes = nodes
 	if !rootIncluded {
 		return nil, false, "", fmt.Errorf("recipe %q root step was not included", recipe.Name)
 	}
 
-	included := make(map[string]bool, len(plan.Nodes))
-	for _, node := range plan.Nodes {
+	appendRecipeApplyEdges(plan, recipe.Deps, recipeApplyIncludedNodes(plan.Nodes))
+	appendRecipeWorkflowEdges(plan, graphWorkflow, rootKey)
+
+	return plan, graphWorkflow, rootKey, nil
+}
+
+func buildRecipeApplyNodes(recipe *formula.Recipe, opts Options, vars map[string]string, priorityOverride *int, graphWorkflow bool, rootKey string) ([]beads.GraphApplyNode, bool, error) {
+	nodes := make([]beads.GraphApplyNode, 0, len(recipe.Steps))
+	rootIncluded := false
+	for i, step := range recipe.Steps {
+		if recipe.RootOnly && i > 0 {
+			break
+		}
+		node, err := buildRecipeApplyNode(step, opts, vars, priorityOverride, graphWorkflow, rootKey)
+		if err != nil {
+			return nil, false, err
+		}
+		if step.IsRoot {
+			rootIncluded = true
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, rootIncluded, nil
+}
+
+func buildRecipeApplyNode(step formula.RecipeStep, opts Options, vars map[string]string, priorityOverride *int, graphWorkflow bool, rootKey string) (beads.GraphApplyNode, error) {
+	node, err := recipeStepToGraphNode(step, vars, priorityOverride)
+	if err != nil {
+		return beads.GraphApplyNode{}, err
+	}
+	if opts.DeferAssignees {
+		deferGraphNodeRouting(&node)
+	}
+	if step.IsRoot {
+		configureRecipeRootNode(&node, step, opts, vars)
+	} else {
+		configureRecipeChildNode(&node, step, graphWorkflow, rootKey)
+	}
+	if err := validateGraphApplyNode(step.ID, node); err != nil {
+		return beads.GraphApplyNode{}, err
+	}
+	return node, nil
+}
+
+func configureRecipeRootNode(node *beads.GraphApplyNode, step formula.RecipeStep, opts Options, vars map[string]string) {
+	if !opts.PreserveRootType && step.Metadata["gc.kind"] != "workflow" {
+		node.Type = "molecule"
+	}
+	if opts.Title != "" {
+		node.Title = formula.Substitute(opts.Title, vars)
+	}
+	if opts.ParentID != "" && step.Metadata["gc.kind"] != "workflow" {
+		node.ParentID = opts.ParentID
+	}
+	if opts.IdempotencyKey != "" {
+		ensureGraphNodeMetadata(node)
+		node.Metadata["idempotency_key"] = opts.IdempotencyKey
+	}
+}
+
+func configureRecipeChildNode(node *beads.GraphApplyNode, step formula.RecipeStep, graphWorkflow bool, rootKey string) {
+	ensureGraphNodeMetadata(node)
+	if node.Metadata["gc.step_ref"] == "" {
+		node.Metadata["gc.step_ref"] = step.ID
+	}
+	if (graphWorkflow || step.Metadata["gc.kind"] != "") && node.Metadata["gc.root_bead_id"] == "" {
+		if node.MetadataRefs == nil {
+			node.MetadataRefs = make(map[string]string, 1)
+		}
+		node.MetadataRefs["gc.root_bead_id"] = rootKey
+	}
+	if logicalStepID, ok := logicalRecipeStepID(step); ok {
+		if node.MetadataRefs == nil {
+			node.MetadataRefs = make(map[string]string, 1)
+		}
+		node.MetadataRefs["gc.logical_bead_id"] = logicalStepID
+	}
+	if node.Assignee != "" {
+		node.AssignAfterCreate = true
+	}
+}
+
+func validateGraphApplyNode(stepID string, node beads.GraphApplyNode) error {
+	if strings.Contains(node.Title, "{{") {
+		if residual := formula.CheckResidualVars(node.Title); len(residual) > 0 {
+			return fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", stepID, strings.Join(residual, ", "))
+		}
+	}
+	return validateTimeoutMetadataVars(stepID, node.Metadata)
+}
+
+func recipeApplyIncludedNodes(nodes []beads.GraphApplyNode) map[string]bool {
+	included := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
 		included[node.Key] = true
 	}
+	return included
+}
 
-	for _, dep := range recipe.Deps {
+func appendRecipeApplyEdges(plan *beads.GraphApplyPlan, deps []formula.RecipeDep, included map[string]bool) {
+	for _, dep := range deps {
 		if !included[dep.StepID] || !included[dep.DependsOnID] {
 			continue
 		}
@@ -207,25 +244,18 @@ func buildRecipeApplyPlan(recipe *formula.Recipe, opts Options) (*beads.GraphApp
 			setNodeParentRef(plan.Nodes, dep.StepID, dep.DependsOnID, "")
 		}
 	}
+}
 
-	// Connect non-root steps to the root via a non-blocking dependency so
-	// bd delete --cascade from the root still discovers all workflow beads
-	// through the dependency graph without making the workflow root a
-	// readiness blocker for finalizers and teardown work.
-	if graphWorkflow && rootKey != "" {
-		for _, node := range plan.Nodes {
-			if node.Key == rootKey {
-				continue
-			}
-			plan.Edges = append(plan.Edges, beads.GraphApplyEdge{
-				FromKey: node.Key,
-				ToKey:   rootKey,
-				Type:    "tracks",
-			})
-		}
+func appendRecipeWorkflowEdges(plan *beads.GraphApplyPlan, graphWorkflow bool, rootKey string) {
+	if !graphWorkflow || rootKey == "" {
+		return
 	}
-
-	return plan, graphWorkflow, rootKey, nil
+	for _, node := range plan.Nodes {
+		if node.Key == rootKey {
+			continue
+		}
+		plan.Edges = append(plan.Edges, beads.GraphApplyEdge{FromKey: node.Key, ToKey: rootKey, Type: "tracks"})
+	}
 }
 
 func deferGraphNodeRouting(node *beads.GraphApplyNode) {
@@ -291,58 +321,21 @@ func buildFragmentApplyPlan(store beads.Store, recipe *formula.FragmentRecipe, o
 		Edges:         make([]beads.GraphApplyEdge, 0, len(recipe.Deps)+len(opts.ExternalDeps)),
 	}
 
-	for _, step := range recipe.Steps {
-		node, err := recipeStepToGraphNode(step, vars, priorityOverride)
-		if err != nil {
-			return nil, err
-		}
-		if node.Metadata == nil {
-			node.Metadata = make(map[string]string, 2)
-		}
-		if node.Metadata["gc.step_ref"] == "" {
-			node.Metadata["gc.step_ref"] = step.ID
-		}
-		node.Metadata["gc.root_bead_id"] = opts.RootID
-		if logicalStepID, ok := logicalRecipeStepID(step); ok {
-			if existingLogicalBeadID := existingLogicalBeadIDs[logicalStepID]; existingLogicalBeadID != "" {
-				node.Metadata["gc.logical_bead_id"] = existingLogicalBeadID
-			} else {
-				if node.MetadataRefs == nil {
-					node.MetadataRefs = make(map[string]string, 1)
-				}
-				node.MetadataRefs["gc.logical_bead_id"] = logicalStepID
-			}
-		}
-		if node.Assignee != "" {
-			node.AssignAfterCreate = true
-		}
-		for _, dep := range externalDepsByStep[step.ID] {
-			if dep.Type == "parent-child" && recipeParentByStep[step.ID] != "" {
-				continue
-			}
-			if dep.Type == "parent-child" {
-				node.ParentID = dep.DependsOnID
-			}
-			plan.Edges = append(plan.Edges, beads.GraphApplyEdge{
-				FromKey: step.ID,
-				ToID:    dep.DependsOnID,
-				Type:    dep.Type,
-			})
-		}
-		// Same residual-var guard as buildRecipeApplyPlan — see #618.
-		if strings.Contains(node.Title, "{{") {
-			if residual := formula.CheckResidualVars(node.Title); len(residual) > 0 {
-				return nil, fmt.Errorf("step %q: bead title contains unresolved variable(s) %s — missing or misspelled --var(s)?", step.ID, strings.Join(residual, ", "))
-			}
-		}
-		if err := validateTimeoutMetadataVars(step.ID, node.Metadata); err != nil {
-			return nil, err
-		}
-
-		plan.Nodes = append(plan.Nodes, node)
+	fragmentNodes, fragmentEdges, err := buildFragmentApplyNodes(recipe, opts, vars, priorityOverride, existingLogicalBeadIDs, externalDepsByStep, recipeParentByStep)
+	if err != nil {
+		return nil, err
 	}
+	plan.Nodes = fragmentNodes
+	plan.Edges = append(plan.Edges, fragmentEdges...)
 
-	for _, dep := range recipe.Deps {
+	appendFragmentRecipeEdges(plan, recipe.Deps)
+	appendFragmentRootEdges(plan, opts.RootID)
+
+	return plan, nil
+}
+
+func appendFragmentRecipeEdges(plan *beads.GraphApplyPlan, deps []formula.RecipeDep) {
+	for _, dep := range deps {
 		plan.Edges = append(plan.Edges, beads.GraphApplyEdge{
 			FromKey:  dep.StepID,
 			ToKey:    dep.DependsOnID,
@@ -353,21 +346,101 @@ func buildFragmentApplyPlan(store beads.Store, recipe *formula.FragmentRecipe, o
 			setNodeParentRef(plan.Nodes, dep.StepID, dep.DependsOnID, "")
 		}
 	}
+}
 
-	// Connect fragment steps to the root via a non-blocking dependency so
-	// cascade deletion from the root still discovers them through the
-	// dependency graph without introducing artificial blockers.
-	if opts.RootID != "" {
-		for _, node := range plan.Nodes {
-			plan.Edges = append(plan.Edges, beads.GraphApplyEdge{
-				FromKey: node.Key,
-				ToID:    opts.RootID,
-				Type:    "tracks",
-			})
-		}
+func appendFragmentRootEdges(plan *beads.GraphApplyPlan, rootID string) {
+	for _, node := range plan.Nodes {
+		plan.Edges = append(plan.Edges, beads.GraphApplyEdge{FromKey: node.Key, ToID: rootID, Type: "tracks"})
 	}
+}
 
-	return plan, nil
+func buildFragmentApplyNodes(
+	recipe *formula.FragmentRecipe,
+	opts FragmentOptions,
+	vars map[string]string,
+	priorityOverride *int,
+	existingLogicalBeadIDs map[string]string,
+	externalDepsByStep map[string][]ExternalDep,
+	recipeParentByStep map[string]string,
+) ([]beads.GraphApplyNode, []beads.GraphApplyEdge, error) {
+	ctx := fragmentApplyNodeContext{
+		rootID:                 opts.RootID,
+		vars:                   vars,
+		priorityOverride:       priorityOverride,
+		existingLogicalBeadIDs: existingLogicalBeadIDs,
+		externalDepsByStep:     externalDepsByStep,
+		recipeParentByStep:     recipeParentByStep,
+	}
+	nodes := make([]beads.GraphApplyNode, 0, len(recipe.Steps))
+	edges := make([]beads.GraphApplyEdge, 0, len(externalDepsByStep))
+	for _, step := range recipe.Steps {
+		node, nodeEdges, err := buildFragmentApplyNode(step, ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		nodes = append(nodes, node)
+		edges = append(edges, nodeEdges...)
+	}
+	return nodes, edges, nil
+}
+
+type fragmentApplyNodeContext struct {
+	rootID                 string
+	vars                   map[string]string
+	priorityOverride       *int
+	existingLogicalBeadIDs map[string]string
+	externalDepsByStep     map[string][]ExternalDep
+	recipeParentByStep     map[string]string
+}
+
+func buildFragmentApplyNode(step formula.RecipeStep, ctx fragmentApplyNodeContext) (beads.GraphApplyNode, []beads.GraphApplyEdge, error) {
+	node, err := recipeStepToGraphNode(step, ctx.vars, ctx.priorityOverride)
+	if err != nil {
+		return beads.GraphApplyNode{}, nil, err
+	}
+	ensureGraphNodeMetadata(&node)
+	if node.Metadata["gc.step_ref"] == "" {
+		node.Metadata["gc.step_ref"] = step.ID
+	}
+	node.Metadata["gc.root_bead_id"] = ctx.rootID
+	configureFragmentLogicalID(&node, step, ctx.existingLogicalBeadIDs)
+	if node.Assignee != "" {
+		node.AssignAfterCreate = true
+	}
+	edges := fragmentExternalEdges(&node, step, ctx.externalDepsByStep[step.ID], ctx.recipeParentByStep)
+	if err := validateGraphApplyNode(step.ID, node); err != nil {
+		return beads.GraphApplyNode{}, nil, err
+	}
+	return node, edges, nil
+}
+
+func configureFragmentLogicalID(node *beads.GraphApplyNode, step formula.RecipeStep, existing map[string]string) {
+	logicalStepID, ok := logicalRecipeStepID(step)
+	if !ok {
+		return
+	}
+	if existingLogicalBeadID := existing[logicalStepID]; existingLogicalBeadID != "" {
+		node.Metadata["gc.logical_bead_id"] = existingLogicalBeadID
+		return
+	}
+	if node.MetadataRefs == nil {
+		node.MetadataRefs = make(map[string]string, 1)
+	}
+	node.MetadataRefs["gc.logical_bead_id"] = logicalStepID
+}
+
+func fragmentExternalEdges(node *beads.GraphApplyNode, step formula.RecipeStep, deps []ExternalDep, recipeParentByStep map[string]string) []beads.GraphApplyEdge {
+	edges := make([]beads.GraphApplyEdge, 0, len(deps))
+	for _, dep := range deps {
+		if dep.Type == "parent-child" && recipeParentByStep[step.ID] != "" {
+			continue
+		}
+		if dep.Type == "parent-child" {
+			node.ParentID = dep.DependsOnID
+		}
+		edges = append(edges, beads.GraphApplyEdge{FromKey: step.ID, ToID: dep.DependsOnID, Type: dep.Type})
+	}
+	return edges
 }
 
 func recipeStepToGraphNode(step formula.RecipeStep, vars map[string]string, priorityOverride *int) (beads.GraphApplyNode, error) { //nolint:unparam // error return reserved for future validation

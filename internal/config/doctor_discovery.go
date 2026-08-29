@@ -97,23 +97,13 @@ func DiscoverPackDoctors(fs fsys.FS, packDir, packName string) ([]DiscoveredDoct
 }
 
 func discoveredDoctorFromDir(fs fsys.FS, packDir, checkDir, name, packName string) (DiscoveredDoctor, bool, error) {
-	runRel := "run.sh"
-	description := ""
-	fixRel := ""
-
-	manifestPath := filepath.Join(checkDir, "doctor.toml")
-	if data, err := fs.ReadFile(manifestPath); err == nil {
-		var manifest doctorManifest
-		if _, err := toml.Decode(string(data), &manifest); err != nil {
-			return DiscoveredDoctor{}, false, fmt.Errorf("doctor/%s/doctor.toml: %w", name, err)
-		}
-		description = manifest.Description
-		if manifest.Run != "" {
-			runRel = manifest.Run
-		}
-		if manifest.Fix != "" {
-			fixRel = manifest.Fix
-		}
+	manifest, err := readDoctorManifest(fs, checkDir, name)
+	if err != nil {
+		return DiscoveredDoctor{}, false, err
+	}
+	runRel := manifest.Run
+	if runRel == "" {
+		runRel = "run.sh"
 	}
 
 	runPath, err := resolveContainedDoctorRunPath(packDir, checkDir, runRel)
@@ -124,26 +114,9 @@ func discoveredDoctorFromDir(fs fsys.FS, packDir, checkDir, name, packName strin
 		return DiscoveredDoctor{}, false, nil
 	}
 
-	fixPath := ""
-	if fixRel != "" {
-		resolved, err := resolveContainedDoctorFixPath(packDir, checkDir, fixRel)
-		if err != nil {
-			return DiscoveredDoctor{}, false, fmt.Errorf("doctor/%s fix: %w", name, err)
-		}
-		if _, err := fs.Stat(resolved); err == nil {
-			fixPath = resolved
-		} else {
-			return DiscoveredDoctor{}, false, fmt.Errorf("doctor/%s fix %q: %w", name, fixRel, err)
-		}
-	} else {
-		// Sibling-convention auto-discovery: if a fix script named
-		// `fix.sh` exists next to the check script, the check opts into
-		// `gc doctor --fix` without needing a manifest. This mirrors how
-		// `run.sh` is the default when no manifest is provided.
-		candidate := filepath.Join(checkDir, "fix.sh")
-		if _, err := fs.Stat(candidate); err == nil {
-			fixPath = candidate
-		}
+	fixPath, err := resolveDoctorFixPath(fs, packDir, checkDir, name, manifest.Fix)
+	if err != nil {
+		return DiscoveredDoctor{}, false, err
 	}
 
 	helpPath := filepath.Join(checkDir, "help.md")
@@ -154,7 +127,7 @@ func discoveredDoctorFromDir(fs fsys.FS, packDir, checkDir, name, packName strin
 
 	return DiscoveredDoctor{
 		Name:        name,
-		Description: description,
+		Description: manifest.Description,
 		RunScript:   runPath,
 		FixScript:   fixPath,
 		HelpFile:    helpFile,
@@ -162,4 +135,34 @@ func discoveredDoctorFromDir(fs fsys.FS, packDir, checkDir, name, packName strin
 		PackDir:     packDir,
 		PackName:    packName,
 	}, true, nil
+}
+
+func readDoctorManifest(fs fsys.FS, checkDir, name string) (doctorManifest, error) {
+	data, err := fs.ReadFile(filepath.Join(checkDir, "doctor.toml"))
+	if err != nil {
+		return doctorManifest{}, nil
+	}
+	var manifest doctorManifest
+	if _, err := toml.Decode(string(data), &manifest); err != nil {
+		return doctorManifest{}, fmt.Errorf("doctor/%s/doctor.toml: %w", name, err)
+	}
+	return manifest, nil
+}
+
+func resolveDoctorFixPath(fs fsys.FS, packDir, checkDir, name, fixRel string) (string, error) {
+	if fixRel == "" {
+		candidate := filepath.Join(checkDir, "fix.sh")
+		if _, err := fs.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+		return "", nil
+	}
+	resolved, err := resolveContainedDoctorFixPath(packDir, checkDir, fixRel)
+	if err != nil {
+		return "", fmt.Errorf("doctor/%s fix: %w", name, err)
+	}
+	if _, err := fs.Stat(resolved); err != nil {
+		return "", fmt.Errorf("doctor/%s fix %q: %w", name, fixRel, err)
+	}
+	return resolved, nil
 }

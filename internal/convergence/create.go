@@ -32,55 +32,96 @@ type CreateResult struct {
 // Callers are responsible for concurrency/deadlock checks
 // (CheckConcurrencyLimits, CheckNestedConvergence) BEFORE calling this.
 func (h *Handler) CreateHandler(_ context.Context, params CreateParams) (CreateResult, error) {
+	title, err := validateCreateParams(&params)
+	if err != nil {
+		return CreateResult{}, err
+	}
+
+	beadID, closeBead, err := h.createConvergenceRoot(title)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if err := h.configureConvergence(beadID, params); err != nil {
+		return CreateResult{}, closeBead(err)
+	}
+	firstWispID, err := h.createFirstWisp(beadID, params)
+	if err != nil {
+		return CreateResult{}, closeBead(err)
+	}
+	if err := h.activateFirstWisp(beadID, firstWispID); err != nil {
+		return CreateResult{}, closeBead(err)
+	}
+
+	h.emitCreatedEvent(beadID, firstWispID, title, params)
+	return CreateResult{
+		BeadID:      beadID,
+		FirstWispID: firstWispID,
+	}, nil
+}
+
+func validateCreateParams(params *CreateParams) (string, error) {
 	if params.Formula == "" {
-		return CreateResult{}, fmt.Errorf("formula is required")
+		return "", fmt.Errorf("formula is required")
 	}
 	if params.Target == "" {
-		return CreateResult{}, fmt.Errorf("target is required")
+		return "", fmt.Errorf("target is required")
 	}
 	if params.MaxIterations <= 0 {
-		return CreateResult{}, fmt.Errorf("max_iterations must be positive")
+		return "", fmt.Errorf("max_iterations must be positive")
 	}
 	if params.GateMode == "" {
 		params.GateMode = GateModeManual
 	}
+	if _, err := ParseGateConfig(gateMetadata(*params)); err != nil {
+		return "", err
+	}
+	if params.Title == "" {
+		return "Convergence: " + params.Formula, nil
+	}
+	return params.Title, nil
+}
 
-	// Validate gate config before creating any state.
-	gateMeta := map[string]string{
+func gateMetadata(params CreateParams) map[string]string {
+	return map[string]string{
 		FieldGateMode:          params.GateMode,
 		FieldGateCondition:     params.GateCondition,
 		FieldGateTimeout:       params.GateTimeout,
 		FieldGateTimeoutAction: params.GateTimeoutAction,
 	}
-	if _, err := ParseGateConfig(gateMeta); err != nil {
-		return CreateResult{}, err
-	}
+}
 
-	// Step 1: Create root bead (type=convergence, status=in_progress).
-	title := params.Title
-	if title == "" {
-		title = "Convergence: " + params.Formula
-	}
+func (h *Handler) createConvergenceRoot(title string) (string, func(error) error, error) {
 	beadID, err := h.Store.CreateConvergenceBead(title)
 	if err != nil {
-		return CreateResult{}, fmt.Errorf("creating convergence bead: %w", err)
+		return "", nil, fmt.Errorf("creating convergence bead: %w", err)
 	}
-
-	// closeBead terminates the root bead on partial-create failure so the
-	// reconciler does not try to resume an incomplete convergence loop.
 	closeBead := func(cause error) error {
 		_ = h.Store.SetMetadata(beadID, FieldState, StateTerminated)
 		_ = h.Store.CloseBead(beadID)
 		return cause
 	}
-
-	// Mark as creating so the reconciler can detect partial creation.
 	if err := h.Store.SetMetadata(beadID, FieldState, StateCreating); err != nil {
-		return CreateResult{}, closeBead(fmt.Errorf("setting creating state: %w", err))
+		return "", nil, closeBead(fmt.Errorf("setting creating state: %w", err))
 	}
+	return beadID, closeBead, nil
+}
 
-	// Step 2: Set all metadata fields.
-	metaWrites := []struct{ key, value string }{
+func (h *Handler) configureConvergence(beadID string, params CreateParams) error {
+	for _, write := range convergenceMetadata(params) {
+		if err := h.Store.SetMetadata(beadID, write.key, write.value); err != nil {
+			return fmt.Errorf("setting %s on convergence bead: %w", write.key, err)
+		}
+	}
+	for key, value := range params.Vars {
+		if err := h.Store.SetMetadata(beadID, VarPrefix+key, value); err != nil {
+			return fmt.Errorf("setting var %q on convergence bead: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func convergenceMetadata(params CreateParams) []struct{ key, value string } {
+	return []struct{ key, value string }{
 		{FieldFormula, params.Formula},
 		{FieldTarget, params.Target},
 		{FieldMaxIterations, EncodeInt(params.MaxIterations)},
@@ -92,47 +133,29 @@ func (h *Handler) CreateHandler(_ context.Context, params CreateParams) (CreateR
 		{FieldEvaluatePrompt, params.EvaluatePrompt},
 		{FieldState, StateActive},
 	}
-	for _, mw := range metaWrites {
-		if err := h.Store.SetMetadata(beadID, mw.key, mw.value); err != nil {
-			return CreateResult{}, closeBead(fmt.Errorf("setting %s on convergence bead: %w", mw.key, err))
-		}
-	}
+}
 
-	// Step 3: Set template variables.
-	for k, v := range params.Vars {
-		if err := h.Store.SetMetadata(beadID, VarPrefix+k, v); err != nil {
-			return CreateResult{}, closeBead(fmt.Errorf("setting var %q on convergence bead: %w", k, err))
-		}
-	}
-
-	// Step 4: Pour first wisp with idempotency key converge:<bead-id>:iter:1.
-	firstKey := IdempotencyKey(beadID, 1)
-	firstWispID, err := h.Store.PourWisp(beadID, params.Formula, firstKey, params.Vars, params.EvaluatePrompt)
+func (h *Handler) createFirstWisp(beadID string, params CreateParams) (string, error) {
+	wispID, err := h.Store.PourWisp(beadID, params.Formula, IdempotencyKey(beadID, 1), params.Vars, params.EvaluatePrompt)
 	if err != nil {
-		return CreateResult{}, closeBead(fmt.Errorf("pouring first wisp: %w", err))
+		return "", fmt.Errorf("pouring first wisp: %w", err)
 	}
+	return wispID, nil
+}
 
-	// Step 5: Set active_wisp and iteration counter.
-	if err := h.Store.SetMetadata(beadID, FieldActiveWisp, firstWispID); err != nil {
-		return CreateResult{}, closeBead(fmt.Errorf("setting active wisp: %w", err))
+func (h *Handler) activateFirstWisp(beadID, wispID string) error {
+	if err := h.Store.SetMetadata(beadID, FieldActiveWisp, wispID); err != nil {
+		return fmt.Errorf("setting active wisp: %w", err)
 	}
 	if err := h.Store.SetMetadata(beadID, FieldIteration, EncodeInt(1)); err != nil {
-		return CreateResult{}, closeBead(fmt.Errorf("setting iteration: %w", err))
+		return fmt.Errorf("setting iteration: %w", err)
 	}
+	return nil
+}
 
-	// Step 6: Emit ConvergenceCreated event.
-	createdPayload := CreatedPayload{
-		Formula:       params.Formula,
-		Target:        params.Target,
-		GateMode:      params.GateMode,
-		MaxIterations: params.MaxIterations,
-		Title:         title,
-		FirstWispID:   firstWispID,
-	}
-	h.emitEvent(EventCreated, EventIDCreated(beadID), beadID, createdPayload)
-
-	return CreateResult{
-		BeadID:      beadID,
-		FirstWispID: firstWispID,
-	}, nil
+func (h *Handler) emitCreatedEvent(beadID, firstWispID, title string, params CreateParams) {
+	emitEvent(h, EventCreated, EventIDCreated(beadID), beadID, CreatedPayload{
+		Formula: params.Formula, Target: params.Target, GateMode: params.GateMode, MaxIterations: params.MaxIterations,
+		Title: title, FirstWispID: firstWispID,
+	})
 }

@@ -78,7 +78,7 @@ type ExpandedAgent struct {
 
 // SessionLister is the subset of runtime.Provider needed for pool discovery.
 type SessionLister interface {
-	ListRunning(prefix string) ([]string, error)
+	ListRunning(_ string) ([]string, error)
 }
 
 // ExpandAgents expands all config agents into their effective runtime agents.

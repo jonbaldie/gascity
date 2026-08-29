@@ -35,21 +35,32 @@ type BeadQuerier = sling.BeadQuerier
 // BeadChildQuerier is an alias for sling.BeadChildQuerier.
 type BeadChildQuerier = sling.BeadChildQuerier
 
+type slingCommandFlags struct {
+	formula   bool
+	nudge     bool
+	force     bool
+	title     string
+	vars      []string
+	merge     string
+	noConvoy  bool
+	owned     bool
+	onFormula string
+	dryRun    bool
+	noFormula bool
+	fromStdin bool
+	scopeKind string
+	scopeRef  string
+}
+
+type slingCommandRequest struct {
+	args   []string
+	flags  slingCommandFlags
+	stdout io.Writer
+	stderr io.Writer
+}
+
 func newSlingCmd(stdout, stderr io.Writer) *cobra.Command {
-	var formula bool
-	var nudge bool
-	var force bool
-	var title string
-	var vars []string
-	var merge string
-	var noConvoy bool
-	var owned bool
-	var onFormula string
-	var dryRun bool
-	var noFormula bool
-	var fromStdin bool
-	var scopeKind string
-	var scopeRef string
+	var flags slingCommandFlags
 	cmd := &cobra.Command{
 		Use:   "sling [target] <bead-or-formula-or-text>",
 		Short: "Route work to a session config or agent",
@@ -73,56 +84,88 @@ Examples:
   echo "fix login" | gc sling mayor --stdin # read bead text from stdin`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
-			if fromStdin {
-				if len(args) != 1 {
-					fmt.Fprintf(stderr, "gc sling: --stdin requires exactly 1 argument (target)\n") //nolint:errcheck // best-effort stderr
-					return errExit
-				}
-			} else if len(args) < 1 || len(args) > 2 {
-				fmt.Fprintf(stderr, "gc sling: requires 1 or 2 arguments: [target] <bead-or-formula>\n") //nolint:errcheck // best-effort stderr
+			if err := validateSlingArgs(args, flags); err != nil {
+				fmt.Fprintln(stderr, err) //nolint:errcheck // best-effort stderr
 				return errExit
 			}
-			if owned && noConvoy {
-				fmt.Fprintf(stderr, "gc sling: --owned requires a convoy (cannot use with --no-convoy)\n") //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-			if merge != "" && merge != "direct" && merge != "mr" && merge != "local" {
-				fmt.Fprintf(stderr, "gc sling: --merge must be direct, mr, or local\n") //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-			if (strings.TrimSpace(scopeKind) == "") != (strings.TrimSpace(scopeRef) == "") {
-				fmt.Fprintf(stderr, "gc sling: --scope-kind and --scope-ref must be provided together\n") //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-			if scopeKind != "" && scopeKind != "city" && scopeKind != "rig" {
-				fmt.Fprintf(stderr, "gc sling: --scope-kind must be city or rig\n") //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-			code := cmdSling(args, formula, nudge, force, title, vars, merge, noConvoy, owned, onFormula, noFormula, fromStdin, dryRun, scopeKind, scopeRef, stdout, stderr)
+			code := cmdSling(slingCommandRequest{args: args, flags: flags, stdout: stdout, stderr: stderr})
 			return exitForCode(code)
 		},
 	}
-	cmd.Flags().BoolVarP(&formula, "formula", "f", false, "treat argument as formula name")
-	cmd.Flags().BoolVar(&nudge, "nudge", false, "nudge target after routing")
-	cmd.Flags().BoolVar(&force, "force", false, "suppress warnings, allow cross-rig routing, allow graph workflow replacement, and for direct bead routes dispatch even if the bead does not resolve in the local store")
-	cmd.Flags().StringVarP(&title, "title", "t", "", "wisp root bead title (with --formula or --on)")
-	cmd.Flags().StringArrayVar(&vars, "var", nil, "variable substitution for formula (key=value, repeatable)")
-	cmd.Flags().StringVar(&merge, "merge", "", "merge strategy: direct, mr, or local")
-	cmd.Flags().BoolVar(&noConvoy, "no-convoy", false, "skip auto-convoy creation")
-	cmd.Flags().BoolVar(&owned, "owned", false, "mark auto-convoy as owned (skip auto-close)")
-	cmd.Flags().StringVar(&onFormula, "on", "", "attach wisp from formula to bead before routing")
-	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "show what would be done without executing")
-	cmd.Flags().BoolVar(&noFormula, "no-formula", false, "suppress default formula (route raw bead)")
-	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "read bead text from stdin (first line = title, rest = description)")
-	cmd.Flags().StringVar(&scopeKind, "scope-kind", "", "logical workflow scope kind for graph.v2 launches")
-	cmd.Flags().StringVar(&scopeRef, "scope-ref", "", "logical workflow scope ref for graph.v2 launches")
+	configureSlingFlags(cmd, &flags)
+	return cmd
+}
+
+func validateSlingArgs(args []string, flags slingCommandFlags) error {
+	validators := [...]func([]string, slingCommandFlags) error{
+		validateSlingArgumentCount,
+		validateSlingConvoyFlags,
+		validateSlingMergeFlag,
+		validateSlingScopeFlags,
+	}
+	for _, validate := range validators {
+		if err := validate(args, flags); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSlingArgumentCount(args []string, flags slingCommandFlags) error {
+	if flags.fromStdin && len(args) != 1 {
+		return errors.New("gc sling: --stdin requires exactly 1 argument (target)")
+	}
+	if !flags.fromStdin && (len(args) < 1 || len(args) > 2) {
+		return errors.New("gc sling: requires 1 or 2 arguments: [target] <bead-or-formula>")
+	}
+	return nil
+}
+
+func validateSlingConvoyFlags(_ []string, flags slingCommandFlags) error {
+	if flags.owned && flags.noConvoy {
+		return errors.New("gc sling: --owned requires a convoy (cannot use with --no-convoy)")
+	}
+	return nil
+}
+
+func validateSlingMergeFlag(_ []string, flags slingCommandFlags) error {
+	if flags.merge != "" && flags.merge != "direct" && flags.merge != "mr" && flags.merge != "local" {
+		return errors.New("gc sling: --merge must be direct, mr, or local")
+	}
+	return nil
+}
+
+func validateSlingScopeFlags(_ []string, flags slingCommandFlags) error {
+	if (strings.TrimSpace(flags.scopeKind) == "") != (strings.TrimSpace(flags.scopeRef) == "") {
+		return errors.New("gc sling: --scope-kind and --scope-ref must be provided together")
+	}
+	if flags.scopeKind != "" && flags.scopeKind != "city" && flags.scopeKind != "rig" {
+		return errors.New("gc sling: --scope-kind must be city or rig")
+	}
+	return nil
+}
+
+func configureSlingFlags(cmd *cobra.Command, flags *slingCommandFlags) {
+	cmd.Flags().BoolVarP(&flags.formula, "formula", "f", false, "treat argument as formula name")
+	cmd.Flags().BoolVar(&flags.nudge, "nudge", false, "nudge target after routing")
+	cmd.Flags().BoolVar(&flags.force, "force", false, "suppress warnings, allow cross-rig routing, allow graph workflow replacement, and for direct bead routes dispatch even if the bead does not resolve in the local store")
+	cmd.Flags().StringVarP(&flags.title, "title", "t", "", "wisp root bead title (with --formula or --on)")
+	cmd.Flags().StringArrayVar(&flags.vars, "var", nil, "variable substitution for formula (key=value, repeatable)")
+	cmd.Flags().StringVar(&flags.merge, "merge", "", "merge strategy: direct, mr, or local")
+	cmd.Flags().BoolVar(&flags.noConvoy, "no-convoy", false, "skip auto-convoy creation")
+	cmd.Flags().BoolVar(&flags.owned, "owned", false, "mark auto-convoy as owned (skip auto-close)")
+	cmd.Flags().StringVar(&flags.onFormula, "on", "", "attach wisp from formula to bead before routing")
+	cmd.Flags().BoolVarP(&flags.dryRun, "dry-run", "n", false, "show what would be done without executing")
+	cmd.Flags().BoolVar(&flags.noFormula, "no-formula", false, "suppress default formula (route raw bead)")
+	cmd.Flags().BoolVar(&flags.fromStdin, "stdin", false, "read bead text from stdin (first line = title, rest = description)")
+	cmd.Flags().StringVar(&flags.scopeKind, "scope-kind", "", "logical workflow scope kind for graph.v2 launches")
+	cmd.Flags().StringVar(&flags.scopeRef, "scope-ref", "", "logical workflow scope ref for graph.v2 launches")
 	cmd.MarkFlagsMutuallyExclusive("formula", "on")
 	cmd.MarkFlagsMutuallyExclusive("no-formula", "formula")
 	cmd.MarkFlagsMutuallyExclusive("no-formula", "on")
 	cmd.MarkFlagsMutuallyExclusive("stdin", "formula")
 	_ = cmd.Flags().SetAnnotation("scope-kind", cobra.BashCompOneRequiredFlag, []string{"scope-ref"})
 	_ = cmd.Flags().SetAnnotation("scope-ref", cobra.BashCompOneRequiredFlag, []string{"scope-kind"})
-	return cmd
 }
 
 // slingOpts is an alias for sling.SlingOpts.
@@ -159,27 +202,19 @@ func shellSlingRunner(dir, command string, env map[string]string) (string, error
 }
 
 // cmdSling is the CLI entry point for gc sling.
-func cmdSling(args []string, isFormula, doNudge, force bool, title string, vars []string, merge string, noConvoy, owned bool, onFormula string, noFormula, fromStdin, dryRun bool, scopeKind, scopeRef string, stdout, stderr io.Writer) int {
-	// --stdin: read bead text from stdin early (before city resolution)
-	// so errors are reported immediately. First line = title, rest = description.
-	var stdinDescription string
-	var stdinTitle string
-	if fromStdin {
-		data, err := io.ReadAll(slingStdin())
-		if err != nil {
-			fmt.Fprintf(stderr, "gc sling: reading stdin: %v\n", err) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		content := strings.TrimRight(string(data), "\n")
-		if content == "" {
-			fmt.Fprintf(stderr, "gc sling: --stdin: no input received\n") //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		lines := strings.SplitN(content, "\n", 2)
-		stdinTitle = lines[0]
-		if len(lines) > 1 {
-			stdinDescription = strings.TrimSpace(lines[1])
-		}
+func cmdSling(request slingCommandRequest) int {
+	return runSlingCommand(request)
+}
+
+func runSlingCommand(request slingCommandRequest) int {
+	args := request.args
+	stdout := request.stdout
+	stderr := request.stderr
+
+	stdin, err := readSlingStdin(request.flags.fromStdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc sling: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 
 	cityPath, err := resolveCity()
@@ -196,40 +231,10 @@ func cmdSling(args []string, isFormula, doNudge, force bool, title string, vars 
 	applyFeatureFlags(cfg)
 	cityName := loadedCityName(cfg, cityPath)
 
-	var target, beadOrFormula string
-	switch {
-	case fromStdin:
-		target = args[0]
-		beadOrFormula = stdinTitle
-	case len(args) == 2:
-		target = args[0]
-		beadOrFormula = args[1]
-	default:
-		// 1-arg: bead ID only, resolve target from rig's default_sling_target.
-		beadOrFormula = args[0]
-		if isFormula {
-			fmt.Fprintf(stderr, "gc sling: --formula requires explicit target\n") //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if !canInferSlingDefaultTargetFromBead(cfg, beadOrFormula) {
-			fmt.Fprintf(stderr, "gc sling: inline text requires explicit target\n  usage: gc sling <target> %q\n", beadOrFormula) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		bp := sling.BeadPrefix(beadOrFormula)
-		if bp == "" {
-			fmt.Fprintf(stderr, "gc sling: cannot derive rig from bead %q (no prefix)\n", beadOrFormula) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		rig, found := findRigByPrefix(cfg, bp)
-		if !found {
-			fmt.Fprintf(stderr, "gc sling: no rig with prefix %q for bead %s\n", bp, beadOrFormula) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		if rig.DefaultSlingTarget == "" {
-			fmt.Fprintf(stderr, "gc sling: rig %q has no default_sling_target\n", rig.Name) //nolint:errcheck // best-effort stderr
-			return 1
-		}
-		target = rig.DefaultSlingTarget
+	target, beadOrFormula, err := resolveSlingTarget(args, request.flags.fromStdin, request.flags.formula, stdin.title, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc sling: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 
 	// Ensure rig paths are absolute before agent/rig context resolution.
@@ -244,8 +249,6 @@ func cmdSling(args []string, isFormula, doNudge, force bool, title string, vars 
 		return 1
 	}
 
-	sp := newSessionProvider()
-
 	storeDir, store, err := openSlingStoreForSource(cfg, cityPath, beadOrFormula, a)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc sling: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -254,90 +257,166 @@ func cmdSling(args []string, isFormula, doNudge, force bool, title string, vars 
 	storeRef := workflowStoreRefForDir(storeDir, cityPath, cityName, cfg)
 	storeEnv := slingStoreEnv(cfg, cityPath, storeDir)
 
-	// Inline text mode: if the argument doesn't look like a bead ID
-	// (and we're not in formula mode), create a task bead from the text.
-	// During dry-run, mark the text as preview-only instead of creating it.
-	inlineText := false
-	if !isFormula {
-		createInlineBead, previewInlineText := resolveInlineBeadAction(cfg, beadOrFormula, dryRun)
-		inlineText = previewInlineText
-		if createInlineBead {
-			created, err := store.Create(beads.Bead{Title: beadOrFormula, Description: stdinDescription, Type: "task"})
-			if err != nil {
-				fmt.Fprintf(stderr, "gc sling: creating bead: %v\n", err) //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			fmt.Fprintf(stdout, "Created %s — %q\n", created.ID, beadOrFormula) //nolint:errcheck // best-effort stdout
-			beadOrFormula = created.ID
-		}
+	beadOrFormula, inlineText, err := prepareSlingBead(
+		cfg, store, beadOrFormula, stdin.description, request.flags.formula, request.flags.dryRun, stdout,
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc sling: %v\n", err) //nolint:errcheck // best-effort stderr
+		return 1
 	}
 
-	opts := slingOpts{
-		Target:        a,
-		BeadOrFormula: beadOrFormula,
-		IsFormula:     isFormula,
-		OnFormula:     onFormula,
-		NoFormula:     noFormula,
-		Title:         title,
-		Vars:          vars,
-		Merge:         merge,
-		NoConvoy:      noConvoy,
-		Owned:         owned,
-		Nudge:         doNudge,
-		Force:         force,
-		DryRun:        dryRun,
-		InlineText:    inlineText,
-		ScopeKind:     scopeKind,
-		ScopeRef:      scopeRef,
-	}
-	runner := SlingRunner(shellSlingRunner)
-	if len(storeEnv) > 0 {
-		pinnedEnv := maps.Clone(storeEnv)
-		runner = func(dir, command string, env map[string]string) (string, error) {
-			merged := maps.Clone(pinnedEnv)
-			for k, v := range env {
-				merged[k] = v
-			}
-			return shellSlingRunner(dir, command, merged)
-		}
-	}
-	deps := slingDeps{
-		CityName: cityName,
-		CityPath: cityPath,
-		Cfg:      cfg,
-		SP:       sp,
-		Runner:   runner,
-		Store:    store,
-		StoreRef: storeRef,
-		SourceWorkflowStores: func() ([]sling.SourceWorkflowStore, error) {
-			stores, skips, err := openSourceWorkflowStores(cfg, cityPath, "")
-			if err != nil {
-				return nil, err
-			}
-			if len(skips) > 0 {
-				// The sling callback cannot push into SlingResult from
-				// this depth, but stderr is the only channel operators
-				// look at; silence here means singleton coverage can
-				// degrade without any breadcrumb.
-				fmt.Fprintln(stderr, "warning:", formatSourceWorkflowStoreSkips(skips)) //nolint:errcheck
-			}
-			out := make([]sling.SourceWorkflowStore, 0, len(stores))
-			for _, storeView := range stores {
-				out = append(out, sling.SourceWorkflowStore{
-					Store:    storeView.store,
-					StoreRef: workflowStoreRefForDir(storeView.path, cityPath, cityName, cfg),
-				})
-			}
-			return out, nil
-		},
-		Stderr: stderr,
-	}
-
+	opts := slingOptsFromCommand(request.flags, a, beadOrFormula, inlineText)
+	deps := buildSlingCommandDeps(cityName, cityPath, cfg, store, storeRef, storeEnv, stderr)
 	return doSlingBatch(opts, deps, store, stdout, stderr)
 }
 
+type slingStdinInput struct {
+	title       string
+	description string
+}
+
+func readSlingStdin(fromStdin bool) (slingStdinInput, error) {
+	if !fromStdin {
+		return slingStdinInput{}, nil
+	}
+	data, err := io.ReadAll(slingStdin())
+	if err != nil {
+		return slingStdinInput{}, fmt.Errorf("reading stdin: %w", err)
+	}
+	content := strings.TrimRight(string(data), "\n")
+	if content == "" {
+		return slingStdinInput{}, errors.New("--stdin: no input received")
+	}
+	lines := strings.SplitN(content, "\n", 2)
+	input := slingStdinInput{title: lines[0]}
+	if len(lines) > 1 {
+		input.description = strings.TrimSpace(lines[1])
+	}
+	return input, nil
+}
+
+func resolveSlingTarget(args []string, fromStdin, isFormula bool, stdinTitle string, cfg *config.City) (string, string, error) {
+	if fromStdin {
+		return args[0], stdinTitle, nil
+	}
+	if len(args) == 2 {
+		return args[0], args[1], nil
+	}
+	return inferSlingTarget(cfg, args[0], isFormula)
+}
+
+func inferSlingTarget(cfg *config.City, beadOrFormula string, isFormula bool) (string, string, error) {
+	if isFormula {
+		return "", "", errors.New("--formula requires explicit target")
+	}
+	if !canInferSlingDefaultTargetFromBead(cfg, beadOrFormula) {
+		return "", "", fmt.Errorf("inline text requires explicit target\n  usage: gc sling <target> %q", beadOrFormula)
+	}
+	bp := sling.BeadPrefix(beadOrFormula)
+	if bp == "" {
+		return "", "", fmt.Errorf("cannot derive rig from bead %q (no prefix)", beadOrFormula)
+	}
+	rig, found := findRigByPrefix(cfg, bp)
+	if !found {
+		return "", "", fmt.Errorf("no rig with prefix %q for bead %s", bp, beadOrFormula)
+	}
+	if rig.DefaultSlingTarget == "" {
+		return "", "", fmt.Errorf("rig %q has no default_sling_target", rig.Name)
+	}
+	return rig.DefaultSlingTarget, beadOrFormula, nil
+}
+
+func prepareSlingBead(cfg *config.City, store beads.Store, beadOrFormula, stdinDescription string, isFormula, dryRun bool, stdout io.Writer) (string, bool, error) {
+	if isFormula {
+		return beadOrFormula, false, nil
+	}
+	createInlineBead, previewInlineText := resolveInlineBeadAction(cfg, beadOrFormula, dryRun)
+	if !createInlineBead {
+		return beadOrFormula, previewInlineText, nil
+	}
+	created, err := store.Create(beads.Bead{Title: beadOrFormula, Description: stdinDescription, Type: "task"})
+	if err != nil {
+		return "", false, fmt.Errorf("creating bead: %w", err)
+	}
+	fmt.Fprintf(stdout, "Created %s — %q\n", created.ID, beadOrFormula) //nolint:errcheck // best-effort stdout
+	return created.ID, previewInlineText, nil
+}
+
+func slingOptsFromCommand(flags slingCommandFlags, a config.Agent, beadOrFormula string, inlineText bool) slingOpts {
+	return slingOpts{
+		Target:        a,
+		BeadOrFormula: beadOrFormula,
+		IsFormula:     flags.formula,
+		OnFormula:     flags.onFormula,
+		NoFormula:     flags.noFormula,
+		Title:         flags.title,
+		Vars:          flags.vars,
+		Merge:         flags.merge,
+		NoConvoy:      flags.noConvoy,
+		Owned:         flags.owned,
+		Nudge:         flags.nudge,
+		Force:         flags.force,
+		DryRun:        flags.dryRun,
+		SlingRouteContext: sling.SlingRouteContext{
+			InlineText: inlineText,
+			ScopeKind:  flags.scopeKind,
+			ScopeRef:   flags.scopeRef,
+		},
+	}
+}
+
+func buildSlingCommandDeps(cityName, cityPath string, cfg *config.City, store beads.Store, storeRef string, storeEnv map[string]string, stderr io.Writer) slingDeps {
+	return slingDeps{
+		CityName:             cityName,
+		CityPath:             cityPath,
+		Cfg:                  cfg,
+		SP:                   newSessionProvider(),
+		Runner:               slingRunnerWithEnv(storeEnv),
+		Store:                store,
+		StoreRef:             storeRef,
+		SourceWorkflowStores: sourceWorkflowStoresForSling(cfg, cityPath, cityName, stderr),
+		Stderr:               stderr,
+	}
+}
+
+func slingRunnerWithEnv(storeEnv map[string]string) SlingRunner {
+	if len(storeEnv) == 0 {
+		return SlingRunner(shellSlingRunner)
+	}
+	pinnedEnv := maps.Clone(storeEnv)
+	return func(dir, command string, env map[string]string) (string, error) {
+		merged := maps.Clone(pinnedEnv)
+		for k, v := range env {
+			merged[k] = v
+		}
+		return shellSlingRunner(dir, command, merged)
+	}
+}
+
+func sourceWorkflowStoresForSling(cfg *config.City, cityPath, cityName string, stderr io.Writer) func() ([]sling.SourceWorkflowStore, error) {
+	return func() ([]sling.SourceWorkflowStore, error) {
+		stores, skips, err := openSourceWorkflowStores(cfg, cityPath, "")
+		if err != nil {
+			return nil, err
+		}
+		if len(skips) > 0 {
+			// The sling callback cannot push into SlingResult from this depth,
+			// but stderr is the only channel operators look at.
+			fmt.Fprintln(stderr, "warning:", formatSourceWorkflowStoreSkips(skips)) //nolint:errcheck
+		}
+		out := make([]sling.SourceWorkflowStore, 0, len(stores))
+		for _, storeView := range stores {
+			out = append(out, sling.SourceWorkflowStore{
+				Store:    storeView.store,
+				StoreRef: workflowStoreRefForDir(storeView.path, cityPath, cityName, cfg),
+			})
+		}
+		return out, nil
+	}
+}
+
 func loadSlingCityConfig(cityPath string) (*config.City, *config.Provenance, error) {
-	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles...)
+	return loadCityConfigWithBuiltinPacks(cityPath, extraConfigFiles.Slice()...)
 }
 
 func slingStoreEnv(cfg *config.City, cityPath, storeDir string) map[string]string {
@@ -532,29 +611,41 @@ func printSlingResult(result sling.SlingResult, stdout, _ io.Writer) {
 	if result.DryRun {
 		return // dry-run display handled by dryRunSingle/dryRunBatch
 	}
+	printSlingResultMessages(result, stdout)
+}
 
-	// Messages (stdout).
+func printSlingResultMessages(result sling.SlingResult, stdout io.Writer) {
 	if result.ConvoyID != "" {
 		fmt.Fprintf(stdout, "Auto-convoy %s\n", result.ConvoyID) //nolint:errcheck
 	}
 	if result.WispRootID != "" && result.WorkflowID == "" {
-		if result.FormulaName != "" {
-			fmt.Fprintf(stdout, "Attached wisp %s (formula %q) to %s\n", result.WispRootID, result.FormulaName, result.BeadID) //nolint:errcheck
-		} else {
-			fmt.Fprintf(stdout, "Attached wisp %s to %s\n", result.WispRootID, result.BeadID) //nolint:errcheck
-		}
+		printSlingWispResult(result, stdout)
 	}
 	if result.WorkflowID != "" {
-		switch result.Method {
-		case "on-formula", "default-on-formula":
-			fmt.Fprintf(stdout, "Attached workflow %s (formula %q) to %s\n", result.WorkflowID, result.FormulaName, result.BeadID) //nolint:errcheck
-		default:
-			fmt.Fprintf(stdout, "Started workflow %s (formula %q) → %s\n", result.WorkflowID, result.FormulaName, result.Target) //nolint:errcheck
-		}
+		printSlingWorkflowResult(result, stdout)
 		return
 	}
+	printSlingStandardResult(result, stdout)
+}
 
-	// Standard sling confirmation.
+func printSlingWispResult(result sling.SlingResult, stdout io.Writer) {
+	if result.FormulaName != "" {
+		fmt.Fprintf(stdout, "Attached wisp %s (formula %q) to %s\n", result.WispRootID, result.FormulaName, result.BeadID) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(stdout, "Attached wisp %s to %s\n", result.WispRootID, result.BeadID) //nolint:errcheck
+}
+
+func printSlingWorkflowResult(result sling.SlingResult, stdout io.Writer) {
+	switch result.Method {
+	case "on-formula", "default-on-formula":
+		fmt.Fprintf(stdout, "Attached workflow %s (formula %q) to %s\n", result.WorkflowID, result.FormulaName, result.BeadID) //nolint:errcheck
+	default:
+		fmt.Fprintf(stdout, "Started workflow %s (formula %q) → %s\n", result.WorkflowID, result.FormulaName, result.Target) //nolint:errcheck
+	}
+}
+
+func printSlingStandardResult(result sling.SlingResult, stdout io.Writer) {
 	switch result.Method {
 	case "formula":
 		fmt.Fprintf(stdout, "Slung formula %q (wisp root %s) → %s\n", result.FormulaName, result.BeadID, result.Target) //nolint:errcheck
@@ -569,7 +660,18 @@ func printSlingResult(result sling.SlingResult, stdout, _ io.Writer) {
 
 // printBatchSlingResult formats a batch SlingResult for CLI display.
 func printBatchSlingResult(result sling.SlingResult, stdout, stderr io.Writer) {
-	// Warnings.
+	printBatchSlingWarnings(result, stderr)
+	if result.DryRun {
+		return
+	}
+	printBatchSlingHeader(result, stdout)
+	for _, child := range result.Children {
+		printBatchSlingChild(result, child, stdout, stderr)
+	}
+	printBatchSlingSummary(result, stdout)
+}
+
+func printBatchSlingWarnings(result sling.SlingResult, stderr io.Writer) {
 	for _, w := range result.BeadWarnings {
 		fmt.Fprintln(stderr, w) //nolint:errcheck
 	}
@@ -579,47 +681,52 @@ func printBatchSlingResult(result sling.SlingResult, stdout, stderr io.Writer) {
 	for _, e := range result.MetadataErrors {
 		fmt.Fprintf(stderr, "gc sling: %s\n", e) //nolint:errcheck
 	}
+}
 
-	if result.DryRun {
-		return
-	}
-
-	// Container expansion header.
+func printBatchSlingHeader(result sling.SlingResult, stdout io.Writer) {
 	ctype := result.ContainerType
 	if ctype == "" {
 		ctype = "container"
 	}
 	fmt.Fprintf(stdout, "Expanding %s %s (%d children, %d open)\n", ctype, result.BeadID, result.Total, result.Total-result.Skipped) //nolint:errcheck
+}
 
-	// Per-child results.
-	for _, child := range result.Children {
-		switch {
-		case child.Skipped:
-			if child.Status != "" {
-				fmt.Fprintf(stdout, "  Skipped %s (status: %s)\n", child.BeadID, child.Status) //nolint:errcheck
-			} else {
-				fmt.Fprintf(stdout, "  Skipped %s — already routed to %s\n", child.BeadID, result.Target) //nolint:errcheck
-			}
-		case child.Failed:
-			fmt.Fprintf(stderr, "  Failed %s: %s\n", child.BeadID, child.FailReason) //nolint:errcheck
-		case child.Routed:
-			switch {
-			case child.WorkflowID != "":
-				fmt.Fprintf(stdout, "  Attached workflow %s (formula %q) to %s\n", child.WorkflowID, child.FormulaName, child.BeadID) //nolint:errcheck
-			case child.WispRootID != "":
-				label := "formula"
-				if result.Method == "batch-default-on" {
-					label = "default formula"
-				}
-				fmt.Fprintf(stdout, "  Attached wisp %s (%s %q) → %s\n", child.WispRootID, label, child.FormulaName, child.BeadID) //nolint:errcheck
-			}
-			if child.WorkflowID == "" {
-				fmt.Fprintf(stdout, "  Slung %s → %s\n", child.BeadID, result.Target) //nolint:errcheck
-			}
-		}
+func printBatchSlingChild(result sling.SlingResult, child sling.SlingChildResult, stdout, stderr io.Writer) {
+	switch {
+	case child.Skipped:
+		printBatchSlingSkipped(result, child, stdout)
+	case child.Failed:
+		fmt.Fprintf(stderr, "  Failed %s: %s\n", child.BeadID, child.FailReason) //nolint:errcheck
+	case child.Routed:
+		printBatchSlingRouted(result, child, stdout)
 	}
+}
 
-	// Summary.
+func printBatchSlingSkipped(result sling.SlingResult, child sling.SlingChildResult, stdout io.Writer) {
+	if child.Status != "" {
+		fmt.Fprintf(stdout, "  Skipped %s (status: %s)\n", child.BeadID, child.Status) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(stdout, "  Skipped %s — already routed to %s\n", child.BeadID, result.Target) //nolint:errcheck
+}
+
+func printBatchSlingRouted(result sling.SlingResult, child sling.SlingChildResult, stdout io.Writer) {
+	switch {
+	case child.WorkflowID != "":
+		fmt.Fprintf(stdout, "  Attached workflow %s (formula %q) to %s\n", child.WorkflowID, child.FormulaName, child.BeadID) //nolint:errcheck
+	case child.WispRootID != "":
+		label := "formula"
+		if result.Method == "batch-default-on" {
+			label = "default formula"
+		}
+		fmt.Fprintf(stdout, "  Attached wisp %s (%s %q) → %s\n", child.WispRootID, label, child.FormulaName, child.BeadID) //nolint:errcheck
+	}
+	if child.WorkflowID == "" {
+		fmt.Fprintf(stdout, "  Slung %s → %s\n", child.BeadID, result.Target) //nolint:errcheck
+	}
+}
+
+func printBatchSlingSummary(result sling.SlingResult, stdout io.Writer) {
 	summary := fmt.Sprintf("Slung %d/%d children of %s → %s", result.Routed, result.Total, result.BeadID, result.Target)
 	if result.IdempotentCt > 0 {
 		summary += fmt.Sprintf(" (%d already routed)", result.IdempotentCt)
@@ -637,9 +744,7 @@ func doSling(opts slingOpts, deps slingDeps, querier BeadQuerier, stdout, stderr
 	}
 	_ = context.Background() // ctx available for future intent API use
 
-	// Validate scope requires a formula.
-	if opts.ScopeKind != "" && !opts.IsFormula && opts.OnFormula == "" &&
-		(opts.NoFormula || opts.Target.EffectiveDefaultSlingFormula() == "") {
+	if !validSlingScope(opts) {
 		fmt.Fprintln(stderr, "--scope-kind/--scope-ref require a formula-backed workflow launch") //nolint:errcheck
 		return 1
 	}
@@ -653,21 +758,33 @@ func doSling(opts slingOpts, deps slingDeps, querier BeadQuerier, stdout, stderr
 	// even when the operation fails -- they provide context for the error.
 	printSlingWarnings(result, stderr)
 	if err != nil {
-		var conflictErr *sourceworkflow.ConflictError
-		if errors.As(err, &conflictErr) {
-			printSourceWorkflowConflict(stderr, conflictErr, deps.StoreRef)
-			return 3
-		}
-		var missingBeadErr *sling.MissingBeadError
-		if errors.As(err, &missingBeadErr) {
-			printMissingBeadError(stderr, missingBeadErr, missingBeadForceApplies(opts))
-			return 1
-		}
-		fmt.Fprintln(stderr, err) //nolint:errcheck
-		return 1
+		return printSlingError(err, opts, deps.StoreRef, stderr)
 	}
 	printSlingResult(result, stdout, stderr)
-	// Dry-run: display the CLI preview using the domain result.
+	return finishSling(result, opts, deps, querier, stdout, stderr)
+}
+
+func validSlingScope(opts slingOpts) bool {
+	return opts.ScopeKind == "" || opts.IsFormula || opts.OnFormula != "" ||
+		(!opts.NoFormula && opts.Target.EffectiveDefaultSlingFormula() != "")
+}
+
+func printSlingError(err error, opts slingOpts, storeRef string, stderr io.Writer) int {
+	var conflictErr *sourceworkflow.ConflictError
+	if errors.As(err, &conflictErr) {
+		printSourceWorkflowConflict(stderr, conflictErr, storeRef)
+		return 3
+	}
+	var missingBeadErr *sling.MissingBeadError
+	if errors.As(err, &missingBeadErr) {
+		printMissingBeadError(stderr, missingBeadErr, missingBeadForceApplies(opts))
+		return 1
+	}
+	fmt.Fprintln(stderr, err) //nolint:errcheck
+	return 1
+}
+
+func finishSling(result sling.SlingResult, opts slingOpts, deps slingDeps, querier BeadQuerier, stdout, stderr io.Writer) int {
 	if result.DryRun {
 		return dryRunSingle(opts, deps, querier, stdout, stderr)
 	}
@@ -687,84 +804,91 @@ func doSlingBatch(opts slingOpts, deps slingDeps, querier BeadChildQuerier, stdo
 	}
 	_ = context.Background() // ctx available for future intent API use
 
-	// For formula/on-formula batch, delegate to the old DoSlingBatch
-	// which handles per-child formula attachment internally.
-	// ExpandConvoy is for plain bead routing of convoy children.
-	var result sling.SlingResult
-	var err error
-	if opts.IsFormula || opts.OnFormula != "" || (!opts.NoFormula && opts.Target.EffectiveDefaultSlingFormula() != "") {
-		// Formula paths need per-child wisp attachment -- use legacy API.
-		result, err = sling.DoSlingBatch(opts, deps, querier)
-	} else {
-		result, err = sl.ExpandConvoy(context.Background(), opts.BeadOrFormula, opts.Target, sling.RouteOpts{
-			Merge:      opts.Merge,
-			NoConvoy:   opts.NoConvoy,
-			Owned:      opts.Owned,
-			Nudge:      opts.Nudge,
-			Force:      opts.Force,
-			SkipPoke:   opts.SkipPoke,
-			DryRun:     opts.DryRun,
-			InlineText: opts.InlineText,
-		}, querier)
-	}
+	result, err := runSlingBatch(sl, opts, deps, querier)
 	// Print warnings before error check so they're visible on failure.
 	printSlingWarnings(result, stderr)
 	// Always print results when we have children (partial failures
 	// should still show per-child status).
+	printSlingBatchResult(result, err, stdout, stderr)
+	if err != nil {
+		return printSlingBatchError(err, opts, deps.StoreRef, result, stderr)
+	}
+	return finishSlingBatch(result, opts, deps, querier, stdout, stderr)
+}
+
+func runSlingBatch(sl *sling.Sling, opts slingOpts, deps slingDeps, querier BeadChildQuerier) (sling.SlingResult, error) {
+	if opts.IsFormula || opts.OnFormula != "" || (!opts.NoFormula && opts.Target.EffectiveDefaultSlingFormula() != "") {
+		return sling.DoSlingBatch(opts, deps, querier)
+	}
+	return sl.ExpandConvoy(context.Background(), opts.BeadOrFormula, opts.Target, sling.RouteOpts{
+		Merge: opts.Merge, NoConvoy: opts.NoConvoy, Owned: opts.Owned, Nudge: opts.Nudge,
+		Force: opts.Force, SkipPoke: opts.SkipPoke, DryRun: opts.DryRun, InlineText: opts.InlineText,
+	}, querier)
+}
+
+func printSlingBatchResult(result sling.SlingResult, err error, stdout, stderr io.Writer) {
 	if len(result.Children) > 0 {
 		printBatchSlingResult(result, stdout, stderr)
-	} else if err == nil {
+		return
+	}
+	if err == nil {
 		printSlingResult(result, stdout, stderr)
 	}
-	if err != nil {
-		// Batch can surface multiple typed conflicts (one per conflicted
-		// child) via errors.Join. Walking the tree renders a cleanup
-		// hint per affected source bead so a user with N conflicting
-		// children sees N cleanup commands instead of a single hint
-		// misattributed to the first child.
-		if printed := printSourceWorkflowConflicts(stderr, err, deps.StoreRef); printed > 0 {
-			return 3
-		}
-		var missingBeadErr *sling.MissingBeadError
-		if errors.As(err, &missingBeadErr) {
-			printMissingBeadError(stderr, missingBeadErr, missingBeadForceApplies(opts))
-			return 1
-		}
-		// In batch mode, per-child FailReasons have already been rendered
-		// by printBatchSlingResult above. The error returned from
-		// DoSlingBatch is an errors.Join of a "N/M children failed"
-		// summary plus each child's typed error (kept for errors.As),
-		// so printing it verbatim duplicates every child line. Summarize
-		// instead when we have per-child detail.
-		if len(result.Children) > 0 {
-			fmt.Fprintf(stderr, "%d/%d children failed\n", result.Failed, result.Failed+result.Routed+result.IdempotentCt) //nolint:errcheck
-		} else {
-			fmt.Fprintln(stderr, err) //nolint:errcheck
-		}
+}
+
+func printSlingBatchError(err error, opts slingOpts, storeRef string, result sling.SlingResult, stderr io.Writer) int {
+	// Batch can surface multiple typed conflicts (one per conflicted child)
+	// via errors.Join. Render a cleanup hint for every affected source bead.
+	if printed := printSourceWorkflowConflicts(stderr, err, storeRef); printed > 0 {
+		return 3
+	}
+	var missingBeadErr *sling.MissingBeadError
+	if errors.As(err, &missingBeadErr) {
+		printMissingBeadError(stderr, missingBeadErr, missingBeadForceApplies(opts))
 		return 1
 	}
-	if result.DryRun {
-		// For batch dry-run, look up the container bead for display.
-		if querier != nil {
-			if b, getErr := querier.Get(opts.BeadOrFormula); getErr == nil {
-				children, _ := querier.List(beads.ListQuery{
-					ParentID: b.ID, IncludeClosed: true, Sort: beads.SortCreatedAsc,
-				})
-				var open []beads.Bead
-				for _, c := range children {
-					if c.Status == "open" {
-						open = append(open, c)
-					}
-				}
-				return dryRunBatch(opts, deps, stdout, stderr, b, children, open, querier)
-			}
+	if len(result.Children) > 0 {
+		fmt.Fprintf(stderr, "%d/%d children failed\n", result.Failed, result.Failed+result.Routed+result.IdempotentCt) //nolint:errcheck
+	} else {
+		fmt.Fprintln(stderr, err) //nolint:errcheck
+	}
+	return 1
+}
+
+func finishSlingBatch(result sling.SlingResult, opts slingOpts, deps slingDeps, querier BeadChildQuerier, stdout, stderr io.Writer) int {
+	if !result.DryRun {
+		if result.NudgeAgent != nil {
+			doSlingNudge(result.NudgeAgent, deps.CityName, deps.CityPath, deps.Cfg, deps.SP, deps.Store, stdout, stderr)
 		}
-		return dryRunSingle(opts, deps, querier, stdout, stderr)
+		return 0
 	}
-	if result.NudgeAgent != nil {
-		doSlingNudge(result.NudgeAgent, deps.CityName, deps.CityPath, deps.Cfg, deps.SP, deps.Store, stdout, stderr)
+	if b, ok := batchContainerBead(opts, querier); ok {
+		children, _ := querier.List(beads.ListQuery{ParentID: b.ID, IncludeClosed: true, Sort: beads.SortCreatedAsc})
+		open := openBatchChildren(children)
+		return dryRunBatch(opts, deps, stdout, stderr, b, children, open, querier)
 	}
-	return 0
+	return dryRunSingle(opts, deps, querier, stdout, stderr)
+}
+
+func batchContainerBead(opts slingOpts, querier BeadChildQuerier) (beads.Bead, bool) {
+	if querier == nil {
+		return beads.Bead{}, false
+	}
+	b, err := querier.Get(opts.BeadOrFormula)
+	if err != nil {
+		return beads.Bead{}, false
+	}
+	return b, true
+}
+
+func openBatchChildren(children []beads.Bead) []beads.Bead {
+	var open []beads.Bead
+	for _, child := range children {
+		if child.Status == "open" {
+			open = append(open, child)
+		}
+	}
+	return open
 }
 
 func printMissingBeadError(stderr io.Writer, err *sling.MissingBeadError, allowForce bool) {
@@ -985,6 +1109,37 @@ func decorateGraphWorkflowRecipe(recipe *formula.Recipe, routeVars map[string]st
 	if err != nil {
 		return err
 	}
+	stepByID, stepAlias := graphRecipeStepIndex(recipe)
+	ctx := graphWorkflowDecorationContext{
+		routeVars: routeVars, routedTo: routedTo, defaultRoute: defaultRoute,
+		routingRigContext: routingRigContext, store: store, cityName: cityName,
+		cityPath: cityPath, cfg: cfg, controlRoute: controlRoute,
+		stepByID: stepByID, stepAlias: stepAlias,
+		depsByStep:   graphRecipeDependencies(recipe),
+		bindingCache: make(map[string]graphRouteBinding, len(recipe.Steps)),
+		resolving:    make(map[string]bool, len(recipe.Steps)),
+	}
+	return ctx.decorate(recipe)
+}
+
+type graphWorkflowDecorationContext struct {
+	routeVars         map[string]string
+	routedTo          string
+	defaultRoute      graphRouteBinding
+	routingRigContext string
+	store             beads.Store
+	cityName          string
+	cityPath          string
+	cfg               *config.City
+	controlRoute      graphRouteBinding
+	stepByID          map[string]*formula.RecipeStep
+	stepAlias         map[string]string
+	depsByStep        map[string][]string
+	bindingCache      map[string]graphRouteBinding
+	resolving         map[string]bool
+}
+
+func graphRecipeStepIndex(recipe *formula.Recipe) (map[string]*formula.RecipeStep, map[string]string) {
 	stepByID := make(map[string]*formula.RecipeStep, len(recipe.Steps))
 	stepAlias := make(map[string]string, len(recipe.Steps))
 	for i := range recipe.Steps {
@@ -993,6 +1148,10 @@ func decorateGraphWorkflowRecipe(recipe *formula.Recipe, routeVars map[string]st
 			stepAlias[short] = recipe.Steps[i].ID
 		}
 	}
+	return stepByID, stepAlias
+}
+
+func graphRecipeDependencies(recipe *formula.Recipe) map[string][]string {
 	depsByStep := make(map[string][]string, len(recipe.Deps))
 	for _, dep := range recipe.Deps {
 		if dep.Type != "blocks" && dep.Type != "waits-for" && dep.Type != "conditional-blocks" {
@@ -1000,32 +1159,45 @@ func decorateGraphWorkflowRecipe(recipe *formula.Recipe, routeVars map[string]st
 		}
 		depsByStep[dep.StepID] = append(depsByStep[dep.StepID], dep.DependsOnID)
 	}
-	bindingCache := make(map[string]graphRouteBinding, len(recipe.Steps))
-	resolving := make(map[string]bool, len(recipe.Steps))
+	return depsByStep
+}
+
+func (ctx *graphWorkflowDecorationContext) decorate(recipe *formula.Recipe) error {
 	for i := range recipe.Steps {
-		step := &recipe.Steps[i]
-		if step.Metadata == nil {
-			step.Metadata = make(map[string]string)
-		} else {
-			step.Metadata = maps.Clone(step.Metadata)
-		}
-		if step.IsRoot {
-			step.Metadata["gc.run_target"] = routedTo
-			continue
-		}
-		if sling.IsWorkflowTopologyKind(step.Metadata["gc.kind"]) {
-			continue
-		}
-		binding, err := resolveGraphStepBindingWithVars(step.ID, stepByID, stepAlias, depsByStep, bindingCache, resolving, routeVars, defaultRoute, routingRigContext, store, cityName, cityPath, cfg)
-		if err != nil {
+		if err := ctx.decorateStep(&recipe.Steps[i]); err != nil {
 			return err
 		}
-		if isControlDispatcherKind(step.Metadata["gc.kind"]) {
-			assignGraphStepRoute(step, binding, &controlRoute)
-			continue
-		}
-		assignGraphStepRoute(step, binding, nil)
 	}
+	return nil
+}
+
+func (ctx *graphWorkflowDecorationContext) decorateStep(step *formula.RecipeStep) error {
+	if step.Metadata == nil {
+		step.Metadata = make(map[string]string)
+	} else {
+		step.Metadata = maps.Clone(step.Metadata)
+	}
+	if step.IsRoot {
+		step.Metadata["gc.run_target"] = ctx.routedTo
+		return nil
+	}
+	if sling.IsWorkflowTopologyKind(step.Metadata["gc.kind"]) {
+		return nil
+	}
+	binding, err := resolveGraphStepBinding(graphBindingRequest{
+		stepID: step.ID, stepByID: ctx.stepByID, stepAlias: ctx.stepAlias,
+		depsByStep: ctx.depsByStep, cache: ctx.bindingCache, resolving: ctx.resolving,
+		routeVars: ctx.routeVars, fallback: ctx.defaultRoute, rigContext: ctx.routingRigContext,
+		store: ctx.store, cityName: ctx.cityName, cityPath: ctx.cityPath, cfg: ctx.cfg,
+	})
+	if err != nil {
+		return err
+	}
+	if isControlDispatcherKind(step.Metadata["gc.kind"]) {
+		assignGraphStepRoute(step, binding, &ctx.controlRoute)
+		return nil
+	}
+	assignGraphStepRoute(step, binding, nil)
 	return nil
 }
 
@@ -1062,138 +1234,189 @@ type graphStepTarget struct {
 	fromAssignee bool
 }
 
-func resolveGraphStepBinding(stepID string, stepByID map[string]*formula.RecipeStep, stepAlias map[string]string, depsByStep map[string][]string, cache map[string]graphRouteBinding, resolving map[string]bool, fallback graphRouteBinding, rigContext string, store beads.Store, cityName, cityPath string, cfg *config.City) (graphRouteBinding, error) {
-	return resolveGraphStepBindingWithVars(stepID, stepByID, stepAlias, depsByStep, cache, resolving, nil, fallback, rigContext, store, cityName, cityPath, cfg)
+type graphBindingRequest struct {
+	stepID     string
+	stepByID   map[string]*formula.RecipeStep
+	stepAlias  map[string]string
+	depsByStep map[string][]string
+	cache      map[string]graphRouteBinding
+	resolving  map[string]bool
+	routeVars  map[string]string
+	fallback   graphRouteBinding
+	rigContext string
+	store      beads.Store
+	cityName   string
+	cityPath   string
+	cfg        *config.City
 }
 
-func resolveGraphStepBindingWithVars(stepID string, stepByID map[string]*formula.RecipeStep, stepAlias map[string]string, depsByStep map[string][]string, cache map[string]graphRouteBinding, resolving map[string]bool, routeVars map[string]string, fallback graphRouteBinding, rigContext string, store beads.Store, cityName, cityPath string, cfg *config.City) (graphRouteBinding, error) {
-	if aliased, ok := stepAlias[stepID]; ok {
+type graphBindingResolver struct {
+	graphBindingRequest
+}
+
+func resolveGraphStepBinding(req graphBindingRequest) (graphRouteBinding, error) {
+	resolver := graphBindingResolver{graphBindingRequest: req}
+	return resolver.resolve(req.stepID)
+}
+
+func (r *graphBindingResolver) resolve(stepID string) (graphRouteBinding, error) {
+	if aliased, ok := r.stepAlias[stepID]; ok {
 		stepID = aliased
 	}
-	if binding, ok := cache[stepID]; ok {
+	if binding, ok := r.cache[stepID]; ok {
 		return binding, nil
 	}
-	if resolving[stepID] {
+	if r.resolving[stepID] {
 		return graphRouteBinding{}, fmt.Errorf("graph.v2 routing cycle while resolving %s", stepID)
 	}
-	step := stepByID[stepID]
+	step := r.stepByID[stepID]
 	if step == nil {
-		return fallback, nil
+		return r.fallback, nil
 	}
-	resolving[stepID] = true
-	defer delete(resolving, stepID)
+	r.resolving[stepID] = true
+	defer delete(r.resolving, stepID)
 
-	target := graphStepRouteTarget(step, routeVars)
+	target := graphStepRouteTarget(step, r.routeVars)
 	if target.value == "" {
-		switch step.Metadata["gc.kind"] {
-		case "scope-check":
-			controlTarget := strings.TrimSpace(step.Metadata["gc.control_for"])
-			if controlTarget != "" {
-				binding, err := resolveGraphStepBindingWithVars(controlTarget, stepByID, stepAlias, depsByStep, cache, resolving, routeVars, fallback, rigContext, store, cityName, cityPath, cfg)
-				if err != nil {
-					return graphRouteBinding{}, err
-				}
-				cache[stepID] = binding
-				return binding, nil
-			}
-		case "fanout":
-			controlTarget := strings.TrimSpace(step.Metadata["gc.control_for"])
-			if controlTarget != "" {
-				binding, err := resolveGraphStepBindingWithVars(controlTarget, stepByID, stepAlias, depsByStep, cache, resolving, routeVars, fallback, rigContext, store, cityName, cityPath, cfg)
-				if err != nil {
-					return graphRouteBinding{}, err
-				}
-				cache[stepID] = binding
-				return binding, nil
-			}
-		case "workflow-finalize":
-			cache[stepID] = fallback
-			return fallback, nil
-		case "retry-eval":
-			var subjectID string
-			for _, depID := range depsByStep[step.ID] {
-				depStep := stepByID[depID]
-				if depStep == nil {
-					continue
-				}
-				switch depStep.Metadata["gc.kind"] {
-				case "retry-run", "run":
-					subjectID = depID
-				}
-				if subjectID != "" {
-					break
-				}
-			}
-			if subjectID == "" && len(depsByStep[step.ID]) > 0 {
-				subjectID = depsByStep[step.ID][0]
-			}
-			if subjectID != "" {
-				binding, err := resolveGraphStepBindingWithVars(subjectID, stepByID, stepAlias, depsByStep, cache, resolving, routeVars, fallback, rigContext, store, cityName, cityPath, cfg)
-				if err != nil {
-					return graphRouteBinding{}, err
-				}
-				cache[stepID] = binding
-				return binding, nil
-			}
-		case "check":
-			var resolved graphRouteBinding
-			found := false
-			for _, depID := range depsByStep[step.ID] {
-				if depID == "" {
-					continue
-				}
-				binding, err := resolveGraphStepBindingWithVars(depID, stepByID, stepAlias, depsByStep, cache, resolving, routeVars, fallback, rigContext, store, cityName, cityPath, cfg)
-				if err != nil {
-					return graphRouteBinding{}, err
-				}
-				if !found {
-					resolved = binding
-					found = true
-					continue
-				}
-				if binding != resolved {
-					return graphRouteBinding{}, fmt.Errorf("step %s: inconsistent control routing between deps (%+v vs %+v)", stepID, resolved, binding)
-				}
-			}
-			if found {
-				cache[stepID] = resolved
-				return resolved, nil
-			}
+		binding, resolved, err := r.resolveControl(stepID, step)
+		if err != nil {
+			return graphRouteBinding{}, err
 		}
-		cache[stepID] = fallback
-		return fallback, nil
+		if resolved {
+			return binding, nil
+		}
+		r.cache[stepID] = r.fallback
+		return r.fallback, nil
 	}
+	return r.resolveTarget(stepID, target)
+}
 
-	if cfg == nil {
+func (r *graphBindingResolver) resolveControl(stepID string, step *formula.RecipeStep) (graphRouteBinding, bool, error) {
+	switch step.Metadata["gc.kind"] {
+	case "scope-check", "fanout":
+		return r.resolveControlTarget(stepID, step)
+	case "workflow-finalize":
+		r.cache[stepID] = r.fallback
+		return r.fallback, true, nil
+	case "retry-eval":
+		return r.resolveRetry(stepID, step)
+	case "check":
+		return r.resolveCheck(stepID, step)
+	default:
+		return graphRouteBinding{}, false, nil
+	}
+}
+
+func (r *graphBindingResolver) resolveControlTarget(stepID string, step *formula.RecipeStep) (graphRouteBinding, bool, error) {
+	controlTarget := strings.TrimSpace(step.Metadata["gc.control_for"])
+	if controlTarget == "" {
+		return graphRouteBinding{}, false, nil
+	}
+	binding, err := r.resolve(controlTarget)
+	if err != nil {
+		return graphRouteBinding{}, true, err
+	}
+	r.cache[stepID] = binding
+	return binding, true, nil
+}
+
+func (r *graphBindingResolver) resolveRetry(stepID string, step *formula.RecipeStep) (graphRouteBinding, bool, error) {
+	subjectID := r.retrySubjectID(step)
+	if subjectID == "" {
+		return graphRouteBinding{}, false, nil
+	}
+	binding, err := r.resolve(subjectID)
+	if err != nil {
+		return graphRouteBinding{}, true, err
+	}
+	r.cache[stepID] = binding
+	return binding, true, nil
+}
+
+func (r *graphBindingResolver) retrySubjectID(step *formula.RecipeStep) string {
+	for _, depID := range r.depsByStep[step.ID] {
+		depStep := r.stepByID[depID]
+		if depStep == nil {
+			continue
+		}
+		switch depStep.Metadata["gc.kind"] {
+		case "retry-run", "run":
+			return depID
+		}
+	}
+	deps := r.depsByStep[step.ID]
+	if len(deps) > 0 {
+		return deps[0]
+	}
+	return ""
+}
+
+func (r *graphBindingResolver) resolveCheck(stepID string, step *formula.RecipeStep) (graphRouteBinding, bool, error) {
+	var resolved graphRouteBinding
+	found := false
+	for _, depID := range r.depsByStep[step.ID] {
+		if depID == "" {
+			continue
+		}
+		binding, err := r.resolve(depID)
+		if err != nil {
+			return graphRouteBinding{}, true, err
+		}
+		if !found {
+			resolved = binding
+			found = true
+			continue
+		}
+		if binding != resolved {
+			return graphRouteBinding{}, true, fmt.Errorf("step %s: inconsistent control routing between deps (%+v vs %+v)", stepID, resolved, binding)
+		}
+	}
+	if !found {
+		return graphRouteBinding{}, false, nil
+	}
+	r.cache[stepID] = resolved
+	return resolved, true, nil
+}
+
+func (r *graphBindingResolver) resolveTarget(stepID string, target graphStepTarget) (graphRouteBinding, error) {
+	if r.cfg == nil {
 		return graphRouteBinding{}, fmt.Errorf("graph.v2 routing for %s requires config", stepID)
 	}
 	if target.fromAssignee {
-		binding, ok, err := resolveGraphDirectSessionBinding(store, cityName, cityPath, cfg, target.value, rigContext)
-		if err != nil {
-			return graphRouteBinding{}, fmt.Errorf("step %s: %w", stepID, err)
-		}
-		if ok {
-			cache[stepID] = binding
-			return binding, nil
-		}
-		return graphRouteBinding{}, fmt.Errorf("step %s: assignee target %q did not resolve to a concrete session; use gc.run_target for config routing", stepID, target.value)
+		return r.resolveAssigneeTarget(stepID, target.value)
 	}
-	agentCfg, ok := resolveAgentIdentity(cfg, target.value, rigContext)
+	return r.resolveAgentTarget(stepID, target.value)
+}
+
+func (r *graphBindingResolver) resolveAssigneeTarget(stepID, target string) (graphRouteBinding, error) {
+	binding, ok, err := resolveGraphDirectSessionBinding(r.store, r.cityName, r.cityPath, r.cfg, target, r.rigContext)
+	if err != nil {
+		return graphRouteBinding{}, fmt.Errorf("step %s: %w", stepID, err)
+	}
 	if !ok {
-		return graphRouteBinding{}, fmt.Errorf("step %s: unknown graph.v2 target %q", stepID, target.value)
+		return graphRouteBinding{}, fmt.Errorf("step %s: assignee target %q did not resolve to a concrete session; use gc.run_target for config routing", stepID, target)
+	}
+	r.cache[stepID] = binding
+	return binding, nil
+}
+
+func (r *graphBindingResolver) resolveAgentTarget(stepID, target string) (graphRouteBinding, error) {
+	agentCfg, ok := resolveAgentIdentity(r.cfg, target, r.rigContext)
+	if !ok {
+		return graphRouteBinding{}, fmt.Errorf("step %s: unknown graph.v2 target %q", stepID, target)
 	}
 	binding := graphRouteBinding{QualifiedName: agentCfg.QualifiedName()}
 	if agentCfg.SupportsInstanceExpansion() {
 		binding.MetadataOnly = true
-		cache[stepID] = binding
+		r.cache[stepID] = binding
 		return binding, nil
 	}
-	sn := lookupSessionNameOrLegacy(store, cityName, agentCfg.QualifiedName(), cfg.Workspace.SessionTemplate)
+	sn := lookupSessionNameOrLegacy(r.store, r.cityName, agentCfg.QualifiedName(), r.cfg.Workspace.SessionTemplate)
 	if sn == "" {
 		return graphRouteBinding{}, fmt.Errorf("step %s: could not resolve session name for %q", stepID, agentCfg.QualifiedName())
 	}
 	binding.SessionName = sn
-	cache[stepID] = binding
+	r.cache[stepID] = binding
 	return binding, nil
 }
 
@@ -1217,14 +1440,7 @@ func resolveGraphDirectSessionBinding(store beads.Store, cityName, cityPath stri
 		return graphRouteBinding{}, false, nil
 	}
 	if cfg == nil {
-		id, err := session.ResolveSessionID(store, target)
-		if err != nil {
-			return graphRouteBinding{}, false, nil
-		}
-		if bead, getErr := store.Get(id); getErr == nil && session.IsSessionBeadOrRepairable(bead) && bead.Status != "closed" {
-			return graphRouteBinding{DirectSessionID: bead.ID}, true, nil
-		}
-		return graphRouteBinding{}, false, nil
+		return resolveDirectSessionWithoutConfig(store, target)
 	}
 	if cityName == "" {
 		cityName = config.EffectiveCityName(cfg, filepath.Base(cityPath))
@@ -1234,28 +1450,47 @@ func resolveGraphDirectSessionBinding(store beads.Store, cityName, cityPath stri
 		return graphRouteBinding{}, false, err
 	}
 	if !ok {
-		// Exact session bead IDs are unambiguous and must win even when they
-		// collide with a config target name.
-		if id, err := session.ResolveSessionIDByExactID(store, target); err == nil {
-			if bead, getErr := store.Get(id); getErr == nil && session.IsSessionBeadOrRepairable(bead) && bead.Status != "closed" {
-				return graphRouteBinding{DirectSessionID: bead.ID}, true, nil
-			}
-		}
-		if _, ok := resolveAgentIdentity(cfg, target, rigContext); ok {
-			return graphRouteBinding{}, false, nil
-		}
-		if id, err := session.ResolveSessionID(store, target); err == nil {
-			if bead, getErr := store.Get(id); getErr == nil && session.IsSessionBeadOrRepairable(bead) && bead.Status != "closed" {
-				return graphRouteBinding{DirectSessionID: bead.ID}, true, nil
-			}
-		}
-		return graphRouteBinding{}, false, nil
+		return resolveUnmatchedGraphTarget(store, cfg, target, rigContext)
 	}
 	id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, spec.Identity)
 	if err != nil {
 		return graphRouteBinding{}, false, err
 	}
 	return graphRouteBinding{DirectSessionID: id}, true, nil
+}
+
+func resolveDirectSessionWithoutConfig(store beads.Store, target string) (graphRouteBinding, bool, error) {
+	id, err := session.ResolveSessionID(store, target)
+	if err != nil {
+		return graphRouteBinding{}, false, nil
+	}
+	return liveGraphSessionBinding(store, id)
+}
+
+func resolveUnmatchedGraphTarget(store beads.Store, cfg *config.City, target, rigContext string) (graphRouteBinding, bool, error) {
+	// Exact session bead IDs are unambiguous and must win even when they
+	// collide with a config target name.
+	if id, err := session.ResolveSessionIDByExactID(store, target); err == nil {
+		if binding, ok, _ := liveGraphSessionBinding(store, id); ok {
+			return binding, true, nil
+		}
+	}
+	if _, ok := resolveAgentIdentity(cfg, target, rigContext); ok {
+		return graphRouteBinding{}, false, nil
+	}
+	id, err := session.ResolveSessionID(store, target)
+	if err != nil {
+		return graphRouteBinding{}, false, nil
+	}
+	return liveGraphSessionBinding(store, id)
+}
+
+func liveGraphSessionBinding(store beads.Store, id string) (graphRouteBinding, bool, error) {
+	bead, err := store.Get(id)
+	if err != nil || !session.IsSessionBeadOrRepairable(bead) || bead.Status == "closed" {
+		return graphRouteBinding{}, false, nil
+	}
+	return graphRouteBinding{DirectSessionID: bead.ID}, true, nil
 }
 
 func graphRouteRigContext(route string) string {
@@ -1436,7 +1671,22 @@ func dryRunSingle(opts slingOpts, deps slingDeps, querier BeadQuerier, stdout, s
 	a := opts.Target
 	w := func(s string) { fmt.Fprintln(stdout, s) } //nolint:errcheck // best-effort
 
-	// Header.
+	printDryRunSingleHeader(w, opts, a)
+	printTarget(w, a, deps.CityPath, deps.CityName, deps.Cfg.Rigs, io.Discard)
+	if opts.IsFormula {
+		printDryRunSingleFormula(w, opts, deps, a, stderr)
+	} else if code := printDryRunSingleBead(w, opts, deps, querier, a, stderr); code != 0 {
+		return code
+	}
+	if opts.Nudge {
+		printNudgePreview(w, a, deps.CityName, deps.SP, deps.Store, deps.Cfg)
+	}
+
+	w("No side effects executed (--dry-run).")
+	return 0
+}
+
+func printDryRunSingleHeader(w func(string), opts slingOpts, a config.Agent) {
 	header := "Dry run: gc sling " + a.QualifiedName() + " " + opts.BeadOrFormula
 	if opts.IsFormula {
 		header += " --formula"
@@ -1446,107 +1696,93 @@ func dryRunSingle(opts slingOpts, deps slingDeps, querier BeadQuerier, stdout, s
 	}
 	w(header)
 	w("")
+}
 
-	// Target section.
-	printTarget(w, a, deps.CityPath, deps.CityName, deps.Cfg.Rigs, io.Discard)
+func printDryRunSingleFormula(w func(string), opts slingOpts, deps slingDeps, a config.Agent, stderr io.Writer) {
+	w("Formula:")
+	w("  Name: " + opts.BeadOrFormula)
+	w("  A formula is a template for structured work. --formula creates a")
+	w("  wisp (ephemeral molecule) — a tree of step beads that guide the")
+	w("  agent through the workflow.")
+	w("")
+	cookCmd := fmt.Sprintf("bd mol cook --formula=%s", opts.BeadOrFormula)
+	if opts.Title != "" {
+		cookCmd += fmt.Sprintf(" --title=%s", opts.Title)
+	}
+	w("  Would run: " + cookCmd)
+	w("  This creates a wisp and returns its root bead ID.")
+	w("")
+	routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), "<wisp-root>", deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, stderr)
+	w("Route command (not executed):")
+	w("  " + routeCmd)
+	w("  The wisp root bead (not the formula name) is routed to the agent.")
+	w("")
+}
 
-	// Formula mode.
-	if opts.IsFormula {
-		w("Formula:")
-		w("  Name: " + opts.BeadOrFormula)
-		w("  A formula is a template for structured work. --formula creates a")
-		w("  wisp (ephemeral molecule) — a tree of step beads that guide the")
-		w("  agent through the workflow.")
-		w("")
-		cookCmd := fmt.Sprintf("bd mol cook --formula=%s", opts.BeadOrFormula)
-		if opts.Title != "" {
-			cookCmd += fmt.Sprintf(" --title=%s", opts.Title)
-		}
-		w("  Would run: " + cookCmd)
-		w("  This creates a wisp and returns its root bead ID.")
-		w("")
-
-		routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), "<wisp-root>", deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, stderr)
-		w("Route command (not executed):")
-		w("  " + routeCmd)
-		w("  The wisp root bead (not the formula name) is routed to the agent.")
-		w("")
-	} else {
-		// Work section (bead info).
-		printBeadInfo(w, querier, opts.BeadOrFormula)
-
-		// Cross-rig section.
-		printCrossRigSection(w, opts.BeadOrFormula, a, deps.Cfg)
-
-		// Idempotency section -- use preflight result instead of re-querying.
-		check := sling.CheckBeadState(querier, opts.BeadOrFormula, a, deps)
-		if check.Idempotent {
-			w("Idempotency:")
-			w("  Bead " + opts.BeadOrFormula + " is already routed to " + a.QualifiedName() + ".")
-			w("  Without --force, sling would skip routing (exit 0).")
-			w("")
-		}
-
-		// Attach formula section (--on or default).
-		// Dry-run does NOT auto-burn molecules (no mutations).
-		if opts.OnFormula != "" {
-			// Read-only check: does the bead already have an attached molecule?
-			if label, id := sling.FindBlockingMolecule(querier, opts.BeadOrFormula, deps.Store); label != "" {
-				fmt.Fprintf(stderr, "gc sling: bead %s already has attached %s %s\n", opts.BeadOrFormula, label, id) //nolint:errcheck
-				return 1
-			}
-			w("Attach formula:")
-			w("  Formula: " + opts.OnFormula)
-			w("  --on attaches a wisp (structured work instructions) to an existing")
-			w("  bead. The agent receives the original bead with the workflow")
-			w("  attached, rather than a standalone wisp.")
-			w("")
-			cookCmd := fmt.Sprintf("bd mol cook --formula=%s --on=%s", opts.OnFormula, opts.BeadOrFormula)
-			if opts.Title != "" {
-				cookCmd += fmt.Sprintf(" --title=%s", opts.Title)
-			}
-			w("  Would run: " + cookCmd)
-			w("  Pre-check: " + opts.BeadOrFormula + " has no existing molecule/wisp children ✓")
-			w("")
-		} else if !opts.NoFormula && a.EffectiveDefaultSlingFormula() != "" {
-			if label, id := sling.FindBlockingMolecule(querier, opts.BeadOrFormula, deps.Store); label != "" {
-				fmt.Fprintf(stderr, "gc sling: bead %s already has attached %s %s\n", opts.BeadOrFormula, label, id) //nolint:errcheck
-				return 1
-			}
-			w("Default formula:")
-			w("  Formula: " + a.EffectiveDefaultSlingFormula())
-			w("  Target " + a.QualifiedName() + " has a default_sling_formula configured.")
-			w("  A wisp will be attached automatically (use --no-formula to suppress).")
-			w("")
-			cookCmd := fmt.Sprintf("bd mol cook --formula=%s --on=%s", a.EffectiveDefaultSlingFormula(), opts.BeadOrFormula)
-			if opts.Title != "" {
-				cookCmd += fmt.Sprintf(" --title=%s", opts.Title)
-			}
-			w("  Would run: " + cookCmd)
-			w("  Pre-check: " + opts.BeadOrFormula + " has no existing molecule/wisp children ✓")
-			w("")
-		}
-
-		routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), opts.BeadOrFormula, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, stderr)
-		w("Route command (not executed):")
-		w("  " + routeCmd)
-		if !sling.IsCustomSlingQuery(a) {
-			if a.SupportsInstanceExpansion() {
-				w("  This routes the bead to session config \"" + a.QualifiedName() + "\".")
-			} else {
-				w("  This assigns the bead to \"" + a.QualifiedName() + "\".")
-			}
-		}
+func printDryRunSingleBead(w func(string), opts slingOpts, deps slingDeps, querier BeadQuerier, a config.Agent, stderr io.Writer) int {
+	printBeadInfo(w, querier, opts.BeadOrFormula)
+	printCrossRigSection(w, opts.BeadOrFormula, a, deps.Cfg)
+	check := sling.CheckBeadState(querier, opts.BeadOrFormula, a, deps)
+	if check.Idempotent {
+		w("Idempotency:")
+		w("  Bead " + opts.BeadOrFormula + " is already routed to " + a.QualifiedName() + ".")
+		w("  Without --force, sling would skip routing (exit 0).")
 		w("")
 	}
-
-	// Nudge section.
-	if opts.Nudge {
-		printNudgePreview(w, a, deps.CityName, deps.SP, deps.Store, deps.Cfg)
+	if code := printDryRunSingleAttachment(w, opts, deps, querier, a, stderr); code != 0 {
+		return code
 	}
-
-	w("No side effects executed (--dry-run).")
+	printDryRunSingleRoute(w, opts, deps, a, stderr)
 	return 0
+}
+
+func printDryRunSingleAttachment(w func(string), opts slingOpts, deps slingDeps, querier BeadQuerier, a config.Agent, stderr io.Writer) int {
+	formulaName := opts.OnFormula
+	if formulaName == "" && !opts.NoFormula {
+		formulaName = a.EffectiveDefaultSlingFormula()
+	}
+	if formulaName == "" {
+		return 0
+	}
+	if label, id := sling.FindBlockingMolecule(querier, opts.BeadOrFormula, deps.Store); label != "" {
+		fmt.Fprintf(stderr, "gc sling: bead %s already has attached %s %s\n", opts.BeadOrFormula, label, id) //nolint:errcheck
+		return 1
+	}
+	if opts.OnFormula != "" {
+		w("Attach formula:")
+		w("  Formula: " + formulaName)
+		w("  --on attaches a wisp (structured work instructions) to an existing")
+		w("  bead. The agent receives the original bead with the workflow")
+		w("  attached, rather than a standalone wisp.")
+	} else {
+		w("Default formula:")
+		w("  Formula: " + formulaName)
+		w("  Target " + a.QualifiedName() + " has a default_sling_formula configured.")
+		w("  A wisp will be attached automatically (use --no-formula to suppress).")
+	}
+	w("")
+	cookCmd := fmt.Sprintf("bd mol cook --formula=%s --on=%s", formulaName, opts.BeadOrFormula)
+	if opts.Title != "" {
+		cookCmd += fmt.Sprintf(" --title=%s", opts.Title)
+	}
+	w("  Would run: " + cookCmd)
+	w("  Pre-check: " + opts.BeadOrFormula + " has no existing molecule/wisp children ✓")
+	w("")
+	return 0
+}
+
+func printDryRunSingleRoute(w func(string), opts slingOpts, deps slingDeps, a config.Agent, stderr io.Writer) {
+	routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), opts.BeadOrFormula, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, stderr)
+	w("Route command (not executed):")
+	w("  " + routeCmd)
+	if !sling.IsCustomSlingQuery(a) {
+		if a.SupportsInstanceExpansion() {
+			w("  This routes the bead to session config \"" + a.QualifiedName() + "\".")
+		} else {
+			w("  This assigns the bead to \"" + a.QualifiedName() + "\".")
+		}
+	}
+	w("")
 }
 
 // dryRunBatch prints a step-by-step preview of what gc sling would do for a
@@ -1557,80 +1793,85 @@ func dryRunBatch(opts slingOpts, deps slingDeps, stdout, _ io.Writer,
 	a := opts.Target
 	w := func(s string) { fmt.Fprintln(stdout, s) } //nolint:errcheck // best-effort
 
-	// Header.
-	w("Dry run: gc sling " + a.QualifiedName() + " " + b.ID)
-	w("")
-
-	// Target section.
-	printTarget(w, a, deps.CityPath, deps.CityName, deps.Cfg.Rigs, io.Discard)
-
-	// Work section — container.
-	w("Work:")
-	label := formatBeadLabel(b.ID, b.Title)
-	w("  Bead: " + label)
-	w("  Type: " + b.Type)
-	w("")
-	w("  A " + b.Type + " is a container bead that groups related work. Sling")
-	w("  expands it and routes each open child individually.")
-	w("")
-
-	// Cross-rig section — show when container bead prefix doesn't match agent's rig.
-	printCrossRigSection(w, b.ID, a, deps.Cfg)
-
-	// Children list.
-	w(fmt.Sprintf("  Children (%d total, %d open):", len(children), len(open)))
-	for _, c := range children {
-		clabel := sling.FormatBeadLabel(c.ID, c.Title)
-		if c.Status == "open" {
-			check := sling.CheckBeadState(querier, c.ID, a, deps)
-			if check.Idempotent {
-				w("    " + clabel + " (open) → already routed (skip)")
-			} else {
-				suffix := " → would route"
-				if opts.OnFormula != "" || (!opts.NoFormula && a.EffectiveDefaultSlingFormula() != "") {
-					suffix = " → would route + attach wisp"
-				}
-				w("    " + clabel + " (open)" + suffix)
-			}
-		} else {
-			w("    " + clabel + " (" + c.Status + ") → skip")
-		}
-	}
-	w("")
-
-	// Attach formula section (per open child).
-	if opts.OnFormula != "" {
-		w("Attach formula (per open child):")
-		w("  Would run:")
-		for _, c := range open {
-			w("    bd mol cook --formula=" + opts.OnFormula + " --on=" + c.ID)
-		}
-		w("")
-	} else if !opts.NoFormula && a.EffectiveDefaultSlingFormula() != "" {
-		w("Default formula (per open child):")
-		w("  Formula: " + a.EffectiveDefaultSlingFormula())
-		w("  Would run:")
-		for _, c := range open {
-			w("    bd mol cook --formula=" + a.EffectiveDefaultSlingFormula() + " --on=" + c.ID)
-		}
-		w("")
-	}
-
-	// Route commands.
-	w("Route commands (not executed):")
-	for _, c := range open {
-		routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), c.ID, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, io.Discard)
-		w("  " + routeCmd)
-	}
-	w("")
-
-	// Nudge section.
+	printDryRunBatchWork(w, opts, deps, b, children, open, querier)
+	printDryRunBatchFormula(w, opts, a, open)
+	printDryRunBatchRoutes(w, deps, a, open)
 	if opts.Nudge {
 		printNudgePreview(w, a, deps.CityName, deps.SP, deps.Store, deps.Cfg)
 	}
 
 	w("No side effects executed (--dry-run).")
 	return 0
+}
+
+func printDryRunBatchWork(w func(string), opts slingOpts, deps slingDeps, b beads.Bead, children, open []beads.Bead, querier BeadQuerier) {
+	a := opts.Target
+	w("Dry run: gc sling " + a.QualifiedName() + " " + b.ID)
+	w("")
+	printTarget(w, a, deps.CityPath, deps.CityName, deps.Cfg.Rigs, io.Discard)
+	w("Work:")
+	w("  Bead: " + formatBeadLabel(b.ID, b.Title))
+	w("  Type: " + b.Type)
+	w("")
+	w("  A " + b.Type + " is a container bead that groups related work. Sling")
+	w("  expands it and routes each open child individually.")
+	w("")
+	printCrossRigSection(w, b.ID, a, deps.Cfg)
+	w(fmt.Sprintf("  Children (%d total, %d open):", len(children), len(open)))
+	for _, c := range children {
+		printDryRunBatchChild(w, opts, deps, a, c, querier)
+	}
+	w("")
+}
+
+func printDryRunBatchChild(w func(string), opts slingOpts, deps slingDeps, a config.Agent, child beads.Bead, querier BeadQuerier) {
+	label := sling.FormatBeadLabel(child.ID, child.Title)
+	if child.Status != "open" {
+		w("    " + label + " (" + child.Status + ") → skip")
+		return
+	}
+	check := sling.CheckBeadState(querier, child.ID, a, deps)
+	if check.Idempotent {
+		w("    " + label + " (open) → already routed (skip)")
+		return
+	}
+	suffix := " → would route"
+	if opts.OnFormula != "" || (!opts.NoFormula && a.EffectiveDefaultSlingFormula() != "") {
+		suffix = " → would route + attach wisp"
+	}
+	w("    " + label + " (open)" + suffix)
+}
+
+func printDryRunBatchFormula(w func(string), opts slingOpts, a config.Agent, open []beads.Bead) {
+	formulaName := opts.OnFormula
+	if formulaName == "" && !opts.NoFormula {
+		formulaName = a.EffectiveDefaultSlingFormula()
+	}
+	if formulaName == "" {
+		return
+	}
+	label := "Attach formula"
+	if opts.OnFormula == "" {
+		label = "Default formula"
+	}
+	w(label + " (per open child):")
+	if opts.OnFormula == "" {
+		w("  Formula: " + formulaName)
+	}
+	w("  Would run:")
+	for _, c := range open {
+		w("    bd mol cook --formula=" + formulaName + " --on=" + c.ID)
+	}
+	w("")
+}
+
+func printDryRunBatchRoutes(w func(string), deps slingDeps, a config.Agent, open []beads.Bead) {
+	w("Route commands (not executed):")
+	for _, c := range open {
+		routeCmd := sling.BuildSlingCommandForAgent("sling_query", a.EffectiveSlingQuery(), c.ID, deps.CityPath, deps.CityName, a, deps.Cfg.Rigs, io.Discard)
+		w("  " + routeCmd)
+	}
+	w("")
 }
 
 // printTarget prints the Target section for dry-run output.

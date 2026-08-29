@@ -50,46 +50,80 @@ func (s *Server) resolveAgentTranscript(name string, agentCfg config.Agent) (*ag
 		return state, nil
 	}
 
-	state.sessionName = agentSessionName(s.state.CityName(), name, cfg.Workspace.SessionTemplate)
-	state.provider = strings.TrimSpace(agentCfg.Provider)
-	if state.provider == "" {
-		state.provider = strings.TrimSpace(cfg.Workspace.Provider)
-	}
-	state.workDir = s.resolveAgentWorkDir(agentCfg, name)
+	*state = s.initialAgentTranscriptState(name, agentCfg, cfg)
 	if state.workDir == "" {
 		return state, nil
+	}
+
+	s.resolveAgentTranscriptSession(state, name, cfg)
+	if err := s.discoverAgentTranscript(state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func (s *Server) initialAgentTranscriptState(name string, agentCfg config.Agent, cfg *config.City) agentTranscriptState {
+	state := agentTranscriptState{
+		sessionName: agentSessionName(s.state.CityName(), name, cfg.Workspace.SessionTemplate),
+		provider:    strings.TrimSpace(agentCfg.Provider),
+		workDir:     s.resolveAgentWorkDir(agentCfg, name),
+	}
+	if state.provider == "" {
+		state.provider = strings.TrimSpace(cfg.Workspace.Provider)
 	}
 	if abs, err := filepath.Abs(state.workDir); err == nil {
 		state.workDir = abs
 	}
+	return state
+}
 
+func (s *Server) resolveAgentTranscriptSession(state *agentTranscriptState, name string, cfg *config.City) {
 	state.sessionName, state.sessionID = s.resolveAgentSessionSubjects(name, cfg)
 	if state.sessionID == "" {
 		state.sessionName = agentSessionName(s.state.CityName(), name, cfg.Workspace.SessionTemplate)
-	}
-	if state.sessionID == "" {
-		if sp := s.state.SessionProvider(); sp != nil && state.sessionName != "" {
-			if sessionID, err := sp.GetMeta(state.sessionName, "GC_SESSION_ID"); err == nil {
-				state.sessionID = strings.TrimSpace(sessionID)
-			}
-		}
+		state.sessionID = s.agentTranscriptSessionID(state.sessionName)
 	}
 	if state.sessionID != "" {
-		if store := s.state.CityBeadStore(); store != nil {
-			if catalog, err := s.workerSessionCatalog(store); err == nil {
-				if info, err := catalog.Get(state.sessionID); err == nil {
-					state.sessionKey = strings.TrimSpace(info.SessionKey)
-				}
-			}
-		}
+		state.sessionKey = s.agentTranscriptSessionKey(state.sessionID)
 	}
+}
+
+func (s *Server) agentTranscriptSessionID(sessionName string) string {
+	sp := s.state.SessionProvider()
+	if sp == nil || sessionName == "" {
+		return ""
+	}
+	sessionID, err := sp.GetMeta(sessionName, "GC_SESSION_ID")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sessionID)
+}
+
+func (s *Server) agentTranscriptSessionKey(sessionID string) string {
+	store := s.state.CityBeadStore()
+	if store == nil {
+		return ""
+	}
+	catalog, err := s.workerSessionCatalog(store)
+	if err != nil {
+		return ""
+	}
+	info, err := catalog.Get(sessionID)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(info.SessionKey)
+}
+
+func (s *Server) discoverAgentTranscript(state *agentTranscriptState) error {
 
 	factory, err := s.workerFactory(s.state.CityBeadStore())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	state.path = factory.DiscoverTranscript(state.provider, state.workDir, state.sessionKey)
-	return state, nil
+	return nil
 }
 
 // trySessionLogOutputHuma is the Huma-compatible variant of trySessionLogOutput.

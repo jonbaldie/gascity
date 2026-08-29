@@ -158,43 +158,54 @@ func cwdFromPlainLsofOutput(output string) (string, bool) {
 }
 
 func deletedDataInodeTargetsFromFormattedLsofOutput(output string) []string {
-	var targets []string
-	var currentName string
-	currentDeleted := false
-	flush := func() {
-		if currentName != "" && currentDeleted {
-			targets = append(targets, currentName)
-		}
-		currentName = ""
-		currentDeleted = false
-	}
-
+	state := formattedLsofEntry{}
 	for _, line := range strings.Split(output, "\n") {
-		if line == "" {
-			continue
-		}
-		switch line[0] {
-		case 'f':
-			flush()
-		case 'k':
-			links := strings.TrimSpace(strings.TrimPrefix(line, "k"))
-			if links == "0" {
-				currentDeleted = true
-			}
-		case 'n':
-			if currentName != "" {
-				flush()
-			}
-			target := strings.TrimSpace(strings.TrimPrefix(line, "n"))
-			if strings.Contains(target, " (deleted)") {
-				currentDeleted = true
-				target = strings.TrimSuffix(target, " (deleted)")
-			}
-			currentName = normalizeLsofReportedPath(target)
-		}
+		consumeFormattedLsofLine(&state, line)
 	}
-	flush()
-	return targets
+	state.flush()
+	return state.targets
+}
+
+type formattedLsofEntry struct {
+	targets        []string
+	currentName    string
+	currentDeleted bool
+}
+
+func (entry *formattedLsofEntry) flush() {
+	if entry.currentName != "" && entry.currentDeleted {
+		entry.targets = append(entry.targets, entry.currentName)
+	}
+	entry.currentName = ""
+	entry.currentDeleted = false
+}
+
+func consumeFormattedLsofLine(entry *formattedLsofEntry, line string) {
+	if line == "" {
+		return
+	}
+	switch line[0] {
+	case 'f':
+		entry.flush()
+	case 'k':
+		if strings.TrimSpace(strings.TrimPrefix(line, "k")) == "0" {
+			entry.currentDeleted = true
+		}
+	case 'n':
+		consumeFormattedLsofName(entry, line)
+	}
+}
+
+func consumeFormattedLsofName(entry *formattedLsofEntry, line string) {
+	if entry.currentName != "" {
+		entry.flush()
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "n"))
+	if strings.Contains(target, " (deleted)") {
+		entry.currentDeleted = true
+		target = strings.TrimSuffix(target, " (deleted)")
+	}
+	entry.currentName = normalizeLsofReportedPath(target)
 }
 
 func deletedDataInodeTargetsFromPlainLsofOutput(output string) []string {
@@ -261,32 +272,43 @@ func processHasDeletedDataInodes(pid int, dataDir string) bool {
 	if pid <= 0 {
 		return false
 	}
-	if cwd, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd")); err == nil && strings.HasSuffix(cwd, " (deleted)") {
+	if processCWDHasDeletedInode(pid) {
 		return true
 	}
 	fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
 	entries, err := os.ReadDir(fdDir)
 	if err == nil {
-		for _, entry := range entries {
-			target, readErr := os.Readlink(filepath.Join(fdDir, entry.Name()))
-			if readErr != nil || !strings.Contains(target, " (deleted)") {
-				continue
-			}
-			cleanTarget := strings.TrimSuffix(target, " (deleted)")
-			if pathWithinOrSame(cleanTarget, dataDir) {
-				if benignManagedDeletedInodeTarget(cleanTarget) {
-					continue
-				}
-				return true
-			}
+		return processFDsHaveDeletedDataInodes(fdDir, entries, dataDir)
+	}
+	return lsofHasDeletedDataInodes(pid, dataDir)
+}
+
+func processCWDHasDeletedInode(pid int) bool {
+	cwd, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
+	return err == nil && strings.HasSuffix(cwd, " (deleted)")
+}
+
+func processFDsHaveDeletedDataInodes(fdDir string, entries []os.DirEntry, dataDir string) bool {
+	for _, entry := range entries {
+		if deletedDataInodeTarget(filepath.Join(fdDir, entry.Name()), dataDir) {
+			return true
 		}
+	}
+	return false
+}
+
+func deletedDataInodeTarget(fdPath, dataDir string) bool {
+	target, err := os.Readlink(fdPath)
+	if err != nil || !strings.Contains(target, " (deleted)") {
 		return false
 	}
+	cleanTarget := strings.TrimSuffix(target, " (deleted)")
+	return pathWithinOrSame(cleanTarget, dataDir) && !benignManagedDeletedInodeTarget(cleanTarget)
+}
+
+func lsofHasDeletedDataInodes(pid int, dataDir string) bool {
 	for _, target := range deletedDataInodeTargetsFromLsof(pid) {
-		if pathWithinOrSame(target, dataDir) {
-			if benignManagedDeletedInodeTarget(target) {
-				continue
-			}
+		if pathWithinOrSame(target, dataDir) && !benignManagedDeletedInodeTarget(target) {
 			return true
 		}
 	}
@@ -410,30 +432,41 @@ func processWithSocketInodes(inodes map[string]struct{}) int {
 		return 0
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || !pidAlive(pid) {
-			continue
-		}
-		fdDir := filepath.Join("/proc", entry.Name(), "fd")
-		fds, err := os.ReadDir(fdDir)
-		if err != nil {
-			continue
-		}
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-			if err != nil || !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
-				continue
-			}
-			inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
-			if _, ok := inodes[inode]; ok {
-				return pid
-			}
+		if pid := processEntryWithSocketInodes(entry, inodes); pid > 0 {
+			return pid
 		}
 	}
 	return 0
+}
+
+func processEntryWithSocketInodes(entry os.DirEntry, inodes map[string]struct{}) int {
+	if !entry.IsDir() {
+		return 0
+	}
+	pid, err := strconv.Atoi(entry.Name())
+	if err != nil || !pidAlive(pid) {
+		return 0
+	}
+	fdDir := filepath.Join("/proc", entry.Name(), "fd")
+	fds, err := os.ReadDir(fdDir)
+	if err != nil || !processFDsWithSocketInodes(fdDir, fds, inodes) {
+		return 0
+	}
+	return pid
+}
+
+func processFDsWithSocketInodes(fdDir string, fds []os.DirEntry, inodes map[string]struct{}) bool {
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
+		if err != nil || !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
+			continue
+		}
+		inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
+		if _, ok := inodes[inode]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func managedPIDFromPSByConfig(configFile string) int {
@@ -623,10 +656,11 @@ func processDataDirMatches(args, dataDir string) bool {
 
 func extractFlagValue(args, flag string) string {
 	fields := strings.Fields(args)
-	for i := 0; i < len(fields); i++ {
+	fieldCount := len(fields)
+	for i := 0; i < fieldCount; i++ {
 		field := fields[i]
 		if field == flag {
-			if i+1 < len(fields) {
+			if i+1 < fieldCount {
 				return strings.TrimSpace(fields[i+1])
 			}
 			return ""

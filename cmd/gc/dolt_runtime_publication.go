@@ -61,13 +61,21 @@ func readPublishedDoltRuntimeStateHint(cityPath string) (doltRuntimeState, bool,
 
 func managedDoltLifecycleOwned(cityPath string) (bool, error) {
 	if cityUsesBdStoreContract(cityPath) {
-		_, _, ok, invalid := resolveConfiguredCityDoltTarget(cityPath)
-		if invalid {
-			return false, fmt.Errorf("invalid canonical city endpoint state")
-		}
-		return !ok, nil
+		return managedDoltContractLifecycleOwned(cityPath)
 	}
 
+	return managedDoltConfiguredLifecycleOwned(cityPath)
+}
+
+func managedDoltContractLifecycleOwned(cityPath string) (bool, error) {
+	_, _, ok, invalid := resolveConfiguredCityDoltTarget(cityPath)
+	if invalid {
+		return false, fmt.Errorf("invalid canonical city endpoint state")
+	}
+	return !ok, nil
+}
+
+func managedDoltConfiguredLifecycleOwned(cityPath string) (bool, error) {
 	cfg, _, err := config.LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -86,6 +94,10 @@ func managedDoltLifecycleOwned(cityPath string) (bool, error) {
 	if cityState.EndpointOrigin != contract.EndpointOriginManagedCity {
 		return false, nil
 	}
+	return managedDoltConfiguredRigLifecycleOwned(cityPath, cfg, cityState)
+}
+
+func managedDoltConfiguredRigLifecycleOwned(cityPath string, cfg *config.City, cityState contract.ConfigState) (bool, error) {
 	for _, rig := range cfg.Rigs {
 		if !rigUsesManagedBdStoreContract(cityPath, rig) {
 			continue
@@ -113,49 +125,9 @@ func syncManagedDoltPortMirrors(cityPath string) error {
 
 func publishManagedDoltRuntimeState(cityPath string) error {
 	providerStatePath := providerManagedDoltStatePath(cityPath)
-	state, readErr := readDoltRuntimeStateFile(providerStatePath)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return fmt.Errorf("read provider dolt runtime state: %w", readErr)
-	}
-	publishedHintFound := false
-	if readErr != nil || !validDoltRuntimeState(state, cityPath) {
-		// Provider state is missing or stale. Attempt recovery by inspecting
-		// the actual running dolt process. This handles the case where dolt
-		// was restarted (new PID) but the provider state file was not yet
-		// updated, or where a crash left the provider state file absent.
-		layout, layoutErr := resolveManagedDoltRuntimeLayout(cityPath)
-		if layoutErr != nil {
-			return fmt.Errorf("resolve managed dolt runtime layout: %w", layoutErr)
-		}
-		repaired, ok := repairedManagedDoltRuntimeState(cityPath, layout, state)
-		if !ok {
-			// The repair path needs a port hint. When the provider state is
-			// missing, or exists but points at a dead/stale port, the published
-			// runtime state is the only managed-local hint source.
-			hint, found, hintErr := readPublishedDoltRuntimeStateHint(cityPath)
-			if hintErr != nil {
-				return hintErr
-			}
-			if found {
-				state = hint
-				publishedHintFound = true
-				repaired, ok = repairedManagedDoltRuntimeState(cityPath, layout, state)
-			}
-		}
-		if !ok {
-			if readErr != nil {
-				if !publishedHintFound {
-					return fmt.Errorf("recover missing provider dolt runtime state: no published dolt runtime state hint")
-				}
-				return fmt.Errorf("recover missing provider dolt runtime state: no live managed dolt found for published port hint %d", state.Port)
-			}
-			return fmt.Errorf("invalid managed dolt runtime state")
-		}
-		// Repair the provider state file so future calls see a consistent view.
-		if err := writeDoltRuntimeStateFile(providerStatePath, repaired); err != nil {
-			return fmt.Errorf("repair provider dolt runtime state: %w", err)
-		}
-		state = repaired
+	state, err := loadOrRecoverManagedDoltRuntimeState(cityPath, providerStatePath)
+	if err != nil {
+		return err
 	}
 
 	if err := writeDoltRuntimeStateFile(managedDoltStatePath(cityPath), state); err != nil {
@@ -165,6 +137,61 @@ func publishManagedDoltRuntimeState(cityPath string) error {
 		return fmt.Errorf("sync managed dolt port mirrors: %w", err)
 	}
 	return nil
+}
+
+func loadOrRecoverManagedDoltRuntimeState(cityPath, providerStatePath string) (doltRuntimeState, error) {
+	state, readErr := readDoltRuntimeStateFile(providerStatePath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return doltRuntimeState{}, fmt.Errorf("read provider dolt runtime state: %w", readErr)
+	}
+	if readErr == nil && validDoltRuntimeState(state, cityPath) {
+		return state, nil
+	}
+	return recoverManagedDoltRuntimeState(cityPath, providerStatePath, state, readErr)
+}
+
+func recoverManagedDoltRuntimeState(cityPath, providerStatePath string, state doltRuntimeState, readErr error) (doltRuntimeState, error) {
+	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	if err != nil {
+		return doltRuntimeState{}, fmt.Errorf("resolve managed dolt runtime layout: %w", err)
+	}
+	repaired, ok := repairedManagedDoltRuntimeState(cityPath, layout, state)
+	if ok {
+		return persistRecoveredManagedDoltRuntimeState(providerStatePath, repaired)
+	}
+	return recoverManagedDoltRuntimeStateFromHint(cityPath, providerStatePath, layout, readErr)
+}
+
+func recoverManagedDoltRuntimeStateFromHint(cityPath, providerStatePath string, layout managedDoltRuntimeLayout, readErr error) (doltRuntimeState, error) {
+	hint, found, err := readPublishedDoltRuntimeStateHint(cityPath)
+	if err != nil {
+		return doltRuntimeState{}, err
+	}
+	if !found {
+		return doltRuntimeState{}, managedDoltRuntimeRecoveryFailure(readErr, hint, false)
+	}
+	repaired, ok := repairedManagedDoltRuntimeState(cityPath, layout, hint)
+	if !ok {
+		return doltRuntimeState{}, managedDoltRuntimeRecoveryFailure(readErr, hint, true)
+	}
+	return persistRecoveredManagedDoltRuntimeState(providerStatePath, repaired)
+}
+
+func managedDoltRuntimeRecoveryFailure(readErr error, hint doltRuntimeState, hintFound bool) error {
+	if readErr == nil {
+		return fmt.Errorf("invalid managed dolt runtime state")
+	}
+	if !hintFound {
+		return fmt.Errorf("recover missing provider dolt runtime state: no published dolt runtime state hint")
+	}
+	return fmt.Errorf("recover missing provider dolt runtime state: no live managed dolt found for published port hint %d", hint.Port)
+}
+
+func persistRecoveredManagedDoltRuntimeState(providerStatePath string, state doltRuntimeState) (doltRuntimeState, error) {
+	if err := writeDoltRuntimeStateFile(providerStatePath, state); err != nil {
+		return doltRuntimeState{}, fmt.Errorf("repair provider dolt runtime state: %w", err)
+	}
+	return state, nil
 }
 
 func clearManagedDoltRuntimeState(cityPath string) error {

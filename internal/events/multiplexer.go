@@ -109,39 +109,7 @@ func (m *Multiplexer) Watch(ctx context.Context, cursors map[string]uint64) (*Mu
 	}
 
 	var wg sync.WaitGroup
-	attached := 0
-	for city, p := range providers {
-		afterSeq := cursors[city]
-		watcher, err := p.Watch(childCtx, afterSeq)
-		if err != nil {
-			// Log so operators can diagnose one-bad-city scenarios.
-			// Previously silent; the SSE endpoint would commit headers
-			// and immediately EOF when every watcher dropped out.
-			log.Printf("events: mux watcher attach failed for city %q: %v", city, err)
-			continue
-		}
-		attached++
-		wg.Add(1)
-		go func(city string, watcher Watcher) {
-			defer wg.Done()
-			defer watcher.Close() //nolint:errcheck
-			for {
-				e, err := watcher.Next()
-				if err != nil {
-					return
-				}
-				te := TaggedEvent{Event: e, City: city}
-				select {
-				case w.ch <- te:
-				case <-ctx.Done():
-					return
-				case <-w.done:
-					return
-				}
-			}
-		}(city, watcher)
-	}
-
+	attached := attachMuxWatchers(ctx, childCtx, w, providers, cursors, &wg)
 	if len(providers) > 0 && attached == 0 {
 		cancel()
 		close(w.ch)
@@ -155,6 +123,44 @@ func (m *Multiplexer) Watch(ctx context.Context, cursors map[string]uint64) (*Mu
 	}()
 
 	return w, nil
+}
+
+func attachMuxWatchers(ctx, childCtx context.Context, mux *MuxWatcher, providers map[string]Provider, cursors map[string]uint64, wg *sync.WaitGroup) int {
+	attached := 0
+	for city, p := range providers {
+		afterSeq := cursors[city]
+		watcher, err := p.Watch(childCtx, afterSeq)
+		if err != nil {
+			// Log so operators can diagnose one-bad-city scenarios.
+			// Previously silent; the SSE endpoint would commit headers
+			// and immediately EOF when every watcher dropped out.
+			log.Printf("events: mux watcher attach failed for city %q: %v", city, err)
+			continue
+		}
+		attached++
+		wg.Add(1)
+		go forwardMuxEvents(ctx, mux, city, watcher, wg)
+	}
+	return attached
+}
+
+func forwardMuxEvents(ctx context.Context, mux *MuxWatcher, city string, watcher Watcher, wg *sync.WaitGroup) {
+	defer wg.Done()
+	defer watcher.Close() //nolint:errcheck
+	for {
+		e, err := watcher.Next()
+		if err != nil {
+			return
+		}
+		te := TaggedEvent{Event: e, City: city}
+		select {
+		case mux.ch <- te:
+		case <-ctx.Done():
+			return
+		case <-mux.done:
+			return
+		}
+	}
 }
 
 // MuxWatcher yields tagged events from multiple cities. It implements

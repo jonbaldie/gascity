@@ -8,28 +8,41 @@ import (
 )
 
 func writeSessionManagerError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, session.ErrInvalidSessionName):
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, session.ErrSessionNameExists):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, session.ErrInvalidSessionAlias):
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, session.ErrSessionAliasExists):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, session.ErrInteractionUnsupported):
-		writeError(w, http.StatusNotImplemented, "unsupported", err.Error())
-	case errors.Is(err, session.ErrPendingInteraction):
-		writeError(w, http.StatusConflict, "pending_interaction", err.Error())
-	case errors.Is(err, session.ErrNoPendingInteraction):
-		writeError(w, http.StatusConflict, "no_pending", err.Error())
-	case errors.Is(err, session.ErrInteractionMismatch):
-		writeError(w, http.StatusConflict, "invalid_interaction", err.Error())
-	case errors.Is(err, session.ErrSessionClosed), errors.Is(err, session.ErrResumeRequired):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, session.ErrNotSession):
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-	default:
+	status, code, ok := sessionManagerErrorResponse(err)
+	if !ok {
 		writeStoreError(w, err)
+		return
 	}
+	writeError(w, status, code, err.Error())
+}
+
+func sessionManagerErrorResponse(err error) (int, string, bool) {
+	switch {
+	case isInvalidSessionError(err):
+		return http.StatusBadRequest, "invalid", true
+	case isSessionConflictError(err):
+		return http.StatusConflict, "conflict", true
+	case errors.Is(err, session.ErrInteractionUnsupported):
+		return http.StatusNotImplemented, "unsupported", true
+	case errors.Is(err, session.ErrPendingInteraction):
+		return http.StatusConflict, "pending_interaction", true
+	case errors.Is(err, session.ErrNoPendingInteraction):
+		return http.StatusConflict, "no_pending", true
+	case errors.Is(err, session.ErrInteractionMismatch):
+		return http.StatusConflict, "invalid_interaction", true
+	}
+	return 0, "", false
+}
+
+func isInvalidSessionError(err error) bool {
+	return errors.Is(err, session.ErrInvalidSessionName) ||
+		errors.Is(err, session.ErrInvalidSessionAlias) ||
+		errors.Is(err, session.ErrNotSession)
+}
+
+func isSessionConflictError(err error) bool {
+	return errors.Is(err, session.ErrSessionNameExists) ||
+		errors.Is(err, session.ErrSessionAliasExists) ||
+		errors.Is(err, session.ErrSessionClosed) ||
+		errors.Is(err, session.ErrResumeRequired)
 }

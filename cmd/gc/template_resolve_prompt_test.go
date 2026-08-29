@@ -316,16 +316,18 @@ func TestResolveTemplateNoneModeRetainsPromptForDeferredDelivery(t *testing.T) {
 	fs.Files[cityPath+"/prompts/pool-worker.md"] = []byte("pool prompt body")
 
 	params := &agentBuildParams{
-		fs:              fs,
-		cityName:        "bright-lights",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Name: "bright-lights", Provider: "opencode"},
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
-		beaconTime:      testBeaconTime,
-		sessionTemplate: "",
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fs,
+		cityName:  "bright-lights",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Name: "bright-lights", Provider: "opencode"},
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
+			beaconTime:      testBeaconTime,
+			sessionTemplate: "",
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:           "opencode",
@@ -354,16 +356,18 @@ func TestResolveTemplateHookEnabledOpencodeOmitsPrimeInstruction(t *testing.T) {
 	fs.Files[cityPath+"/prompts/mayor.md"] = []byte("mayor prompt body")
 
 	params := &agentBuildParams{
-		fs:              fs,
-		cityName:        "bright-lights",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Name: "bright-lights", Provider: "opencode", InstallAgentHooks: []string{"opencode"}},
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
-		beaconTime:      testBeaconTime,
-		sessionTemplate: "",
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fs,
+		cityName:  "bright-lights",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Name: "bright-lights", Provider: "opencode", InstallAgentHooks: []string{"opencode"}},
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
+			beaconTime:      testBeaconTime,
+			sessionTemplate: "",
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:           "mayor",
@@ -392,17 +396,19 @@ func TestResolveTemplateExpandsPromptCommandTemplates(t *testing.T) {
 	fs.Files[cityPath+"/prompts/worker.template.md"] = []byte("Work={{ .WorkQuery }}\nSling={{ .SlingQuery }}")
 
 	params := &agentBuildParams{
-		fs:              fs,
-		cityName:        "",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Provider: "opencode"},
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
-		rigs:            []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}},
-		beaconTime:      testBeaconTime,
-		sessionTemplate: "",
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fs,
+		cityName:  "",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "opencode"},
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/opencode", nil },
+			beaconTime:      testBeaconTime,
+			sessionTemplate: "",
+			beadNames:       make(map[string]string),
+		},
+		rigs:   []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:           "worker",
@@ -441,16 +447,18 @@ func TestResolveTemplateClaudeProjectsCityDotClaudeSettingsIntoRuntimeFile(t *te
 	}
 
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "bright-lights",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Name: "bright-lights", Provider: "claude"},
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		sessionTemplate: "",
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "bright-lights",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Name: "bright-lights", Provider: "claude"},
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			sessionTemplate: "",
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:           "mayor",
@@ -491,16 +499,18 @@ func TestResolveTemplateWrappedClaudeProjectsSettings(t *testing.T) {
 	providers := config.BuiltinProviders()
 	providers["claude-max"] = config.ProviderSpec{Base: &base}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "bright-lights",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Name: "bright-lights", Provider: "claude-max"},
-		providers:       providers,
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		sessionTemplate: "",
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "bright-lights",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Name: "bright-lights", Provider: "claude-max"},
+		providers: providers,
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			sessionTemplate: "",
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:           "mayor",
@@ -576,18 +586,20 @@ prompt_template = "agents/mayor/prompt.template.md"
 		t.Fatalf("expected explicit imported mayor agent, got %v", cfg.Agents)
 	}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "test",
-		cityPath:        cityPath,
-		workspace:       &cfg.Workspace,
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		packDirs:        cfg.PackDirs,
-		globalFragments: cfg.Workspace.GlobalFragments,
-		appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "test",
+		cityPath:  cityPath,
+		workspace: &cfg.Workspace,
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			packDirs:        cfg.PackDirs,
+			globalFragments: cfg.Workspace.GlobalFragments,
+			appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, &agentCfg, agentCfg.QualifiedName(), nil)
@@ -650,18 +662,20 @@ func TestResolveTemplateConventionAgentAppendFragments(t *testing.T) {
 		t.Fatalf("expected explicit imported mayor agent, got %v", cfg.Agents)
 	}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "test",
-		cityPath:        cityPath,
-		workspace:       &cfg.Workspace,
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		packDirs:        cfg.PackDirs,
-		globalFragments: cfg.Workspace.GlobalFragments,
-		appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "test",
+		cityPath:  cityPath,
+		workspace: &cfg.Workspace,
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			packDirs:        cfg.PackDirs,
+			globalFragments: cfg.Workspace.GlobalFragments,
+			appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, &agentCfg, agentCfg.QualifiedName(), nil)
@@ -734,18 +748,20 @@ prompt_template = "agents/mayor/prompt.template.md"
 		t.Fatalf("expected explicit imported mayor agent, got %v", cfg.Agents)
 	}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "test",
-		cityPath:        cityPath,
-		workspace:       &cfg.Workspace,
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		packDirs:        cfg.PackDirs,
-		globalFragments: cfg.Workspace.GlobalFragments,
-		appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "test",
+		cityPath:  cityPath,
+		workspace: &cfg.Workspace,
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			packDirs:        cfg.PackDirs,
+			globalFragments: cfg.Workspace.GlobalFragments,
+			appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, &agentCfg, agentCfg.QualifiedName(), nil)
@@ -829,18 +845,20 @@ prompt_template = "agents/mayor/prompt.template.md"
 		t.Fatalf("expected explicit imported dep.mayor agent, got %v", cfg.Agents)
 	}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "test",
-		cityPath:        cityPath,
-		workspace:       &cfg.Workspace,
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		packDirs:        cfg.PackDirs,
-		globalFragments: cfg.Workspace.GlobalFragments,
-		appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "test",
+		cityPath:  cityPath,
+		workspace: &cfg.Workspace,
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			packDirs:        cfg.PackDirs,
+			globalFragments: cfg.Workspace.GlobalFragments,
+			appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, &agentCfg, agentCfg.QualifiedName(), nil)
@@ -928,18 +946,20 @@ prompt_template = "agents/mayor/prompt.template.md"
 		t.Fatalf("expected explicit imported dep.mayor agent, got %v", cfg.Agents)
 	}
 	params := &agentBuildParams{
-		fs:              fsys.OSFS{},
-		cityName:        "test",
-		cityPath:        cityPath,
-		workspace:       &cfg.Workspace,
-		providers:       config.BuiltinProviders(),
-		lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
-		beaconTime:      testBeaconTime,
-		packDirs:        cfg.PackDirs,
-		globalFragments: cfg.Workspace.GlobalFragments,
-		appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
+		fs:        fsys.OSFS{},
+		cityName:  "test",
+		cityPath:  cityPath,
+		workspace: &cfg.Workspace,
+		providers: config.BuiltinProviders(),
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/usr/bin/claude", nil },
+			beaconTime:      testBeaconTime,
+			packDirs:        cfg.PackDirs,
+			globalFragments: cfg.Workspace.GlobalFragments,
+			appendFragments: mergeFragmentLists(cfg.AgentDefaults.AppendFragments, cfg.AgentsDefaults.AppendFragments),
+			beadNames:       make(map[string]string),
+		},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, &agentCfg, agentCfg.QualifiedName(), nil)

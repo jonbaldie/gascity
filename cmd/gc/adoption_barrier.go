@@ -5,6 +5,7 @@ import (
 	"io"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/agent"
 	"github.com/gastownhall/gascity/internal/beads"
@@ -65,163 +66,199 @@ func runAdoptionBarrier(
 		return result, false
 	}
 
-	// Step 1: List all running sessions.
-	running, err := sp.ListRunning("")
-	partialList := runtime.IsPartialListError(err)
-	if err != nil && !partialList {
-		fmt.Fprintf(stderr, "adoption barrier: listing running sessions: %v\n", err) //nolint:errcheck
+	running, partialList, ok := listAdoptionSessions(sp, stderr)
+	if !ok {
 		return result, false
-	}
-	if partialList {
-		fmt.Fprintf(stderr, "adoption barrier: listing running sessions partially failed: %v\n", err) //nolint:errcheck
 	}
 	result.Total = len(running)
 	if len(running) == 0 {
 		return result, !partialList // nothing visible to adopt
 	}
 
-	// Step 2: Load existing open session beads, indexed by session_name.
-	existing, err := store.List(beads.ListQuery{
-		Label: sessionBeadLabel,
-	})
+	state, err := newAdoptionBarrierState(store, sp, cfg, cityName, clk, stderr, dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "adoption barrier: listing beads: %v\n", err) //nolint:errcheck
 		return result, false
 	}
+
+	for _, sessionName := range running {
+		adoptRunningSession(state, &result, sessionName)
+	}
+
+	passed := result.Skipped == 0 && !partialList
+	return result, passed
+}
+
+type adoptionBarrierState struct {
+	store           beads.Store
+	sp              runtime.Provider
+	cityName        string
+	sessionTemplate string
+	stderr          io.Writer
+	dryRun          bool
+	bySessionName   map[string]bool
+	agentBySession  map[string]*config.Agent
+	agentByQN       map[string]*config.Agent
+	now             time.Time
+}
+
+func listAdoptionSessions(sp runtime.Provider, stderr io.Writer) ([]string, bool, bool) {
+	running, err := sp.ListRunning("")
+	partialList := runtime.IsPartialListError(err)
+	if err != nil && !partialList {
+		fmt.Fprintf(stderr, "adoption barrier: listing running sessions: %v\n", err) //nolint:errcheck
+		return nil, false, false
+	}
+	if partialList {
+		fmt.Fprintf(stderr, "adoption barrier: listing running sessions partially failed: %v\n", err) //nolint:errcheck
+	}
+	return running, partialList, true
+}
+
+func newAdoptionBarrierState(
+	store beads.Store,
+	sp runtime.Provider,
+	cfg *config.City,
+	cityName string,
+	clk clock.Clock,
+	stderr io.Writer,
+	dryRun bool,
+) (*adoptionBarrierState, error) {
+	existing, err := store.List(beads.ListQuery{Label: sessionBeadLabel})
+	if err != nil {
+		return nil, err
+	}
+	bySessionName, snapshot := indexAdoptionBeads(existing)
+	agentBySession, agentByQN := adoptionAgentLookups(cfg, cityName, snapshot)
+	return &adoptionBarrierState{
+		store:           store,
+		sp:              sp,
+		cityName:        cityName,
+		sessionTemplate: cfg.Workspace.SessionTemplate,
+		stderr:          stderr,
+		dryRun:          dryRun,
+		bySessionName:   bySessionName,
+		agentBySession:  agentBySession,
+		agentByQN:       agentByQN,
+		now:             clk.Now().UTC(),
+	}, nil
+}
+
+func indexAdoptionBeads(existing []beads.Bead) (map[string]bool, *sessionBeadSnapshot) {
 	bySessionName := make(map[string]bool, len(existing))
+	snapshot := &sessionBeadSnapshot{}
 	for _, b := range existing {
-		if !sessionpkg.IsSessionBeadOrRepairable(b) {
+		if !sessionpkg.IsSessionBeadOrRepairable(b) || b.Status == "closed" {
 			continue
-		}
-		if b.Status == "closed" {
-			continue // closed beads don't count for dedup
 		}
 		if sn := b.Metadata["session_name"]; sn != "" {
 			bySessionName[sn] = true
 		}
+		snapshot.add(b)
 	}
+	return bySessionName, snapshot
+}
 
-	// Build config agent lookup: session_name -> agent config.
-	// Also build a reverse lookup by qualified name for pool instance resolution.
-	// Uses the already-loaded session beads to avoid N store queries.
-	st := cfg.Workspace.SessionTemplate
-	snapshot := &sessionBeadSnapshot{}
-	for _, b := range existing {
-		if b.Status != "closed" {
-			snapshot.add(b)
-		}
-	}
+func adoptionAgentLookups(cfg *config.City, cityName string, snapshot *sessionBeadSnapshot) (map[string]*config.Agent, map[string]*config.Agent) {
 	agentBySession := make(map[string]*config.Agent, len(cfg.Agents))
 	agentByQN := make(map[string]*config.Agent, len(cfg.Agents))
 	for i := range cfg.Agents {
 		a := &cfg.Agents[i]
 		sn := snapshot.FindSessionNameByTemplate(a.QualifiedName())
 		if sn == "" {
-			sn = agent.SessionNameFor(cityName, a.QualifiedName(), st)
+			sn = agent.SessionNameFor(cityName, a.QualifiedName(), cfg.Workspace.SessionTemplate)
 		}
 		agentBySession[sn] = a
 		agentByQN[a.QualifiedName()] = a
 	}
+	return agentBySession, agentByQN
+}
 
-	now := clk.Now().UTC()
-
-	// Step 3: For each running session, adopt if no open bead exists.
-	for _, sessionName := range running {
-		// Find matching config agent.
-		// First try exact session name match, then try resolving pool
-		// instances by stripping the numeric suffix and matching the
-		// base template name (e.g., "city-worker-3" -> "worker").
-		cfgAgent, isConfigAgent := agentBySession[sessionName]
-		isPoolInstance := false
-		if !isConfigAgent {
-			if base := resolvePoolBase(sessionName, store, cityName, st, agentByQN); base != nil {
-				cfgAgent = base
-				isConfigAgent = true
-				isPoolInstance = true
-			}
-		}
-		alive, err := workerSessionTargetAliveWithConfig(nil, sp, nil, sessionName, processHints(cfgAgent))
-		if err != nil || !alive {
-			result.Total--
-			continue
-		}
-		if bySessionName[sessionName] {
-			result.AlreadyHadBead++
-			result.Details = append(result.Details, adoptionDetail{
-				SessionName: sessionName,
-				HasBead:     true,
-			})
-			continue
-		}
-
-		// Build bead metadata. Config/live hashes are left empty —
-		// syncSessionBeads populates them from built agent objects.
-		meta := map[string]string{
-			"session_name":       sessionName,
-			"state":              "active",
-			"generation":         strconv.Itoa(sessionpkg.DefaultGeneration),
-			"continuation_epoch": strconv.Itoa(sessionpkg.DefaultContinuationEpoch),
-			"instance_token":     sessionpkg.NewInstanceToken(),
-			"synced_at":          now.Format("2006-01-02T15:04:05Z07:00"),
-		}
-
-		detail := adoptionDetail{SessionName: sessionName}
-
-		if isConfigAgent {
-			if isPoolInstance {
-				// For pool instances, reconstruct the instance name
-				// (e.g., "worker-3") to match what syncSessionBeads uses.
-				slot := parsePoolSlot(sessionName)
-				instanceName := fmt.Sprintf("%s-%d", cfgAgent.QualifiedName(), slot)
-				detail.AgentName = instanceName
-				meta["agent_name"] = instanceName
-			} else {
-				detail.AgentName = cfgAgent.QualifiedName()
-				meta["agent_name"] = cfgAgent.QualifiedName()
-			}
-		} else {
-			detail.AgentName = sessionName
-			meta["agent_name"] = sessionName
-		}
-
-		// Detect pool instances from session name suffix.
-		// Only set pool_slot metadata when the agent actually supports
-		// instance expansion, to avoid false positives on direct session
-		// names that end in numbers.
-		if slot := parsePoolSlot(sessionName); slot > 0 && isConfigAgent && cfgAgent.SupportsInstanceExpansion() {
-			detail.PoolSlot = slot
-			meta["pool_slot"] = strconv.Itoa(slot)
-			if maxSess := cfgAgent.EffectiveMaxActiveSessions(); maxSess != nil && *maxSess >= 0 && slot > *maxSess {
-				detail.OutOfBounds = true
-				fmt.Fprintf(stderr, "adoption barrier: %s pool slot %d exceeds max %d (adopt-then-drain)\n", //nolint:errcheck
-					sessionName, slot, *maxSess)
-			}
-		}
-
-		if dryRun {
-			result.Adopted++
-			result.Details = append(result.Details, detail)
-			continue
-		}
-
-		_, createErr := store.Create(beads.Bead{
-			Title:    detail.AgentName,
-			Type:     sessionBeadType,
-			Labels:   []string{sessionBeadLabel, "agent:" + detail.AgentName},
-			Metadata: meta,
-		})
-		if createErr != nil {
-			fmt.Fprintf(stderr, "adoption barrier: creating bead for %s: %v\n", sessionName, createErr) //nolint:errcheck
-			result.Skipped++
-			continue
-		}
+func adoptRunningSession(state *adoptionBarrierState, result *adoptionResult, sessionName string) {
+	cfgAgent, isConfigAgent, isPoolInstance := resolveAdoptionAgent(state, sessionName)
+	alive, err := workerSessionTargetAliveWithConfig(nil, state.sp, nil, sessionName, processHints(cfgAgent))
+	if err != nil || !alive {
+		result.Total--
+		return
+	}
+	if state.bySessionName[sessionName] {
+		result.AlreadyHadBead++
+		result.Details = append(result.Details, adoptionDetail{SessionName: sessionName, HasBead: true})
+		return
+	}
+	detail, meta := newAdoptionDetail(state, sessionName, cfgAgent, isConfigAgent, isPoolInstance)
+	if state.dryRun {
 		result.Adopted++
 		result.Details = append(result.Details, detail)
+		return
 	}
+	if _, err := state.store.Create(beads.Bead{
+		Title:    detail.AgentName,
+		Type:     sessionBeadType,
+		Labels:   []string{sessionBeadLabel, "agent:" + detail.AgentName},
+		Metadata: meta,
+	}); err != nil {
+		fmt.Fprintf(state.stderr, "adoption barrier: creating bead for %s: %v\n", sessionName, err) //nolint:errcheck
+		result.Skipped++
+		return
+	}
+	result.Adopted++
+	result.Details = append(result.Details, detail)
+}
 
-	// Step 4: Barrier gate — all running sessions must have beads.
-	passed := result.Skipped == 0 && !partialList
-	return result, passed
+func resolveAdoptionAgent(state *adoptionBarrierState, sessionName string) (*config.Agent, bool, bool) {
+	cfgAgent, isConfigAgent := state.agentBySession[sessionName]
+	isPoolInstance := false
+	if !isConfigAgent {
+		if base := resolvePoolBase(sessionName, state.store, state.cityName, state.sessionTemplate, state.agentByQN); base != nil {
+			cfgAgent = base
+			isConfigAgent = true
+			isPoolInstance = true
+		}
+	}
+	return cfgAgent, isConfigAgent, isPoolInstance
+}
+
+func newAdoptionDetail(state *adoptionBarrierState, sessionName string, cfgAgent *config.Agent, isConfigAgent, isPoolInstance bool) (adoptionDetail, map[string]string) {
+	meta := map[string]string{
+		"session_name":       sessionName,
+		"state":              "active",
+		"generation":         strconv.Itoa(sessionpkg.DefaultGeneration),
+		"continuation_epoch": strconv.Itoa(sessionpkg.DefaultContinuationEpoch),
+		"instance_token":     sessionpkg.NewInstanceToken(),
+		"synced_at":          state.now.Format("2006-01-02T15:04:05Z07:00"),
+	}
+	detail := adoptionDetail{SessionName: sessionName}
+	switch {
+	case !isConfigAgent:
+		detail.AgentName = sessionName
+	case isPoolInstance:
+		slot := parsePoolSlot(sessionName)
+		detail.AgentName = fmt.Sprintf("%s-%d", cfgAgent.QualifiedName(), slot)
+	default:
+		detail.AgentName = cfgAgent.QualifiedName()
+	}
+	meta["agent_name"] = detail.AgentName
+	addAdoptionPoolMetadata(state, sessionName, cfgAgent, isConfigAgent, &detail, meta)
+	return detail, meta
+}
+
+func addAdoptionPoolMetadata(state *adoptionBarrierState, sessionName string, cfgAgent *config.Agent, isConfigAgent bool, detail *adoptionDetail, meta map[string]string) {
+	if !isConfigAgent || !cfgAgent.SupportsInstanceExpansion() {
+		return
+	}
+	slot := parsePoolSlot(sessionName)
+	if slot <= 0 {
+		return
+	}
+	detail.PoolSlot = slot
+	meta["pool_slot"] = strconv.Itoa(slot)
+	maxSess := cfgAgent.EffectiveMaxActiveSessions()
+	if maxSess == nil || *maxSess < 0 || slot <= *maxSess {
+		return
+	}
+	detail.OutOfBounds = true
+	fmt.Fprintf(state.stderr, "adoption barrier: %s pool slot %d exceeds max %d (adopt-then-drain)\n", sessionName, slot, *maxSess) //nolint:errcheck
 }
 
 // resolvePoolBase attempts to match a pool instance session name back to its

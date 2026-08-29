@@ -14,7 +14,7 @@ import (
 // humaHandleEventList is the Huma-typed handler for GET /v0/events.
 func (s *Server) humaHandleEventList(ctx context.Context, input *EventListInput) (*ListOutput[WireEvent], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
@@ -26,14 +26,9 @@ func (s *Server) humaHandleEventList(ctx context.Context, input *EventListInput)
 		}, nil
 	}
 
-	filter := events.Filter{
-		Type:  input.Type,
-		Actor: input.Actor,
-	}
-	if d, ok, err := parseEventSince(input.Since); err != nil {
+	filter, err := eventListFilter(input)
+	if err != nil {
 		return nil, err
-	} else if ok {
-		filter.Since = time.Now().Add(-d)
 	}
 
 	evts, err := ep.List(filter)
@@ -41,19 +36,45 @@ func (s *Server) humaHandleEventList(ctx context.Context, input *EventListInput)
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
-	wires := make([]WireEvent, 0, len(evts))
-	for _, e := range evts {
-		w, ok := toWireEvent(e)
-		if !ok {
-			continue
-		}
-		wires = append(wires, w)
+	wires := wireEventList(evts)
+	index := s.latestIndex()
+	limit := eventListLimit(input)
+	if input.Cursor != "" {
+		return eventCursorListOutput(wires, input.Cursor, limit, index), nil
 	}
 
-	index := s.latestIndex()
+	return eventFullListOutput(wires, limit, index), nil
+}
 
-	// Pagination support. Apply the same ceiling used across other list
-	// endpoints so `limit=1_000_000` can't force a million-item serialization.
+func eventListFilter(input *EventListInput) (events.Filter, error) {
+	filter := events.Filter{
+		Type:  input.Type,
+		Actor: input.Actor,
+	}
+	duration, ok, err := parseEventSince(input.Since)
+	if err != nil {
+		return events.Filter{}, err
+	}
+	if ok {
+		filter.Since = time.Now().Add(-duration)
+	}
+	return filter, nil
+}
+
+func wireEventList(evts []events.Event) []WireEvent {
+	wires := make([]WireEvent, 0, len(evts))
+	for _, event := range evts {
+		wire, ok := toWireEvent(event)
+		if ok {
+			wires = append(wires, wire)
+		}
+	}
+	return wires
+}
+
+func eventListLimit(input *EventListInput) int {
+	// Apply the same ceiling used across other list endpoints so
+	// `limit=1_000_000` cannot force a million-item serialization.
 	limit := 100
 	if input.Limit > 0 {
 		limit = input.Limit
@@ -61,23 +82,26 @@ func (s *Server) humaHandleEventList(ctx context.Context, input *EventListInput)
 	if limit > maxPaginationLimit {
 		limit = maxPaginationLimit
 	}
-	if input.Cursor != "" {
-		pp := pageParams{
-			Offset: decodeCursor(input.Cursor),
-			Limit:  limit,
-		}
-		page, total, nextCursor := paginate(wires, pp)
-		if page == nil {
-			page = []WireEvent{}
-		}
-		return &ListOutput[WireEvent]{
-			Index: index,
-			Body:  ListBody[WireEvent]{Items: page, Total: total, NextCursor: nextCursor},
-		}, nil
-	}
+	return limit
+}
 
-	// Capture the full match count BEFORE truncating so clients can tell
-	// how many items match vs. fit the page.
+func eventCursorListOutput(wires []WireEvent, cursor string, limit int, index uint64) *ListOutput[WireEvent] {
+	page, total, nextCursor := paginate(wires, pageParams{
+		Offset: decodeCursor(cursor),
+		Limit:  limit,
+	})
+	if page == nil {
+		page = []WireEvent{}
+	}
+	return &ListOutput[WireEvent]{
+		Index: index,
+		Body:  ListBody[WireEvent]{Items: page, Total: total, NextCursor: nextCursor},
+	}
+}
+
+func eventFullListOutput(wires []WireEvent, limit int, index uint64) *ListOutput[WireEvent] {
+	// Capture the full match count before truncating so clients can tell
+	// how many items match versus fit the page.
 	total := len(wires)
 	if limit < len(wires) {
 		wires = wires[:limit]
@@ -85,7 +109,7 @@ func (s *Server) humaHandleEventList(ctx context.Context, input *EventListInput)
 	return &ListOutput[WireEvent]{
 		Index: index,
 		Body:  ListBody[WireEvent]{Items: wires, Total: total},
-	}, nil
+	}
 }
 
 func parseEventSince(value string) (time.Duration, bool, error) {
@@ -148,53 +172,57 @@ func (s *Server) streamEvents(hctx huma.Context, input *EventStreamInput, send s
 	keepalive := time.NewTicker(sseKeepalive)
 	defer keepalive.Stop()
 
-	type result struct {
-		event events.Event
-		err   error
-	}
-	ch := make(chan result, 1)
-
-	readNext := func() {
-		go func() {
-			e, err := watcher.Next()
-			select {
-			case ch <- result{event: e, err: err}:
-			case <-ctx.Done():
-			}
-		}()
-	}
-
-	readNext()
+	ch := make(chan eventStreamResult, 1)
+	queueNextEvent(ctx, watcher, ch)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case r := <-ch:
-			if r.err != nil {
-				log.Printf("api: events-stream: watcher Next failed: %v", r.err)
+		case result := <-ch:
+			if !s.sendEventStreamResult(send, result) {
 				return
 			}
-			envelope, decodeErr := wireEventFrom(r.event, projectWorkflowEvent(s.state, r.event))
-			if decodeErr != nil {
-				// Strict registry policy (Principle 7): any event type
-				// without a registered payload is a programming error.
-				// Skip the emission so the client's connection isn't
-				// poisoned with an invalid variant, and log for
-				// diagnosis; the registry-coverage test in
-				// event_payloads_coverage_test.go prevents this at CI.
-				log.Printf("api: events-stream skip %s seq=%d: %v", r.event.Type, r.event.Seq, decodeErr)
-				readNext()
-				continue
-			}
-			if err := send(sse.Message{ID: int(r.event.Seq), Data: envelope}); err != nil {
-				return
-			}
-			readNext()
+			queueNextEvent(ctx, watcher, ch)
 		case t := <-keepalive.C:
-			if err := send.Data(HeartbeatEvent{Timestamp: t.UTC().Format(time.RFC3339)}); err != nil {
+			if !sendEventStreamHeartbeat(send, t) {
 				return
 			}
 		}
 	}
+}
+
+type eventStreamResult struct {
+	event events.Event
+	err   error
+}
+
+func queueNextEvent(ctx context.Context, watcher events.Watcher, ch chan<- eventStreamResult) {
+	go func() {
+		event, err := watcher.Next()
+		select {
+		case ch <- eventStreamResult{event: event, err: err}:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+func (s *Server) sendEventStreamResult(send sse.Sender, result eventStreamResult) bool {
+	if result.err != nil {
+		log.Printf("api: events-stream: watcher Next failed: %v", result.err)
+		return false
+	}
+	envelope, decodeErr := wireEventFrom(result.event, projectWorkflowEvent(s.state, result.event))
+	if decodeErr != nil {
+		// Strict registry policy (Principle 7): any event type without a
+		// registered payload is a programming error. Skip the emission so
+		// the client's connection is not poisoned with an invalid variant.
+		log.Printf("api: events-stream skip %s seq=%d: %v", result.event.Type, result.event.Seq, decodeErr)
+		return true
+	}
+	return send(sse.Message{ID: int(result.event.Seq), Data: envelope}) == nil
+}
+
+func sendEventStreamHeartbeat(send sse.Sender, timestamp time.Time) bool {
+	return send.Data(HeartbeatEvent{Timestamp: timestamp.UTC().Format(time.RFC3339)}) == nil
 }

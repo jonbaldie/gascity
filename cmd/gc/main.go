@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
@@ -26,7 +25,8 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	processExit := os.Exit
+	processExit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // errExit is a sentinel error returned by cobra RunE functions to signal
@@ -75,26 +75,20 @@ func commandExitCode(err error) int {
 	return 1
 }
 
-// cityFlag holds the value of the --city persistent flag.
-// Empty means "discover from cwd."
-var cityFlag string
-
-// rigFlag holds the value of the --rig persistent flag.
-// Empty means "discover from cwd or omit."
-var rigFlag string
-
 // run executes the gc CLI with the given args, writing output to stdout and
 // errors to stderr. Returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
-	prevCityFlag, prevRigFlag := cityFlag, rigFlag
-	cityFlag, rigFlag = "", ""
+	prevCityFlag, prevRigFlag := cityFlag.String(), rigFlag.String()
+	_ = cityFlag.Set("")
+	_ = rigFlag.Set("")
 	defer func() {
-		cityFlag = prevCityFlag
-		rigFlag = prevRigFlag
+		_ = cityFlag.Set(prevCityFlag)
+		_ = rigFlag.Set(prevRigFlag)
 	}()
 
 	// Initialize OTel telemetry (opt-in via GC_OTEL_METRICS_URL / GC_OTEL_LOGS_URL).
-	provider, err := telemetry.Init(context.Background(), "gascity", version)
+	buildVersion, _, _ := buildMetadata()
+	provider, err := telemetry.Init(context.Background(), "gascity", buildVersion)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc: telemetry init: %v\n", err) //nolint:errcheck // best-effort stderr
 	}
@@ -134,7 +128,11 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 			}
 			// Lazy fallback: if eager discovery missed a pack command
 			// (e.g. config changed after binary started), try one more time.
-			if tryPackCommandFallback(args, stdout, stderr) {
+			handled, err := tryPackCommandFallback(args, stdout, stderr)
+			if err != nil {
+				return err
+			}
+			if handled {
 				return nil
 			}
 			fmt.Fprintf(stderr, "gc: unknown command %q\n\n", args[0]) //nolint:errcheck // best-effort stderr
@@ -146,9 +144,9 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		printCommandUsageError(stderr, cmd, err)
 		return errExit
 	})
-	root.PersistentFlags().StringVar(&cityFlag, "city", "",
+	root.PersistentFlags().Var(cityFlag, "city",
 		"path to the city directory (default: walk up from cwd)")
-	root.PersistentFlags().StringVar(&rigFlag, "rig", "",
+	root.PersistentFlags().Var(rigFlag, "rig",
 		"rig name or path (default: discover from cwd)")
 	root.AddCommand(
 		newStartCmd(stdout, stderr),
@@ -265,34 +263,14 @@ func sessionName(store beads.Store, cityName, agentName, sessionTemplate string)
 	return lookupSessionNameOrLegacy(store, cityName, agentName, sessionTemplate)
 }
 
-// cliStoreCache caches the bead store for CLI commands that call
-// cliSessionName repeatedly with the same cityPath. This avoids
-// opening the store on every call in loops over agents.
-//
-// Thread safety: CLI commands are single-threaded (cobra runs one command
-// at a time). Tests that call cliSessionName should use resetCliStoreCache
-// in cleanup to prevent state leaking between tests.
-var cliStoreCache struct {
-	mu    sync.Mutex
-	path  string
-	store beads.Store
-}
-
-// cliSessionName resolves a session name for CLI commands that don't already
-// have a store open. Caches the bead store per cityPath so loops over
-// agents don't open the store repeatedly. Silently falls back to legacy
-// naming if the store is unavailable.
+// cliSessionName resolves a session name for CLI commands that do not already
+// have a store open. It falls back to legacy naming if the store is
+// unavailable.
 func cliSessionName(cityPath, cityName, agentName, sessionTemplate string) string {
 	if strings.TrimSpace(cityPath) == "" {
 		return sessionName(nil, cityName, agentName, sessionTemplate)
 	}
-	cliStoreCache.mu.Lock()
-	if cliStoreCache.path != cityPath {
-		cliStoreCache.store, _ = openCityStoreAt(cityPath)
-		cliStoreCache.path = cityPath
-	}
-	store := cliStoreCache.store
-	cliStoreCache.mu.Unlock()
+	store, _ := openCityStoreAt(cityPath)
 	return sessionName(store, cityName, agentName, sessionTemplate)
 }
 
@@ -335,62 +313,22 @@ func resolveCommandCity(args []string) (string, error) {
 //  9. Walk up from cwd looking for city.toml
 //  10. Fail
 func resolveContext() (resolvedContext, error) {
-	city := cityFlag
-	rig := rigFlag
+	city := cityFlag.String()
+	rig := rigFlag.String()
 	gcRig := os.Getenv("GC_RIG")
-
-	// Step 1: --city + --rig
-	if city != "" && rig != "" {
-		cp, err := validateCityPath(city)
+	for _, candidate := range []func() (resolvedContext, bool, error){
+		func() (resolvedContext, bool, error) { return resolveFlagContext(city, rig) },
+		func() (resolvedContext, bool, error) { return resolveExplicitEnvContext(gcRig) },
+		func() (resolvedContext, bool, error) { return resolveRigEnvContext(gcRig) },
+		resolveGCDirContext,
+	} {
+		ctx, ok, err := candidate()
 		if err != nil {
 			return resolvedContext{}, err
 		}
-		return resolvedContext{CityPath: cp, RigName: rig}, nil
-	}
-
-	// Step 2: --city only
-	if city != "" {
-		cp, err := validateCityPath(city)
-		if err != nil {
-			return resolvedContext{}, err
+		if ok {
+			return ctx, nil
 		}
-		rn := rigFromCwd(cp)
-		return resolvedContext{CityPath: cp, RigName: rn}, nil
-	}
-
-	// Step 3: --rig only
-	if rig != "" {
-		ctx, err := resolveRigToContext(rig)
-		if err != nil {
-			return resolvedContext{}, err
-		}
-		return ctx, nil
-	}
-
-	// Step 4: explicit city env + GC_RIG
-	if gcCity, ok := resolveExplicitCityPathEnv(); ok && gcRig != "" {
-		return resolvedContext{CityPath: gcCity, RigName: gcRig}, nil
-	}
-
-	// Step 5: explicit city env only
-	if gcCity, ok := resolveExplicitCityPathEnv(); ok {
-		rn := rigFromGCDirOrCwd(gcCity)
-		return resolvedContext{CityPath: gcCity, RigName: rn}, nil
-	}
-
-	// Step 6: GC_RIG only
-	if gcRig != "" {
-		ctx, err := resolveRigToContext(gcRig)
-		if err != nil {
-			return resolvedContext{}, err
-		}
-		return ctx, nil
-	}
-
-	// Step 7: GC_DIR-derived city path.
-	if gcDirCity, ok := resolveCityPathFromGCDir(); ok {
-		rn := rigFromCwdDir(gcDirCity, strings.TrimSpace(os.Getenv("GC_DIR")))
-		return resolvedContext{CityPath: gcDirCity, RigName: rn}, nil
 	}
 
 	// Step 8: Registered rig binding lookup (cwd prefix match).
@@ -409,6 +347,52 @@ func resolveContext() (resolvedContext, error) {
 	}
 	rn := rigFromCwdDir(cityPath, cwd)
 	return resolvedContext{CityPath: cityPath, RigName: rn}, nil
+}
+
+func resolveFlagContext(city, rig string) (resolvedContext, bool, error) {
+	if city == "" {
+		if rig == "" {
+			return resolvedContext{}, false, nil
+		}
+		ctx, err := resolveRigToContext(rig)
+		return ctx, true, err
+	}
+	cp, err := validateCityPath(city)
+	if err != nil {
+		return resolvedContext{}, true, err
+	}
+	if rig != "" {
+		return resolvedContext{CityPath: cp, RigName: rig}, true, nil
+	}
+	return resolvedContext{CityPath: cp, RigName: rigFromCwd(cp)}, true, nil
+}
+
+func resolveExplicitEnvContext(gcRig string) (resolvedContext, bool, error) {
+	gcCity, ok := resolveExplicitCityPathEnv()
+	if !ok {
+		return resolvedContext{}, false, nil
+	}
+	if gcRig != "" {
+		return resolvedContext{CityPath: gcCity, RigName: gcRig}, true, nil
+	}
+	return resolvedContext{CityPath: gcCity, RigName: rigFromGCDirOrCwd(gcCity)}, true, nil
+}
+
+func resolveRigEnvContext(gcRig string) (resolvedContext, bool, error) {
+	if gcRig == "" {
+		return resolvedContext{}, false, nil
+	}
+	ctx, err := resolveRigToContext(gcRig)
+	return ctx, true, err
+}
+
+func resolveGCDirContext() (resolvedContext, bool, error) {
+	gcDirCity, ok := resolveCityPathFromGCDir()
+	if !ok {
+		return resolvedContext{}, false, nil
+	}
+	rn := rigFromCwdDir(gcDirCity, strings.TrimSpace(os.Getenv("GC_DIR")))
+	return resolvedContext{CityPath: gcDirCity, RigName: rn}, true, nil
 }
 
 // resolveCity returns the city root path. Thin wrapper over resolveContext
@@ -604,55 +588,69 @@ func registeredRigBindings(failOnLoadError bool, match func(registeredRigBinding
 	var matched []registeredRigBinding
 	var loadErrors []string
 	for _, c := range cities {
-		cfg, err := loadCityConfigSuppressDeprecatedOrderWarnings(c.Path, io.Discard)
-		if err != nil {
-			// Tolerate stale registry entries whose city.toml has been
-			// deleted out from under the registry, but keep missing includes
-			// or other config dependencies as load errors.
-			if cityTOML, ok := missingRootCityTOML(err, c.Path); ok {
-				stale = append(stale, staleRegisteredCity{Label: registeredCityLabel(c), Path: cityTOML})
-				continue
-			}
-			loadErrors = append(loadErrors, fmt.Sprintf("%s: %v", registeredCityLabel(c), err))
-			continue
-		}
-		siteBinding, err := config.LoadSiteBinding(fsys.OSFS{}, c.Path)
-		if err != nil {
-			loadErrors = append(loadErrors, fmt.Sprintf("%s: %v", registeredCityLabel(c), err))
-			continue
-		}
-		siteRigPaths := make(map[string]string, len(siteBinding.Rigs))
-		for _, siteRig := range siteBinding.Rigs {
-			name := strings.TrimSpace(siteRig.Name)
-			path := strings.TrimSpace(siteRig.Path)
-			if name == "" || path == "" {
-				continue
-			}
-			siteRigPaths[name] = path
-		}
-		for _, rig := range cfg.Rigs {
-			if strings.TrimSpace(rig.Name) == "" {
-				continue
-			}
-			sitePath := strings.TrimSpace(siteRigPaths[rig.Name])
-			if sitePath == "" {
-				continue
-			}
-			rig.Path = sitePath
-			binding := registeredRigBinding{
-				City: c,
-				Rig:  rig,
-				Path: resolveStoreScopeRoot(c.Path, sitePath),
-			}
-			if match(binding) {
-				matched = append(matched, binding)
-			}
+		cityMatches, cityStale, cityErr := registeredRigBindingsForCity(c, match)
+		matched = append(matched, cityMatches...)
+		stale = append(stale, cityStale...)
+		if cityErr != nil {
+			loadErrors = append(loadErrors, cityErr.Error())
 		}
 	}
 	if len(loadErrors) > 0 && (failOnLoadError || len(matched) > 0) {
 		return nil, stale, fmt.Errorf("loading registered city rig bindings: %s", strings.Join(loadErrors, "; "))
 	}
 	return matched, stale, nil
+}
+
+func registeredRigBindingsForCity(c supervisor.CityEntry, match func(registeredRigBinding) bool) ([]registeredRigBinding, []staleRegisteredCity, error) {
+	cfg, err := loadCityConfigSuppressDeprecatedOrderWarnings(c.Path, io.Discard)
+	if err != nil {
+		if cityTOML, ok := missingRootCityTOML(err, c.Path); ok {
+			return nil, []staleRegisteredCity{{Label: registeredCityLabel(c), Path: cityTOML}}, nil
+		}
+		return nil, nil, fmt.Errorf("%s: %v", registeredCityLabel(c), err)
+	}
+	siteBinding, err := config.LoadSiteBinding(fsys.OSFS{}, c.Path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %v", registeredCityLabel(c), err)
+	}
+	siteRigPaths := registeredSiteRigPaths(siteBinding)
+	return registeredRigBindingsForCityConfig(c, cfg, siteRigPaths, match), nil, nil
+}
+
+func registeredSiteRigPaths(siteBinding *config.SiteBinding) map[string]string {
+	paths := make(map[string]string, len(siteBinding.Rigs))
+	for _, siteRig := range siteBinding.Rigs {
+		name := strings.TrimSpace(siteRig.Name)
+		path := strings.TrimSpace(siteRig.Path)
+		if name == "" || path == "" {
+			continue
+		}
+		paths[name] = path
+	}
+	return paths
+}
+
+func registeredRigBindingsForCityConfig(c supervisor.CityEntry, cfg *config.City, siteRigPaths map[string]string, match func(registeredRigBinding) bool) []registeredRigBinding {
+	var matched []registeredRigBinding
+	for _, rig := range cfg.Rigs {
+		if strings.TrimSpace(rig.Name) == "" {
+			continue
+		}
+		sitePath := strings.TrimSpace(siteRigPaths[rig.Name])
+		if sitePath == "" {
+			continue
+		}
+		rig.Path = sitePath
+		binding := registeredRigBinding{
+			City: c,
+			Rig:  rig,
+			Path: resolveStoreScopeRoot(c.Path, sitePath),
+		}
+		if match(binding) {
+			matched = append(matched, binding)
+		}
+	}
+	return matched
 }
 
 func missingRootCityTOML(err error, cityPath string) (string, bool) {

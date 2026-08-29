@@ -160,40 +160,14 @@ func runControlDispatcherInStore(cityPath, storePath, beadID string, stdout, std
 func runControlDispatcherWithStore(cityPath, storePath string, store beads.Store, bead beads.Bead, beadID string, stdout, stderr io.Writer) error {
 	opts := dispatch.ProcessOptions{CityPath: cityPath, StorePath: storePath}
 	opts.Tracef = workflowTracef
-	loadCfg := false
-	switch bead.Metadata["gc.kind"] {
-	case "check", "fanout", "retry-eval", "retry", "ralph":
-		loadCfg = true
-	}
-	if loadCfg {
+	if controlDispatchNeedsConfig(bead.Metadata["gc.kind"]) {
 		cfg, err := loadCityConfig(cityPath, stderr)
 		if err != nil {
 			return err
 		}
 		resolveRigPaths(cityPath, cfg.Rigs)
-		switch bead.Metadata["gc.kind"] {
-		case "check", "fanout":
-			opts.FormulaSearchPaths = workflowFormulaSearchPaths(cfg, bead)
-			opts.PrepareFragment = func(fragment *formula.FragmentRecipe, source beads.Bead) error {
-				return decorateDynamicFragmentRecipe(fragment, source, store, loadedCityName(cfg, cityPath), cityPath, cfg)
-			}
-		case "retry-eval":
-			sp := dispatchControlSessionProvider()
-			opts.RecycleSession = func(subject beads.Bead) error {
-				if strings.TrimSpace(subject.Assignee) == "" {
-					return fmt.Errorf("subject %s missing assignee for pooled retry recycle", subject.ID)
-				}
-				return workerKillSessionTargetWithConfig("", store, sp, cfg, subject.Assignee)
-			}
-		case "retry", "ralph":
-			opts.FormulaSearchPaths = workflowFormulaSearchPaths(cfg, bead)
-			sp := dispatchControlSessionProvider()
-			opts.RecycleSession = func(subject beads.Bead) error {
-				if strings.TrimSpace(subject.Assignee) == "" {
-					return fmt.Errorf("subject %s missing assignee for pooled retry recycle", subject.ID)
-				}
-				return workerKillSessionTargetWithConfig("", store, sp, cfg, subject.Assignee)
-			}
+		if err := configureControlDispatchOptions(&opts, bead, store, cityPath, cfg); err != nil {
+			return err
 		}
 	}
 
@@ -201,17 +175,53 @@ func runControlDispatcherWithStore(cityPath, storePath string, store beads.Store
 	if err != nil {
 		return err
 	}
-	if result.Processed {
-		_, _ = fmt.Fprintf(stdout, "control dispatch: bead=%s action=%s", beadID, result.Action)
-		if result.Created > 0 {
-			_, _ = fmt.Fprintf(stdout, " created=%d", result.Created)
+	printControlDispatchResult(stdout, beadID, result)
+	return nil
+}
+
+func controlDispatchNeedsConfig(kind string) bool {
+	switch kind {
+	case "check", "fanout", "retry-eval", "retry", "ralph":
+		return true
+	default:
+		return false
+	}
+}
+
+func configureControlDispatchOptions(opts *dispatch.ProcessOptions, bead beads.Bead, store beads.Store, cityPath string, cfg *config.City) error {
+	switch bead.Metadata["gc.kind"] {
+	case "check", "fanout":
+		opts.FormulaSearchPaths = workflowFormulaSearchPaths(cfg, bead)
+		opts.PrepareFragment = func(fragment *formula.FragmentRecipe, source beads.Bead) error {
+			return decorateDynamicFragmentRecipe(fragment, source, store, loadedCityName(cfg, cityPath), cityPath, cfg)
 		}
-		if result.Skipped > 0 {
-			_, _ = fmt.Fprintf(stdout, " skipped=%d", result.Skipped)
+	case "retry-eval", "retry", "ralph":
+		if bead.Metadata["gc.kind"] != "retry-eval" {
+			opts.FormulaSearchPaths = workflowFormulaSearchPaths(cfg, bead)
 		}
-		fmt.Fprintln(stdout) //nolint:errcheck
+		sp := dispatchControlSessionProvider()
+		opts.RecycleSession = func(subject beads.Bead) error {
+			if strings.TrimSpace(subject.Assignee) == "" {
+				return fmt.Errorf("subject %s missing assignee for pooled retry recycle", subject.ID)
+			}
+			return workerKillSessionTargetWithConfig("", store, sp, cfg, subject.Assignee)
+		}
 	}
 	return nil
+}
+
+func printControlDispatchResult(stdout io.Writer, beadID string, result dispatch.ControlResult) {
+	if !result.Processed {
+		return
+	}
+	_, _ = fmt.Fprintf(stdout, "control dispatch: bead=%s action=%s", beadID, result.Action)
+	if result.Created > 0 {
+		_, _ = fmt.Fprintf(stdout, " created=%d", result.Created)
+	}
+	if result.Skipped > 0 {
+		_, _ = fmt.Fprintf(stdout, " skipped=%d", result.Skipped)
+	}
+	fmt.Fprintln(stdout) //nolint:errcheck
 }
 
 func openControlStoreAtForCity(storePath, cityPath string, cfg *config.City) (beads.Store, error) {
@@ -342,7 +352,19 @@ func decorateDynamicFragmentRecipe(fragment *formula.FragmentRecipe, source bead
 	if err != nil {
 		return err
 	}
+	prepareDynamicFragmentSteps(fragment, source)
+	formula.ApplyFragmentRecipeGraphControls(fragment)
+	index := indexDynamicFragment(fragment)
+	return routeDynamicFragmentSteps(fragment, index, defaultRoute, controlRoute, routingRigContext, store, cityName, cityPath, cfg)
+}
 
+type dynamicFragmentIndex struct {
+	stepByID   map[string]*formula.RecipeStep
+	stepAlias  map[string]string
+	depsByStep map[string][]string
+}
+
+func prepareDynamicFragmentSteps(fragment *formula.FragmentRecipe, source beads.Bead) {
 	for i := range fragment.Steps {
 		step := &fragment.Steps[i]
 		if step.Metadata == nil {
@@ -353,32 +375,68 @@ func decorateDynamicFragmentRecipe(fragment *formula.FragmentRecipe, source bead
 		step.Metadata["gc.dynamic_fragment"] = "true"
 		propagateDynamicScopeMetadata(step, source)
 	}
-	formula.ApplyFragmentRecipeGraphControls(fragment)
+}
 
-	stepByID := make(map[string]*formula.RecipeStep, len(fragment.Steps))
-	stepAlias := make(map[string]string, len(fragment.Steps))
+func indexDynamicFragment(fragment *formula.FragmentRecipe) dynamicFragmentIndex {
+	return dynamicFragmentIndex{
+		stepByID:   indexDynamicFragmentSteps(fragment),
+		stepAlias:  aliasDynamicFragmentSteps(fragment),
+		depsByStep: indexDynamicFragmentDeps(fragment),
+	}
+}
+
+func indexDynamicFragmentSteps(fragment *formula.FragmentRecipe) map[string]*formula.RecipeStep {
+	steps := make(map[string]*formula.RecipeStep, len(fragment.Steps))
 	for i := range fragment.Steps {
-		stepByID[fragment.Steps[i].ID] = &fragment.Steps[i]
+		steps[fragment.Steps[i].ID] = &fragment.Steps[i]
+	}
+	return steps
+}
+
+func aliasDynamicFragmentSteps(fragment *formula.FragmentRecipe) map[string]string {
+	aliases := make(map[string]string, len(fragment.Steps))
+	for i := range fragment.Steps {
 		if short, ok := strings.CutPrefix(fragment.Steps[i].ID, fragment.Name+"."); ok {
-			stepAlias[short] = fragment.Steps[i].ID
+			aliases[short] = fragment.Steps[i].ID
 		}
 	}
+	return aliases
+}
+
+func indexDynamicFragmentDeps(fragment *formula.FragmentRecipe) map[string][]string {
 	depsByStep := make(map[string][]string, len(fragment.Deps))
 	for _, dep := range fragment.Deps {
-		if dep.Type != "blocks" && dep.Type != "waits-for" && dep.Type != "conditional-blocks" {
+		if !isDynamicFragmentDependency(dep.Type) {
 			continue
 		}
 		depsByStep[dep.StepID] = append(depsByStep[dep.StepID], dep.DependsOnID)
 	}
+	return depsByStep
+}
+
+func isDynamicFragmentDependency(kind string) bool {
+	switch kind {
+	case "blocks", "waits-for", "conditional-blocks":
+		return true
+	default:
+		return false
+	}
+}
+
+func routeDynamicFragmentSteps(fragment *formula.FragmentRecipe, index dynamicFragmentIndex, fallback, controlRoute graphRouteBinding, rigContext string, store beads.Store, cityName, cityPath string, cfg *config.City) error {
 	bindingCache := make(map[string]graphRouteBinding, len(fragment.Steps))
 	resolving := make(map[string]bool, len(fragment.Steps))
 	for i := range fragment.Steps {
 		step := &fragment.Steps[i]
-		switch step.Metadata["gc.kind"] {
-		case "workflow", "scope", "ralph", "retry", "spec":
+		if skipDynamicFragmentStep(step) {
 			continue
 		}
-		binding, err := resolveGraphStepBinding(step.ID, stepByID, stepAlias, depsByStep, bindingCache, resolving, defaultRoute, routingRigContext, store, cityName, cityPath, cfg)
+		binding, err := resolveGraphStepBinding(graphBindingRequest{
+			stepID: step.ID, stepByID: index.stepByID, stepAlias: index.stepAlias,
+			depsByStep: index.depsByStep, cache: bindingCache, resolving: resolving,
+			fallback: fallback, rigContext: rigContext, store: store,
+			cityName: cityName, cityPath: cityPath, cfg: cfg,
+		})
 		if err != nil {
 			return err
 		}
@@ -389,6 +447,15 @@ func decorateDynamicFragmentRecipe(fragment *formula.FragmentRecipe, source bead
 		assignGraphStepRoute(step, binding, nil)
 	}
 	return nil
+}
+
+func skipDynamicFragmentStep(step *formula.RecipeStep) bool {
+	switch step.Metadata["gc.kind"] {
+	case "workflow", "scope", "ralph", "retry", "spec":
+		return true
+	default:
+		return false
+	}
 }
 
 func graphFallbackBindingForBead(source beads.Bead, store beads.Store, cityName string, cfg *config.City) (graphRouteBinding, error) {
@@ -429,6 +496,11 @@ func propagateDynamicScopeMetadata(step *formula.RecipeStep, source beads.Bead) 
 	if step.Metadata == nil {
 		step.Metadata = make(map[string]string)
 	}
+	copyDynamicScopeMetadata(step, source)
+	assignDynamicScopeRole(step)
+}
+
+func copyDynamicScopeMetadata(step *formula.RecipeStep, source beads.Bead) {
 	if scopeRef := strings.TrimSpace(source.Metadata["gc.scope_ref"]); scopeRef != "" && step.Metadata["gc.scope_ref"] == "" {
 		step.Metadata["gc.scope_ref"] = scopeRef
 	}
@@ -440,17 +512,25 @@ func propagateDynamicScopeMetadata(step *formula.RecipeStep, source beads.Bead) 
 			step.Metadata[key] = value
 		}
 	}
+}
+
+func assignDynamicScopeRole(step *formula.RecipeStep) {
 	if step.Metadata["gc.scope_ref"] == "" || step.Metadata["gc.scope_role"] != "" {
 		return
 	}
-	switch step.Metadata["gc.kind"] {
+	if role := dynamicScopeRole(step.Metadata["gc.kind"]); role != "" {
+		step.Metadata["gc.scope_role"] = role
+	}
+}
+
+func dynamicScopeRole(kind string) string {
+	switch kind {
 	case "scope":
-		return
+		return ""
 	case "scope-check", "workflow-finalize", "fanout", "check", "retry-eval", "retry", "ralph":
-		step.Metadata["gc.scope_role"] = "control"
-		return
+		return "control"
 	default:
-		step.Metadata["gc.scope_role"] = "member"
+		return "member"
 	}
 }
 
@@ -553,16 +633,32 @@ func cmdWorkflowDelete(workflowID string, force, deleteBeads bool, stdout, stder
 		return 1
 	}
 	resolveRigPaths(cityPath, cfg.Rigs)
-
-	var matches []workflowStoreMatch
-
-	stores, err := openConvoyStores(cfg, cityPath, workflowID, func(dir string) (beads.Store, error) {
-		return openControlStoreAtForCity(dir, cityPath, cfg)
-	})
+	matches, err := findWorkflowDeleteMatches(cfg, cityPath, workflowID)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc workflow delete: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	total, openCount := workflowDeleteSummary(matches)
+	if total == 0 {
+		fmt.Fprintf(stderr, "gc workflow delete: no beads found for workflow %s\n", workflowID) //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	printWorkflowDeleteSummary(stdout, workflowID, matches, total, openCount, deleteBeads)
+	if !force {
+		fmt.Fprintln(stdout, "\nDry run. Use --force to proceed.") //nolint:errcheck // best-effort stdout
+		return 0
+	}
+	return applyWorkflowDelete(matches, deleteBeads, stdout, stderr)
+}
+
+func findWorkflowDeleteMatches(cfg *config.City, cityPath, workflowID string) ([]workflowStoreMatch, error) {
+	stores, err := openConvoyStores(cfg, cityPath, workflowID, func(dir string) (beads.Store, error) {
+		return openControlStoreAtForCity(dir, cityPath, cfg)
+	})
+	if err != nil {
+		return nil, err
+	}
+	matches := make([]workflowStoreMatch, 0, len(stores))
 	for _, info := range stores {
 		found := findWorkflowBeads(info.store, workflowID)
 		if len(found) == 0 {
@@ -576,36 +672,33 @@ func cmdWorkflowDelete(workflowID string, force, deleteBeads bool, stdout, stder
 			runner: workflowDeleteRunnerForPath(cfg, cityPath, info.path),
 		})
 	}
+	return matches, nil
+}
 
-	total := 0
-	openCount := 0
-	for _, m := range matches {
-		total += len(m.beads)
-		for _, b := range m.beads {
-			if b.Status != "closed" {
+func workflowDeleteSummary(matches []workflowStoreMatch) (total, openCount int) {
+	for _, match := range matches {
+		total += len(match.beads)
+		for _, bead := range match.beads {
+			if bead.Status != "closed" {
 				openCount++
 			}
 		}
 	}
-	if total == 0 {
-		fmt.Fprintf(stderr, "gc workflow delete: no beads found for workflow %s\n", workflowID) //nolint:errcheck // best-effort stderr
-		return 1
-	}
+	return total, openCount
+}
 
+func printWorkflowDeleteSummary(stdout io.Writer, workflowID string, matches []workflowStoreMatch, total, openCount int, deleteBeads bool) {
 	action := "close"
 	if deleteBeads {
 		action = "delete"
 	}
 	fmt.Fprintf(stdout, "Workflow %s: %d beads (%d open) — %s\n", workflowID, total, openCount, action) //nolint:errcheck // best-effort stdout
-	for _, m := range matches {
-		fmt.Fprintf(stdout, "  %s: %d beads\n", m.label, len(m.beads)) //nolint:errcheck // best-effort stdout
+	for _, match := range matches {
+		fmt.Fprintf(stdout, "  %s: %d beads\n", match.label, len(match.beads)) //nolint:errcheck // best-effort stdout
 	}
+}
 
-	if !force {
-		fmt.Fprintln(stdout, "\nDry run. Use --force to proceed.") //nolint:errcheck // best-effort stdout
-		return 0
-	}
-
+func applyWorkflowDelete(matches []workflowStoreMatch, deleteBeads bool, stdout, stderr io.Writer) int {
 	if deleteBeads {
 		deleted, err := deleteWorkflowMatches(matches)
 		if err != nil {
@@ -615,7 +708,6 @@ func cmdWorkflowDelete(workflowID string, force, deleteBeads bool, stdout, stder
 		fmt.Fprintf(stdout, "Deleted %d beads\n", deleted) //nolint:errcheck // best-effort stdout
 		return 0
 	}
-
 	closed := closeWorkflowMatches(matches)
 	fmt.Fprintf(stdout, "Closed %d open beads\n", closed) //nolint:errcheck // best-effort stdout
 	return 0
@@ -664,6 +756,17 @@ type sourceWorkflowStoreMatch struct {
 
 type sourceWorkflowStoreSelector struct {
 	storeRef string
+}
+
+type sourceWorkflowDeleteOptions struct {
+	cityPath     string
+	sourceBeadID string
+	cfg          *config.City
+	selector     sourceWorkflowStoreSelector
+	apply        bool
+	deleteBeads  bool
+	stdout       io.Writer
+	stderr       io.Writer
 }
 
 type resolvedSourceWorkflowTarget struct {
@@ -738,38 +841,46 @@ func openSourceWorkflowStoreRef(cfg *config.City, cityPath, storeRef string) (co
 	storeRef = strings.TrimSpace(storeRef)
 	switch {
 	case storeRef == "", storeRef == "city":
-		store, err := openStoreAtForCity(cityPath, cityPath)
-		if err != nil {
-			return convoyStoreView{}, "", fmt.Errorf("opening city store: %w", err)
-		}
-		cityName := loadedCityName(cfg, cityPath)
-		if cityName == "" {
-			cityName = "city"
-		}
-		return convoyStoreView{path: cityPath, store: store}, "city:" + cityName, nil
+		return openSourceWorkflowCityStore(cfg, cityPath, "")
 	case strings.HasPrefix(storeRef, "city:"):
-		store, err := openStoreAtForCity(cityPath, cityPath)
-		if err != nil {
-			return convoyStoreView{}, "", fmt.Errorf("opening city store: %w", err)
-		}
-		return convoyStoreView{path: cityPath, store: store}, storeRef, nil
+		return openSourceWorkflowCityStore(cfg, cityPath, storeRef)
 	case strings.HasPrefix(storeRef, "rig:"):
-		rigName := strings.TrimPrefix(storeRef, "rig:")
-		for _, rig := range cfg.Rigs {
-			if rig.Name != rigName {
-				continue
-			}
-			rigPath := resolveStoreScopeRoot(cityPath, rig.Path)
-			store, err := openStoreAtForCity(rigPath, cityPath)
-			if err != nil {
-				return convoyStoreView{}, "", fmt.Errorf("opening rig store %s: %w", rigName, err)
-			}
-			return convoyStoreView{path: rigPath, store: store}, "rig:" + rigName, nil
-		}
-		return convoyStoreView{}, "", fmt.Errorf("rig %q not found", rigName)
+		return openSourceWorkflowRigStore(cfg, cityPath, strings.TrimPrefix(storeRef, "rig:"))
 	default:
 		return convoyStoreView{}, "", fmt.Errorf("invalid --store-ref %q (want city:<name> or rig:<name>)", storeRef)
 	}
+}
+
+// openSourceWorkflowCityStore opens the city workflow store.
+func openSourceWorkflowCityStore(cfg *config.City, cityPath, storeRef string) (convoyStoreView, string, error) {
+	store, err := openStoreAtForCity(cityPath, cityPath)
+	if err != nil {
+		return convoyStoreView{}, "", fmt.Errorf("opening city store: %w", err)
+	}
+	if storeRef != "" {
+		return convoyStoreView{path: cityPath, store: store}, storeRef, nil
+	}
+	cityName := loadedCityName(cfg, cityPath)
+	if cityName == "" {
+		cityName = "city"
+	}
+	return convoyStoreView{path: cityPath, store: store}, "city:" + cityName, nil
+}
+
+// openSourceWorkflowRigStore opens the workflow store for one named rig.
+func openSourceWorkflowRigStore(cfg *config.City, cityPath, rigName string) (convoyStoreView, string, error) {
+	for _, rig := range cfg.Rigs {
+		if rig.Name != rigName {
+			continue
+		}
+		rigPath := resolveStoreScopeRoot(cityPath, rig.Path)
+		store, err := openStoreAtForCity(rigPath, cityPath)
+		if err != nil {
+			return convoyStoreView{}, "", fmt.Errorf("opening rig store %s: %w", rigName, err)
+		}
+		return convoyStoreView{path: rigPath, store: store}, "rig:" + rigName, nil
+	}
+	return convoyStoreView{}, "", fmt.Errorf("rig %q not found", rigName)
 }
 
 func applySourceWorkflowMatchCleanup(match sourceWorkflowStoreMatch, deleteBeads bool, stderr io.Writer) (closed, deleted int, incomplete bool) {
@@ -804,137 +915,123 @@ func cmdWorkflowDeleteSource(sourceBeadID string, selector sourceWorkflowStoreSe
 		_, _ = fmt.Fprintf(stderr, "gc workflow delete-source: %v\n", err)
 		return 1
 	}
-
-	var (
-		resultCode int
-		runErr     error
-	)
 	target, err := resolveSourceWorkflowTarget(cfg, cityPath, sourceBeadID, selector, false)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "gc workflow delete-source: %v\n", err)
 		return 1
 	}
-	lockScope := target.storeView.path
-	if strings.TrimSpace(lockScope) == "" {
-		lockScope = cityPath
-	}
+	lockScope := sourceWorkflowLockScope(target, cityPath)
 	ctx, cancel := sourceWorkflowCommandContext()
 	defer cancel()
-	runErr = sourceworkflow.WithLock(ctx, cityPath, lockScope, sourceBeadID, func() error {
-		target, err := resolveSourceWorkflowTarget(cfg, cityPath, sourceBeadID, selector, false)
-		if err != nil {
-			return err
-		}
-		matches, skips, err := collectSourceWorkflowMatches(cfg, cityPath, sourceBeadID, target.storeRef)
-		if err != nil {
-			return err
-		}
-		if len(skips) > 0 {
-			// delete-source cannot close live roots it can't see. Warn
-			// rather than silently declaring success.
-			fmt.Fprintln(stderr, "warning:", formatSourceWorkflowStoreSkips(skips)) //nolint:errcheck
-		}
-		if target.storeRef == "" && len(matches) > 1 {
-			return fmt.Errorf(
-				"source workflow %s has live roots in multiple stores (%s); rerun with --rig <name> or --store-ref <city:name|rig:name>",
-				sourceBeadID,
-				strings.Join(sourceWorkflowMatchLabels(matches), ", "),
-			)
-		}
-		totalRoots, totalBeads, openCount := summarizeSourceWorkflowMatches(matches)
-		if totalRoots == 0 {
-			cleared := false
-			if apply {
-				var clearErr error
-				cleared, clearErr = clearSourceWorkflowMetadata(cfg, cityPath, target)
-				if clearErr != nil {
-					return clearErr
-				}
-			}
-			_, _ = fmt.Fprintf(
-				stdout,
-				"result=already_clean source_bead_id=%s matched_roots=0 matched_beads=0 closed=0 deleted=0 metadata_cleared=%t\n",
-				sourceBeadID,
-				cleared,
-			)
-			resultCode = 0
-			return nil
-		}
-		if !apply {
-			_, _ = fmt.Fprintf(
-				stdout,
-				"result=preview source_bead_id=%s matched_roots=%d matched_beads=%d open_beads=%d\n",
-				sourceBeadID,
-				totalRoots,
-				totalBeads,
-				openCount,
-			)
-			for _, match := range matches {
-				_, _ = fmt.Fprintf(stdout, "store=%s roots=%s beads=%d\n", match.label, strings.Join(rootIDs(match.roots), ","), len(match.beads))
-			}
-			resultCode = 0
-			return nil
-		}
-
-		closed := 0
-		deleted := 0
-		incomplete := false
-		for _, match := range matches {
-			matchClosed, matchDeleted, matchIncomplete := applySourceWorkflowMatchCleanup(match, deleteBeads, stderr)
-			closed += matchClosed
-			deleted += matchDeleted
-			if matchIncomplete {
-				incomplete = true
-			}
-		}
-
-		stillOpen, verifyErr := countOpenMatchedBeads(matches)
-		if verifyErr != nil {
-			return verifyErr
-		}
-		if stillOpen > 0 {
-			incomplete = true
-		}
-		cleared := false
-		if !incomplete {
-			var clearErr error
-			cleared, clearErr = clearSourceWorkflowMetadata(cfg, cityPath, target)
-			if clearErr != nil {
-				return clearErr
-			}
-		}
-		if incomplete {
-			_, _ = fmt.Fprintf(
-				stdout,
-				"result=incomplete source_bead_id=%s matched_roots=%d matched_beads=%d closed=%d deleted=%d metadata_cleared=false still_open=%d\n",
-				sourceBeadID,
-				totalRoots,
-				totalBeads,
-				closed,
-				deleted,
-				stillOpen,
-			)
-			resultCode = 1
-			return nil
-		}
-		_, _ = fmt.Fprintf(
-			stdout,
-			"result=cleaned source_bead_id=%s matched_roots=%d matched_beads=%d closed=%d deleted=%d metadata_cleared=%t\n",
-			sourceBeadID,
-			totalRoots,
-			totalBeads,
-			closed,
-			deleted,
-			cleared,
-		)
-		resultCode = 0
-		return nil
-	})
+	options := sourceWorkflowDeleteOptions{
+		cityPath: cityPath, sourceBeadID: sourceBeadID, cfg: cfg, selector: selector,
+		apply: apply, deleteBeads: deleteBeads, stdout: stdout, stderr: stderr,
+	}
+	resultCode, runErr := runWorkflowDeleteSourceLocked(ctx, lockScope, options)
 	if runErr != nil {
 		_, _ = fmt.Fprintf(stderr, "gc workflow delete-source: %v\n", runErr)
 		return 1
 	}
 	return resultCode
+}
+
+func sourceWorkflowLockScope(target resolvedSourceWorkflowTarget, cityPath string) string {
+	if scope := strings.TrimSpace(target.storeView.path); scope != "" {
+		return scope
+	}
+	return cityPath
+}
+
+func runWorkflowDeleteSourceLocked(ctx context.Context, lockScope string, options sourceWorkflowDeleteOptions) (int, error) {
+	resultCode := 0
+	runErr := sourceworkflow.WithLock(ctx, options.cityPath, lockScope, options.sourceBeadID, func() error {
+		target, err := resolveSourceWorkflowTarget(options.cfg, options.cityPath, options.sourceBeadID, options.selector, false)
+		if err != nil {
+			return err
+		}
+		matches, skips, err := collectSourceWorkflowMatches(options.cfg, options.cityPath, options.sourceBeadID, target.storeRef)
+		if err != nil {
+			return err
+		}
+		resultCode, err = processWorkflowDeleteSource(options, target, matches, skips)
+		return err
+	})
+	return resultCode, runErr
+}
+
+func processWorkflowDeleteSource(options sourceWorkflowDeleteOptions, target resolvedSourceWorkflowTarget, matches []sourceWorkflowStoreMatch, skips []sourceWorkflowStoreSkip) (int, error) {
+	if len(skips) > 0 {
+		// delete-source cannot close live roots it can't see. Warn rather than silently declaring success.
+		fmt.Fprintln(options.stderr, "warning:", formatSourceWorkflowStoreSkips(skips)) //nolint:errcheck
+	}
+	if target.storeRef == "" && len(matches) > 1 {
+		return 0, fmt.Errorf(
+			"source workflow %s has live roots in multiple stores (%s); rerun with --rig <name> or --store-ref <city:name|rig:name>",
+			options.sourceBeadID,
+			strings.Join(sourceWorkflowMatchLabels(matches), ", "),
+		)
+	}
+	totalRoots, totalBeads, openCount := summarizeSourceWorkflowMatches(matches)
+	if totalRoots == 0 {
+		return reportAlreadyCleanSourceWorkflow(options.cfg, options.cityPath, options.sourceBeadID, target, options.apply, options.stdout)
+	}
+	if !options.apply {
+		return reportSourceWorkflowPreview(options.sourceBeadID, matches, totalRoots, totalBeads, openCount, options.stdout), nil
+	}
+	return applySourceWorkflowCleanup(options, target, matches, totalRoots, totalBeads)
+}
+
+func reportAlreadyCleanSourceWorkflow(cfg *config.City, cityPath, sourceBeadID string, target resolvedSourceWorkflowTarget, apply bool, stdout io.Writer) (int, error) {
+	cleared := false
+	if apply {
+		var err error
+		cleared, err = clearSourceWorkflowMetadata(cfg, cityPath, target)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, _ = fmt.Fprintf(stdout, "result=already_clean source_bead_id=%s matched_roots=0 matched_beads=0 closed=0 deleted=0 metadata_cleared=%t\n", sourceBeadID, cleared)
+	return 0, nil
+}
+
+func reportSourceWorkflowPreview(sourceBeadID string, matches []sourceWorkflowStoreMatch, totalRoots, totalBeads, openCount int, stdout io.Writer) int {
+	_, _ = fmt.Fprintf(stdout, "result=preview source_bead_id=%s matched_roots=%d matched_beads=%d open_beads=%d\n", sourceBeadID, totalRoots, totalBeads, openCount)
+	for _, match := range matches {
+		_, _ = fmt.Fprintf(stdout, "store=%s roots=%s beads=%d\n", match.label, strings.Join(rootIDs(match.roots), ","), len(match.beads))
+	}
+	return 0
+}
+
+func applySourceWorkflowCleanup(options sourceWorkflowDeleteOptions, target resolvedSourceWorkflowTarget, matches []sourceWorkflowStoreMatch, totalRoots, totalBeads int) (int, error) {
+	closed, deleted, incomplete := cleanupSourceWorkflowMatches(matches, options.deleteBeads, options.stderr)
+	stillOpen, err := countOpenMatchedBeads(matches)
+	if err != nil {
+		return 0, err
+	}
+	incomplete = incomplete || stillOpen > 0
+	cleared := false
+	if !incomplete {
+		cleared, err = clearSourceWorkflowMetadata(options.cfg, options.cityPath, target)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if incomplete {
+		_, _ = fmt.Fprintf(options.stdout, "result=incomplete source_bead_id=%s matched_roots=%d matched_beads=%d closed=%d deleted=%d metadata_cleared=false still_open=%d\n", options.sourceBeadID, totalRoots, totalBeads, closed, deleted, stillOpen)
+		return 1, nil
+	}
+	_, _ = fmt.Fprintf(options.stdout, "result=cleaned source_bead_id=%s matched_roots=%d matched_beads=%d closed=%d deleted=%d metadata_cleared=%t\n", options.sourceBeadID, totalRoots, totalBeads, closed, deleted, cleared)
+	return 0, nil
+}
+
+func cleanupSourceWorkflowMatches(matches []sourceWorkflowStoreMatch, deleteBeads bool, stderr io.Writer) (closed, deleted int, incomplete bool) {
+	for _, match := range matches {
+		matchClosed, matchDeleted, matchIncomplete := applySourceWorkflowMatchCleanup(match, deleteBeads, stderr)
+		closed += matchClosed
+		deleted += matchDeleted
+		incomplete = incomplete || matchIncomplete
+	}
+	return closed, deleted, incomplete
 }
 
 func cmdWorkflowReopenSource(sourceBeadID string, selector sourceWorkflowStoreSelector, stdout, stderr io.Writer) int {
@@ -961,7 +1058,17 @@ func cmdWorkflowReopenSource(sourceBeadID string, selector sourceWorkflowStoreSe
 	}
 	ctx, cancel := sourceWorkflowCommandContext()
 	defer cancel()
-	runErr := sourceworkflow.WithLock(ctx, cityPath, target.storeView.path, sourceBeadID, func() error {
+	resultCode, runErr := runWorkflowReopenSourceLocked(ctx, cityPath, sourceBeadID, cfg, selector, target.storeView.path, stdout, stderr)
+	if runErr != nil {
+		_, _ = fmt.Fprintf(stderr, "gc workflow reopen-source: %v\n", runErr)
+		return 1
+	}
+	return resultCode
+}
+
+func runWorkflowReopenSourceLocked(ctx context.Context, cityPath, sourceBeadID string, cfg *config.City, selector sourceWorkflowStoreSelector, lockScope string, stdout, stderr io.Writer) (int, error) {
+	resultCode := 0
+	runErr := sourceworkflow.WithLock(ctx, cityPath, lockScope, sourceBeadID, func() error {
 		target, err := resolveSourceWorkflowTarget(cfg, cityPath, sourceBeadID, selector, true)
 		if err != nil {
 			return err
@@ -974,57 +1081,48 @@ func cmdWorkflowReopenSource(sourceBeadID string, selector sourceWorkflowStoreSe
 			return err
 		}
 		if len(skips) > 0 {
-			// reopen-source risks re-slinging a bead whose true blocking
-			// root sits in a store we couldn't scan. Surface the skipped
-			// stores so operators know coverage was degraded.
+			// reopen-source risks re-slinging a bead whose true blocking root sits in a store we could not scan.
 			fmt.Fprintln(stderr, "warning:", formatSourceWorkflowStoreSkips(skips)) //nolint:errcheck
 		}
 		totalRoots, _, _ := summarizeSourceWorkflowMatches(matches)
 		if totalRoots > 0 {
-			ids := make([]string, 0, totalRoots)
-			for _, match := range matches {
-				ids = append(ids, rootIDs(match.roots)...)
-			}
-			_, _ = fmt.Fprintf(
-				stderr,
-				"result=conflict source_bead_id=%s blocking_workflow_ids=%s\n",
-				sourceBeadID,
-				strings.Join(ids, ","),
-			)
+			printWorkflowReopenConflict(stderr, sourceBeadID, matches)
 			resultCode = 3
 			return nil
 		}
-		currentSource, err := target.storeView.store.Get(target.sourceBead.ID)
-		if err != nil {
-			return err
-		}
-		open := "open"
-		unassigned := ""
-		if err := target.storeView.store.SetMetadata(currentSource.ID, "workflow_id", ""); err != nil {
-			return err
-		}
-		// Clear gc.routed_to so a subsequent re-sling is not silently
-		// short-circuited by CheckBeadState's idempotency fast-path.
-		// CheckBeadState treats a bead with gc.routed_to == target as
-		// already routed; a recovered bead must look like a fresh
-		// candidate for assignment.
-		if err := target.storeView.store.SetMetadata(currentSource.ID, "gc.routed_to", ""); err != nil {
-			return err
-		}
-		if err := target.storeView.store.Update(currentSource.ID, beads.UpdateOpts{
-			Status:   &open,
-			Assignee: &unassigned,
-		}); err != nil {
+		if err := reopenSourceWorkflowBead(target); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(stdout, "result=reopened source_bead_id=%s\n", sourceBeadID)
 		return nil
 	})
-	if runErr != nil {
-		_, _ = fmt.Fprintf(stderr, "gc workflow reopen-source: %v\n", runErr)
-		return 1
+	return resultCode, runErr
+}
+
+func printWorkflowReopenConflict(stderr io.Writer, sourceBeadID string, matches []sourceWorkflowStoreMatch) {
+	ids := make([]string, 0)
+	for _, match := range matches {
+		ids = append(ids, rootIDs(match.roots)...)
 	}
-	return resultCode
+	_, _ = fmt.Fprintf(stderr, "result=conflict source_bead_id=%s blocking_workflow_ids=%s\n", sourceBeadID, strings.Join(ids, ","))
+}
+
+func reopenSourceWorkflowBead(target resolvedSourceWorkflowTarget) error {
+	currentSource, err := target.storeView.store.Get(target.sourceBead.ID)
+	if err != nil {
+		return err
+	}
+	if err := target.storeView.store.SetMetadata(currentSource.ID, "workflow_id", ""); err != nil {
+		return err
+	}
+	// Clear gc.routed_to so a subsequent re-sling is not silently short-circuited by CheckBeadState's idempotency fast-path.
+	// CheckBeadState treats a bead with gc.routed_to == target as already routed; a recovered bead must look like a fresh candidate for assignment.
+	if err := target.storeView.store.SetMetadata(currentSource.ID, "gc.routed_to", ""); err != nil {
+		return err
+	}
+	open := "open"
+	unassigned := ""
+	return target.storeView.store.Update(currentSource.ID, beads.UpdateOpts{Status: &open, Assignee: &unassigned})
 }
 
 // findWorkflowBeads returns all beads belonging to a workflow resolved by
@@ -1269,27 +1367,9 @@ func openSourceWorkflowStoresWith(cfg *config.City, cityPath, beadID string, ope
 }
 
 func clearSourceWorkflowMetadata(cfg *config.City, cityPath string, target resolvedSourceWorkflowTarget) (bool, error) {
-	bead := target.sourceBead
-	storeView := target.storeView
-	if storeView.store == nil || strings.TrimSpace(storeView.path) == "" {
-		if target.storeRef == "" {
-			return false, nil
-		}
-		var err error
-		storeView, _, err = openSourceWorkflowStoreRef(cfg, cityPath, target.storeRef)
-		if err != nil {
-			return false, err
-		}
-	}
-	if strings.TrimSpace(bead.ID) == "" {
-		current, err := storeView.store.Get(target.sourceBeadID)
-		if err != nil {
-			if errors.Is(err, beads.ErrNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		bead = current
+	storeView, bead, found, err := sourceWorkflowMetadataTarget(cfg, cityPath, target)
+	if err != nil || !found {
+		return false, err
 	}
 	if strings.TrimSpace(bead.Metadata["workflow_id"]) == "" {
 		return false, nil
@@ -1298,6 +1378,32 @@ func clearSourceWorkflowMetadata(cfg *config.City, cityPath string, target resol
 		return false, err
 	}
 	return true, nil
+}
+
+func sourceWorkflowMetadataTarget(cfg *config.City, cityPath string, target resolvedSourceWorkflowTarget) (convoyStoreView, beads.Bead, bool, error) {
+	storeView := target.storeView
+	if storeView.store == nil || strings.TrimSpace(storeView.path) == "" {
+		if target.storeRef == "" {
+			return convoyStoreView{}, beads.Bead{}, false, nil
+		}
+		var err error
+		storeView, _, err = openSourceWorkflowStoreRef(cfg, cityPath, target.storeRef)
+		if err != nil {
+			return convoyStoreView{}, beads.Bead{}, false, err
+		}
+	}
+	bead := target.sourceBead
+	if strings.TrimSpace(bead.ID) != "" {
+		return storeView, bead, true, nil
+	}
+	current, err := storeView.store.Get(target.sourceBeadID)
+	if err != nil {
+		if errors.Is(err, beads.ErrNotFound) {
+			return convoyStoreView{}, beads.Bead{}, false, nil
+		}
+		return convoyStoreView{}, beads.Bead{}, false, err
+	}
+	return storeView, current, true, nil
 }
 
 func rootIDs(roots []beads.Bead) []string {
@@ -1328,68 +1434,59 @@ func uniqueBeads(bb []beads.Bead) []beads.Bead {
 }
 
 func findWorkflowBeads(store beads.Store, workflowID string) []beads.Bead {
-	result := make([]beads.Bead, 0, 4)
-	seen := make(map[string]struct{}, 4)
-	rootIDs := make([]string, 0, 2)
-	rootSeen := make(map[string]struct{}, 2)
-	addBead := func(b beads.Bead) {
-		if b.ID == "" {
-			return
-		}
-		if _, ok := seen[b.ID]; ok {
-			return
-		}
-		seen[b.ID] = struct{}{}
-		result = append(result, b)
+	roots := findWorkflowRoots(store, workflowID)
+	if len(roots) == 0 {
+		return nil
 	}
-	addRoot := func(root beads.Bead) {
-		resolvedWorkflowID := strings.TrimSpace(root.Metadata["gc.workflow_id"])
-		// Match sourceworkflow.IsWorkflowRoot so graph.v2-only roots (marked
-		// via gc.formula_contract=graph.v2 without gc.kind=workflow) are
-		// collected here. Without this, delete-source lists the root but
-		// fails to close its descendants — a hole in the singleton recovery
-		// flow that this PR is trying to enforce.
-		if !sourceworkflow.IsWorkflowRoot(root) {
-			return
-		}
-		if root.ID != workflowID && resolvedWorkflowID != workflowID {
-			return
-		}
-		if _, ok := rootSeen[root.ID]; ok {
-			return
-		}
-		rootSeen[root.ID] = struct{}{}
-		rootIDs = append(rootIDs, root.ID)
-		addBead(root)
+	all := append([]beads.Bead(nil), roots...)
+	for _, root := range roots {
+		all = append(all, findWorkflowDescendants(store, root.ID)...)
 	}
+	return uniqueBeads(all)
+}
+
+func findWorkflowRoots(store beads.Store, workflowID string) []beads.Bead {
+	roots := make([]beads.Bead, 0, 2)
+	seen := make(map[string]struct{}, 2)
 	if root, err := store.Get(workflowID); err == nil {
-		addRoot(root)
+		roots = appendWorkflowRoot(roots, seen, root, workflowID)
 	}
-	// Query on gc.workflow_id only; the predicate is applied in-memory via
-	// addRoot so we pick up graph.v2-only roots alongside legacy roots.
-	if roots, err := store.List(beads.ListQuery{
-		Metadata: map[string]string{
-			"gc.workflow_id": workflowID,
-		},
+	listed, err := store.List(beads.ListQuery{
+		Metadata:      map[string]string{"gc.workflow_id": workflowID},
 		IncludeClosed: true,
-	}); err == nil {
-		for _, root := range roots {
-			addRoot(root)
-		}
+	})
+	if err != nil {
+		return roots
 	}
-	for _, rootID := range rootIDs {
-		all, err := store.List(beads.ListQuery{
-			Metadata:      map[string]string{"gc.root_bead_id": rootID},
-			IncludeClosed: true,
-		})
-		if err != nil {
-			continue
-		}
-		for _, b := range all {
-			addBead(b)
-		}
+	for _, root := range listed {
+		roots = appendWorkflowRoot(roots, seen, root, workflowID)
 	}
-	return result
+	return roots
+}
+
+func appendWorkflowRoot(roots []beads.Bead, seen map[string]struct{}, root beads.Bead, workflowID string) []beads.Bead {
+	resolvedWorkflowID := strings.TrimSpace(root.Metadata["gc.workflow_id"])
+	// Match sourceworkflow.IsWorkflowRoot so graph.v2-only roots are collected
+	// alongside legacy roots.
+	if !sourceworkflow.IsWorkflowRoot(root) || (root.ID != workflowID && resolvedWorkflowID != workflowID) {
+		return roots
+	}
+	if _, ok := seen[root.ID]; ok {
+		return roots
+	}
+	seen[root.ID] = struct{}{}
+	return append(roots, root)
+}
+
+func findWorkflowDescendants(store beads.Store, rootID string) []beads.Bead {
+	beadsForRoot, err := store.List(beads.ListQuery{
+		Metadata:      map[string]string{"gc.root_bead_id": rootID},
+		IncludeClosed: true,
+	})
+	if err != nil {
+		return nil
+	}
+	return beadsForRoot
 }
 
 func workflowBeadIDs(bb []beads.Bead) []string {

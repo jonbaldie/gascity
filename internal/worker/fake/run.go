@@ -60,218 +60,211 @@ func (r Runner) Run(ctx context.Context, cfg HelperConfig, stdout io.Writer) err
 	eventSink := io.MultiWriter(stdout, output.eventLog)
 
 	startFile := firstNonEmpty(os.Getenv("GC_FAKE_WORKER_START_FILE"), cfg.Control.StartFile)
-	if profile.Launch.Startup.RequireControlFile || startFile != "" {
-		if err := writeEvent(eventSink, Event{
-			Time:     now().UTC(),
-			Kind:     "control_waiting",
-			Provider: profile.Provider,
-			Scenario: cfg.Scenario.Name,
-			Path:     startFile,
-			Message:  "waiting for startup control",
-		}); err != nil {
-			return err
-		}
-		if err := waitForControl(ctx, startFile, "", cfg.Control.timeout(), cfg.Control.pollInterval()); err != nil {
-			return err
-		}
-		if err := writeEvent(eventSink, Event{
-			Time:     now().UTC(),
-			Kind:     "control_observed",
-			Provider: profile.Provider,
-			Scenario: cfg.Scenario.Name,
-			Path:     startFile,
-			Message:  "startup control observed",
-		}); err != nil {
-			return err
-		}
+	runner := stepRunner{cfg: cfg, profile: profile, output: output, eventSink: eventSink, now: now}
+	if err := runner.waitForStartupControl(ctx, startFile); err != nil {
+		return err
 	}
-
-	seq := 0
 	for i, step := range cfg.Scenario.Steps {
-		if err := sleepContext(ctx, step.Delay); err != nil {
+		if err := runner.runStep(ctx, i, step); err != nil {
 			return err
-		}
-
-		stepID := step.ID
-		if stepID == "" {
-			stepID = fmt.Sprintf("step-%02d", i+1)
-		}
-		switch step.Action {
-		case "startup":
-			state := firstNonEmpty(step.State, profile.Launch.Startup.Outcome, "ready")
-			if err := writeState(output.statePath, state); err != nil {
-				return err
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "state_transition",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				State:    state,
-				Message:  step.Message,
-				Metadata: step.Metadata,
-			}); err != nil {
-				return err
-			}
-		case "emit_state":
-			if err := writeState(output.statePath, step.State); err != nil {
-				return err
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "state_transition",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				State:    step.State,
-				Message:  step.Message,
-				Metadata: step.Metadata,
-			}); err != nil {
-				return err
-			}
-		case "append_transcript":
-			seq++
-			if err := appendTranscript(output.transcriptPath, seq, now().UTC(), step.Transcript); err != nil {
-				return err
-			}
-			transcript := step.Transcript
-			if err := writeEvent(eventSink, Event{
-				Time:       now().UTC(),
-				Kind:       "transcript_append",
-				Provider:   profile.Provider,
-				Scenario:   cfg.Scenario.Name,
-				Step:       stepID,
-				Sequence:   seq,
-				Transcript: &transcript,
-				Message:    step.Message,
-				Metadata:   step.Metadata,
-			}); err != nil {
-				return err
-			}
-		case "emit_interaction":
-			interaction := step.Interaction
-			state := firstNonEmpty(interaction.State, step.State)
-			if state != "" {
-				if err := writeState(output.statePath, state); err != nil {
-					return err
-				}
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:        now().UTC(),
-				Kind:        "interaction",
-				Provider:    profile.Provider,
-				Scenario:    cfg.Scenario.Name,
-				Step:        stepID,
-				State:       state,
-				Message:     step.Message,
-				Interaction: &interaction,
-				Metadata:    mergeMetadata(step.Metadata, interaction.Metadata),
-			}); err != nil {
-				return err
-			}
-		case "input":
-			input := step.Input
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "input_waiting",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				Path:     input.Path,
-				Message:  step.Message,
-				Input:    &input,
-				Metadata: mergeMetadata(step.Metadata, input.Metadata),
-			}); err != nil {
-				return err
-			}
-			observed, err := waitForInput(ctx, input.Path, input.Expect, cfg.Control.timeout(), cfg.Control.pollInterval())
-			if err != nil {
-				return err
-			}
-			input.Observed = observed
-			if input.ReceiptPath != "" {
-				if err := writeFile(input.ReceiptPath, observed, false); err != nil {
-					return err
-				}
-			}
-			if input.EchoPath != "" {
-				if err := writeFile(input.EchoPath, observed, false); err != nil {
-					return err
-				}
-			}
-			if step.State != "" {
-				if err := writeState(output.statePath, step.State); err != nil {
-					return err
-				}
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "input_received",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				State:    step.State,
-				Path:     input.Path,
-				Message:  step.Message,
-				Input:    &input,
-				Metadata: mergeMetadata(step.Metadata, input.Metadata),
-			}); err != nil {
-				return err
-			}
-		case "write_file":
-			if err := writeFile(step.Path, step.Content, step.Append); err != nil {
-				return err
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "file_write",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				Path:     step.Path,
-				Message:  step.Message,
-				Metadata: step.Metadata,
-			}); err != nil {
-				return err
-			}
-		case "wait_for_control":
-			if err := waitForControl(ctx, step.Path, step.ExpectControl, cfg.Control.timeout(), cfg.Control.pollInterval()); err != nil {
-				return err
-			}
-			if err := writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "control_observed",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				Path:     step.Path,
-				Message:  step.Message,
-				Metadata: step.Metadata,
-			}); err != nil {
-				return err
-			}
-		case "sleep":
-			continue
-		case "exit":
-			if step.State != "" {
-				if err := writeState(output.statePath, step.State); err != nil {
-					return err
-				}
-			}
-			return writeEvent(eventSink, Event{
-				Time:     now().UTC(),
-				Kind:     "exit",
-				Provider: profile.Provider,
-				Scenario: cfg.Scenario.Name,
-				Step:     stepID,
-				State:    step.State,
-				Message:  step.Message,
-				Metadata: step.Metadata,
-			})
 		}
 	}
 	return nil
+}
+
+type stepRunner struct {
+	cfg       HelperConfig
+	profile   Profile
+	output    *outputFiles
+	eventSink io.Writer
+	now       func() time.Time
+	sequence  int
+}
+
+func (r *stepRunner) waitForStartupControl(ctx context.Context, startFile string) error {
+	if !r.profile.Launch.Startup.RequireControlFile && startFile == "" {
+		return nil
+	}
+	if err := writeEvent(r.eventSink, Event{
+		Time:     r.now().UTC(),
+		Kind:     "control_waiting",
+		Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name,
+		Path:     startFile,
+		Message:  "waiting for startup control",
+	}); err != nil {
+		return err
+	}
+	if err := waitForControl(ctx, startFile, "", r.cfg.Control.timeout(), r.cfg.Control.pollInterval()); err != nil {
+		return err
+	}
+	return writeEvent(r.eventSink, Event{
+		Time:     r.now().UTC(),
+		Kind:     "control_observed",
+		Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name,
+		Path:     startFile,
+		Message:  "startup control observed",
+	})
+}
+
+func (r *stepRunner) runStep(ctx context.Context, index int, step Step) error {
+	if err := sleepContext(ctx, step.Delay); err != nil {
+		return err
+	}
+	return r.runStepAction(ctx, step, stepIdentifier(step, index))
+}
+
+func stepIdentifier(step Step, index int) string {
+	if step.ID != "" {
+		return step.ID
+	}
+	return fmt.Sprintf("step-%02d", index+1)
+}
+
+func (r *stepRunner) runStepAction(ctx context.Context, step Step, stepID string) error {
+	switch step.Action {
+	case "startup", "emit_state":
+		return r.runStateStep(step, stepID)
+	case "append_transcript":
+		return r.runTranscriptStep(step, stepID)
+	case "emit_interaction":
+		return r.runInteractionStep(step, stepID)
+	case "input":
+		return r.runInputStep(ctx, step, stepID)
+	case "write_file":
+		return r.runWriteFileStep(step, stepID)
+	case "wait_for_control":
+		return r.runWaitForControlStep(ctx, step, stepID)
+	case "sleep":
+		return nil
+	case "exit":
+		return r.runExitStep(step, stepID)
+	}
+	return nil
+}
+
+func (r *stepRunner) runStateStep(step Step, stepID string) error {
+	state := step.State
+	if step.Action == "startup" {
+		state = firstNonEmpty(step.State, r.profile.Launch.Startup.Outcome, "ready")
+	}
+	if err := writeState(r.output.statePath, state); err != nil {
+		return err
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "state_transition", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, State: state,
+		Message: step.Message, Metadata: step.Metadata,
+	})
+}
+
+func (r *stepRunner) runTranscriptStep(step Step, stepID string) error {
+	r.sequence++
+	if err := appendTranscript(r.output.transcriptPath, r.sequence, r.now().UTC(), step.Transcript); err != nil {
+		return err
+	}
+	transcript := step.Transcript
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "transcript_append", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, Sequence: r.sequence,
+		Transcript: &transcript, Message: step.Message, Metadata: step.Metadata,
+	})
+}
+
+func (r *stepRunner) runInteractionStep(step Step, stepID string) error {
+	interaction := step.Interaction
+	state := firstNonEmpty(interaction.State, step.State)
+	if state != "" {
+		if err := writeState(r.output.statePath, state); err != nil {
+			return err
+		}
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "interaction", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, State: state,
+		Message: step.Message, Interaction: &interaction,
+		Metadata: mergeMetadata(step.Metadata, interaction.Metadata),
+	})
+}
+
+func (r *stepRunner) runInputStep(ctx context.Context, step Step, stepID string) error {
+	input := step.Input
+	metadata := mergeMetadata(step.Metadata, input.Metadata)
+	if err := writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "input_waiting", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, Path: input.Path,
+		Message: step.Message, Input: &input, Metadata: metadata,
+	}); err != nil {
+		return err
+	}
+	observed, err := waitForInput(ctx, input.Path, input.Expect, r.cfg.Control.timeout(), r.cfg.Control.pollInterval())
+	if err != nil {
+		return err
+	}
+	input.Observed = observed
+	if err := writeInputOutputs(input, observed); err != nil {
+		return err
+	}
+	if step.State != "" {
+		if err := writeState(r.output.statePath, step.State); err != nil {
+			return err
+		}
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "input_received", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, State: step.State,
+		Path: input.Path, Message: step.Message, Input: &input, Metadata: metadata,
+	})
+}
+
+func writeInputOutputs(input InputEvent, observed string) error {
+	if input.ReceiptPath != "" {
+		if err := writeFile(input.ReceiptPath, observed, false); err != nil {
+			return err
+		}
+	}
+	if input.EchoPath != "" {
+		if err := writeFile(input.EchoPath, observed, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *stepRunner) runWriteFileStep(step Step, stepID string) error {
+	if err := writeFile(step.Path, step.Content, step.Append); err != nil {
+		return err
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "file_write", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, Path: step.Path,
+		Message: step.Message, Metadata: step.Metadata,
+	})
+}
+
+func (r *stepRunner) runWaitForControlStep(ctx context.Context, step Step, stepID string) error {
+	if err := waitForControl(ctx, step.Path, step.ExpectControl, r.cfg.Control.timeout(), r.cfg.Control.pollInterval()); err != nil {
+		return err
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "control_observed", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, Path: step.Path,
+		Message: step.Message, Metadata: step.Metadata,
+	})
+}
+
+func (r *stepRunner) runExitStep(step Step, stepID string) error {
+	if step.State != "" {
+		if err := writeState(r.output.statePath, step.State); err != nil {
+			return err
+		}
+	}
+	return writeEvent(r.eventSink, Event{
+		Time: r.now().UTC(), Kind: "exit", Provider: r.profile.Provider,
+		Scenario: r.cfg.Scenario.Name, Step: stepID, State: step.State,
+		Message: step.Message, Metadata: step.Metadata,
+	})
 }
 
 type outputFiles struct {

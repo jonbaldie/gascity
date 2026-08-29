@@ -25,20 +25,28 @@ const currentPackSchema = 2
 // packConfig is the TOML structure of a pack.toml file.
 // It has a [pack] metadata header and agent definitions.
 type packConfig struct {
-	Pack           PackMeta                `toml:"pack"`
-	Imports        map[string]Import       `toml:"imports,omitempty"`
-	AgentDefaults  AgentDefaults           `toml:"agent_defaults,omitempty"`
-	AgentsDefaults AgentDefaults           `toml:"agents,omitempty" jsonschema:"-"`
-	Defaults       packDefaults            `toml:"defaults,omitempty"`
-	Agents         []Agent                 `toml:"agent"`
-	NamedSessions  []NamedSession          `toml:"named_session,omitempty"`
-	Services       []Service               `toml:"service,omitempty"`
-	Providers      map[string]ProviderSpec `toml:"providers,omitempty"`
-	Formulas       FormulasConfig          `toml:"formulas,omitempty"`
-	Patches        Patches                 `toml:"patches,omitempty"`
-	Doctor         []PackDoctorEntry       `toml:"doctor,omitempty"`
-	Commands       []PackCommandEntry      `toml:"commands,omitempty"`
-	Global         PackGlobal              `toml:"global,omitempty"`
+	Pack PackMeta `toml:"pack"`
+	packConfigAgents
+	packConfigResources
+}
+
+type packConfigAgents struct {
+	Imports        map[string]Import `toml:"imports,omitempty"`
+	AgentDefaults  AgentDefaults     `toml:"agent_defaults,omitempty"`
+	AgentsDefaults AgentDefaults     `toml:"agents,omitempty" jsonschema:"-"`
+	Defaults       packDefaults      `toml:"defaults,omitempty"`
+	Agents         []Agent           `toml:"agent"`
+	NamedSessions  []NamedSession    `toml:"named_session,omitempty"`
+}
+
+type packConfigResources struct {
+	Services  []Service               `toml:"service,omitempty"`
+	Providers map[string]ProviderSpec `toml:"providers,omitempty"`
+	Formulas  FormulasConfig          `toml:"formulas,omitempty"`
+	Patches   Patches                 `toml:"patches,omitempty"`
+	Doctor    []PackDoctorEntry       `toml:"doctor,omitempty"`
+	Commands  []PackCommandEntry      `toml:"commands,omitempty"`
+	Global    PackGlobal              `toml:"global,omitempty"`
 }
 
 type packDefaults struct {
@@ -70,358 +78,465 @@ func expandPacks(cfg *City, fs fsys.FS, cityRoot string, rigFormulaDirs map[stri
 	var expanded []Agent
 	for i := range cfg.Rigs {
 		rig := &cfg.Rigs[i]
-		cache := &packLoadCache{results: make(map[string]*packLoadResult)}
-		topoRefs := rig.Includes
-		if len(topoRefs) == 0 && len(rig.Imports) == 0 {
+		if len(rig.Includes) == 0 && len(rig.Imports) == 0 {
 			continue
 		}
-
-		var rigAgents []Agent
-		var rigNamedSessions []NamedSession
-		var rigTopoDirs []string
-		var rigPackGraphOnlyDirs []string
-		var rigImportPackDirs []string
-		var rigGlobals []ResolvedPackGlobal
-		for _, ref := range topoRefs {
-			topoDir, err := resolvePackRef(ref, cityRoot, cityRoot)
-			if err != nil {
-				return fmt.Errorf("rig %q pack %q: %w", rig.Name, ref, err)
-			}
-			topoPath := filepath.Join(topoDir, packFile)
-
-			// Skip remote packs whose subpath was deleted upstream.
-			if isRemoteRef(ref) {
-				if _, sErr := fs.Stat(topoPath); sErr != nil {
-					log.Printf("rig %q pack %q: not found, skipping: %v", rig.Name, ref, sErr)
-					continue
-				}
-			}
-
-			agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(fs, topoPath, topoDir, cityRoot, rig.Name, nil, cache, opts)
-			if err != nil {
-				return fmt.Errorf("rig %q pack %q: %w", rig.Name, ref, err)
-			}
-			cfg.LoadWarnings = appendUnique(cfg.LoadWarnings, cachedPackWarnings(cache, topoDir)...)
-			if len(services) > 0 {
-				return fmt.Errorf("rig %q pack %q: [[service]] is only allowed in city-scoped packs", rig.Name, ref)
-			}
-			rigGlobals = append(rigGlobals, globals...)
-			packName := tcPackName(fs, topoPath)
-			cfg.PackCommands = appendDiscoveredCommands(
-				cfg.PackCommands,
-				stampDefaultBinding(cachedPackCommands(cache, topoDir), packName)...,
-			)
-			cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, cachedPackDoctors(cache, topoDir)...)
-			skills := cachedPackSkills(cache, topoDir)
-			if packName == "" && len(skills) > 0 {
-				return fmt.Errorf("rig %q pack %q: discovered skills require [pack].name for binding", rig.Name, ref)
-			}
-			if cfg.RigPackSkills == nil {
-				cfg.RigPackSkills = make(map[string][]DiscoveredSkillCatalog)
-			}
-			cfg.RigPackSkills[rig.Name] = appendDiscoveredSkills(
-				cfg.RigPackSkills[rig.Name],
-				stampSkillBinding(skills, packName)...,
-			)
-
-			// Validate rig-scoped requirements.
-			for _, req := range reqs {
-				if req.Scope != "rig" {
-					continue
-				}
-				found := false
-				for _, a := range agents {
-					if a.Name == req.Agent {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return fmt.Errorf("rig %q: pack requires rig agent %q — include a pack that provides it", rig.Name, req.Agent)
-				}
-			}
-
-			// Accumulate pack dirs for this rig.
-			rigTopoDirs = appendUnique(rigTopoDirs, topoDirs...)
-			rigPackGraphOnlyDirs = appendUniqueLastWins(rigPackGraphOnlyDirs, topoDirs...)
-
-			// Keep only rig-scoped and unscoped agents for rig expansion.
-			agents = filterAgentsByScope(agents, false)
-			namedSessions = filterNamedSessionsByScope(namedSessions, false)
-
-			// Record rig pack formula dirs (Layer 3) — derive from topoDirs.
-			if rigFormulaDirs != nil {
-				for _, td := range topoDirs {
-					fd := filepath.Join(td, "formulas")
-					if _, sErr := fs.Stat(fd); sErr == nil {
-						rigFormulaDirs[rig.Name] = append(rigFormulaDirs[rig.Name], fd)
-					}
-				}
-			}
-
-			rigAgents = append(rigAgents, agents...)
-			rigNamedSessions = append(rigNamedSessions, namedSessions...)
-
-			// Merge pack providers into city (additive, no overwrite).
-			if len(providers) > 0 {
-				if cfg.Providers == nil {
-					cfg.Providers = make(map[string]ProviderSpec)
-				}
-				for name, spec := range providers {
-					if _, exists := cfg.Providers[name]; !exists {
-						cfg.Providers[name] = spec
-					}
-				}
-			}
-		}
-
-		// Process rig-level [imports.X] entries (V2).
-		if len(rig.Imports) > 0 {
-			importNames := make([]string, 0, len(rig.Imports))
-			for name := range rig.Imports {
-				importNames = append(importNames, name)
-			}
-			sort.Strings(importNames)
-
-			for _, bindingName := range importNames {
-				imp := rig.Imports[bindingName]
-
-				impDir, err := resolvePackRef(imp.Source, cityRoot, cityRoot)
-				if err != nil {
-					return fmt.Errorf("rig %q import %q: %w", rig.Name, bindingName, err)
-				}
-
-				impPath := filepath.Join(impDir, packFile)
-				agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(
-					fs, impPath, impDir, cityRoot, rig.Name, nil, cache, opts)
-				if err != nil {
-					return fmt.Errorf("rig %q import %q: %w", rig.Name, bindingName, err)
-				}
-				warnings := cachedPackWarnings(cache, impDir)
-				commands := cachedPackCommands(cache, impDir)
-				doctors := cachedPackDoctors(cache, impDir)
-				skills := cachedPackSkills(cache, impDir)
-				if !imp.ImportIsTransitive() {
-					warnings = cachedPackLocalWarnings(cache, impDir)
-					absImpDir, _ := filepath.Abs(impDir)
-					var direct []Agent
-					for _, a := range agents {
-						absSrc, _ := filepath.Abs(a.SourceDir)
-						if absSrc == absImpDir {
-							direct = append(direct, a)
-						}
-					}
-					agents = direct
-					namedSessions = filterNamedSessionsBySourceDir(namedSessions, impDir)
-					services = filterServicesBySourceDir(services, impDir)
-					commands = filterCommandsByPackDir(commands, impDir)
-					doctors = filterDoctorsByPackDir(doctors, impDir)
-					providers = cachedPackLocalProviders(cache, impDir)
-					topoDirs = cachedPackLocalTopoDirs(cache, impDir)
-					reqs = cachedPackLocalRequires(cache, impDir)
-					globals = cachedPackLocalGlobals(cache, impDir)
-					skills = filterSkillsByPackDir(skills, impDir)
-				}
-				cfg.LoadWarnings = appendUnique(cfg.LoadWarnings, warnings...)
-				if len(services) > 0 {
-					return fmt.Errorf("rig %q import %q: [[service]] is only allowed in city-scoped packs", rig.Name, bindingName)
-				}
-				rigGlobals = append(rigGlobals, globals...)
-				if cfg.RigPackSkills == nil {
-					cfg.RigPackSkills = make(map[string][]DiscoveredSkillCatalog)
-				}
-				cfg.RigPackSkills[rig.Name] = appendDiscoveredSkills(
-					cfg.RigPackSkills[rig.Name],
-					stampImportedSkillBinding(skills, bindingName, imp.Export)...,
-				)
-				mcpTopoDirs := topoDirs
-
-				if !imp.ImportIsTransitive() {
-					mcpTopoDirs = filterPackDirsByRoot(topoDirs, impDir)
-				}
-				if cfg.RigImportMCPBindings == nil {
-					cfg.RigImportMCPBindings = make(map[string]map[string]string)
-				}
-				cfg.RigImportMCPBindings[rig.Name] = stampMCPDirBindings(cfg.RigImportMCPBindings[rig.Name], mcpTopoDirs, bindingName)
-
-				// Stamp binding name on agents and named sessions.
-				// At the rig level, ALL agents from an import get the rig's
-				// binding — nested bindings are overridden.
-				for i := range agents {
-					agents[i].BindingName = bindingName
-				}
-				for i := range namedSessions {
-					namedSessions[i].BindingName = bindingName
-				}
-				for i := range commands {
-					if commands[i].BindingName == "" {
-						commands[i].BindingName = bindingName
-					} else if imp.Export {
-						commands[i].BindingName = bindingName
-					}
-				}
-				for i := range doctors {
-					if doctors[i].BindingName == "" {
-						doctors[i].BindingName = bindingName
-					} else if imp.Export {
-						doctors[i].BindingName = bindingName
-					}
-				}
-
-				// Re-qualify depends_on with binding name now that it's stamped.
-				for i := range agents {
-					if agents[i].BindingName == "" || len(agents[i].DependsOn) == 0 {
-						continue
-					}
-					for j, dep := range agents[i].DependsOn {
-						// If dep was already rewritten with dir prefix but
-						// doesn't have the binding, inject it.
-						_, depName := ParseQualifiedName(dep)
-						if !strings.Contains(depName, ".") {
-							// Bare name after dir prefix: inject binding.
-							binding := agents[i].BindingName
-							if agents[i].Dir != "" {
-								agents[i].DependsOn[j] = agents[i].Dir + "/" + binding + "." + depName
-							} else {
-								agents[i].DependsOn[j] = binding + "." + depName
-							}
-						}
-					}
-				}
-
-				// Read pack name for provenance.
-				impData, readErr := fs.ReadFile(impPath)
-				if readErr != nil {
-					return fmt.Errorf("rig %q import %q: reading %s: %w", rig.Name, bindingName, impPath, readErr)
-				}
-				packName, err := decodePackName(impData)
-				if err != nil {
-					return fmt.Errorf("rig %q import %q: parsing %s: %w", rig.Name, bindingName, impPath, err)
-				}
-				for i := range agents {
-					if agents[i].PackName == "" {
-						agents[i].PackName = packName
-					}
-				}
-				for i := range commands {
-					if commands[i].PackName == "" {
-						commands[i].PackName = packName
-					}
-				}
-
-				// Validate rig-scoped requirements.
-				for _, req := range reqs {
-					if req.Scope != "rig" {
-						continue
-					}
-					found := false
-					for _, a := range agents {
-						if a.Name == req.Agent {
-							found = true
-							break
-						}
-					}
-					if !found {
-						return fmt.Errorf("rig %q: import %q requires rig agent %q — not found", rig.Name, bindingName, req.Agent)
-					}
-				}
-
-				rigTopoDirs = appendUnique(rigTopoDirs, topoDirs...)
-				rigImportPackDirs = prependUniqueBlock(rigImportPackDirs, mcpTopoDirs...)
-
-				agents = filterAgentsByScope(agents, false)
-				namedSessions = filterNamedSessionsByScope(namedSessions, false)
-
-				if rigFormulaDirs != nil {
-					for _, td := range topoDirs {
-						fd := filepath.Join(td, "formulas")
-						if _, sErr := fs.Stat(fd); sErr == nil {
-							rigFormulaDirs[rig.Name] = append(rigFormulaDirs[rig.Name], fd)
-						}
-					}
-				}
-
-				rigAgents = append(rigAgents, agents...)
-				rigNamedSessions = append(rigNamedSessions, namedSessions...)
-				cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, doctors...)
-
-				if len(providers) > 0 {
-					if cfg.Providers == nil {
-						cfg.Providers = make(map[string]ProviderSpec)
-					}
-					for name, spec := range providers {
-						if _, exists := cfg.Providers[name]; !exists {
-							cfg.Providers[name] = spec
-						}
-					}
-				}
-			}
-		}
-
-		// Store per-rig pack dirs.
-		if cfg.RigPackDirs == nil {
-			cfg.RigPackDirs = make(map[string][]string)
-		}
-		if len(rigTopoDirs) > 0 {
-			cfg.RigPackDirs[rig.Name] = rigTopoDirs
-		}
-		if len(rigPackGraphOnlyDirs) > 0 {
-			if cfg.RigPackGraphOnlyDirs == nil {
-				cfg.RigPackGraphOnlyDirs = make(map[string][]string)
-			}
-			cfg.RigPackGraphOnlyDirs[rig.Name] = rigPackGraphOnlyDirs
-		}
-		if len(rigImportPackDirs) > 0 {
-			if cfg.RigImportPackDirs == nil {
-				cfg.RigImportPackDirs = make(map[string][]string)
-			}
-			cfg.RigImportPackDirs[rig.Name] = rigImportPackDirs
-		}
-
-		// Collect overlay/ dirs from rig pack dirs.
-		var rigOverlayDirs []string
-		for _, dir := range rigTopoDirs {
-			od := filepath.Join(dir, "overlay")
-			if info, sErr := fs.Stat(od); sErr == nil && info.IsDir() {
-				rigOverlayDirs = appendUnique(rigOverlayDirs, od)
-			}
-		}
-		if len(rigOverlayDirs) > 0 {
-			if cfg.RigOverlayDirs == nil {
-				cfg.RigOverlayDirs = make(map[string][]string)
-			}
-			cfg.RigOverlayDirs[rig.Name] = rigOverlayDirs
-		}
-
-		// Resolve fallback agents before collision detection.
-		rigAgents = resolveFallbackAgents(rigAgents)
-
-		// Check for duplicate agent names across packs for this rig.
-		if err := checkPackAgentCollisions(rigAgents, rig.Name); err != nil {
+		state, err := expandRigPacks(cfg, fs, cityRoot, rigFormulaDirs, rig, opts)
+		if err != nil {
 			return err
 		}
-
-		// Apply per-rig overrides/patches after all packs for this rig.
-		// V2 accepts both "overrides" (V1) and "patches" (V2) TOML keys.
-		allOverrides := rig.Overrides
-		allOverrides = append(allOverrides, rig.RigPatches...)
-		if err := applyOverrides(rigAgents, allOverrides, rig.Name); err != nil {
-			return fmt.Errorf("rig %q: %w", rig.Name, err)
-		}
-
-		// Store rig-level pack globals.
-		if len(rigGlobals) > 0 {
-			if cfg.RigPackGlobals == nil {
-				cfg.RigPackGlobals = make(map[string][]ResolvedPackGlobal)
-			}
-			cfg.RigPackGlobals[rig.Name] = rigGlobals
-		}
-
-		expanded = append(expanded, rigAgents...)
-		cfg.NamedSessions = append(cfg.NamedSessions, rigNamedSessions...)
+		expanded = append(expanded, state.agents...)
+		cfg.NamedSessions = append(cfg.NamedSessions, state.namedSessions...)
 	}
 	cfg.Agents = append(cfg.Agents, expanded...)
 	return nil
+}
+
+type rigPackExpansion struct {
+	agents        []Agent
+	namedSessions []NamedSession
+	topoDirs      []string
+	graphDirs     []string
+	importDirs    []string
+	globals       []ResolvedPackGlobal
+}
+
+type rigPackExpansionContext struct {
+	cfg            *City
+	fs             fsys.FS
+	cityRoot       string
+	rigFormulaDirs map[string][]string
+	rig            *Rig
+	cache          *packLoadCache
+	opts           LoadOptions
+	state          *rigPackExpansion
+}
+
+func expandRigPacks(cfg *City, fs fsys.FS, cityRoot string, rigFormulaDirs map[string][]string, rig *Rig, opts LoadOptions) (rigPackExpansion, error) {
+	state := rigPackExpansion{}
+	ctx := &rigPackExpansionContext{
+		cfg:            cfg,
+		fs:             fs,
+		cityRoot:       cityRoot,
+		rigFormulaDirs: rigFormulaDirs,
+		rig:            rig,
+		cache:          &packLoadCache{results: make(map[string]*packLoadResult)},
+		opts:           opts,
+		state:          &state,
+	}
+	if err := ctx.expandTopologyPacks(); err != nil {
+		return rigPackExpansion{}, err
+	}
+	if err := ctx.expandImports(); err != nil {
+		return rigPackExpansion{}, err
+	}
+	if err := ctx.finalize(); err != nil {
+		return rigPackExpansion{}, err
+	}
+	return state, nil
+}
+
+func (ctx *rigPackExpansionContext) expandTopologyPacks() error {
+	for _, ref := range ctx.rig.Includes {
+		if err := ctx.expandTopologyPack(ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ctx *rigPackExpansionContext) expandTopologyPack(ref string) error {
+	topoDir, err := resolvePackRef(ref, ctx.cityRoot, ctx.cityRoot)
+	if err != nil {
+		return fmt.Errorf("rig %q pack %q: %w", ctx.rig.Name, ref, err)
+	}
+	topoPath := filepath.Join(topoDir, packFile)
+	if isRemoteRef(ref) {
+		if _, sErr := ctx.fs.Stat(topoPath); sErr != nil {
+			log.Printf("rig %q pack %q: not found, skipping: %v", ctx.rig.Name, ref, sErr)
+			return nil
+		}
+	}
+	agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(
+		ctx.fs, topoPath, topoDir, ctx.cityRoot, ctx.rig.Name, nil, ctx.cache, ctx.opts)
+	if err != nil {
+		return fmt.Errorf("rig %q pack %q: %w", ctx.rig.Name, ref, err)
+	}
+	ctx.cfg.LoadWarnings = appendUnique(ctx.cfg.LoadWarnings, cachedPackWarnings(ctx.cache, topoDir)...)
+	if len(services) > 0 {
+		return fmt.Errorf("rig %q pack %q: [[service]] is only allowed in city-scoped packs", ctx.rig.Name, ref)
+	}
+	ctx.state.globals = append(ctx.state.globals, globals...)
+	if err := appendRigPackDiscovery(ctx.cfg, ctx.fs, ctx.cache, topoPath, topoDir, ctx.rig.Name, ref); err != nil {
+		return err
+	}
+	if err := validateRigPackRequirements(ctx.rig.Name, "pack", "", agents, reqs); err != nil {
+		return err
+	}
+	ctx.state.topoDirs = appendUnique(ctx.state.topoDirs, topoDirs...)
+	ctx.state.graphDirs = appendUniqueLastWins(ctx.state.graphDirs, topoDirs...)
+	agents = filterAgentsByScope(agents, false)
+	namedSessions = filterNamedSessionsByScope(namedSessions, false)
+	appendFormulaDirs(ctx.fs, topoDirs, ctx.rigFormulaDirs, ctx.rig.Name)
+	ctx.state.agents = append(ctx.state.agents, agents...)
+	ctx.state.namedSessions = append(ctx.state.namedSessions, namedSessions...)
+	mergePackProviders(ctx.cfg, providers)
+	return nil
+}
+
+func appendRigPackDiscovery(cfg *City, fs fsys.FS, cache *packLoadCache, topoPath, topoDir, rigName, ref string) error {
+	packName := tcPackName(fs, topoPath)
+	cfg.PackCommands = appendDiscoveredCommands(cfg.PackCommands, stampDefaultBinding(cachedPackCommands(cache, topoDir), packName)...)
+	cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, cachedPackDoctors(cache, topoDir)...)
+	skills := cachedPackSkills(cache, topoDir)
+	if packName == "" && len(skills) > 0 {
+		return fmt.Errorf("rig %q pack %q: discovered skills require [pack].name for binding", rigName, ref)
+	}
+	if cfg.RigPackSkills == nil {
+		cfg.RigPackSkills = make(map[string][]DiscoveredSkillCatalog)
+	}
+	cfg.RigPackSkills[rigName] = appendDiscoveredSkills(cfg.RigPackSkills[rigName], stampSkillBinding(skills, packName)...)
+	return nil
+}
+
+func (ctx *rigPackExpansionContext) expandImports() error {
+	importNames := make([]string, 0, len(ctx.rig.Imports))
+	for name := range ctx.rig.Imports {
+		importNames = append(importNames, name)
+	}
+	sort.Strings(importNames)
+	for _, bindingName := range importNames {
+		if err := ctx.expandImport(bindingName, ctx.rig.Imports[bindingName]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ctx *rigPackExpansionContext) expandImport(bindingName string, imp Import) error {
+	impDir, err := resolvePackRef(imp.Source, ctx.cityRoot, ctx.cityRoot)
+	if err != nil {
+		return fmt.Errorf("rig %q import %q: %w", ctx.rig.Name, bindingName, err)
+	}
+	impPath := filepath.Join(impDir, packFile)
+	resources, warnings, mcpTopoDirs, err := loadImportedPackResources(
+		ctx.fs, impPath, impDir, ctx.cityRoot, ctx.rig.Name, nil, imp, ctx.cache, ctx.opts)
+	if err != nil {
+		return fmt.Errorf("rig %q import %q: %w", ctx.rig.Name, bindingName, err)
+	}
+	ctx.cfg.LoadWarnings = appendUnique(ctx.cfg.LoadWarnings, warnings...)
+	if len(resources.services) > 0 {
+		return fmt.Errorf("rig %q import %q: [[service]] is only allowed in city-scoped packs", ctx.rig.Name, bindingName)
+	}
+	ctx.state.globals = append(ctx.state.globals, resources.globals...)
+	stampImportedPackResources(resources, bindingName, imp.Export, true)
+	if ctx.cfg.RigPackSkills == nil {
+		ctx.cfg.RigPackSkills = make(map[string][]DiscoveredSkillCatalog)
+	}
+	ctx.cfg.RigPackSkills[ctx.rig.Name] = appendDiscoveredSkills(ctx.cfg.RigPackSkills[ctx.rig.Name], resources.skills...)
+	packName, err := readImportedPackName(ctx.fs, impPath, fmt.Sprintf("rig %q import %q", ctx.rig.Name, bindingName))
+	if err != nil {
+		return err
+	}
+	stampImportedPackProvenance(resources, packName, false, false)
+	if err := validateRigPackRequirements(ctx.rig.Name, "import", bindingName, resources.agents, resources.requires); err != nil {
+		return err
+	}
+	ctx.state.topoDirs = appendUnique(ctx.state.topoDirs, resources.topoDirs...)
+	ctx.state.importDirs = prependUniqueBlock(ctx.state.importDirs, mcpTopoDirs...)
+	ctx.cfg.RigImportMCPBindings = stampRigImportMCPBindings(ctx.cfg.RigImportMCPBindings, ctx.rig.Name, mcpTopoDirs, bindingName)
+	resources.agents = filterAgentsByScope(resources.agents, false)
+	resources.namedSessions = filterNamedSessionsByScope(resources.namedSessions, false)
+	appendFormulaDirs(ctx.fs, resources.topoDirs, ctx.rigFormulaDirs, ctx.rig.Name)
+	ctx.state.agents = append(ctx.state.agents, resources.agents...)
+	ctx.state.namedSessions = append(ctx.state.namedSessions, resources.namedSessions...)
+	ctx.cfg.PackDoctors = appendDiscoveredDoctors(ctx.cfg.PackDoctors, resources.doctors...)
+	mergePackProviders(ctx.cfg, resources.providers)
+	return nil
+}
+
+func loadImportedPackResources(fs fsys.FS, impPath, impDir, cityRoot, rigName string, seen map[string]bool, imp Import, cache *packLoadCache, opts LoadOptions) (*packLoadResult, []string, []string, error) {
+	agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(
+		fs, impPath, impDir, cityRoot, rigName, seen, cache, opts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	resources := &packLoadResult{
+		agents: agents, namedSessions: namedSessions, providers: providers, services: services,
+		topoDirs: topoDirs, requires: reqs, globals: globals,
+		commands: cachedPackCommands(cache, impDir), doctors: cachedPackDoctors(cache, impDir),
+		skills: cachedPackSkills(cache, impDir),
+	}
+	warnings := cachedPackWarnings(cache, impDir)
+	mcpTopoDirs := topoDirs
+	if !imp.ImportIsTransitive() {
+		warnings = cachedPackLocalWarnings(cache, impDir)
+		filterImportedPackResources(resources, cache, impDir)
+		mcpTopoDirs = filterPackDirsByRoot(resources.topoDirs, impDir)
+	}
+	return resources, warnings, mcpTopoDirs, nil
+}
+
+func filterImportedPackResources(resources *packLoadResult, cache *packLoadCache, impDir string) {
+	absImpDir, _ := filepath.Abs(impDir)
+	direct := make([]Agent, 0, len(resources.agents))
+	for _, agent := range resources.agents {
+		absSrc, _ := filepath.Abs(agent.SourceDir)
+		if absSrc == absImpDir {
+			direct = append(direct, agent)
+		}
+	}
+	resources.agents = direct
+	resources.namedSessions = filterNamedSessionsBySourceDir(resources.namedSessions, impDir)
+	resources.services = filterServicesBySourceDir(resources.services, impDir)
+	resources.commands = filterCommandsByPackDir(resources.commands, impDir)
+	resources.doctors = filterDoctorsByPackDir(resources.doctors, impDir)
+	resources.providers = cachedPackLocalProviders(cache, impDir)
+	resources.topoDirs = cachedPackLocalTopoDirs(cache, impDir)
+	resources.requires = cachedPackLocalRequires(cache, impDir)
+	resources.globals = cachedPackLocalGlobals(cache, impDir)
+	resources.skills = filterSkillsByPackDir(resources.skills, impDir)
+}
+
+func stampImportedPackResources(resources *packLoadResult, bindingName string, export, forceBinding bool) {
+	stampImportedAgentBindings(resources.agents, bindingName, export, forceBinding)
+	stampImportedSessionBindings(resources.namedSessions, bindingName, export, forceBinding)
+	stampImportedCommandBindings(resources.commands, bindingName, export)
+	stampImportedDoctorBindings(resources.doctors, bindingName, export)
+	resources.agents = requalifyImportedDependencies(resources.agents)
+	resources.skills = stampImportedSkillBinding(resources.skills, bindingName, export)
+}
+
+func stampImportedAgentBindings(agents []Agent, bindingName string, export, forceBinding bool) {
+	for i := range agents {
+		if agents[i].BindingName == "" || export || forceBinding {
+			agents[i].BindingName = bindingName
+		}
+	}
+}
+
+func stampImportedSessionBindings(sessions []NamedSession, bindingName string, export, forceBinding bool) {
+	for i := range sessions {
+		if sessions[i].BindingName == "" || export || forceBinding {
+			sessions[i].BindingName = bindingName
+		}
+	}
+}
+
+func stampImportedCommandBindings(commands []DiscoveredCommand, bindingName string, export bool) {
+	for i := range commands {
+		if commands[i].BindingName == "" || export {
+			commands[i].BindingName = bindingName
+		}
+	}
+}
+
+func stampImportedDoctorBindings(doctors []DiscoveredDoctor, bindingName string, export bool) {
+	for i := range doctors {
+		if doctors[i].BindingName == "" || export {
+			doctors[i].BindingName = bindingName
+		}
+	}
+}
+
+func requalifyImportedDependencies(agents []Agent) []Agent {
+	for i := range agents {
+		if agents[i].BindingName == "" || len(agents[i].DependsOn) == 0 {
+			continue
+		}
+		for j, dep := range agents[i].DependsOn {
+			_, depName := ParseQualifiedName(dep)
+			if strings.Contains(depName, ".") {
+				continue
+			}
+			if agents[i].Dir != "" {
+				agents[i].DependsOn[j] = agents[i].Dir + "/" + agents[i].BindingName + "." + depName
+			} else {
+				agents[i].DependsOn[j] = agents[i].BindingName + "." + depName
+			}
+		}
+	}
+	return agents
+}
+
+func readImportedPackName(fs fsys.FS, path, context string) (string, error) {
+	data, err := fs.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s: reading %s: %w", context, path, err)
+	}
+	name, err := decodePackName(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: parsing %s: %w", context, path, err)
+	}
+	return name, nil
+}
+
+func stampImportedPackProvenance(resources *packLoadResult, packName string, includeDoctors, includeSkills bool) {
+	stampAgentProvenance(resources.agents, packName)
+	stampCommandProvenance(resources.commands, packName)
+	if includeDoctors {
+		stampDoctorProvenance(resources.doctors, packName)
+	}
+	if includeSkills {
+		stampSkillProvenance(resources.skills, packName)
+	}
+}
+
+func stampAgentProvenance(agents []Agent, packName string) {
+	for i := range agents {
+		if agents[i].PackName == "" {
+			agents[i].PackName = packName
+		}
+	}
+}
+
+func stampCommandProvenance(commands []DiscoveredCommand, packName string) {
+	for i := range commands {
+		if commands[i].PackName == "" {
+			commands[i].PackName = packName
+		}
+	}
+}
+
+func stampDoctorProvenance(doctors []DiscoveredDoctor, packName string) {
+	for i := range doctors {
+		if doctors[i].PackName == "" {
+			doctors[i].PackName = packName
+		}
+	}
+}
+
+func stampSkillProvenance(skills []DiscoveredSkillCatalog, packName string) {
+	for i := range skills {
+		if skills[i].PackName == "" {
+			skills[i].PackName = packName
+		}
+	}
+}
+
+func validateRigPackRequirements(rigName, kind, bindingName string, agents []Agent, reqs []PackRequirement) error {
+	for _, req := range reqs {
+		if req.Scope != "rig" || packProvidesAgent(agents, req.Agent) {
+			continue
+		}
+		if kind == "import" {
+			return fmt.Errorf("rig %q: import %q requires rig agent %q — not found", rigName, bindingName, req.Agent)
+		}
+		return fmt.Errorf("rig %q: pack requires rig agent %q — include a pack that provides it", rigName, req.Agent)
+	}
+	return nil
+}
+
+func packProvidesAgent(agents []Agent, name string) bool {
+	for _, agent := range agents {
+		if agent.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func appendFormulaDirs(fs fsys.FS, topoDirs []string, dst map[string][]string, key string) {
+	if dst == nil {
+		return
+	}
+	for _, topoDir := range topoDirs {
+		formulaDir := filepath.Join(topoDir, "formulas")
+		if _, err := fs.Stat(formulaDir); err == nil {
+			dst[key] = append(dst[key], formulaDir)
+		}
+	}
+}
+
+func mergePackProviders(cfg *City, providers map[string]ProviderSpec) {
+	if len(providers) == 0 {
+		return
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]ProviderSpec)
+	}
+	for name, spec := range providers {
+		if _, exists := cfg.Providers[name]; !exists {
+			cfg.Providers[name] = spec
+		}
+	}
+}
+
+func stampRigImportMCPBindings(dst map[string]map[string]string, rigName string, dirs []string, binding string) map[string]map[string]string {
+	if dst == nil {
+		dst = make(map[string]map[string]string)
+	}
+	dst[rigName] = stampMCPDirBindings(dst[rigName], dirs, binding)
+	return dst
+}
+
+func (ctx *rigPackExpansionContext) finalize() error {
+	ctx.storePackDirs()
+	ctx.storeOverlayDirs()
+	ctx.state.agents = resolveFallbackAgents(ctx.state.agents)
+	if err := checkPackAgentCollisions(ctx.state.agents, ctx.rig.Name); err != nil {
+		return err
+	}
+	if err := ctx.applyOverrides(); err != nil {
+		return err
+	}
+	ctx.storeGlobals()
+	return nil
+}
+
+func (ctx *rigPackExpansionContext) storePackDirs() {
+	if len(ctx.state.topoDirs) > 0 {
+		if ctx.cfg.RigPackDirs == nil {
+			ctx.cfg.RigPackDirs = make(map[string][]string)
+		}
+		ctx.cfg.RigPackDirs[ctx.rig.Name] = ctx.state.topoDirs
+	}
+	if len(ctx.state.graphDirs) > 0 {
+		if ctx.cfg.RigPackGraphOnlyDirs == nil {
+			ctx.cfg.RigPackGraphOnlyDirs = make(map[string][]string)
+		}
+		ctx.cfg.RigPackGraphOnlyDirs[ctx.rig.Name] = ctx.state.graphDirs
+	}
+	if len(ctx.state.importDirs) > 0 {
+		if ctx.cfg.RigImportPackDirs == nil {
+			ctx.cfg.RigImportPackDirs = make(map[string][]string)
+		}
+		ctx.cfg.RigImportPackDirs[ctx.rig.Name] = ctx.state.importDirs
+	}
+}
+
+func (ctx *rigPackExpansionContext) applyOverrides() error {
+	allOverrides := append(ctx.rig.Overrides, ctx.rig.RigPatches...)
+	if err := applyOverrides(ctx.state.agents, allOverrides, ctx.rig.Name); err != nil {
+		return fmt.Errorf("rig %q: %w", ctx.rig.Name, err)
+	}
+	return nil
+}
+
+func (ctx *rigPackExpansionContext) storeGlobals() {
+	if len(ctx.state.globals) > 0 {
+		if ctx.cfg.RigPackGlobals == nil {
+			ctx.cfg.RigPackGlobals = make(map[string][]ResolvedPackGlobal)
+		}
+		ctx.cfg.RigPackGlobals[ctx.rig.Name] = ctx.state.globals
+	}
+}
+
+func (ctx *rigPackExpansionContext) storeOverlayDirs() {
+	var overlays []string
+	for _, dir := range ctx.state.topoDirs {
+		overlayDir := filepath.Join(dir, "overlay")
+		if info, err := ctx.fs.Stat(overlayDir); err == nil && info.IsDir() {
+			overlays = appendUnique(overlays, overlayDir)
+		}
+	}
+	if len(overlays) == 0 {
+		return
+	}
+	if ctx.cfg.RigOverlayDirs == nil {
+		ctx.cfg.RigOverlayDirs = make(map[string][]string)
+	}
+	ctx.cfg.RigOverlayDirs[ctx.rig.Name] = overlays
 }
 
 // ExpandCityPacks loads all city-level packs from workspace.includes (V1)
@@ -434,352 +549,263 @@ func ExpandCityPacks(cfg *City, fs fsys.FS, cityRoot string) ([]string, []PackRe
 }
 
 func expandCityPacks(cfg *City, fs fsys.FS, cityRoot string, opts LoadOptions) ([]string, []PackRequirement, []string, error) {
-	topos := cfg.Workspace.Includes
-	hasImports := len(cfg.Imports) > 0
-	if len(topos) == 0 && !hasImports {
+	if len(cfg.Workspace.Includes) == 0 && len(cfg.Imports) == 0 {
 		return nil, nil, nil, nil
 	}
-
-	var allAgents []Agent
-	var allNamedSessions []NamedSession
-	var formulaDirs []string
-	var allPackDirs []string
-	var packGraphOnlyDirs []string
-	var explicitImportPackDirs []string
-	var implicitImportPackDirs []string
-	var bootstrapImportPackDirs []string
-	var allRequires []PackRequirement
-	var allGlobals []ResolvedPackGlobal
-	var packWarnings []string
-	// Shared cache across all pack loads to deduplicate diamond DAGs.
-	cache := &packLoadCache{results: make(map[string]*packLoadResult)}
-
-	for _, ref := range topos {
-		topoDir, err := resolvePackRef(ref, cityRoot, cityRoot)
-		if err != nil {
-			// Pack directory may have been removed upstream (e.g. renamed/deleted
-			// in the remote repo). Skip gracefully so the rest of the city loads.
-			if errors.Is(err, iofs.ErrNotExist) {
-				log.Printf("city pack %q: not found, skipping: %v", ref, err)
-				continue
-			}
-			return nil, nil, nil, fmt.Errorf("city pack %q: %w", ref, err)
-		}
-		topoPath := filepath.Join(topoDir, packFile)
-
-		// For remote includes, skip gracefully if the subpath was
-		// deleted upstream (the git fetch succeeded but the path no
-		// longer exists in the repo).
-		if isRemoteRef(ref) {
-			if _, sErr := fs.Stat(topoPath); sErr != nil {
-				log.Printf("city pack %q: not found, skipping: %v", ref, sErr)
-				continue
-			}
-		}
-
-		agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(fs, topoPath, topoDir, cityRoot, "", nil, cache, opts)
-		if err != nil {
-			// pack.toml may be missing if the pack was removed upstream after
-			// the repo was fetched. Skip gracefully.
-			if errors.Is(err, iofs.ErrNotExist) {
-				log.Printf("city pack %q: not found, skipping: %v", ref, err)
-				continue
-			}
-			return nil, nil, nil, fmt.Errorf("city pack %q: %w", ref, err)
-		}
-		packWarnings = appendUnique(packWarnings, cachedPackWarnings(cache, topoDir)...)
-		allRequires = append(allRequires, reqs...)
-		allGlobals = append(allGlobals, globals...)
-		cfg.Services = append(cfg.Services, services...)
-		packName := tcPackName(fs, topoPath)
-		if packName == "" && len(cachedPackCommands(cache, topoDir)) > 0 {
-			return nil, nil, nil, fmt.Errorf("city pack %q: discovered commands require [pack].name for CLI binding", ref)
-		}
-		cfg.PackCommands = appendDiscoveredCommands(cfg.PackCommands, stampDefaultBinding(cachedPackCommands(cache, topoDir), packName)...)
-		cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, cachedPackDoctors(cache, topoDir)...)
-		skills := cachedPackSkills(cache, topoDir)
-		if packName == "" && len(skills) > 0 {
-			return nil, nil, nil, fmt.Errorf("city pack %q: discovered skills require [pack].name for shared binding", ref)
-		}
-		cfg.PackSkills = appendDiscoveredSkills(cfg.PackSkills, stampSkillBinding(skills, packName)...)
-
-		// Accumulate pack dirs (deduped).
-		allPackDirs = appendUnique(allPackDirs, topoDirs...)
-		packGraphOnlyDirs = appendUniqueLastWins(packGraphOnlyDirs, topoDirs...)
-
-		// Keep only city-scoped and unscoped agents for city expansion.
-		agents = filterAgentsByScope(agents, true)
-		namedSessions = filterNamedSessionsByScope(namedSessions, true)
-
-		allAgents = append(allAgents, agents...)
-		allNamedSessions = append(allNamedSessions, namedSessions...)
-
-		// Derive formula dirs from pack dirs.
-		for _, td := range topoDirs {
-			fd := filepath.Join(td, "formulas")
-			if _, sErr := fs.Stat(fd); sErr == nil {
-				formulaDirs = append(formulaDirs, fd)
-			}
-		}
-
-		// Merge pack providers (additive, first wins).
-		if len(providers) > 0 {
-			if cfg.Providers == nil {
-				cfg.Providers = make(map[string]ProviderSpec)
-			}
-			for name, spec := range providers {
-				if _, exists := cfg.Providers[name]; !exists {
-					cfg.Providers[name] = spec
-				}
-			}
-		}
+	state := &cityPackExpansion{}
+	ctx := &cityPackExpansionContext{
+		cfg: cfg, fs: fs, cityRoot: cityRoot, opts: opts,
+		cache: &packLoadCache{results: make(map[string]*packLoadResult)}, state: state,
 	}
-
-	// Process city-level [imports.X] entries (V2). These produce agents
-	// with qualified names (bindingName.agentName). Processed after V1
-	// includes so imports can coexist during migration.
-	if hasImports {
-		importNames := make([]string, 0, len(cfg.Imports))
-		for name := range cfg.Imports {
-			importNames = append(importNames, name)
-		}
-		sort.Strings(importNames)
-
-		for _, bindingName := range importNames {
-			imp := cfg.Imports[bindingName]
-			if cfg.ImplicitImportBindings != nil && cfg.ImplicitImportBindings[bindingName] {
-				continue
-			}
-
-			// Unlike V1 includes (which skip gracefully for missing remote
-			// subpaths), V2 imports are always fatal on missing source.
-			// A typo in [imports.X].source should not be silently ignored.
-			impDir, err := resolveImportPackRef(imp.Source, cityRoot, cityRoot)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("city import %q: %w", bindingName, err)
-			}
-
-			impPath := filepath.Join(impDir, packFile)
-			agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(
-				fs, impPath, impDir, cityRoot, "", nil, cache, opts)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("city import %q: %w", bindingName, err)
-			}
-			warnings := cachedPackWarnings(cache, impDir)
-			if !imp.ImportIsTransitive() {
-				warnings = cachedPackLocalWarnings(cache, impDir)
-			}
-			packWarnings = appendUnique(packWarnings, warnings...)
-			commands := cachedPackCommands(cache, impDir)
-			doctors := cachedPackDoctors(cache, impDir)
-			skills := cachedPackSkills(cache, impDir)
-			mcpTopoDirs := topoDirs
-
-			// by this import. Nested pack dependencies reached through
-			// either [imports] or legacy [pack].includes stay hidden from
-			// the consumer.
-			if !imp.ImportIsTransitive() {
-				absImpDir, _ := filepath.Abs(impDir)
-				var direct []Agent
-				for _, a := range agents {
-					absSrc, _ := filepath.Abs(a.SourceDir)
-					if absSrc == absImpDir {
-						direct = append(direct, a)
-					}
-				}
-				agents = direct
-				namedSessions = filterNamedSessionsBySourceDir(namedSessions, impDir)
-				services = filterServicesBySourceDir(services, impDir)
-				commands = filterCommandsByPackDir(commands, impDir)
-				doctors = filterDoctorsByPackDir(doctors, impDir)
-				providers = cachedPackLocalProviders(cache, impDir)
-				topoDirs = cachedPackLocalTopoDirs(cache, impDir)
-				reqs = cachedPackLocalRequires(cache, impDir)
-				globals = cachedPackLocalGlobals(cache, impDir)
-				skills = filterSkillsByPackDir(skills, impDir)
-				mcpTopoDirs = filterPackDirsByRoot(topoDirs, impDir)
-			}
-
-			// Stamp binding name on all agents and named sessions.
-			// At the city level, ALL agents from an import get the city's
-			// binding — any nested bindings are overridden because the city
-			// is the root of composition and its binding is the user-visible one.
-			for i := range agents {
-				agents[i].BindingName = bindingName
-			}
-			for i := range namedSessions {
-				namedSessions[i].BindingName = bindingName
-			}
-
-			// Re-qualify depends_on with binding name.
-			for i := range agents {
-				if agents[i].BindingName == "" || len(agents[i].DependsOn) == 0 {
-					continue
-				}
-				for j, dep := range agents[i].DependsOn {
-					_, depName := ParseQualifiedName(dep)
-					if !strings.Contains(depName, ".") {
-						binding := agents[i].BindingName
-						if agents[i].Dir != "" {
-							agents[i].DependsOn[j] = agents[i].Dir + "/" + binding + "." + depName
-						} else {
-							agents[i].DependsOn[j] = binding + "." + depName
-						}
-					}
-				}
-			}
-			for i := range commands {
-				if commands[i].BindingName == "" {
-					commands[i].BindingName = bindingName
-				} else if imp.Export {
-					commands[i].BindingName = bindingName
-				}
-			}
-			for i := range doctors {
-				if doctors[i].BindingName == "" {
-					doctors[i].BindingName = bindingName
-				} else if imp.Export {
-					doctors[i].BindingName = bindingName
-				}
-			}
-
-			// Read imported pack name for provenance.
-			impData, readErr := fs.ReadFile(impPath)
-			if readErr != nil {
-				return nil, nil, nil, fmt.Errorf("city import %q: reading %s: %w", bindingName, impPath, readErr)
-			}
-			packName, err := decodePackName(impData)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("city import %q: parsing %s: %w", bindingName, impPath, err)
-			}
-			for i := range agents {
-				if agents[i].PackName == "" {
-					agents[i].PackName = packName
-				}
-			}
-			for i := range commands {
-				if commands[i].PackName == "" {
-					commands[i].PackName = packName
-				}
-			}
-			for i := range doctors {
-				if doctors[i].PackName == "" {
-					doctors[i].PackName = packName
-				}
-			}
-
-			allRequires = append(allRequires, reqs...)
-			allGlobals = append(allGlobals, globals...)
-			cfg.Services = append(cfg.Services, services...)
-			cfg.PackCommands = appendDiscoveredCommands(cfg.PackCommands, commands...)
-			cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, doctors...)
-			if !slices.Contains(BootstrapManagedImportNames(), bindingName) {
-				cfg.PackSkills = appendDiscoveredSkills(cfg.PackSkills, stampImportedSkillBinding(skills, bindingName, imp.Export)...)
-			}
-			allPackDirs = appendUnique(allPackDirs, topoDirs...)
-			switch {
-			case cfg.BootstrapImportBindings != nil && cfg.BootstrapImportBindings[bindingName]:
-				bootstrapImportPackDirs = prependUniqueBlock(bootstrapImportPackDirs, mcpTopoDirs...)
-				cfg.BootstrapImportMCPBindings = stampMCPDirBindings(cfg.BootstrapImportMCPBindings, mcpTopoDirs, bindingName)
-			case cfg.ImplicitImportBindings != nil && cfg.ImplicitImportBindings[bindingName]:
-				implicitImportPackDirs = prependUniqueBlock(implicitImportPackDirs, mcpTopoDirs...)
-				cfg.ImplicitImportMCPBindings = stampMCPDirBindings(cfg.ImplicitImportMCPBindings, mcpTopoDirs, bindingName)
-			default:
-				explicitImportPackDirs = prependUniqueBlock(explicitImportPackDirs, mcpTopoDirs...)
-				cfg.ExplicitImportMCPBindings = stampMCPDirBindings(cfg.ExplicitImportMCPBindings, mcpTopoDirs, bindingName)
-			}
-
-			// Filter by scope for city expansion.
-			agents = filterAgentsByScope(agents, true)
-			namedSessions = filterNamedSessionsByScope(namedSessions, true)
-
-			allAgents = append(allAgents, agents...)
-			allNamedSessions = append(allNamedSessions, namedSessions...)
-
-			// Derive formula dirs.
-			for _, td := range topoDirs {
-				fd := filepath.Join(td, "formulas")
-				if _, sErr := fs.Stat(fd); sErr == nil {
-					formulaDirs = append(formulaDirs, fd)
-				}
-			}
-
-			// Merge providers (additive, first wins).
-			if len(providers) > 0 {
-				if cfg.Providers == nil {
-					cfg.Providers = make(map[string]ProviderSpec)
-				}
-				for name, spec := range providers {
-					if _, exists := cfg.Providers[name]; !exists {
-						cfg.Providers[name] = spec
-					}
-				}
-			}
-		}
-	}
-
-	// Store city pack dirs.
-	cfg.PackDirs = appendUnique(cfg.PackDirs, allPackDirs...)
-	cfg.PackGraphOnlyDirs = appendUniqueLastWins(cfg.PackGraphOnlyDirs, packGraphOnlyDirs...)
-	cfg.ExplicitImportPackDirs = appendUniqueLastWins(cfg.ExplicitImportPackDirs, explicitImportPackDirs...)
-	cfg.ImplicitImportPackDirs = appendUniqueLastWins(cfg.ImplicitImportPackDirs, implicitImportPackDirs...)
-	cfg.BootstrapImportPackDirs = appendUniqueLastWins(cfg.BootstrapImportPackDirs, bootstrapImportPackDirs...)
-
-	// Collect overlay/ dirs from pack dirs.
-	for _, dir := range allPackDirs {
-		od := filepath.Join(dir, "overlay")
-		if info, err := fs.Stat(od); err == nil && info.IsDir() {
-			cfg.PackOverlayDirs = appendUnique(cfg.PackOverlayDirs, od)
-		}
-	}
-
-	// Resolve fallback agents before collision detection.
-	allAgents = resolveFallbackAgents(allAgents)
-
-	// Check for duplicate agent names across city packs.
-	if err := checkPackAgentCollisions(allAgents, ""); err != nil {
+	if err := ctx.expandTopologyPacks(); err != nil {
 		return nil, nil, nil, err
 	}
+	if err := ctx.expandImports(); err != nil {
+		return nil, nil, nil, err
+	}
+	shadowWarnings, err := ctx.finalize()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return state.formulaDirs, state.requires, shadowWarnings, nil
+}
 
-	// City pack agents go at the front (before user-defined agents).
-	// Run fallback dedup again on the combined set so system pack
-	// fallback agents yield to inline city-level agents.
-	cfg.Agents = resolveFallbackAgents(append(allAgents, cfg.Agents...))
-	cfg.NamedSessions = append(allNamedSessions, cfg.NamedSessions...)
+type cityPackExpansion struct {
+	agents              []Agent
+	namedSessions       []NamedSession
+	formulaDirs         []string
+	packDirs            []string
+	graphOnlyDirs       []string
+	explicitImportDirs  []string
+	implicitImportDirs  []string
+	bootstrapImportDirs []string
+	requires            []PackRequirement
+	globals             []ResolvedPackGlobal
+	warnings            []string
+}
 
-	// Detect shadow conflicts: city-local agents masking imported agents.
-	// A city agent (BindingName == "") with the same bare Name as an
-	// imported agent (BindingName != "") shadows it. Warn unless the
-	// import has shadow = "silent".
-	var shadowWarnings []string
-	if hasImports {
-		// Build set of imported agent bare names → binding name.
-		importedNames := make(map[string]string) // bare name → binding
-		for _, a := range cfg.Agents {
-			if a.BindingName != "" && a.Dir == "" {
-				importedNames[a.Name] = a.BindingName
-			}
-		}
-		// Check city-local agents against imported names.
-		for _, a := range cfg.Agents {
-			if a.BindingName == "" && a.Dir == "" && !a.Implicit {
-				if binding, ok := importedNames[a.Name]; ok {
-					// Check if this import has shadow = "silent".
-					if imp, impOk := cfg.Imports[binding]; impOk && imp.Shadow == "silent" {
-						continue
-					}
-					shadowWarnings = append(shadowWarnings,
-						fmt.Sprintf("city agent %q shadows agent of the same name from import %q (set shadow = \"silent\" on [imports.%s] to suppress)", a.Name, binding, binding))
-				}
-			}
+type cityPackExpansionContext struct {
+	cfg      *City
+	fs       fsys.FS
+	cityRoot string
+	opts     LoadOptions
+	cache    *packLoadCache
+	state    *cityPackExpansion
+}
+
+func (ctx *cityPackExpansionContext) expandTopologyPacks() error {
+	for _, ref := range ctx.cfg.Workspace.Includes {
+		if err := ctx.expandTopologyPack(ref); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Store city-level pack globals.
-	cfg.PackGlobals = append(cfg.PackGlobals, allGlobals...)
-	shadowWarnings = appendUnique(shadowWarnings, packWarnings...)
+func (ctx *cityPackExpansionContext) expandTopologyPack(ref string) error {
+	topoDir, err := resolvePackRef(ref, ctx.cityRoot, ctx.cityRoot)
+	if err != nil {
+		if errors.Is(err, iofs.ErrNotExist) {
+			log.Printf("city pack %q: not found, skipping: %v", ref, err)
+			return nil
+		}
+		return fmt.Errorf("city pack %q: %w", ref, err)
+	}
+	topoPath := filepath.Join(topoDir, packFile)
+	if isRemoteRef(ref) {
+		if _, sErr := ctx.fs.Stat(topoPath); sErr != nil {
+			log.Printf("city pack %q: not found, skipping: %v", ref, sErr)
+			return nil
+		}
+	}
+	agents, namedSessions, providers, services, topoDirs, reqs, globals, err := loadPackWithCacheOptions(
+		ctx.fs, topoPath, topoDir, ctx.cityRoot, "", nil, ctx.cache, ctx.opts)
+	if err != nil {
+		if errors.Is(err, iofs.ErrNotExist) {
+			log.Printf("city pack %q: not found, skipping: %v", ref, err)
+			return nil
+		}
+		return fmt.Errorf("city pack %q: %w", ref, err)
+	}
+	ctx.state.warnings = appendUnique(ctx.state.warnings, cachedPackWarnings(ctx.cache, topoDir)...)
+	ctx.state.requires = append(ctx.state.requires, reqs...)
+	ctx.state.globals = append(ctx.state.globals, globals...)
+	ctx.cfg.Services = append(ctx.cfg.Services, services...)
+	if err := appendCityPackDiscovery(ctx.cfg, ctx.fs, ctx.cache, topoPath, topoDir, ref); err != nil {
+		return err
+	}
+	ctx.state.packDirs = appendUnique(ctx.state.packDirs, topoDirs...)
+	ctx.state.graphOnlyDirs = appendUniqueLastWins(ctx.state.graphOnlyDirs, topoDirs...)
+	agents = filterAgentsByScope(agents, true)
+	namedSessions = filterNamedSessionsByScope(namedSessions, true)
+	ctx.state.agents = append(ctx.state.agents, agents...)
+	ctx.state.namedSessions = append(ctx.state.namedSessions, namedSessions...)
+	ctx.state.formulaDirs = appendFormulaDirList(ctx.fs, ctx.state.formulaDirs, topoDirs)
+	mergePackProviders(ctx.cfg, providers)
+	return nil
+}
 
-	return formulaDirs, allRequires, shadowWarnings, nil
+func appendCityPackDiscovery(cfg *City, fs fsys.FS, cache *packLoadCache, topoPath, topoDir, ref string) error {
+	packName := tcPackName(fs, topoPath)
+	commands := cachedPackCommands(cache, topoDir)
+	if packName == "" && len(commands) > 0 {
+		return fmt.Errorf("city pack %q: discovered commands require [pack].name for CLI binding", ref)
+	}
+	cfg.PackCommands = appendDiscoveredCommands(cfg.PackCommands, stampDefaultBinding(commands, packName)...)
+	cfg.PackDoctors = appendDiscoveredDoctors(cfg.PackDoctors, cachedPackDoctors(cache, topoDir)...)
+	skills := cachedPackSkills(cache, topoDir)
+	if packName == "" && len(skills) > 0 {
+		return fmt.Errorf("city pack %q: discovered skills require [pack].name for shared binding", ref)
+	}
+	cfg.PackSkills = appendDiscoveredSkills(cfg.PackSkills, stampSkillBinding(skills, packName)...)
+	return nil
+}
+
+func appendFormulaDirList(fs fsys.FS, dst, topoDirs []string) []string {
+	for _, topoDir := range topoDirs {
+		formulaDir := filepath.Join(topoDir, "formulas")
+		if _, err := fs.Stat(formulaDir); err == nil {
+			dst = append(dst, formulaDir)
+		}
+	}
+	return dst
+}
+
+func (ctx *cityPackExpansionContext) expandImports() error {
+	importNames := make([]string, 0, len(ctx.cfg.Imports))
+	for name := range ctx.cfg.Imports {
+		importNames = append(importNames, name)
+	}
+	sort.Strings(importNames)
+	for _, bindingName := range importNames {
+		if ctx.cfg.ImplicitImportBindings != nil && ctx.cfg.ImplicitImportBindings[bindingName] {
+			continue
+		}
+		if err := ctx.expandImport(bindingName, ctx.cfg.Imports[bindingName]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ctx *cityPackExpansionContext) expandImport(bindingName string, imp Import) error {
+	impDir, err := resolveImportPackRef(imp.Source, ctx.cityRoot, ctx.cityRoot)
+	if err != nil {
+		return fmt.Errorf("city import %q: %w", bindingName, err)
+	}
+	impPath := filepath.Join(impDir, packFile)
+	resources, warnings, mcpTopoDirs, err := loadImportedPackResources(
+		ctx.fs, impPath, impDir, ctx.cityRoot, "", nil, imp, ctx.cache, ctx.opts)
+	if err != nil {
+		return fmt.Errorf("city import %q: %w", bindingName, err)
+	}
+	ctx.state.warnings = appendUnique(ctx.state.warnings, warnings...)
+	stampImportedPackResources(resources, bindingName, imp.Export, true)
+	packName, err := readImportedPackName(ctx.fs, impPath, fmt.Sprintf("city import %q", bindingName))
+	if err != nil {
+		return err
+	}
+	stampImportedPackProvenance(resources, packName, true, false)
+	ctx.state.requires = append(ctx.state.requires, resources.requires...)
+	ctx.state.globals = append(ctx.state.globals, resources.globals...)
+	ctx.cfg.Services = append(ctx.cfg.Services, resources.services...)
+	ctx.cfg.PackCommands = appendDiscoveredCommands(ctx.cfg.PackCommands, resources.commands...)
+	ctx.cfg.PackDoctors = appendDiscoveredDoctors(ctx.cfg.PackDoctors, resources.doctors...)
+	if !slices.Contains(BootstrapManagedImportNames(), bindingName) {
+		ctx.cfg.PackSkills = appendDiscoveredSkills(ctx.cfg.PackSkills, resources.skills...)
+	}
+	ctx.state.packDirs = appendUnique(ctx.state.packDirs, resources.topoDirs...)
+	ctx.storeImportDirs(bindingName, mcpTopoDirs)
+	resources.agents = filterAgentsByScope(resources.agents, true)
+	resources.namedSessions = filterNamedSessionsByScope(resources.namedSessions, true)
+	ctx.state.agents = append(ctx.state.agents, resources.agents...)
+	ctx.state.namedSessions = append(ctx.state.namedSessions, resources.namedSessions...)
+	ctx.state.formulaDirs = appendFormulaDirList(ctx.fs, ctx.state.formulaDirs, resources.topoDirs)
+	mergePackProviders(ctx.cfg, resources.providers)
+	return nil
+}
+
+func (ctx *cityPackExpansionContext) storeImportDirs(bindingName string, dirs []string) {
+	switch {
+	case ctx.cfg.BootstrapImportBindings != nil && ctx.cfg.BootstrapImportBindings[bindingName]:
+		ctx.state.bootstrapImportDirs = prependUniqueBlock(ctx.state.bootstrapImportDirs, dirs...)
+		ctx.cfg.BootstrapImportMCPBindings = stampMCPDirBindings(ctx.cfg.BootstrapImportMCPBindings, dirs, bindingName)
+	case ctx.cfg.ImplicitImportBindings != nil && ctx.cfg.ImplicitImportBindings[bindingName]:
+		ctx.state.implicitImportDirs = prependUniqueBlock(ctx.state.implicitImportDirs, dirs...)
+		ctx.cfg.ImplicitImportMCPBindings = stampMCPDirBindings(ctx.cfg.ImplicitImportMCPBindings, dirs, bindingName)
+	default:
+		ctx.state.explicitImportDirs = prependUniqueBlock(ctx.state.explicitImportDirs, dirs...)
+		ctx.cfg.ExplicitImportMCPBindings = stampMCPDirBindings(ctx.cfg.ExplicitImportMCPBindings, dirs, bindingName)
+	}
+}
+
+func (ctx *cityPackExpansionContext) finalize() ([]string, error) {
+	ctx.storePackDirs()
+	ctx.storeOverlayDirs()
+	ctx.state.agents = resolveFallbackAgents(ctx.state.agents)
+	if err := checkPackAgentCollisions(ctx.state.agents, ""); err != nil {
+		return nil, err
+	}
+	ctx.cfg.Agents = resolveFallbackAgents(append(ctx.state.agents, ctx.cfg.Agents...))
+	ctx.cfg.NamedSessions = append(ctx.state.namedSessions, ctx.cfg.NamedSessions...)
+	shadowWarnings := cityPackShadowWarnings(ctx.cfg, len(ctx.cfg.Imports) > 0)
+	ctx.cfg.PackGlobals = append(ctx.cfg.PackGlobals, ctx.state.globals...)
+	return appendUnique(shadowWarnings, ctx.state.warnings...), nil
+}
+
+func (ctx *cityPackExpansionContext) storePackDirs() {
+	ctx.cfg.PackDirs = appendUnique(ctx.cfg.PackDirs, ctx.state.packDirs...)
+	ctx.cfg.PackGraphOnlyDirs = appendUniqueLastWins(ctx.cfg.PackGraphOnlyDirs, ctx.state.graphOnlyDirs...)
+	ctx.cfg.ExplicitImportPackDirs = appendUniqueLastWins(ctx.cfg.ExplicitImportPackDirs, ctx.state.explicitImportDirs...)
+	ctx.cfg.ImplicitImportPackDirs = appendUniqueLastWins(ctx.cfg.ImplicitImportPackDirs, ctx.state.implicitImportDirs...)
+	ctx.cfg.BootstrapImportPackDirs = appendUniqueLastWins(ctx.cfg.BootstrapImportPackDirs, ctx.state.bootstrapImportDirs...)
+}
+
+func (ctx *cityPackExpansionContext) storeOverlayDirs() {
+	for _, dir := range ctx.state.packDirs {
+		overlayDir := filepath.Join(dir, "overlay")
+		if info, err := ctx.fs.Stat(overlayDir); err == nil && info.IsDir() {
+			ctx.cfg.PackOverlayDirs = appendUnique(ctx.cfg.PackOverlayDirs, overlayDir)
+		}
+	}
+}
+
+func cityPackShadowWarnings(cfg *City, hasImports bool) []string {
+	if !hasImports {
+		return nil
+	}
+	importedNames := importedCityAgentNames(cfg.Agents)
+	var warnings []string
+	for _, agent := range cfg.Agents {
+		if warning, ok := cityAgentShadowWarning(cfg.Imports, importedNames, agent); ok {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
+}
+
+func importedCityAgentNames(agents []Agent) map[string]string {
+	names := make(map[string]string)
+	for _, agent := range agents {
+		if agent.BindingName != "" && agent.Dir == "" {
+			names[agent.Name] = agent.BindingName
+		}
+	}
+	return names
+}
+
+func cityAgentShadowWarning(imports map[string]Import, importedNames map[string]string, agent Agent) (string, bool) {
+	if agent.BindingName != "" || agent.Dir != "" || agent.Implicit {
+		return "", false
+	}
+	binding, ok := importedNames[agent.Name]
+	if !ok {
+		return "", false
+	}
+	if imp, ok := imports[binding]; ok && imp.Shadow == "silent" {
+		return "", false
+	}
+	return fmt.Sprintf("city agent %q shadows agent of the same name from import %q (set shadow = \"silent\" on [imports.%s] to suppress)", agent.Name, binding, binding), true
 }
 
 func resolveImportPackRef(ref, declDir, cityRoot string) (string, error) {
@@ -858,61 +884,75 @@ func ComputeFormulaLayers(cityTopoFormulas []string, cityLocalFormulas string, r
 // Agents from the same SourceDir are never in conflict (they're duplicates
 // within one pack, handled elsewhere). Order is preserved.
 func resolveFallbackAgents(agents []Agent) []Agent {
-	// Build per-name groups from distinct SourceDirs.
-	type entry struct {
-		idx      int
-		fallback bool
-		srcDir   string
-	}
-	groups := make(map[string][]entry)
-	for i, a := range agents {
-		// Use QualifiedName so agents with different bindings
-		// (e.g., "gs.mayor" and "maint.mayor") don't collide.
-		groups[a.QualifiedName()] = append(groups[a.QualifiedName()], entry{i, a.Fallback, a.SourceDir})
-	}
-
-	// Determine which indices to remove.
-	remove := make(map[int]bool)
-	for _, entries := range groups {
-		// Only care about names from multiple sources.
-		// Empty SourceDir means city-level (inline) — count it as a
-		// distinct source so system pack fallbacks yield to inline agents.
-		dirs := make(map[string]bool)
-		for _, e := range entries {
-			dirs[e.srcDir] = true // "" is a valid key (city-level)
-		}
-		if len(dirs) < 2 {
-			continue
-		}
-
-		// Separate fallback vs non-fallback entries.
-		var fb, nonfb []entry
-		for _, e := range entries {
-			if e.fallback {
-				fb = append(fb, e)
-			} else {
-				nonfb = append(nonfb, e)
-			}
-		}
-
-		if len(nonfb) > 0 && len(fb) > 0 {
-			// Non-fallback wins: remove all fallback entries.
-			for _, e := range fb {
-				remove[e.idx] = true
-			}
-		} else if len(nonfb) == 0 && len(fb) > 1 {
-			// All fallback: keep first, remove rest.
-			for _, e := range fb[1:] {
-				remove[e.idx] = true
-			}
-		}
-		// Both non-fallback: leave alone for collision detection.
-	}
-
+	groups := groupFallbackAgents(agents)
+	remove := fallbackAgentRemovalIndices(groups)
 	if len(remove) == 0 {
 		return agents
 	}
+	return filterFallbackAgents(agents, remove)
+}
 
+type fallbackAgentEntry struct {
+	idx      int
+	fallback bool
+	srcDir   string
+}
+
+func groupFallbackAgents(agents []Agent) map[string][]fallbackAgentEntry {
+	groups := make(map[string][]fallbackAgentEntry)
+	for i, agent := range agents {
+		// Use QualifiedName so agents with different bindings do not collide.
+		name := agent.QualifiedName()
+		groups[name] = append(groups[name], fallbackAgentEntry{i, agent.Fallback, agent.SourceDir})
+	}
+	return groups
+}
+
+func fallbackAgentRemovalIndices(groups map[string][]fallbackAgentEntry) map[int]bool {
+	remove := make(map[int]bool)
+	for _, entries := range groups {
+		if !hasMultipleFallbackSources(entries) {
+			continue
+		}
+		fallback, nonFallback := splitFallbackEntries(entries)
+		for _, entry := range fallbackEntriesToRemove(fallback, nonFallback) {
+			remove[entry.idx] = true
+		}
+	}
+	return remove
+}
+
+func hasMultipleFallbackSources(entries []fallbackAgentEntry) bool {
+	dirs := make(map[string]bool)
+	for _, entry := range entries {
+		dirs[entry.srcDir] = true
+	}
+	return len(dirs) >= 2
+}
+
+func splitFallbackEntries(entries []fallbackAgentEntry) ([]fallbackAgentEntry, []fallbackAgentEntry) {
+	var fallback, nonFallback []fallbackAgentEntry
+	for _, entry := range entries {
+		if entry.fallback {
+			fallback = append(fallback, entry)
+		} else {
+			nonFallback = append(nonFallback, entry)
+		}
+	}
+	return fallback, nonFallback
+}
+
+func fallbackEntriesToRemove(fallback, nonFallback []fallbackAgentEntry) []fallbackAgentEntry {
+	if len(nonFallback) > 0 {
+		return fallback
+	}
+	if len(fallback) > 1 {
+		return fallback[1:]
+	}
+	return nil
+}
+
+func filterFallbackAgents(agents []Agent, remove map[int]bool) []Agent {
 	result := make([]Agent, 0, len(agents)-len(remove))
 	for i, a := range agents {
 		if !remove[i] {
@@ -990,8 +1030,12 @@ type packLoadResult struct {
 	commands       []DiscoveredCommand
 	doctors        []DiscoveredDoctor
 	skills         []DiscoveredSkillCatalog
-	localWarnings  []string
-	warnings       []string
+	packLoadWarnings
+}
+
+type packLoadWarnings struct {
+	localWarnings []string
+	warnings      []string
 }
 
 func parsePackConfigWithMeta(data []byte, source string) (packConfig, []string, error) {
@@ -1001,6 +1045,10 @@ func parsePackConfigWithMeta(data []byte, source string) (packConfig, []string, 
 
 func parsePackConfigWithMetadata(data []byte, source string) (packConfig, toml.MetaData, []string, error) {
 	var cfg packConfig
+	// The anonymous sections flatten TOML fields while retaining small groups
+	// for static analysis and maintainable decoding.
+	_ = cfg.packConfigAgents
+	_ = cfg.packConfigResources
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
 		return packConfig{}, md, nil, err
@@ -1051,422 +1099,328 @@ func loadPackWithCacheOptions(fs fsys.FS, topoPath, topoDir, cityRoot, rigName s
 }
 
 func loadPackWithCacheOptionsLocked(fs fsys.FS, topoPath, topoDir, cityRoot, rigName string, seen map[string]bool, cache *packLoadCache, opts LoadOptions) ([]Agent, []NamedSession, map[string]ProviderSpec, []Service, []string, []PackRequirement, []ResolvedPackGlobal, error) {
-	// Initialize seen set on first call.
-	if seen == nil {
-		seen = make(map[string]bool)
-	}
-	if cache == nil {
-		cache = &packLoadCache{results: make(map[string]*packLoadResult)}
-	}
-
-	// Cycle detection: resolve to absolute path for reliable comparison.
-	// seen is a recursion-stack set (not global-visited): entries are added
-	// on entry and removed on return. This allows diamond-shaped DAGs
-	// (A→B→D, A→C→D) while still catching true cycles (A→B→A).
-	absTopoDir, err := filepath.Abs(topoDir)
-	if err != nil {
-		absTopoDir = topoDir
-	}
+	seen = ensurePackSeen(seen)
+	cache = ensurePackCache(cache)
+	absTopoDir := absolutePackDir(topoDir)
 	if seen[absTopoDir] {
 		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("cycle detected: pack %q already visited", topoDir)
 	}
-
-	// Dedup: if we've already loaded this exact directory, return a copy
-	// of the cached result so the caller can stamp different bindings
-	// without mutating the cached canonical copy. This supports both
-	// diamond DAGs (same binding, deduped by downstream collision checks)
-	// and intentional multi-binding (same pack imported as both "foo"
-	// and "bar").
 	if cached, ok := cache.results[absTopoDir]; ok {
-		cloned := clonePackLoadResult(cached)
-		return cloned.agents, cloned.namedSessions, cloned.providers, cloned.services, cloned.topoDirs, cloned.requires, cloned.globals, nil
+		return packResultValues(clonePackLoadResult(cached))
 	}
-
 	seen[absTopoDir] = true
 	defer func() { delete(seen, absTopoDir) }()
 
+	tc, packWarnings, err := readPackConfig(fs, topoPath)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, err
+	}
+	ctx := &packLoadContext{
+		fs: fs, topoDir: topoDir, cityRoot: cityRoot, rigName: rigName,
+		seen: seen, cache: cache, opts: opts, tc: &tc,
+		result: &packLoadResult{providers: make(map[string]ProviderSpec)},
+	}
+	if err := ctx.loadIncludes(); err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, err
+	}
+	if err := ctx.loadImports(); err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, err
+	}
+	if err := ctx.loadOwn(); err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, err
+	}
+	ctx.finish(packWarnings)
+	cache.results[absTopoDir] = clonePackLoadResult(ctx.result)
+	return packResultValues(ctx.result)
+}
+
+type packLoadContext struct {
+	fs       fsys.FS
+	topoDir  string
+	cityRoot string
+	rigName  string
+	seen     map[string]bool
+	cache    *packLoadCache
+	opts     LoadOptions
+	tc       *packConfig
+	result   *packLoadResult
+}
+
+func ensurePackSeen(seen map[string]bool) map[string]bool {
+	if seen == nil {
+		return make(map[string]bool)
+	}
+	return seen
+}
+
+func ensurePackCache(cache *packLoadCache) *packLoadCache {
+	if cache == nil {
+		return &packLoadCache{results: make(map[string]*packLoadResult)}
+	}
+	if cache.results == nil {
+		cache.results = make(map[string]*packLoadResult)
+	}
+	return cache
+}
+
+func absolutePackDir(topoDir string) string {
+	absTopoDir, err := filepath.Abs(topoDir)
+	if err != nil {
+		return topoDir
+	}
+	return absTopoDir
+}
+
+func readPackConfig(fs fsys.FS, topoPath string) (packConfig, []string, error) {
 	data, err := fs.ReadFile(topoPath)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("loading %s: %w", packFile, err)
+		return packConfig{}, nil, fmt.Errorf("loading %s: %w", packFile, err)
 	}
-
 	tc, md, packWarnings, err := parsePackConfigWithMetadata(data, topoPath)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("parsing %s: %w", packFile, err)
+		return packConfig{}, nil, fmt.Errorf("parsing %s: %w", packFile, err)
 	}
 	if fatalWarnings := fatalUndecodedWarnings(md, topoPath); len(fatalWarnings) > 0 {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("parsing %s: %s", packFile, strings.Join(fatalWarnings, "; "))
+		return packConfig{}, nil, fmt.Errorf("parsing %s: %s", packFile, strings.Join(fatalWarnings, "; "))
 	}
 	if len(tc.Defaults.Rig.Imports) > 0 {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("parsing %s: [defaults.rig.imports] is only supported in a city root pack.toml", packFile)
+		return packConfig{}, nil, fmt.Errorf("parsing %s: [defaults.rig.imports] is only supported in a city root pack.toml", packFile)
 	}
-
 	if err := validatePackMeta(&tc.Pack); err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return packConfig{}, nil, err
 	}
+	return tc, packWarnings, nil
+}
 
-	// Process includes: accumulate base-layer agents, providers,
-	// pack dirs, requirements, and globals from included packs.
-	var includedAgents []Agent
-	var includedNamedSessions []NamedSession
-	var includedServices []Service
-	var includedTopoDirs []string
-	var allRequires []PackRequirement
-	var includedGlobals []ResolvedPackGlobal
-	var includedCommands []DiscoveredCommand
-	var includedDoctors []DiscoveredDoctor
-	var includedSkills []DiscoveredSkillCatalog
-	var inheritedWarnings []string
-	includedProviders := make(map[string]ProviderSpec)
-
-	for _, inc := range tc.Pack.Includes {
-		incTopoDir, err := resolvePackRef(inc, topoDir, cityRoot)
+func (ctx *packLoadContext) loadIncludes() error {
+	for _, inc := range ctx.tc.Pack.Includes {
+		incTopoDir, err := resolvePackRef(inc, ctx.topoDir, ctx.cityRoot)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("include %q: %w", inc, err)
+			return fmt.Errorf("include %q: %w", inc, err)
 		}
-
 		incTopoPath := filepath.Join(incTopoDir, packFile)
 		incAgents, incNamedSessions, incProviders, incServices, incTopoDirs, incReqs, incGlobals, err := loadPackWithCacheOptions(
-			fs, incTopoPath, incTopoDir, cityRoot, rigName, seen, cache, opts)
+			ctx.fs, incTopoPath, incTopoDir, ctx.cityRoot, ctx.rigName, ctx.seen, ctx.cache, ctx.opts)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("include %q: %w", inc, err)
+			return fmt.Errorf("include %q: %w", inc, err)
 		}
-		inheritedWarnings = appendUnique(inheritedWarnings, cachedPackWarnings(cache, incTopoDir)...)
-
-		includedAgents = append(includedAgents, incAgents...)
-		includedNamedSessions = append(includedNamedSessions, incNamedSessions...)
-		includedServices = append(includedServices, incServices...)
-		includedTopoDirs = append(includedTopoDirs, incTopoDirs...)
-		allRequires = append(allRequires, incReqs...)
-		includedGlobals = append(includedGlobals, incGlobals...)
-		includedCommands = append(includedCommands, cachedPackCommands(cache, incTopoDir)...)
-		includedDoctors = append(includedDoctors, cachedPackDoctors(cache, incTopoDir)...)
-		includedSkills = append(includedSkills, cachedPackSkills(cache, incTopoDir)...)
-
-		// Merge providers: included first, no overwrite.
-		for name, spec := range incProviders {
-			if _, exists := includedProviders[name]; !exists {
-				includedProviders[name] = spec
-			}
-		}
+		ctx.result.warnings = appendUnique(ctx.result.warnings, cachedPackWarnings(ctx.cache, incTopoDir)...)
+		ctx.result.agents = append(ctx.result.agents, incAgents...)
+		ctx.result.namedSessions = append(ctx.result.namedSessions, incNamedSessions...)
+		ctx.result.services = append(ctx.result.services, incServices...)
+		ctx.result.topoDirs = append(ctx.result.topoDirs, incTopoDirs...)
+		ctx.result.requires = append(ctx.result.requires, incReqs...)
+		ctx.result.globals = append(ctx.result.globals, incGlobals...)
+		ctx.result.commands = append(ctx.result.commands, cachedPackCommands(ctx.cache, incTopoDir)...)
+		ctx.result.doctors = append(ctx.result.doctors, cachedPackDoctors(ctx.cache, incTopoDir)...)
+		ctx.result.skills = append(ctx.result.skills, cachedPackSkills(ctx.cache, incTopoDir)...)
+		ctx.result.providers = mergeProviderSpecsFirst(ctx.result.providers, incProviders)
 	}
-	applyInheritedPackAgentDefaults(includedAgents, tc.AgentDefaults)
+	applyInheritedPackAgentDefaults(ctx.result.agents, ctx.tc.AgentDefaults)
+	return nil
+}
 
-	// Process V2 [imports.X] entries. These are named bindings that
-	// produce agents with qualified names (bindingName.agentName).
-	// Local-path imports are resolved now; remote imports require
-	// gc import install to have already cached them (future work).
-	// Process in sorted order for deterministic output.
-	importNames := make([]string, 0, len(tc.Imports))
-	for name := range tc.Imports {
-		importNames = append(importNames, name)
-	}
-	sort.Strings(importNames)
-
+func (ctx *packLoadContext) loadImports() error {
+	importNames := sortedImportNames(ctx.tc.Imports)
 	for _, bindingName := range importNames {
-		imp := tc.Imports[bindingName]
-
-		// Resolve the import source. For now, only local paths are
-		// supported. Remote sources require the cache populated by
-		// gc import install (which we don't have yet).
-		impDir, err := resolvePackRef(imp.Source, topoDir, cityRoot)
+		imp := ctx.tc.Imports[bindingName]
+		impDir, err := resolvePackRef(imp.Source, ctx.topoDir, ctx.cityRoot)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("import %q: %w", bindingName, err)
+			return fmt.Errorf("import %q: %w", bindingName, err)
 		}
-
 		impPath := filepath.Join(impDir, packFile)
-		impAgents, impNamedSessions, impProviders, impServices, impTopoDirs, impReqs, impGlobals, err := loadPackWithCacheOptions(
-			fs, impPath, impDir, cityRoot, rigName, seen, cache, opts)
+		resources, warnings, _, err := loadImportedPackResources(
+			ctx.fs, impPath, impDir, ctx.cityRoot, ctx.rigName, ctx.seen, imp, ctx.cache, ctx.opts)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("import %q: %w", bindingName, err)
+			return fmt.Errorf("import %q: %w", bindingName, err)
 		}
-		warnings := cachedPackWarnings(cache, impDir)
-		if !imp.ImportIsTransitive() {
-			warnings = cachedPackLocalWarnings(cache, impDir)
-		}
-		inheritedWarnings = appendUnique(inheritedWarnings, warnings...)
-		impCommands := cachedPackCommands(cache, impDir)
-		impDoctors := cachedPackDoctors(cache, impDir)
-		impSkills := cachedPackSkills(cache, impDir)
-
-		// When transitive = false, strip agents that came from the
-		// imported pack's nested dependencies. We keep only agents
-		// whose SourceDir matches the import's own directory, which
-		// suppresses both nested [imports] and legacy [pack].includes.
-		if !imp.ImportIsTransitive() {
-			absImpDir, _ := filepath.Abs(impDir)
-			var direct []Agent
-			for _, a := range impAgents {
-				absSrc, _ := filepath.Abs(a.SourceDir)
-				if absSrc == absImpDir {
-					direct = append(direct, a)
-				}
-			}
-			impAgents = direct
-			impNamedSessions = filterNamedSessionsBySourceDir(impNamedSessions, impDir)
-			impServices = filterServicesBySourceDir(impServices, impDir)
-			impCommands = filterCommandsByPackDir(impCommands, impDir)
-			impDoctors = filterDoctorsByPackDir(impDoctors, impDir)
-			impProviders = cachedPackLocalProviders(cache, impDir)
-			impTopoDirs = cachedPackLocalTopoDirs(cache, impDir)
-			impReqs = cachedPackLocalRequires(cache, impDir)
-			impGlobals = cachedPackLocalGlobals(cache, impDir)
-			impSkills = filterSkillsByPackDir(impSkills, impDir)
-		}
-
-		// Stamp binding name on all agents and named sessions from this import.
-		for i := range impAgents {
-			if impAgents[i].BindingName == "" {
-				impAgents[i].BindingName = bindingName
-			} else if imp.Export {
-				impAgents[i].BindingName = bindingName
-			}
-		}
-		for i := range impNamedSessions {
-			if impNamedSessions[i].BindingName == "" {
-				impNamedSessions[i].BindingName = bindingName
-			} else if imp.Export {
-				impNamedSessions[i].BindingName = bindingName
-			}
-		}
-		for i := range impCommands {
-			if impCommands[i].BindingName == "" {
-				impCommands[i].BindingName = bindingName
-			} else if imp.Export {
-				impCommands[i].BindingName = bindingName
-			}
-		}
-		for i := range impDoctors {
-			if impDoctors[i].BindingName == "" {
-				impDoctors[i].BindingName = bindingName
-			} else if imp.Export {
-				impDoctors[i].BindingName = bindingName
-			}
-		}
-		impSkills = stampImportedSkillBinding(impSkills, bindingName, imp.Export)
-
-		// Read the imported pack name for provenance tracking.
-		impData, readErr := fs.ReadFile(impPath)
-		if readErr != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("import %q: reading %s: %w", bindingName, impPath, readErr)
-		}
-		packName, err := decodePackName(impData)
+		ctx.result.warnings = appendUnique(ctx.result.warnings, warnings...)
+		stampImportedPackResources(resources, bindingName, imp.Export, false)
+		packName, err := readImportedPackName(ctx.fs, impPath, fmt.Sprintf("import %q", bindingName))
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("import %q: parsing %s: %w", bindingName, impPath, err)
+			return err
 		}
-		for i := range impAgents {
-			if impAgents[i].PackName == "" {
-				impAgents[i].PackName = packName
-			}
-		}
-		for i := range impCommands {
-			if impCommands[i].PackName == "" {
-				impCommands[i].PackName = packName
-			}
-		}
-		for i := range impDoctors {
-			if impDoctors[i].PackName == "" {
-				impDoctors[i].PackName = packName
-			}
-		}
-		for i := range impSkills {
-			if impSkills[i].PackName == "" {
-				impSkills[i].PackName = packName
-			}
-		}
+		stampImportedPackProvenance(resources, packName, false, true)
+		ctx.result.agents = append(ctx.result.agents, resources.agents...)
+		ctx.result.namedSessions = append(ctx.result.namedSessions, resources.namedSessions...)
+		ctx.result.providers = mergeProviderSpecsFirst(ctx.result.providers, resources.providers)
+		ctx.result.services = append(ctx.result.services, resources.services...)
+		ctx.result.topoDirs = append(ctx.result.topoDirs, resources.topoDirs...)
+		ctx.result.requires = append(ctx.result.requires, resources.requires...)
+		ctx.result.globals = append(ctx.result.globals, resources.globals...)
+		ctx.result.commands = append(ctx.result.commands, resources.commands...)
+		ctx.result.doctors = append(ctx.result.doctors, resources.doctors...)
+		ctx.result.skills = append(ctx.result.skills, resources.skills...)
+	}
+	return nil
+}
 
-		includedAgents = append(includedAgents, impAgents...)
-		includedNamedSessions = append(includedNamedSessions, impNamedSessions...)
-		includedServices = append(includedServices, impServices...)
-		includedTopoDirs = append(includedTopoDirs, impTopoDirs...)
-		allRequires = append(allRequires, impReqs...)
-		includedGlobals = append(includedGlobals, impGlobals...)
-		includedCommands = append(includedCommands, impCommands...)
-		includedDoctors = append(includedDoctors, impDoctors...)
-		includedSkills = append(includedSkills, impSkills...)
+func sortedImportNames(imports map[string]Import) []string {
+	names := make([]string, 0, len(imports))
+	for name := range imports {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
-		for name, spec := range impProviders {
-			if _, exists := includedProviders[name]; !exists {
-				includedProviders[name] = spec
-			}
+func mergeProviderSpecsFirst(dst, src map[string]ProviderSpec) map[string]ProviderSpec {
+	if dst == nil {
+		dst = make(map[string]ProviderSpec)
+	}
+	for name, spec := range src {
+		if _, exists := dst[name]; !exists {
+			dst[name] = spec
 		}
 	}
+	return dst
+}
 
-	// Collect this pack's own requirements.
-	allRequires = append(allRequires, tc.Pack.Requires...)
-
-	// V2 convention-based agent discovery: scan agents/ directory.
-	// Convention-discovered agents are appended AFTER TOML-declared agents
-	// so [[agent]] tables take precedence when both exist.
-	discovered, dErr := DiscoverPackAgents(fs, topoDir, tc.Pack.Name, agentNameSet(tc.Agents))
-	if dErr != nil {
-		return nil, nil, nil, nil, nil, nil, nil, dErr
+func (ctx *packLoadContext) loadOwn() error {
+	ctx.result.requires = append(ctx.result.requires, ctx.tc.Pack.Requires...)
+	discovered, err := DiscoverPackAgents(ctx.fs, ctx.topoDir, ctx.tc.Pack.Name, agentNameSet(ctx.tc.Agents))
+	if err != nil {
+		return err
 	}
-	tc.Agents = append(tc.Agents, discovered...)
-	applyInheritedPackAgentDefaults(tc.Agents, tc.AgentDefaults)
+	ctx.tc.Agents = append(ctx.tc.Agents, discovered...)
+	applyInheritedPackAgentDefaults(ctx.tc.Agents, ctx.tc.AgentDefaults)
+	commands, doctors, skills, err := discoverPackResources(ctx.fs, ctx.topoDir, ctx.tc, ctx.opts)
+	if err != nil {
+		return err
+	}
+	ctx.result.agents = append(ctx.result.agents, stampPackAgents(ctx.tc.Agents, ctx.topoDir, ctx.cityRoot, ctx.rigName)...)
+	ctx.result.namedSessions = append(ctx.result.namedSessions, stampPackNamedSessions(ctx.tc.NamedSessions, ctx.topoDir, ctx.rigName)...)
+	services, err := stampPackServices(ctx.tc.Services, ctx.topoDir)
+	if err != nil {
+		return err
+	}
+	ctx.result.services = append(ctx.result.services, services...)
+	ctx.result.commands = append(ctx.result.commands, commands...)
+	ctx.result.doctors = append(ctx.result.doctors, doctors...)
+	ctx.result.skills = append(ctx.result.skills, skills...)
+	if !ctx.tc.Patches.IsEmpty() {
+		adjustPackPatchPaths(&ctx.tc.Patches, ctx.topoDir, ctx.cityRoot)
+		if err := applyPackAgentPatches(ctx.result.agents, ctx.tc.Patches.Agents); err != nil {
+			return err
+		}
+	}
+	qualifyPackDependencies(ctx.result.agents)
+	for name, spec := range ctx.tc.Providers {
+		ctx.result.providers[name] = spec
+	}
+	ctx.result.topoDirs = append(ctx.result.topoDirs, ctx.topoDir)
+	if len(ctx.tc.Global.SessionLive) > 0 {
+		ctx.result.localGlobals = append(ctx.result.localGlobals, ResolvedPackGlobal{
+			SessionLive: resolveConfigDirInCommands(ctx.tc.Global.SessionLive, ctx.topoDir),
+			PackName:    ctx.tc.Pack.Name,
+		})
+		ctx.result.globals = append(ctx.result.globals, ctx.result.localGlobals...)
+	}
+	return nil
+}
 
+func discoverPackResources(fs fsys.FS, topoDir string, tc *packConfig, opts LoadOptions) ([]DiscoveredCommand, []DiscoveredDoctor, []DiscoveredSkillCatalog, error) {
 	commands, err := DiscoverPackCommands(fs, topoDir, tc.Pack.Name)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	commands = append(commands, legacyPackCommands(tc.Commands, topoDir, tc.Pack.Name)...)
 	doctors, err := DiscoverPackDoctors(fs, topoDir, tc.Pack.Name)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	legacyDoctors, err := legacyPackDoctors(fs, tc.Doctor, topoDir, tc.Pack.Name)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	doctors = append(doctors, legacyDoctors...)
 	skills, err := DiscoverPackSkills(fs, topoDir, tc.Pack.Name)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
-
-	// V2 convention-based order discovery: top-level orders/ flat files are the
-	// standard layout. Deprecated locations are still discovered so pack loads
-	// surface migration warnings consistently.
 	if _, err := orders.ScanRootsWithOptions(fs, []orders.ScanRoot{{
-		Dir:          filepath.Join(topoDir, "orders"),
-		FormulaLayer: filepath.Join(topoDir, "formulas"),
+		Dir: filepath.Join(topoDir, "orders"), FormulaLayer: filepath.Join(topoDir, "formulas"),
 	}}, nil, orders.ScanOptions{SuppressDeprecatedPathWarnings: opts.SuppressDeprecatedOrderWarnings}); err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
+	return commands, doctors, skills, nil
+}
 
-	// Stamp parent agents: set dir = rigName (unless already set), adjust paths.
-	agents := make([]Agent, len(tc.Agents))
-	copy(agents, tc.Agents)
+func stampPackAgents(agents []Agent, topoDir, cityRoot, rigName string) []Agent {
+	out := make([]Agent, len(agents))
+	copy(out, agents)
+	for i := range out {
+		if out[i].Dir == "" {
+			out[i].Dir = rigName
+		}
+		out[i].SourceDir = topoDir
+		if out[i].PromptTemplate != "" {
+			out[i].PromptTemplate = adjustFragmentPath(out[i].PromptTemplate, topoDir, cityRoot)
+		}
+		if out[i].OverlayDir != "" {
+			out[i].OverlayDir = adjustFragmentPath(out[i].OverlayDir, topoDir, cityRoot)
+		}
+	}
+	return out
+}
+
+func stampPackNamedSessions(sessions []NamedSession, topoDir, rigName string) []NamedSession {
+	out := make([]NamedSession, len(sessions))
+	copy(out, sessions)
+	for i := range out {
+		if out[i].Dir == "" {
+			out[i].Dir = rigName
+		}
+		out[i].SourceDir = topoDir
+	}
+	return out
+}
+
+func stampPackServices(services []Service, topoDir string) ([]Service, error) {
+	out := make([]Service, len(services))
+	copy(out, services)
+	for i := range out {
+		out[i].SourceDir = topoDir
+		if out[i].PublishMode == "direct" {
+			return nil, fmt.Errorf("service %q: packs may not set publish_mode=direct", out[i].Name)
+		}
+	}
+	return out, nil
+}
+
+func qualifyPackDependencies(agents []Agent) {
 	for i := range agents {
-		if agents[i].Dir == "" {
-			agents[i].Dir = rigName
-		}
-		// Track where this agent's config was defined.
-		agents[i].SourceDir = topoDir
-		// Resolve prompt_template paths relative to pack directory.
-		if agents[i].PromptTemplate != "" {
-			agents[i].PromptTemplate = adjustFragmentPath(
-				agents[i].PromptTemplate, topoDir, cityRoot)
-		}
-		// Leave session_setup_script as-authored and resolve it at runtime
-		// against SourceDir so pack-local script paths do not collapse back
-		// into city-root-relative strings.
-		// Resolve overlay_dir paths relative to pack directory.
-		if agents[i].OverlayDir != "" {
-			agents[i].OverlayDir = adjustFragmentPath(
-				agents[i].OverlayDir, topoDir, cityRoot)
-		}
-	}
-	namedSessions := make([]NamedSession, len(tc.NamedSessions))
-	copy(namedSessions, tc.NamedSessions)
-	for i := range namedSessions {
-		if namedSessions[i].Dir == "" {
-			namedSessions[i].Dir = rigName
-		}
-		namedSessions[i].SourceDir = topoDir
-	}
-
-	services := make([]Service, len(tc.Services))
-	copy(services, tc.Services)
-	for i := range services {
-		services[i].SourceDir = topoDir
-		if services[i].PublishMode == "direct" {
-			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("service %q: packs may not set publish_mode=direct", services[i].Name)
-		}
-	}
-
-	// Merge: included agents first (base), then parent agents (override).
-	includedAgents = append(includedAgents, agents...)
-	includedNamedSessions = append(includedNamedSessions, namedSessions...)
-	includedServices = append(includedServices, services...)
-	includedCommands = append(includedCommands, commands...)
-	includedDoctors = append(includedDoctors, doctors...)
-	includedSkills = append(includedSkills, skills...)
-
-	// Apply pack-level patches to the merged agent list.
-	if !tc.Patches.IsEmpty() {
-		adjustPackPatchPaths(&tc.Patches, topoDir, cityRoot)
-		if err := applyPackAgentPatches(includedAgents, tc.Patches.Agents); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
-		}
-	}
-
-	// Qualify depends_on entries AFTER patches so that patch-supplied
-	// bare names are also qualified. Pack agents have Dir = rigName,
-	// making their QualifiedName "rig/name" (V1) or "rig/binding.name"
-	// (V2). DependsOn entries are written as bare names in pack TOML.
-	// Rewrite them to include the rig prefix and, for V2 agents, the
-	// binding name of the depending agent (sibling deps share binding).
-	for i := range includedAgents {
-		if len(includedAgents[i].DependsOn) == 0 {
+		if len(agents[i].DependsOn) == 0 {
 			continue
 		}
-		qualified := make([]string, len(includedAgents[i].DependsOn))
-		for j, dep := range includedAgents[i].DependsOn {
+		qualified := make([]string, len(agents[i].DependsOn))
+		for j, dep := range agents[i].DependsOn {
 			if strings.Contains(dep, "/") || strings.Contains(dep, ".") {
-				// Already qualified — leave as-is.
 				qualified[j] = dep
 				continue
 			}
-			// Bare dep name: qualify with the same prefix as this agent.
-			// For V2 agents, prepend binding so "db" becomes "gs.db"
-			// (matching sibling agents from the same import).
-			if includedAgents[i].BindingName != "" {
-				dep = includedAgents[i].BindingName + "." + dep
+			if agents[i].BindingName != "" {
+				dep = agents[i].BindingName + "." + dep
 			}
-			if includedAgents[i].Dir != "" {
-				dep = includedAgents[i].Dir + "/" + dep
+			if agents[i].Dir != "" {
+				dep = agents[i].Dir + "/" + dep
 			}
 			qualified[j] = dep
 		}
-		includedAgents[i].DependsOn = qualified
+		agents[i].DependsOn = qualified
 	}
+}
 
-	// Merge providers: parent wins over included.
-	mergedProviders := includedProviders
-	for name, spec := range tc.Providers {
-		mergedProviders[name] = spec
-	}
+func (ctx *packLoadContext) finish(packWarnings []string) {
+	ctx.result.localProviders = ctx.tc.Providers
+	ctx.result.localTopoDirs = []string{ctx.topoDir}
+	ctx.result.localRequires = append([]PackRequirement(nil), ctx.tc.Pack.Requires...)
+	ctx.result.localWarnings = append([]string(nil), packWarnings...)
+	ctx.result.warnings = appendUnique(append([]string(nil), ctx.result.warnings...), packWarnings...)
+}
 
-	// Build pack dirs: included pack dirs first (lower priority),
-	// then this pack's dir (higher priority).
-	var topoDirs []string
-	topoDirs = append(topoDirs, includedTopoDirs...)
-	topoDirs = append(topoDirs, topoDir)
-
-	// Collect globals: included globals first, then this pack's own.
-	var localGlobals []ResolvedPackGlobal
-	if len(tc.Global.SessionLive) > 0 {
-		localGlobals = append(localGlobals, ResolvedPackGlobal{
-			SessionLive: resolveConfigDirInCommands(tc.Global.SessionLive, topoDir),
-			PackName:    tc.Pack.Name,
-		})
-	}
-	var allGlobals []ResolvedPackGlobal
-	allGlobals = append(allGlobals, includedGlobals...)
-	allGlobals = append(allGlobals, localGlobals...)
-
-	// Cache result for diamond-DAG dedup.
-	cache.results[absTopoDir] = clonePackLoadResult(&packLoadResult{
-		agents:         includedAgents,
-		namedSessions:  includedNamedSessions,
-		providers:      mergedProviders,
-		localProviders: tc.Providers,
-		services:       includedServices,
-		topoDirs:       topoDirs,
-		localTopoDirs:  []string{topoDir},
-		requires:       allRequires,
-		localRequires:  append([]PackRequirement(nil), tc.Pack.Requires...),
-		globals:        allGlobals,
-		localGlobals:   localGlobals,
-		commands:       includedCommands,
-		doctors:        includedDoctors,
-		skills:         includedSkills,
-		localWarnings:  append([]string(nil), packWarnings...),
-		warnings:       appendUnique(append([]string(nil), inheritedWarnings...), packWarnings...),
-	})
-
-	return includedAgents, includedNamedSessions, mergedProviders, includedServices, topoDirs, allRequires, allGlobals, nil
+func packResultValues(result *packLoadResult) ([]Agent, []NamedSession, map[string]ProviderSpec, []Service, []string, []PackRequirement, []ResolvedPackGlobal, error) {
+	return result.agents, result.namedSessions, result.providers, result.services, result.topoDirs, result.requires, result.globals, nil
 }
 
 func clonePackLoadResult(in *packLoadResult) *packLoadResult {
@@ -1488,8 +1442,10 @@ func clonePackLoadResult(in *packLoadResult) *packLoadResult {
 		commands:       deepCopyCommands(in.commands),
 		doctors:        deepCopyDoctors(in.doctors),
 		skills:         deepCopySkills(in.skills),
-		localWarnings:  append([]string(nil), in.localWarnings...),
-		warnings:       append([]string(nil), in.warnings...),
+		packLoadWarnings: packLoadWarnings{
+			localWarnings: append([]string(nil), in.localWarnings...),
+			warnings:      append([]string(nil), in.warnings...),
+		},
 	}
 }
 
@@ -2319,6 +2275,17 @@ func applyOverrides(agents []Agent, overrides []AgentOverride, _ string) error {
 
 // applyAgentOverride applies a single override to an agent.
 func applyAgentOverride(a *Agent, ov *AgentOverride) {
+	applyAgentOverrideIdentity(a, ov)
+	applyAgentOverrideRuntime(a, ov)
+	applyAgentOverrideLists(a, ov)
+	applyAgentOverridePresentation(a, ov)
+	applyAgentOverrideMaps(a, ov)
+	if ov.Pool != nil {
+		applyPoolOverride(a, ov.Pool)
+	}
+}
+
+func applyAgentOverrideIdentity(a *Agent, ov *AgentOverride) {
 	if ov.Dir != nil {
 		a.Dir = *ov.Dir
 	}
@@ -2331,12 +2298,14 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	if ov.Suspended != nil {
 		a.Suspended = *ov.Suspended
 	}
-	if len(ov.PreStart) > 0 {
-		a.PreStart = append([]string(nil), ov.PreStart...)
-	}
-	if len(ov.PreStartAppend) > 0 {
-		a.PreStart = append(a.PreStart, ov.PreStartAppend...)
-	}
+}
+
+func applyAgentOverrideRuntime(a *Agent, ov *AgentOverride) {
+	applyAgentOverrideSessionFields(a, ov)
+	applyAgentOverrideIdleFields(a, ov)
+}
+
+func applyAgentOverrideSessionFields(a *Agent, ov *AgentOverride) {
 	if ov.PromptTemplate != nil {
 		a.PromptTemplate = *ov.PromptTemplate
 	}
@@ -2352,6 +2321,9 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	if ov.Nudge != nil {
 		a.Nudge = *ov.Nudge
 	}
+}
+
+func applyAgentOverrideIdleFields(a *Agent, ov *AgentOverride) {
 	if ov.IdleTimeout != nil {
 		a.IdleTimeout = *ov.IdleTimeout
 	}
@@ -2359,18 +2331,36 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 		a.SleepAfterIdle = NormalizeSleepAfterIdle(*ov.SleepAfterIdle)
 		a.SleepAfterIdleSource = "rig_override"
 	}
-	if len(ov.InstallAgentHooks) > 0 {
-		a.InstallAgentHooks = append([]string(nil), ov.InstallAgentHooks...)
-	}
-	if len(ov.InstallAgentHooksAppend) > 0 {
-		a.InstallAgentHooks = append(a.InstallAgentHooks, ov.InstallAgentHooksAppend...)
-	}
 	if ov.HooksInstalled != nil {
 		a.HooksInstalled = ov.HooksInstalled
 	}
 	if ov.InjectAssignedSkills != nil {
 		a.InjectAssignedSkills = ov.InjectAssignedSkills
 	}
+}
+
+func applyAgentOverrideLists(a *Agent, ov *AgentOverride) {
+	applyAgentOverrideHookLists(a, ov)
+	applyAgentOverrideSessionLists(a, ov)
+	applyAgentOverrideFragmentLists(a, ov)
+}
+
+func applyAgentOverrideHookLists(a *Agent, ov *AgentOverride) {
+	if len(ov.PreStart) > 0 {
+		a.PreStart = append([]string(nil), ov.PreStart...)
+	}
+	if len(ov.PreStartAppend) > 0 {
+		a.PreStart = append(a.PreStart, ov.PreStartAppend...)
+	}
+	if len(ov.InstallAgentHooks) > 0 {
+		a.InstallAgentHooks = append([]string(nil), ov.InstallAgentHooks...)
+	}
+	if len(ov.InstallAgentHooksAppend) > 0 {
+		a.InstallAgentHooks = append(a.InstallAgentHooks, ov.InstallAgentHooksAppend...)
+	}
+}
+
+func applyAgentOverrideSessionLists(a *Agent, ov *AgentOverride) {
 	if len(ov.SessionSetup) > 0 {
 		a.SessionSetup = append([]string(nil), ov.SessionSetup...)
 	}
@@ -2386,23 +2376,11 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	if len(ov.SessionLiveAppend) > 0 {
 		a.SessionLive = append(a.SessionLive, ov.SessionLiveAppend...)
 	}
-	if ov.OverlayDir != nil {
-		a.OverlayDir = *ov.OverlayDir
-	}
-	if ov.DefaultSlingFormula != nil {
-		a.DefaultSlingFormula = ov.DefaultSlingFormula
-	}
-	if ov.Attach != nil {
-		a.Attach = ov.Attach
-	}
+}
+
+func applyAgentOverrideFragmentLists(a *Agent, ov *AgentOverride) {
 	if len(ov.DependsOn) > 0 {
 		a.DependsOn = append([]string(nil), ov.DependsOn...)
-	}
-	if ov.ResumeCommand != nil {
-		a.ResumeCommand = *ov.ResumeCommand
-	}
-	if ov.WakeMode != nil {
-		a.WakeMode = *ov.WakeMode
 	}
 	if len(ov.InjectFragments) > 0 {
 		a.InjectFragments = append([]string(nil), ov.InjectFragments...)
@@ -2413,6 +2391,32 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	if len(ov.InjectFragmentsAppend) > 0 {
 		a.InjectFragments = append(a.InjectFragments, ov.InjectFragmentsAppend...)
 	}
+}
+
+func applyAgentOverridePresentation(a *Agent, ov *AgentOverride) {
+	applyAgentOverrideDisplayFields(a, ov)
+	applyAgentOverrideScalingFields(a, ov)
+}
+
+func applyAgentOverrideDisplayFields(a *Agent, ov *AgentOverride) {
+	if ov.OverlayDir != nil {
+		a.OverlayDir = *ov.OverlayDir
+	}
+	if ov.DefaultSlingFormula != nil {
+		a.DefaultSlingFormula = ov.DefaultSlingFormula
+	}
+	if ov.Attach != nil {
+		a.Attach = ov.Attach
+	}
+	if ov.ResumeCommand != nil {
+		a.ResumeCommand = *ov.ResumeCommand
+	}
+	if ov.WakeMode != nil {
+		a.WakeMode = *ov.WakeMode
+	}
+}
+
+func applyAgentOverrideScalingFields(a *Agent, ov *AgentOverride) {
 	if ov.MaxActiveSessions != nil {
 		a.MaxActiveSessions = ov.MaxActiveSessions
 	}
@@ -2422,7 +2426,9 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	if ov.ScaleCheck != nil {
 		a.ScaleCheck = *ov.ScaleCheck
 	}
-	// Env: additive merge.
+}
+
+func applyAgentOverrideMaps(a *Agent, ov *AgentOverride) {
 	if len(ov.Env) > 0 {
 		if a.Env == nil {
 			a.Env = make(map[string]string, len(ov.Env))
@@ -2434,7 +2440,6 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 	for _, k := range ov.EnvRemove {
 		delete(a.Env, k)
 	}
-	// OptionDefaults: additive merge (override keys win).
 	if len(ov.OptionDefaults) > 0 {
 		if a.OptionDefaults == nil {
 			a.OptionDefaults = make(map[string]string, len(ov.OptionDefaults))
@@ -2442,10 +2447,6 @@ func applyAgentOverride(a *Agent, ov *AgentOverride) {
 		for k, v := range ov.OptionDefaults {
 			a.OptionDefaults[k] = v
 		}
-	}
-	// Pool: sub-field patching.
-	if ov.Pool != nil {
-		applyPoolOverride(a, ov.Pool)
 	}
 }
 

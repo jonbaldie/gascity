@@ -14,7 +14,22 @@ import (
 // RenderMarkdown writes a markdown reference document from a JSON Schema.
 // It walks the $defs, rendering one section per type with a table of fields.
 func RenderMarkdown(w io.Writer, s *jsonschema.Schema) error {
-	// Write header.
+	if err := writeMarkdownHeader(w, s); err != nil {
+		return err
+	}
+	rootName := rootDefinitionName(s)
+	if s.Definitions == nil {
+		return nil
+	}
+	for _, name := range sortedDefinitionNames(s, rootName) {
+		if err := renderMarkdownDefinition(w, name, s.Definitions[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeMarkdownHeader(w io.Writer, s *jsonschema.Schema) error {
 	title := s.Title
 	if title == "" {
 		title = "Configuration Reference"
@@ -27,23 +42,20 @@ func RenderMarkdown(w io.Writer, s *jsonschema.Schema) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(w, "> **Auto-generated** — do not edit. Run `go run ./cmd/genschema` to regenerate.\n\n"); err != nil {
-		return err
-	}
+	_, err := fmt.Fprintf(w, "> **Auto-generated** — do not edit. Run `go run ./cmd/genschema` to regenerate.\n\n")
+	return err
+}
 
-	// Determine the root type name from $ref (e.g. "#/$defs/City" → "City").
-	rootName := ""
-	if s.Ref != "" {
-		parts := strings.Split(s.Ref, "/")
-		rootName = parts[len(parts)-1]
+func rootDefinitionName(s *jsonschema.Schema) string {
+	if s.Ref == "" {
+		return ""
 	}
+	parts := strings.Split(s.Ref, "/")
+	return parts[len(parts)-1]
+}
 
-	if s.Definitions == nil {
-		return nil
-	}
-
-	// Collect definition names and sort, but put root type first.
-	var names []string
+func sortedDefinitionNames(s *jsonschema.Schema, rootName string) []string {
+	names := make([]string, 0, len(s.Definitions))
 	for name := range s.Definitions {
 		names = append(names, name)
 	}
@@ -56,60 +68,58 @@ func RenderMarkdown(w io.Writer, s *jsonschema.Schema) error {
 		}
 		return names[i] < names[j]
 	})
+	return names
+}
 
-	for _, name := range names {
-		def := s.Definitions[name]
-		if def == nil || def.Properties == nil {
-			continue
-		}
-
-		if _, err := fmt.Fprintf(w, "## %s\n\n", name); err != nil {
-			return err
-		}
-		if def.Description != "" {
-			if _, err := fmt.Fprintf(w, "%s\n\n", def.Description); err != nil {
-				return err
-			}
-		}
-
-		// Build required set.
-		reqSet := make(map[string]bool)
-		for _, r := range def.Required {
-			reqSet[r] = true
-		}
-
-		// Table header.
-		if _, err := fmt.Fprintf(w, "| Field | Type | Required | Default | Description |\n"); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(w, "|-------|------|----------|---------|-------------|\n"); err != nil {
-			return err
-		}
-
-		for pair := def.Properties.Oldest(); pair != nil; pair = pair.Next() {
-			fieldName := pair.Key
-			prop := pair.Value
-
-			typStr := schemaTypeString(prop)
-			req := ""
-			if reqSet[fieldName] {
-				req = "**yes**"
-			}
-			defVal := formatDefault(prop)
-			desc := formatDescription(prop)
-
-			if _, err := fmt.Fprintf(w, "| `%s` | %s | %s | %s | %s |\n",
-				fieldName, typStr, req, defVal, desc); err != nil {
-				return err
-			}
-		}
-
-		if _, err := fmt.Fprintln(w); err != nil {
+func renderMarkdownDefinition(w io.Writer, name string, def *jsonschema.Schema) error {
+	if def == nil || def.Properties == nil {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "## %s\n\n", name); err != nil {
+		return err
+	}
+	if def.Description != "" {
+		if _, err := fmt.Fprintf(w, "%s\n\n", def.Description); err != nil {
 			return err
 		}
 	}
+	if err := writeMarkdownTableHeader(w); err != nil {
+		return err
+	}
+	reqSet := requiredFieldSet(def.Required)
+	for pair := def.Properties.Oldest(); pair != nil; pair = pair.Next() {
+		if err := writeMarkdownField(w, pair.Key, pair.Value, reqSet); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(w)
+	return err
+}
 
-	return nil
+func requiredFieldSet(required []string) map[string]bool {
+	result := make(map[string]bool, len(required))
+	for _, name := range required {
+		result[name] = true
+	}
+	return result
+}
+
+func writeMarkdownTableHeader(w io.Writer) error {
+	if _, err := fmt.Fprintf(w, "| Field | Type | Required | Default | Description |\n"); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "|-------|------|----------|---------|-------------|\n")
+	return err
+}
+
+func writeMarkdownField(w io.Writer, fieldName string, prop *jsonschema.Schema, required map[string]bool) error {
+	req := ""
+	if required[fieldName] {
+		req = "**yes**"
+	}
+	_, err := fmt.Fprintf(w, "| `%s` | %s | %s | %s | %s |\n",
+		fieldName, schemaTypeString(prop), req, formatDefault(prop), formatDescription(prop))
+	return err
 }
 
 // cleanupTempFile removes a temporary file, ignoring errors (best-effort cleanup).

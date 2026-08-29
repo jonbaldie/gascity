@@ -69,69 +69,106 @@ func evaluateWakeReasons(
 	clk clock.Clock,
 ) wakeEvaluation {
 	policy := resolveSessionSleepPolicy(session, cfg, sp)
-
-	// User hold suppresses all reasons.
-	if held := session.Metadata["held_until"]; held != "" {
-		if t, err := time.Parse(time.RFC3339, held); err == nil && clk.Now().Before(t) {
-			return wakeEvaluation{Policy: policy}
-		}
+	if wakeSuppressedByMetadata(session, clk.Now()) {
+		return wakeEvaluation{Policy: policy}
 	}
 
-	// Quarantine suppresses all reasons.
-	if q := session.Metadata["quarantined_until"]; q != "" {
-		if t, err := time.Parse(time.RFC3339, q); err == nil && clk.Now().Before(t) {
-			return wakeEvaluation{Policy: policy}
-		}
-	}
-
-	var reasons []WakeReason
-	waitHold := session.Metadata["wait_hold"] != ""
+	reasons, waitHold := initialWakeReasons(session, readyWaitSet, clk)
 	name := session.Metadata["session_name"]
-
-	if readyWaitSet != nil && readyWaitSet[session.ID] {
-		reasons = append(reasons, WakeWait)
-	}
-	if sessionStartRequested(session, clk) {
-		reasons = append(reasons, WakeCreate)
-	}
-
 	template := normalizedSessionTemplate(session, cfg)
 	agent, configEligible := sessionWithinDesiredConfig(session, cfg, poolDesired)
-	if !waitHold && agent != nil && sessionMetadataState(session) == "active" && !policy.enabled() {
-		reasons = append(reasons, WakeSession)
-	}
-	sleepSuppressed := configWakeSuppressed(session, policy, sp, clk)
-	if configEligible {
-		hasDemand := poolDesired[template] > 0
-		isAlwaysNamed := isNamedSessionBead(session) && namedSessionMode(session) == "always"
-		if !waitHold && (!sleepSuppressed || hasDemand || isAlwaysNamed) {
-			reasons = append(reasons, WakeConfig)
-		}
-	}
-	// WakeWork: the work_query reports pending work for this template.
-	// This fires independently of poolDesired — if scale_check hasn't
-	// caught up yet but work_query already sees routed beads, WakeWork
-	// ensures the session wakes without waiting for the next tick.
-	if !waitHold && workSet[template] {
-		reasons = append(reasons, WakeWork)
-	}
-	if !waitHold && sessionKeepWarmEligible(session, policy, sp, clk) {
-		reasons = append(reasons, WakeKeepWarm)
-	}
-
-	if !waitHold && sessionAttachedForWakeReason(sp, name) {
-		reasons = append(reasons, WakeAttached)
-	}
-
-	if pendingInteractionReady(sp, name) {
-		reasons = append(reasons, WakePending)
-	}
+	reasons = appendActiveSessionReason(reasons, session, policy, agent, waitHold)
+	reasons, sleepSuppressed := appendConfigReason(reasons, session, policy, sp, clk, poolDesired, configEligible, template, waitHold)
+	reasons = appendExternalWakeReasons(reasons, session, policy, sp, clk, workSet, template, name, waitHold)
 
 	return wakeEvaluation{
 		Reasons:          reasons,
 		Policy:           policy,
 		ConfigSuppressed: policy.enabled() && sleepSuppressed,
 	}
+}
+
+func wakeSuppressedByMetadata(session beads.Bead, now time.Time) bool {
+	return wakeUntilActive(session.Metadata["held_until"], now) || wakeUntilActive(session.Metadata["quarantined_until"], now)
+}
+
+func wakeUntilActive(value string, now time.Time) bool {
+	if value == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, value)
+	return err == nil && now.Before(t)
+}
+
+func initialWakeReasons(session beads.Bead, readyWaitSet map[string]bool, clk clock.Clock) ([]WakeReason, bool) {
+	var reasons []WakeReason
+	waitHold := session.Metadata["wait_hold"] != ""
+	if readyWaitSet != nil && readyWaitSet[session.ID] {
+		reasons = append(reasons, WakeWait)
+	}
+	if sessionStartRequested(session, clk) {
+		reasons = append(reasons, WakeCreate)
+	}
+	return reasons, waitHold
+}
+
+func appendActiveSessionReason(reasons []WakeReason, session beads.Bead, policy resolvedSessionSleepPolicy, agent *config.Agent, waitHold bool) []WakeReason {
+	if !waitHold && agent != nil && sessionMetadataState(session) == "active" && !policy.enabled() {
+		return append(reasons, WakeSession)
+	}
+	return reasons
+}
+
+func appendConfigReason(
+	reasons []WakeReason,
+	session beads.Bead,
+	policy resolvedSessionSleepPolicy,
+	sp runtime.Provider,
+	clk clock.Clock,
+	poolDesired map[string]int,
+	configEligible bool,
+	template string,
+	waitHold bool,
+) ([]WakeReason, bool) {
+	sleepSuppressed := configWakeSuppressed(session, policy, sp, clk)
+	if !configEligible || waitHold {
+		return reasons, sleepSuppressed
+	}
+	hasDemand := poolDesired[template] > 0
+	isAlwaysNamed := isNamedSessionBead(session) && namedSessionMode(session) == "always"
+	if !sleepSuppressed || hasDemand || isAlwaysNamed {
+		reasons = append(reasons, WakeConfig)
+	}
+	return reasons, sleepSuppressed
+}
+
+func appendExternalWakeReasons(
+	reasons []WakeReason,
+	session beads.Bead,
+	policy resolvedSessionSleepPolicy,
+	sp runtime.Provider,
+	clk clock.Clock,
+	workSet map[string]bool,
+	template, name string,
+	waitHold bool,
+) []WakeReason {
+	if waitHold {
+		return reasons
+	}
+	// WakeWork is independent of pool demand so routed work wakes its template.
+	if workSet[template] {
+		reasons = append(reasons, WakeWork)
+	}
+	if sessionKeepWarmEligible(session, policy, sp, clk) {
+		reasons = append(reasons, WakeKeepWarm)
+	}
+	if sessionAttachedForWakeReason(sp, name) {
+		reasons = append(reasons, WakeAttached)
+	}
+	if pendingInteractionReady(sp, name) {
+		reasons = append(reasons, WakePending)
+	}
+	return reasons
 }
 
 func sessionWithinDesiredConfig(session beads.Bead, cfg *config.City, poolDesired map[string]int) (*config.Agent, bool) {
@@ -213,68 +250,69 @@ func computeWakeEvaluations(
 // assigned work count against the budget (they're "in-flight new"
 // sessions that haven't claimed yet).
 func capWakeConfigByDemand(sessions []beads.Bead, cfg *config.City, evals map[string]wakeEvaluation, poolDesired map[string]int) {
-	// Group sessions by template and count how many already need to be awake.
-	type templateBudget struct {
-		desired int
-		active  int      // creating/awake — already consuming a slot
-		wakeIDs []string // sessions with WakeConfig that are asleep
+	budgets := collectWakeBudgets(sessions, cfg, evals, poolDesired)
+	for _, b := range budgets {
+		capWakeBudget(b, evals)
 	}
-	budgets := make(map[string]*templateBudget)
+}
 
+type templateWakeBudget struct {
+	desired int
+	active  int
+	wakeIDs []string
+}
+
+func collectWakeBudgets(sessions []beads.Bead, cfg *config.City, evals map[string]wakeEvaluation, poolDesired map[string]int) map[string]*templateWakeBudget {
+	budgets := make(map[string]*templateWakeBudget)
 	for _, session := range sessions {
-		eval, ok := evals[session.ID]
+		template, state, ok := wakeBudgetCandidate(session, cfg, evals)
 		if !ok {
 			continue
 		}
-		if !containsWakeReason(eval.Reasons, WakeConfig) {
+		budget := budgets[template]
+		if budget == nil {
+			budget = &templateWakeBudget{desired: poolDesired[template]}
+			budgets[template] = budget
+		}
+		if state == "active" || state == "creating" {
+			budget.active++
 			continue
 		}
-		// Named sessions with mode=always are not pool-managed — skip capping.
-		if isNamedSessionBead(session) && namedSessionMode(session) == "always" {
-			continue
-		}
-		// Manual sessions (user-created via API/UI) bypass pool demand — they
-		// should stay alive until explicitly closed.
-		if isManualSessionBead(session) {
-			continue
-		}
-		template := normalizedSessionTemplate(session, cfg)
-		if template == "" {
-			continue
-		}
-
-		b := budgets[template]
-		if b == nil {
-			b = &templateBudget{desired: poolDesired[template]}
-			budgets[template] = b
-		}
-
-		state := sessionMetadataState(session)
-		switch state {
-		case "active", "creating":
-			// Already running or starting — counts against desired.
-			b.active++
-		default:
-			// Asleep — candidate for wake, subject to budget.
-			b.wakeIDs = append(b.wakeIDs, session.ID)
-		}
+		budget.wakeIDs = append(budget.wakeIDs, session.ID)
 	}
+	return budgets
+}
 
-	// For each template, only allow enough asleep→wake transitions to
-	// fill the gap between active and desired.
-	for _, b := range budgets {
-		slotsAvailable := b.desired - b.active
-		if slotsAvailable < 0 {
-			slotsAvailable = 0
+func wakeBudgetCandidate(session beads.Bead, cfg *config.City, evals map[string]wakeEvaluation) (string, string, bool) {
+	eval, ok := evals[session.ID]
+	if !ok || !containsWakeReason(eval.Reasons, WakeConfig) {
+		return "", "", false
+	}
+	if isNamedSessionBead(session) && namedSessionMode(session) == "always" {
+		return "", "", false
+	}
+	if isManualSessionBead(session) {
+		return "", "", false
+	}
+	template := normalizedSessionTemplate(session, cfg)
+	if template == "" {
+		return "", "", false
+	}
+	return template, sessionMetadataState(session), true
+}
+
+func capWakeBudget(budget *templateWakeBudget, evals map[string]wakeEvaluation) {
+	slotsAvailable := budget.desired - budget.active
+	if slotsAvailable < 0 {
+		slotsAvailable = 0
+	}
+	for i, id := range budget.wakeIDs {
+		if i < slotsAvailable {
+			continue
 		}
-		// Keep the first slotsAvailable asleep sessions, strip WakeConfig from the rest.
-		for i, id := range b.wakeIDs {
-			if i >= slotsAvailable {
-				eval := evals[id]
-				eval.Reasons = removeWakeReason(eval.Reasons, WakeConfig)
-				evals[id] = eval
-			}
-		}
+		eval := evals[id]
+		eval.Reasons = removeWakeReason(eval.Reasons, WakeConfig)
+		evals[id] = eval
 	}
 }
 
@@ -292,6 +330,18 @@ func applyDependencyWakeReasons(sessions []beads.Bead, cfg *config.City, evals m
 	if cfg == nil || len(evals) == 0 {
 		return
 	}
+	roots := dependencyWakeRoots(sessions, cfg, evals)
+	if len(roots) == 0 {
+		return
+	}
+	preferred := preferredDependencySessions(sessions, cfg)
+	visited := make(map[string]bool)
+	for template := range roots {
+		applyDependencyWakeTemplate(template, cfg, evals, preferred, visited)
+	}
+}
+
+func dependencyWakeRoots(sessions []beads.Bead, cfg *config.City, evals map[string]wakeEvaluation) map[string]bool {
 	roots := make(map[string]bool)
 	for _, session := range sessions {
 		eval, ok := evals[session.ID]
@@ -303,35 +353,33 @@ func applyDependencyWakeReasons(sessions []beads.Bead, cfg *config.City, evals m
 			roots[template] = true
 		}
 	}
-	if len(roots) == 0 {
+	return roots
+}
+
+func applyDependencyWakeTemplate(template string, cfg *config.City, evals map[string]wakeEvaluation, preferred map[string]beads.Bead, visited map[string]bool) {
+	if template == "" || visited[template] {
 		return
 	}
-	preferred := preferredDependencySessions(sessions, cfg)
-	visited := make(map[string]bool)
-	var visit func(template string)
-	visit = func(template string) {
-		if template == "" || visited[template] {
-			return
-		}
-		visited[template] = true
-		agent := findAgentByTemplate(cfg, template)
-		if agent == nil {
-			return
-		}
-		for _, dep := range agent.DependsOn {
-			if session, ok := preferred[dep]; ok {
-				eval := evals[session.ID]
-				if session.Metadata["held_until"] == "" && session.Metadata["quarantined_until"] == "" && !containsWakeReason(eval.Reasons, WakeDependency) {
-					eval.Reasons = append(eval.Reasons, WakeDependency)
-					evals[session.ID] = eval
-				}
-			}
-			visit(dep)
-		}
+	visited[template] = true
+	agent := findAgentByTemplate(cfg, template)
+	if agent == nil {
+		return
 	}
-	for template := range roots {
-		visit(template)
+	for _, dep := range agent.DependsOn {
+		if session, ok := preferred[dep]; ok {
+			addDependencyWakeReason(session, evals)
+		}
+		applyDependencyWakeTemplate(dep, cfg, evals, preferred, visited)
 	}
+}
+
+func addDependencyWakeReason(session beads.Bead, evals map[string]wakeEvaluation) {
+	eval := evals[session.ID]
+	if session.Metadata["held_until"] != "" || session.Metadata["quarantined_until"] != "" || containsWakeReason(eval.Reasons, WakeDependency) {
+		return
+	}
+	eval.Reasons = append(eval.Reasons, WakeDependency)
+	evals[session.ID] = eval
 }
 
 func preferredDependencySessions(sessions []beads.Bead, cfg *config.City) map[string]beads.Bead {
@@ -386,20 +434,27 @@ func computeWorkSet(cfg *config.City, runner ScaleCheckRunner, cityName, cityDir
 	if cfg == nil || runner == nil {
 		return nil
 	}
-	// Collect the per-agent probe work first so the bd subprocess
-	// calls can run concurrently. Each work_query shells out to `bd`,
-	// which serializes on the shared dolt sql-server, so a sequential
-	// loop over 40+ agents takes minutes per reconcile cycle. Bound
-	// concurrency so overlapping probes don't stampede dolt.
-	type probeWork struct {
-		qn  string
-		wq  string
-		dir string
-		env map[string]string
-	}
-	var probes []probeWork
+	probes := collectWorkProbes(cfg, cityName, cityDir, store, sessionBeads, stderr)
+	results := runWorkProbes(probes, cfg.Daemon.ProbeConcurrencyOrDefault(), runner)
 	work := make(map[string]bool)
-	seen := make(map[string]bool) // deduplicate pool instances
+	for i, p := range probes {
+		if results[i] {
+			work[p.qn] = true
+		}
+	}
+	return work
+}
+
+type workProbe struct {
+	qn  string
+	wq  string
+	dir string
+	env map[string]string
+}
+
+func collectWorkProbes(cfg *config.City, cityName, cityDir string, store beads.Store, sessionBeads *sessionBeadSnapshot, stderr io.Writer) []workProbe {
+	var probes []workProbe
+	seen := make(map[string]bool)
 	for i := range cfg.Agents {
 		a := &cfg.Agents[i]
 		qn := a.QualifiedName()
@@ -412,35 +467,31 @@ func computeWorkSet(cfg *config.City, runner ScaleCheckRunner, cityName, cityDir
 		if wq == "" {
 			continue
 		}
-		probes = append(probes, probeWork{qn: qn, wq: wq, dir: agentCommandDir(cityDir, a, cfg.Rigs), env: probeEnv})
+		probes = append(probes, workProbe{qn: qn, wq: wq, dir: agentCommandDir(cityDir, a, cfg.Rigs), env: probeEnv})
 	}
+	return probes
+}
 
-	sem := make(chan struct{}, cfg.Daemon.ProbeConcurrencyOrDefault())
+func runWorkProbes(probes []workProbe, concurrency int, runner ScaleCheckRunner) []bool {
+	sem := make(chan struct{}, concurrency)
 	results := make([]bool, len(probes))
 	var wg sync.WaitGroup
 	for i := range probes {
 		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			out, err := runner(probes[idx].wq, probes[idx].dir, probes[idx].env)
-			if err != nil {
-				return // command failed — treat as no work
-			}
-			if workQueryHasReadyWork(strings.TrimSpace(out)) {
-				results[idx] = true
-			}
-		}(i)
+		go runWorkProbe(probes[i], i, sem, runner, results, &wg)
 	}
 	wg.Wait()
+	return results
+}
 
-	for i, p := range probes {
-		if results[i] {
-			work[p.qn] = true
-		}
+func runWorkProbe(probe workProbe, idx int, sem chan struct{}, runner ScaleCheckRunner, results []bool, wg *sync.WaitGroup) {
+	defer wg.Done()
+	sem <- struct{}{}
+	defer func() { <-sem }()
+	out, err := runner(probe.wq, probe.dir, probe.env)
+	if err == nil && workQueryHasReadyWork(strings.TrimSpace(out)) {
+		results[idx] = true
 	}
-	return work
 }
 
 // findAgentByTemplate looks up a config agent by template name.
@@ -460,25 +511,26 @@ func findAgentByTemplate(cfg *config.City, template string) *config.Agent {
 // healExpiredTimers clears expired held_until and quarantined_until.
 // Separate from wakeReasons() to keep that function pure.
 func healExpiredTimers(session *beads.Bead, store beads.Store, clk clock.Clock) {
-	if h := session.Metadata["held_until"]; h != "" {
-		if t, _ := time.Parse(time.RFC3339, h); !t.IsZero() && clk.Now().After(t) {
-			batch := sessionpkg.ClearExpiredHoldPatch(session.Metadata["sleep_reason"])
-			if err := store.SetMetadataBatch(session.ID, batch); err == nil {
-				for k, v := range batch {
-					session.Metadata[k] = v
-				}
-			}
-		}
+	now := clk.Now()
+	healExpiredTimer(session, store, "held_until", now, sessionpkg.ClearExpiredHoldPatch)
+	healExpiredTimer(session, store, "quarantined_until", now, sessionpkg.ClearExpiredQuarantinePatch)
+}
+
+func healExpiredTimer(session *beads.Bead, store beads.Store, key string, now time.Time, patch func(string) sessionpkg.MetadataPatch) {
+	value := session.Metadata[key]
+	if value == "" {
+		return
 	}
-	if q := session.Metadata["quarantined_until"]; q != "" {
-		if t, _ := time.Parse(time.RFC3339, q); !t.IsZero() && clk.Now().After(t) {
-			batch := sessionpkg.ClearExpiredQuarantinePatch(session.Metadata["sleep_reason"])
-			if err := store.SetMetadataBatch(session.ID, batch); err == nil {
-				for k, v := range batch {
-					session.Metadata[k] = v
-				}
-			}
-		}
+	t, _ := time.Parse(time.RFC3339, value)
+	if t.IsZero() || !now.After(t) {
+		return
+	}
+	batch := patch(session.Metadata["sleep_reason"])
+	if err := store.SetMetadataBatch(session.ID, batch); err != nil {
+		return
+	}
+	for k, v := range batch {
+		session.Metadata[k] = v
 	}
 }
 
@@ -489,42 +541,48 @@ func healExpiredTimers(session *beads.Bead, store beads.Store, clk clock.Clock) 
 // is counted exactly once.
 // Drain-aware: draining sessions died by request, not by crash.
 func checkStability(session *beads.Bead, cfg *config.City, alive bool, dt *drainTracker, store beads.Store, clk clock.Clock) bool {
-	if alive {
+	if !stabilityCrashCandidate(session, cfg, alive, dt, clk) {
 		return false
 	}
-	// Subprocess sessions are used for headless and deterministic workers that
-	// intentionally exit after a unit of work. Treating those short-lived exits
-	// as crashes quarantines valid one-shot workers like control-dispatcher.
-	if cfg != nil && cfg.Session.Provider == "subprocess" {
+	t, ok := parseLastWoke(session)
+	if !ok || clk.Now().Sub(t) >= stabilityThreshold {
 		return false
 	}
-	// Don't count intentional drains as crashes.
-	if dt != nil && dt.get(session.ID) != nil {
+	recordWakeFailure(session, store, clk)
+	clearLastWoke(session, store)
+	return true
+}
+
+func stabilityCrashCandidate(session *beads.Bead, cfg *config.City, alive bool, dt *drainTracker, clk clock.Clock) bool {
+	if alive || isSubprocessSession(cfg) || hasDrain(dt, session.ID) {
 		return false
 	}
-	lastWoke := session.Metadata["last_woke_at"]
-	if lastWoke == "" {
+	if session.Metadata["last_woke_at"] == "" {
 		return false
 	}
 	var startupTimeout time.Duration
 	if cfg != nil {
 		startupTimeout = cfg.Session.StartupTimeoutDuration()
 	}
-	if pendingCreateStartInFlight(*session, clk, startupTimeout) {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339, lastWoke)
-	if err != nil {
-		return false
-	}
-	if clk.Now().Sub(t) < stabilityThreshold {
-		recordWakeFailure(session, store, clk)
-		// Clear last_woke_at so this crash is not re-counted next tick.
-		_ = store.SetMetadata(session.ID, "last_woke_at", "")
-		session.Metadata["last_woke_at"] = ""
-		return true
-	}
-	return false
+	return !pendingCreateStartInFlight(*session, clk, startupTimeout)
+}
+
+func isSubprocessSession(cfg *config.City) bool {
+	return cfg != nil && cfg.Session.Provider == "subprocess"
+}
+
+func hasDrain(dt *drainTracker, sessionID string) bool {
+	return dt != nil && dt.get(sessionID) != nil
+}
+
+func parseLastWoke(session *beads.Bead) (time.Time, bool) {
+	when, err := time.Parse(time.RFC3339, session.Metadata["last_woke_at"])
+	return when, err == nil
+}
+
+func clearLastWoke(session *beads.Bead, store beads.Store) {
+	_ = store.SetMetadata(session.ID, "last_woke_at", "")
+	session.Metadata["last_woke_at"] = ""
 }
 
 // recordWakeFailure increments wake_attempts and quarantines if threshold exceeded.
@@ -602,26 +660,11 @@ func clearWakeFailures(session *beads.Bead, store beads.Store) {
 // Returns true if a churn event was recorded (caller should skip further
 // processing for this session).
 func checkChurn(session *beads.Bead, cfg *config.City, alive bool, dt *drainTracker, store beads.Store, clk clock.Clock) bool {
-	if alive {
+	if !churnCandidate(session, cfg, alive, dt) {
 		return false
 	}
-	// Subprocess sessions exit intentionally — not churn.
-	if cfg != nil && cfg.Session.Provider == "subprocess" {
-		return false
-	}
-	// Intentional drains are not churn.
-	if dt != nil && dt.get(session.ID) != nil {
-		return false
-	}
-	if isDeliberateSleepReason(session.Metadata["sleep_reason"]) {
-		return false
-	}
-	lastWoke := session.Metadata["last_woke_at"]
-	if lastWoke == "" {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339, lastWoke)
-	if err != nil {
+	t, ok := parseLastWoke(session)
+	if !ok {
 		return false
 	}
 	elapsed := clk.Now().Sub(t)
@@ -639,11 +682,18 @@ func checkChurn(session *beads.Bead, cfg *config.City, alive bool, dt *drainTrac
 	}
 
 	recordChurn(session, store, clk)
-	// Clear last_woke_at so this death is not re-counted next tick
-	// (edge-triggered, same pattern as checkStability).
-	_ = store.SetMetadata(session.ID, "last_woke_at", "")
-	session.Metadata["last_woke_at"] = ""
+	clearLastWoke(session, store)
 	return true
+}
+
+func churnCandidate(session *beads.Bead, cfg *config.City, alive bool, dt *drainTracker) bool {
+	if alive || isSubprocessSession(cfg) || hasDrain(dt, session.ID) {
+		return false
+	}
+	if isDeliberateSleepReason(session.Metadata["sleep_reason"]) {
+		return false
+	}
+	return session.Metadata["last_woke_at"] != ""
 }
 
 func isDeliberateSleepReason(reason string) bool {
@@ -792,13 +842,25 @@ func healStatePatch(session beads.Bead, alive bool, clk clock.Clock) map[string]
 	if meta == nil {
 		meta = map[string]string{}
 	}
+	view := projectHealState(session, meta, alive, clk)
+	if batch, handled := drainedStatePatch(meta, alive, view); handled {
+		return batch
+	}
+	target := healStateTarget(session, view, alive, clk)
+	if target == "" {
+		return nil
+	}
+	return buildHealStatePatch(meta, target, view)
+}
+
+func projectHealState(session beads.Bead, meta map[string]string, alive bool, clk clock.Clock) sessionpkg.LifecycleView {
 	var now time.Time
 	var staleCreatingAfter time.Duration
 	if clk != nil {
 		now = clk.Now()
 		staleCreatingAfter = staleCreatingStateTimeout
 	}
-	view := sessionpkg.ProjectLifecycle(sessionpkg.LifecycleInput{
+	return sessionpkg.ProjectLifecycle(sessionpkg.LifecycleInput{
 		Status:             session.Status,
 		Metadata:           meta,
 		Runtime:            sessionpkg.RuntimeFacts{Observed: true, Alive: alive},
@@ -806,30 +868,39 @@ func healStatePatch(session beads.Bead, alive bool, clk clock.Clock) map[string]
 		StaleCreatingAfter: staleCreatingAfter,
 		Now:                now,
 	})
+}
 
+func drainedStatePatch(meta map[string]string, alive bool, view sessionpkg.LifecycleView) (map[string]string, bool) {
+	if alive || view.BaseState != sessionpkg.BaseStateDrained {
+		return nil, false
+	}
 	batch := make(map[string]string)
-	if !alive && view.BaseState == sessionpkg.BaseStateDrained {
-		if strings.TrimSpace(meta["state"]) != string(sessionpkg.StateAsleep) {
-			batch["state"] = string(sessionpkg.StateAsleep)
-		}
-		if strings.TrimSpace(meta["sleep_reason"]) == "" {
-			batch["sleep_reason"] = "drained"
-		}
-		return emptyNil(batch)
+	if strings.TrimSpace(meta["state"]) != string(sessionpkg.StateAsleep) {
+		batch["state"] = string(sessionpkg.StateAsleep)
 	}
+	if strings.TrimSpace(meta["sleep_reason"]) == "" {
+		batch["sleep_reason"] = "drained"
+	}
+	return emptyNil(batch), true
+}
 
+func healStateTarget(session beads.Bead, view sessionpkg.LifecycleView, alive bool, clk clock.Clock) string {
 	target := string(view.ReconciledState)
-	if target == "" && view.BaseState == sessionpkg.BaseStateNone {
-		target = string(sessionpkg.StateAsleep)
-		if alive {
-			target = string(sessionpkg.StateAwake)
-		} else if sessionStartRequested(session, clk) {
-			target = string(sessionpkg.StateCreating)
-		}
+	if target != "" || view.BaseState != sessionpkg.BaseStateNone {
+		return target
 	}
-	if target == "" {
-		return nil
+	target = string(sessionpkg.StateAsleep)
+	if alive {
+		return string(sessionpkg.StateAwake)
 	}
+	if sessionStartRequested(session, clk) {
+		return string(sessionpkg.StateCreating)
+	}
+	return target
+}
+
+func buildHealStatePatch(meta map[string]string, target string, view sessionpkg.LifecycleView) map[string]string {
+	batch := make(map[string]string)
 	if meta["state"] != target {
 		batch["state"] = target
 	}
@@ -866,70 +937,81 @@ func topoOrder(sessions []beads.Bead, deps map[string][]string) []beads.Bead {
 	if len(deps) == 0 {
 		return sessions
 	}
-
-	// Build template -> sessions index.
-	templateSessions := make(map[string][]beads.Bead)
-	for _, s := range sessions {
-		template := s.Metadata["template"]
-		templateSessions[template] = append(templateSessions[template], s)
+	graph := newSessionTopoGraph(sessions, deps)
+	graph.visitAll()
+	if graph.hasCycle {
+		return sessions
 	}
+	return graph.result()
+}
 
-	// Collect unique templates present in sessions.
-	var templates []string
-	seen := make(map[string]bool)
-	for _, s := range sessions {
-		t := s.Metadata["template"]
-		if !seen[t] {
-			seen[t] = true
-			templates = append(templates, t)
+type sessionTopoGraph struct {
+	deps             map[string][]string
+	templateSessions map[string][]beads.Bead
+	templates        []string
+	present          map[string]bool
+	color            map[string]int
+	order            []string
+	hasCycle         bool
+}
+
+func newSessionTopoGraph(sessions []beads.Bead, deps map[string][]string) *sessionTopoGraph {
+	graph := &sessionTopoGraph{
+		deps:             deps,
+		templateSessions: make(map[string][]beads.Bead),
+		present:          make(map[string]bool),
+		color:            make(map[string]int),
+	}
+	for _, session := range sessions {
+		template := session.Metadata["template"]
+		graph.templateSessions[template] = append(graph.templateSessions[template], session)
+		if !graph.present[template] {
+			graph.present[template] = true
+			graph.templates = append(graph.templates, template)
 		}
 	}
+	return graph
+}
 
-	// Topological sort via DFS with cycle detection.
-	const (
-		white = 0
-		gray  = 1
-		black = 2
-	)
-	color := make(map[string]int, len(templates))
-	var order []string
-	hasCycle := false
+func (g *sessionTopoGraph) visitAll() {
+	for _, template := range g.templates {
+		if g.color[template] == 0 {
+			g.visit(template)
+		}
+	}
+}
 
-	var visit func(t string)
-	visit = func(t string) {
-		if hasCycle {
+func (g *sessionTopoGraph) visit(template string) {
+	if g.hasCycle {
+		return
+	}
+	g.color[template] = 1
+	for _, dependency := range g.deps[template] {
+		if g.visitDependency(dependency) {
 			return
 		}
-		color[t] = gray
-		for _, dep := range deps[t] {
-			switch color[dep] {
-			case gray:
-				hasCycle = true
-				return
-			case white:
-				if seen[dep] { // only visit templates present in sessions
-					visit(dep)
-				}
-			}
-		}
-		color[t] = black
-		order = append(order, t)
 	}
+	g.color[template] = 2
+	g.order = append(g.order, template)
+}
 
-	for _, t := range templates {
-		if color[t] == white {
-			visit(t)
+func (g *sessionTopoGraph) visitDependency(dependency string) bool {
+	switch g.color[dependency] {
+	case 1:
+		g.hasCycle = true
+		return true
+	case 0:
+		if g.present[dependency] {
+			g.visit(dependency)
 		}
 	}
+	return g.hasCycle
+}
 
-	if hasCycle {
-		return sessions // fallback: unordered
-	}
-
-	// order is in reverse-finish order (dependencies come first).
+func (g *sessionTopoGraph) result() []beads.Bead {
 	var result []beads.Bead
-	for _, t := range order {
-		result = append(result, templateSessions[t]...)
+	for _, template := range g.order {
+		result = append(result, g.templateSessions[template]...)
 	}
 	return result
 }

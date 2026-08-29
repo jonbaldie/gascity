@@ -67,14 +67,16 @@ func TestResolveTemplateSkillsIntegration(t *testing.T) {
 			providers: map[string]config.ProviderSpec{
 				"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
 			},
-			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-			fs:              fsys.OSFS{},
-			rigs:            []config.Rig{},
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			skillCatalog:    &sharedCat,
-			sessionProvider: sessionProvider,
+			agentBuildState: agentBuildState{
+				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				skillCatalog:    &sharedCat,
+				sessionProvider: sessionProvider,
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 
@@ -178,19 +180,21 @@ func TestResolveTemplateSharedCatalogSnapshotFlowsThroughFile(t *testing.T) {
 		OwnedRoots: []string{filepath.Join(cityPath, "skills")},
 	}
 	params := &agentBuildParams{
-		cityName:              "city",
-		cityPath:              cityPath,
-		workspace:             &config.Workspace{Provider: "claude"},
-		providers:             map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
-		lookPath:              func(string) (string, error) { return "/bin/echo", nil },
-		fs:                    fsys.OSFS{},
-		rigs:                  []config.Rig{},
-		beaconTime:            time.Unix(0, 0),
-		beadNames:             make(map[string]string),
-		stderr:                io.Discard,
-		skillCatalog:          &sharedCat,
-		skillCatalogFromCache: true,
-		sessionProvider:       "tmux",
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "claude"},
+		providers: map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
+		agentBuildState: agentBuildState{
+			lookPath:              func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime:            time.Unix(0, 0),
+			beadNames:             make(map[string]string),
+			skillCatalog:          &sharedCat,
+			skillCatalogFromCache: true,
+			sessionProvider:       "tmux",
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:     "polecat",
@@ -254,19 +258,21 @@ func TestResolveTemplateSharedCatalogSnapshotKeepsConfigHashStableAcrossCacheTra
 	}
 	makeParams := func(fromCache bool) *agentBuildParams {
 		return &agentBuildParams{
-			cityName:              "city",
-			cityPath:              cityPath,
-			workspace:             &config.Workspace{Provider: "claude"},
-			providers:             map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
-			lookPath:              func(string) (string, error) { return "/bin/echo", nil },
-			fs:                    fsys.OSFS{},
-			rigs:                  []config.Rig{},
-			beaconTime:            time.Unix(0, 0),
-			beadNames:             make(map[string]string),
-			stderr:                io.Discard,
-			skillCatalog:          &sharedCat,
-			skillCatalogFromCache: fromCache,
-			sessionProvider:       "tmux",
+			cityName:  "city",
+			cityPath:  cityPath,
+			workspace: &config.Workspace{Provider: "claude"},
+			providers: map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
+			agentBuildState: agentBuildState{
+				lookPath:              func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:            time.Unix(0, 0),
+				beadNames:             make(map[string]string),
+				skillCatalog:          &sharedCat,
+				skillCatalogFromCache: fromCache,
+				sessionProvider:       "tmux",
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 	agent := &config.Agent{
@@ -307,18 +313,20 @@ func TestResolveTemplateSharedCatalogSnapshotEnvIsAbsent(t *testing.T) {
 		OwnedRoots: []string{filepath.Join(cityPath, "skills")},
 	}
 	params := &agentBuildParams{
-		cityName:        "city",
-		cityPath:        cityPath,
-		workspace:       &config.Workspace{Provider: "claude"},
-		providers:       map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
-		lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-		fs:              fsys.OSFS{},
-		rigs:            []config.Rig{},
-		beaconTime:      time.Unix(0, 0),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
-		skillCatalog:    &sharedCat,
-		sessionProvider: "tmux",
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "claude"},
+		providers: map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime:      time.Unix(0, 0),
+			beadNames:       make(map[string]string),
+			skillCatalog:    &sharedCat,
+			sessionProvider: "tmux",
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{},
+		stderr: io.Discard,
 	}
 	agent := &config.Agent{
 		Name:     "polecat",
@@ -364,18 +372,20 @@ func TestResolveTemplateRemovesStaleSharedCatalogSnapshotFileWhenCatalogUnavaila
 	}
 	makeParams := func(cat *materialize.CityCatalog) *agentBuildParams {
 		return &agentBuildParams{
-			cityName:        "city",
-			cityPath:        cityPath,
-			workspace:       &config.Workspace{Provider: "claude"},
-			providers:       map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
-			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-			fs:              fsys.OSFS{},
-			rigs:            []config.Rig{},
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			skillCatalog:    cat,
-			sessionProvider: "tmux",
+			cityName:  "city",
+			cityPath:  cityPath,
+			workspace: &config.Workspace{Provider: "claude"},
+			providers: map[string]config.ProviderSpec{"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}},
+			agentBuildState: agentBuildState{
+				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				skillCatalog:    cat,
+				sessionProvider: "tmux",
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 	agent := &config.Agent{
@@ -447,14 +457,16 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 			providers: map[string]config.ProviderSpec{
 				"claude": {Command: "echo", PromptMode: "none"},
 			},
-			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-			fs:              fsys.OSFS{},
-			rigs:            []config.Rig{},
-			beaconTime:      time.Unix(0, 0),
-			beadNames:       make(map[string]string),
-			stderr:          io.Discard,
-			skillCatalog:    &sharedCat,
-			sessionProvider: "tmux",
+			agentBuildState: agentBuildState{
+				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+				beaconTime:      time.Unix(0, 0),
+				beadNames:       make(map[string]string),
+				skillCatalog:    &sharedCat,
+				sessionProvider: "tmux",
+			},
+			fs:     fsys.OSFS{},
+			rigs:   []config.Rig{},
+			stderr: io.Discard,
 		}
 	}
 
@@ -621,14 +633,16 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 		providers: map[string]config.ProviderSpec{
 			"claude": {Command: "echo", PromptMode: "none"},
 		},
-		lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-		fs:              fsys.OSFS{},
-		rigs:            []config.Rig{{Name: "rig", Path: filepath.Join(cityPath, "rig")}},
-		beaconTime:      time.Unix(0, 0),
-		beadNames:       make(map[string]string),
-		stderr:          io.Discard,
-		skillCatalog:    &sharedCat,
-		sessionProvider: "tmux",
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime:      time.Unix(0, 0),
+			beadNames:       make(map[string]string),
+			skillCatalog:    &sharedCat,
+			sessionProvider: "tmux",
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{{Name: "rig", Path: filepath.Join(cityPath, "rig")}},
+		stderr: io.Discard,
 	}
 
 	tp, err := resolveTemplate(params, instance, instance.QualifiedName(), nil)

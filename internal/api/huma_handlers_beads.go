@@ -11,10 +11,19 @@ import (
 // humaHandleBeadList is the Huma-typed handler for GET /v0/beads.
 func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (*ListOutput[beads.Bead], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
+	pp := beadListPageParams(input)
+	stores := s.state.BeadStores()
+	assigneeTerms := s.beadListAssigneeTerms(ctx, input.Assignee)
+	rigNames := beadListRigNames(input.Rig, stores)
+	all, pa := s.collectBeadListItems(ctx, input, stores, rigNames, assigneeTerms)
+	return buildBeadListOutput(all, pp, &pa, s.latestIndex())
+}
+
+func beadListPageParams(input *BeadListInput) pageParams {
 	pp := pageParams{Limit: 50}
 	if input.Limit > 0 {
 		pp.Limit = input.Limit
@@ -26,79 +35,102 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 		pp.Offset = decodeCursor(input.Cursor)
 		pp.IsPaging = true
 	}
+	return pp
+}
 
-	stores := s.state.BeadStores()
-	assigneeTerms := s.beadListAssigneeTerms(ctx, input.Assignee)
-	var rigNames []string
-	if input.Rig != "" {
-		if _, ok := stores[input.Rig]; ok {
-			rigNames = []string{input.Rig}
-		}
-	} else {
-		rigNames = sortedRigNames(stores)
+func beadListRigNames(rig string, stores map[string]beads.Store) []string {
+	if rig == "" {
+		return sortedRigNames(stores)
 	}
+	if _, ok := stores[rig]; !ok {
+		return nil
+	}
+	return []string{rig}
+}
 
+func (s *Server) collectBeadListItems(ctx context.Context, input *BeadListInput, stores map[string]beads.Store, rigNames, assigneeTerms []string) ([]beads.Bead, partialAggregator) {
 	var all []beads.Bead
 	dedupe := len(assigneeTerms) > 1
 	seen := map[string]bool{}
 	var pa partialAggregator
 	for _, rigName := range rigNames {
-		store := stores[rigName]
-		for _, assignee := range assigneeTerms {
-			query := beads.ListQuery{
-				Status:   input.Status,
-				Type:     input.Type,
-				Label:    input.Label,
-				Assignee: assignee,
-				Live:     input.Status == "in_progress",
-			}
-			if !query.HasFilter() {
-				query.AllowScan = true
-			}
-			pa.attempt()
-			list, err := store.List(query)
-			if err != nil {
-				pa.record("rig "+rigName, err)
+		all = append(all, s.collectBeadsForRig(ctx, input, stores[rigName], rigName, assigneeTerms, dedupe, seen, &pa)...)
+	}
+	return all, pa
+}
+
+func (s *Server) collectBeadsForRig(_ context.Context, input *BeadListInput, store beads.Store, rigName string, assigneeTerms []string, dedupe bool, seen map[string]bool, pa *partialAggregator) []beads.Bead {
+	var all []beads.Bead
+	for _, assignee := range assigneeTerms {
+		query := beads.ListQuery{
+			Status:   input.Status,
+			Type:     input.Type,
+			Label:    input.Label,
+			Assignee: assignee,
+			Live:     input.Status == "in_progress",
+		}
+		if !query.HasFilter() {
+			query.AllowScan = true
+		}
+		pa.attempt()
+		list, err := store.List(query)
+		if err != nil {
+			pa.record("rig "+rigName, err)
+			continue
+		}
+		pa.success()
+		for _, bead := range list {
+			if !shouldAppendBeadListItem(rigName, bead, dedupe, seen) {
 				continue
 			}
-			pa.success()
-			for _, b := range list {
-				dedupeKey := rigName + "\x00" + b.ID
-				if dedupe && seen[dedupeKey] {
-					continue
-				}
-				if dedupe {
-					seen[dedupeKey] = true
-				}
-				all = append(all, b)
-			}
+			all = append(all, bead)
 		}
 	}
+	return all
+}
+
+func shouldAppendBeadListItem(rigName string, bead beads.Bead, dedupe bool, seen map[string]bool) bool {
+	if !dedupe {
+		return true
+	}
+	dedupeKey := rigName + "\x00" + bead.ID
+	if seen[dedupeKey] {
+		return false
+	}
+	seen[dedupeKey] = true
+	return true
+}
+
+func buildBeadListOutput(all []beads.Bead, pp pageParams, pa *partialAggregator, index uint64) (*ListOutput[beads.Bead], error) {
 	if pa.totalOutage() {
 		return nil, pa.outageError()
 	}
-
 	if all == nil {
 		all = []beads.Bead{}
 	}
-
-	index := s.latestIndex()
 	if !pp.IsPaging {
-		total := len(all)
-		if pp.Limit < len(all) {
-			all = all[:pp.Limit]
-		}
-		return &ListOutput[beads.Bead]{
-			Index: index,
-			Body: ListBody[beads.Bead]{
-				Items:         all,
-				Total:         total,
-				Partial:       pa.partial(),
-				PartialErrors: pa.messages(),
-			},
-		}, nil
+		return beadListFullOutput(all, pp.Limit, pa, index), nil
 	}
+	return beadListPageOutput(all, pp, pa, index), nil
+}
 
+func beadListFullOutput(all []beads.Bead, limit int, pa *partialAggregator, index uint64) *ListOutput[beads.Bead] {
+	total := len(all)
+	if limit < len(all) {
+		all = all[:limit]
+	}
+	return &ListOutput[beads.Bead]{
+		Index: index,
+		Body: ListBody[beads.Bead]{
+			Items:         all,
+			Total:         total,
+			Partial:       pa.partial(),
+			PartialErrors: pa.messages(),
+		},
+	}
+}
+
+func beadListPageOutput(all []beads.Bead, pp pageParams, pa *partialAggregator, index uint64) *ListOutput[beads.Bead] {
 	page, total, nextCursor := paginate(all, pp)
 	if page == nil {
 		page = []beads.Bead{}
@@ -112,13 +144,13 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 			Partial:       pa.partial(),
 			PartialErrors: pa.messages(),
 		},
-	}, nil
+	}
 }
 
 // humaHandleBeadReady is the Huma-typed handler for GET /v0/beads/ready.
 func (s *Server) humaHandleBeadReady(ctx context.Context, input *BeadReadyInput) (*ListOutput[beads.Bead], error) {
 	bp := input.toBlockingParams()
-	if bp.isBlocking() {
+	if isBlocking(bp) {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
 
@@ -263,28 +295,15 @@ type BeadDepsResponse struct {
 // humaHandleBeadCreate is the Huma-typed handler for POST /v0/beads.
 // Title required via struct tag on BeadCreateInput.
 func (s *Server) humaHandleBeadCreate(ctx context.Context, input *BeadCreateInput) (*IndexOutput[beads.Bead], error) {
-	// Idempotency check — scope by method+path to prevent cross-endpoint collisions.
-	idemKey := ""
-	var bodyHash string
-	if input.IdempotencyKey != "" {
-		idemKey = "POST:/v0/beads:" + input.IdempotencyKey
-		bodyHash = hashBody(input.Body)
-		existing, found := s.idem.reserve(idemKey, bodyHash)
-		if found {
-			if existing.bodyHash != bodyHash {
-				return nil, huma.Error422UnprocessableEntity("idempotency_mismatch: Idempotency-Key reused with different request body")
-			}
-			if existing.pending {
-				return nil, huma.Error409Conflict("in_flight: request with this Idempotency-Key is already in progress")
-			}
-			// Replay cached typed response (Fix 3l).
-			if b, ok := replayAs[beads.Bead](existing); ok {
-				return &IndexOutput[beads.Bead]{
-					Index: s.latestIndex(),
-					Body:  b,
-				}, nil
-			}
-		}
+	idemKey, bodyHash, replay, err := s.reserveBeadCreate(input)
+	if err != nil {
+		return nil, err
+	}
+	if replay != nil {
+		return &IndexOutput[beads.Bead]{
+			Index: s.latestIndex(),
+			Body:  *replay,
+		}, nil
 	}
 
 	store := s.findStore(input.Body.Rig)
@@ -324,6 +343,30 @@ func (s *Server) humaHandleBeadCreate(ctx context.Context, input *BeadCreateInpu
 		Index: s.latestIndex(),
 		Body:  b,
 	}, nil
+}
+
+func (s *Server) reserveBeadCreate(input *BeadCreateInput) (string, string, *beads.Bead, error) {
+	if input.IdempotencyKey == "" {
+		return "", "", nil, nil
+	}
+	// Scope the key by method and path to prevent cross-endpoint collisions.
+	idemKey := "POST:/v0/beads:" + input.IdempotencyKey
+	bodyHash := hashBody(input.Body)
+	existing, found := s.idem.reserve(idemKey, bodyHash)
+	if !found {
+		return idemKey, bodyHash, nil, nil
+	}
+	if existing.bodyHash != bodyHash {
+		return "", "", nil, huma.Error422UnprocessableEntity("idempotency_mismatch: Idempotency-Key reused with different request body")
+	}
+	if existing.pending {
+		return "", "", nil, huma.Error409Conflict("in_flight: request with this Idempotency-Key is already in progress")
+	}
+	// Replay cached typed response (Fix 3l).
+	if bead, ok := replayAs[beads.Bead](existing); ok {
+		return idemKey, bodyHash, &bead, nil
+	}
+	return idemKey, bodyHash, nil, nil
 }
 
 // humaHandleBeadClose is the Huma-typed handler for POST /v0/bead/{id}/close.
@@ -416,23 +459,7 @@ func (s *Server) humaHandleBeadUpdate(ctx context.Context, input *BeadUpdateInpu
 	id := input.ID
 	body := input.Body
 
-	opts := beads.UpdateOpts{
-		Title:        body.Title,
-		Status:       body.Status,
-		Type:         body.Type,
-		Priority:     body.Priority,
-		Description:  body.Description,
-		Labels:       body.Labels,
-		RemoveLabels: body.RemoveLabels,
-		Metadata:     body.Metadata,
-	}
-	if body.parentSet {
-		parent := ""
-		if body.Parent != nil {
-			parent = *body.Parent
-		}
-		opts.ParentID = &parent
-	}
+	opts := beadUpdateOptions(body)
 
 	for _, store := range s.beadStoresForID(id) {
 		if _, err := store.Get(id); err != nil {
@@ -463,6 +490,28 @@ func (s *Server) humaHandleBeadUpdate(ctx context.Context, input *BeadUpdateInpu
 		return resp, nil
 	}
 	return nil, huma.Error404NotFound("bead " + id + " not found")
+}
+
+func beadUpdateOptions(body beadUpdateBody) beads.UpdateOpts {
+	opts := beads.UpdateOpts{
+		Title:        body.Title,
+		Status:       body.Status,
+		Type:         body.Type,
+		Priority:     body.Priority,
+		Description:  body.Description,
+		Labels:       body.Labels,
+		RemoveLabels: body.RemoveLabels,
+		Metadata:     body.Metadata,
+	}
+	if !body.parentSet {
+		return opts
+	}
+	parent := ""
+	if body.Parent != nil {
+		parent = *body.Parent
+	}
+	opts.ParentID = &parent
+	return opts
 }
 
 // humaHandleBeadDelete is the Huma-typed handler for DELETE /v0/bead/{id}.

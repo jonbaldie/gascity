@@ -112,13 +112,7 @@ func checkCron(a Order, now time.Time, lastRunFn LastRunFunc) TriggerResult {
 		return TriggerResult{Due: false, Reason: fmt.Sprintf("bad cron schedule: want 5 fields, got %d", len(fields))}
 	}
 
-	minute, hour, dom, month, dow := fields[0], fields[1], fields[2], fields[3], fields[4]
-
-	if !cronFieldMatches(minute, now.Minute()) ||
-		!cronFieldMatches(hour, now.Hour()) ||
-		!cronFieldMatches(dom, now.Day()) ||
-		!cronFieldMatches(month, int(now.Month())) ||
-		!cronFieldMatches(dow, int(now.Weekday())) {
+	if !cronScheduleMatches(fields, now) {
 		return TriggerResult{Due: false, Reason: "cron: schedule not matched"}
 	}
 
@@ -132,6 +126,14 @@ func checkCron(a Order, now time.Time, lastRunFn LastRunFunc) TriggerResult {
 	}
 
 	return TriggerResult{Due: true, Reason: "cron: schedule matched", LastRun: last}
+}
+
+func cronScheduleMatches(fields []string, now time.Time) bool {
+	return cronFieldMatches(fields[0], now.Minute()) &&
+		cronFieldMatches(fields[1], now.Hour()) &&
+		cronFieldMatches(fields[2], now.Day()) &&
+		cronFieldMatches(fields[3], int(now.Month())) &&
+		cronFieldMatches(fields[4], int(now.Weekday()))
 }
 
 // cronFieldMatches checks if a single cron field matches a value.

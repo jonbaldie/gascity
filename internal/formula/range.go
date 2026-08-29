@@ -126,75 +126,107 @@ type token struct {
 
 // tokenize converts expression string to tokens.
 func tokenize(expr string) ([]token, error) {
-	var tokens []token
-	i := 0
+	return (&rangeTokenizer{expr: expr, length: len(expr)}).run()
+}
 
-	for i < len(expr) {
-		ch := expr[i]
+type rangeTokenizer struct {
+	expr   string
+	length int
+	pos    int
+	tokens []token
+}
 
-		// Skip whitespace
-		if unicode.IsSpace(rune(ch)) {
-			i++
-			continue
+func (t *rangeTokenizer) run() ([]token, error) {
+	for t.pos < t.length {
+		if err := t.consume(); err != nil {
+			return nil, err
 		}
-
-		// Number
-		if unicode.IsDigit(rune(ch)) {
-			j := i
-			for j < len(expr) && (unicode.IsDigit(rune(expr[j])) || expr[j] == '.') {
-				j++
-			}
-			val, err := strconv.ParseFloat(expr[i:j], 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid number %q", expr[i:j])
-			}
-			tokens = append(tokens, token{tokNumber, val})
-			i = j
-			continue
-		}
-
-		// Operators
-		switch ch {
-		case '+':
-			tokens = append(tokens, token{tokPlus, 0})
-		case '-':
-			// Could be unary minus or subtraction
-			// If previous token is not a number or right paren, it's unary
-			if len(tokens) == 0 || (tokens[len(tokens)-1].typ != tokNumber && tokens[len(tokens)-1].typ != tokRParen) {
-				// Unary minus: parse the number with the minus
-				j := i + 1
-				for j < len(expr) && (unicode.IsDigit(rune(expr[j])) || expr[j] == '.') {
-					j++
-				}
-				if j > i+1 {
-					val, err := strconv.ParseFloat(expr[i:j], 64)
-					if err != nil {
-						return nil, fmt.Errorf("invalid number %q", expr[i:j])
-					}
-					tokens = append(tokens, token{tokNumber, val})
-					i = j
-					continue
-				}
-			}
-			tokens = append(tokens, token{tokMinus, 0})
-		case '*':
-			tokens = append(tokens, token{tokMul, 0})
-		case '/':
-			tokens = append(tokens, token{tokDiv, 0})
-		case '^':
-			tokens = append(tokens, token{tokPow, 0})
-		case '(':
-			tokens = append(tokens, token{tokLParen, 0})
-		case ')':
-			tokens = append(tokens, token{tokRParen, 0})
-		default:
-			return nil, fmt.Errorf("unexpected character %q in expression", ch)
-		}
-		i++
 	}
+	t.tokens = append(t.tokens, token{tokEOF, 0})
+	return t.tokens, nil
+}
 
-	tokens = append(tokens, token{tokEOF, 0})
-	return tokens, nil
+func (t *rangeTokenizer) consume() error {
+	ch := t.expr[t.pos]
+	if unicode.IsSpace(rune(ch)) {
+		t.pos++
+		return nil
+	}
+	if unicode.IsDigit(rune(ch)) {
+		return t.consumeNumber(t.pos)
+	}
+	if ch == '-' {
+		return t.consumeMinus()
+	}
+	typ, ok := rangeOperatorToken(ch)
+	if !ok {
+		return fmt.Errorf("unexpected character %q in expression", ch)
+	}
+	t.tokens = append(t.tokens, token{typ, 0})
+	t.pos++
+	return nil
+}
+
+func (t *rangeTokenizer) consumeNumber(start int) error {
+	end := t.numberEnd(start)
+	return t.consumeNumberRange(start, end)
+}
+
+func (t *rangeTokenizer) consumeNumberRange(start, end int) error {
+	value, err := strconv.ParseFloat(t.expr[start:end], 64)
+	if err != nil {
+		return fmt.Errorf("invalid number %q", t.expr[start:end])
+	}
+	t.tokens = append(t.tokens, token{tokNumber, value})
+	t.pos = end
+	return nil
+}
+
+func (t *rangeTokenizer) consumeMinus() error {
+	if t.unaryPosition() {
+		end := t.numberEnd(t.pos + 1)
+		if end > t.pos+1 {
+			return t.consumeNumberRange(t.pos, end)
+		}
+	}
+	t.tokens = append(t.tokens, token{tokMinus, 0})
+	t.pos++
+	return nil
+}
+
+func (t *rangeTokenizer) unaryPosition() bool {
+	if len(t.tokens) == 0 {
+		return true
+	}
+	previous := t.tokens[len(t.tokens)-1].typ
+	return previous != tokNumber && previous != tokRParen
+}
+
+func (t *rangeTokenizer) numberEnd(start int) int {
+	end := start
+	for end < t.length && (unicode.IsDigit(rune(t.expr[end])) || t.expr[end] == '.') {
+		end++
+	}
+	return end
+}
+
+func rangeOperatorToken(ch byte) (tokenType, bool) {
+	switch ch {
+	case '+':
+		return tokPlus, true
+	case '*':
+		return tokMul, true
+	case '/':
+		return tokDiv, true
+	case '^':
+		return tokPow, true
+	case '(':
+		return tokLParen, true
+	case ')':
+		return tokRParen, true
+	default:
+		return 0, false
+	}
 }
 
 // Parser state

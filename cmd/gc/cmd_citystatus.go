@@ -210,22 +210,9 @@ func doCityStatusJSON(
 
 func controllerStatusForCity(cityPath string) ControllerJSON {
 	_, registered, err := registeredCityEntry(cityPath)
-	supervisorWasAlive := false
-	if err == nil && registered {
-		ctrl := ControllerJSON{Mode: "supervisor"}
-		if pid := supervisorAliveHook(); pid != 0 {
-			supervisorWasAlive = true
-			ctrl.PID = pid
-			if running, status, known := supervisorCityRunningHook(cityPath); known {
-				ctrl.Running = running
-				ctrl.Status = status
-				return ctrl
-			}
-			if supervisorAliveHook() != 0 {
-				ctrl.Status = "unknown"
-				return ctrl
-			}
-		}
+	ctrl, supervisorWasAlive, resolved := supervisorControllerStatus(cityPath, err == nil && registered)
+	if resolved {
+		return ctrl
 	}
 	if supervisorWasAlive {
 		if pid := controllerAliveWithin(cityPath, controllerStatusStandaloneFallbackTimeout); pid != 0 {
@@ -239,6 +226,29 @@ func controllerStatusForCity(cityPath string) ControllerJSON {
 		return ControllerJSON{Mode: "supervisor"}
 	}
 	return ControllerJSON{}
+}
+
+// supervisorControllerStatus returns an authoritative supervisor status when available.
+func supervisorControllerStatus(cityPath string, registered bool) (ControllerJSON, bool, bool) {
+	if !registered {
+		return ControllerJSON{}, false, false
+	}
+	ctrl := ControllerJSON{Mode: "supervisor"}
+	pid := supervisorAliveHook()
+	if pid == 0 {
+		return ctrl, false, false
+	}
+	ctrl.PID = pid
+	if running, status, known := supervisorCityRunningHook(cityPath); known {
+		ctrl.Running = running
+		ctrl.Status = status
+		return ctrl, true, true
+	}
+	if supervisorAliveHook() == 0 {
+		return ctrl, true, false
+	}
+	ctrl.Status = "unknown"
+	return ctrl, true, true
 }
 
 func controllerAliveWithin(cityPath string, timeout time.Duration) int {
@@ -302,35 +312,45 @@ func controllerStatusGuidance(ctrl ControllerJSON, cityPath string) []string {
 
 	switch ctrl.Mode {
 	case "standalone":
-		if !ctrl.Running {
-			return nil
-		}
-		authority := "Authority: standalone controller"
-		if ctrl.PID != 0 {
-			authority = fmt.Sprintf("Authority: standalone controller PID %d", ctrl.PID)
-		}
-		return []string{
-			authority,
-			"Next: gc stop " + quotedPath + " && " + startCommand + " to hand ownership to the supervisor",
-		}
+		return standaloneControllerStatusGuidance(ctrl, quotedPath, startCommand)
 	case "supervisor":
-		if ctrl.PID == 0 {
-			return []string{
-				"Authority: supervisor registry; no supervisor process is running",
-				"Next: " + startCommand + " to start the supervisor and reconcile this city",
-			}
-		}
-		lines := []string{fmt.Sprintf("Authority: supervisor process PID %d", ctrl.PID)}
-		if ctrl.Running {
-			return lines
-		}
-		if ctrl.Status == "" || ctrl.Status == "unknown" {
-			return append(lines, "Next: "+startCommand+" to ask the supervisor to start this city")
-		}
-		if ctrl.Status == "init_failed" {
-			return append(lines, "Next: gc supervisor logs to see the init failure")
-		}
-		return append(lines, "Next: gc supervisor logs to inspect startup progress")
+		return supervisorControllerStatusGuidance(ctrl, startCommand)
 	}
 	return nil
+}
+
+// standaloneControllerStatusGuidance returns guidance for a live standalone controller.
+func standaloneControllerStatusGuidance(ctrl ControllerJSON, quotedPath, startCommand string) []string {
+	if !ctrl.Running {
+		return nil
+	}
+	authority := "Authority: standalone controller"
+	if ctrl.PID != 0 {
+		authority = fmt.Sprintf("Authority: standalone controller PID %d", ctrl.PID)
+	}
+	return []string{
+		authority,
+		"Next: gc stop " + quotedPath + " && " + startCommand + " to hand ownership to the supervisor",
+	}
+}
+
+// supervisorControllerStatusGuidance returns guidance for a supervisor-managed city.
+func supervisorControllerStatusGuidance(ctrl ControllerJSON, startCommand string) []string {
+	if ctrl.PID == 0 {
+		return []string{
+			"Authority: supervisor registry; no supervisor process is running",
+			"Next: " + startCommand + " to start the supervisor and reconcile this city",
+		}
+	}
+	lines := []string{fmt.Sprintf("Authority: supervisor process PID %d", ctrl.PID)}
+	if ctrl.Running {
+		return lines
+	}
+	if ctrl.Status == "" || ctrl.Status == "unknown" {
+		return append(lines, "Next: "+startCommand+" to ask the supervisor to start this city")
+	}
+	if ctrl.Status == "init_failed" {
+		return append(lines, "Next: gc supervisor logs to see the init failure")
+	}
+	return append(lines, "Next: gc supervisor logs to inspect startup progress")
 }

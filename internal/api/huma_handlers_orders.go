@@ -82,30 +82,7 @@ func (s *Server) humaHandleOrderCheck(_ context.Context, input *OrderCheckInput)
 	now := time.Now()
 	checks := make([]orderCheckResponse, 0, len(aa))
 	for _, a := range aa {
-		storeInfos, err := orderStoreInfosForState(s.state, a)
-		if err != nil {
-			storeInfos = nil
-		}
-		history, _ := orderHistoryBeadsAcrossStoreInfosForCheck(storeInfos, a.ScopedName(), 1, time.Time{}, input.Fresh)
-		result := checkOrderTriggerForAPI(a, now, history, storeInfos, ep, input.Fresh)
-		cr := orderCheckResponse{
-			Name:       a.Name,
-			ScopedName: a.ScopedName(),
-			Rig:        a.Rig,
-			Due:        result.Due,
-			Reason:     result.Reason,
-		}
-		if !result.LastRun.IsZero() {
-			ts := result.LastRun.Format(time.RFC3339)
-			cr.LastRun = &ts
-		}
-		if len(history) > 0 {
-			outcome := lastRunOutcomeFromLabels(history[0].bead.Labels)
-			if outcome != "" {
-				cr.LastRunOutcome = &outcome
-			}
-		}
-		checks = append(checks, cr)
+		checks = append(checks, s.orderCheckResponse(a, now, ep, input.Fresh))
 	}
 
 	if checks == nil {
@@ -118,6 +95,33 @@ func (s *Server) humaHandleOrderCheck(_ context.Context, input *OrderCheckInput)
 		s.storeResponse(cacheKey, index, out.Body)
 	}
 	return out, nil
+}
+
+func (s *Server) orderCheckResponse(a orders.Order, now time.Time, ep events.Provider, fresh bool) orderCheckResponse {
+	storeInfos, err := orderStoreInfosForState(s.state, a)
+	if err != nil {
+		storeInfos = nil
+	}
+	history, _ := orderHistoryBeadsAcrossStoreInfosForCheck(storeInfos, a.ScopedName(), 1, time.Time{}, fresh)
+	result := checkOrderTriggerForAPI(a, now, history, storeInfos, ep, fresh)
+	response := orderCheckResponse{
+		Name:       a.Name,
+		ScopedName: a.ScopedName(),
+		Rig:        a.Rig,
+		Due:        result.Due,
+		Reason:     result.Reason,
+	}
+	if !result.LastRun.IsZero() {
+		lastRun := result.LastRun.Format(time.RFC3339)
+		response.LastRun = &lastRun
+	}
+	if len(history) > 0 {
+		outcome := lastRunOutcomeFromLabels(history[0].bead.Labels)
+		if outcome != "" {
+			response.LastRunOutcome = &outcome
+		}
+	}
+	return response
 }
 
 func hasConditionOrder(aa []orders.Order) bool {
@@ -175,42 +179,11 @@ type OrderHistoryListOutput struct {
 
 // humaHandleOrderHistory is the Huma-typed handler for GET /v0/orders/history.
 func (s *Server) humaHandleOrderHistory(_ context.Context, input *OrderHistoryInput) (*OrderHistoryListOutput, error) {
-	scopedName := input.ScopedName
-	if scopedName == "" {
-		return nil, huma.Error400BadRequest("scoped_name is required")
+	query, err := parseOrderHistoryInput(input)
+	if err != nil {
+		return nil, err
 	}
-
-	limit := 20
-	if input.Limit > 0 {
-		limit = input.Limit
-	}
-
-	var beforeTime time.Time
-	if input.Before != "" {
-		t, err := time.Parse(time.RFC3339, input.Before)
-		if err != nil {
-			return nil, huma.Error400BadRequest("invalid before timestamp: must be RFC3339, got " + strconv.Quote(input.Before))
-		}
-		beforeTime = t
-	}
-
-	aa := s.state.Orders()
-	var auto *orders.Order
-	var orderDef orders.Order
-	for i, a := range aa {
-		if a.ScopedName() == scopedName {
-			auto = &aa[i]
-			orderDef = aa[i]
-			break
-		}
-	}
-	if auto == nil {
-		orderDef = orders.Order{Name: scopedName}
-		if idx := strings.Index(scopedName, ":rig:"); idx >= 0 {
-			orderDef.Name = scopedName[:idx]
-			orderDef.Rig = scopedName[idx+5:]
-		}
-	}
+	orderDef, known := findOrderHistoryDefinition(s.state.Orders(), query.scopedName)
 	storeInfos, err := orderStoreInfosForState(s.state, orderDef)
 	if err != nil {
 		if errors.Is(err, errNoOrderStores) {
@@ -219,48 +192,15 @@ func (s *Server) humaHandleOrderHistory(_ context.Context, input *OrderHistoryIn
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
-	results, err := orderHistoryBeadsAcrossStoreInfos(storeInfos, scopedName, limit, beforeTime)
+	results, err := orderHistoryBeadsAcrossStoreInfos(storeInfos, query.scopedName, query.limit, query.before)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
 	entries := make([]orderHistoryEntry, 0, len(results))
 	for _, result := range results {
-		b := result.bead
-		name := scopedName
-		rig := ""
-		if auto != nil {
-			name = auto.Name
-			rig = auto.Rig
-		} else if idx := strings.Index(scopedName, ":rig:"); idx >= 0 {
-			name = scopedName[:idx]
-			rig = scopedName[idx+5:]
-		}
-
-		entry := orderHistoryEntry{
-			BeadID:        b.ID,
-			StoreRef:      result.storeRef,
-			Name:          name,
-			ScopedName:    scopedName,
-			Rig:           rig,
-			CreatedAt:     b.CreatedAt.Format(time.RFC3339),
-			Labels:        b.Labels,
-			CaptureOutput: auto != nil && auto.IsExec(),
-		}
-
-		if b.Metadata != nil {
-			if v, ok := b.Metadata["convergence.gate_duration_ms"]; ok && v != "" {
-				entry.DurationMs = &v
-			}
-			if v, ok := b.Metadata["convergence.gate_exit_code"]; ok && v != "" {
-				entry.ExitCode = &v
-			}
-		}
-
-		entry.HasOutput = entry.CaptureOutput
-
-		entries = append(entries, entry)
-		if len(entries) >= limit {
+		entries = append(entries, orderHistoryEntryFor(result, query.scopedName, orderDef, known))
+		if len(entries) >= query.limit {
 			break
 		}
 	}
@@ -268,6 +208,97 @@ func (s *Server) humaHandleOrderHistory(_ context.Context, input *OrderHistoryIn
 	out := &OrderHistoryListOutput{}
 	out.Body.Entries = entries
 	return out, nil
+}
+
+type orderHistoryQuery struct {
+	scopedName string
+	limit      int
+	before     time.Time
+}
+
+func parseOrderHistoryInput(input *OrderHistoryInput) (orderHistoryQuery, error) {
+	if input.ScopedName == "" {
+		return orderHistoryQuery{}, huma.Error400BadRequest("scoped_name is required")
+	}
+	query := orderHistoryQuery{scopedName: input.ScopedName, limit: 20}
+	if input.Limit > 0 {
+		query.limit = input.Limit
+	}
+	if input.Before == "" {
+		return query, nil
+	}
+	beforeValue := strings.ReplaceAll(input.Before, " ", "+")
+	before, err := time.Parse(time.RFC3339, beforeValue)
+	if err != nil {
+		return orderHistoryQuery{}, huma.Error400BadRequest("invalid before timestamp: must be RFC3339, got " + strconv.Quote(input.Before))
+	}
+	query.before = before
+	return query, nil
+}
+
+func findOrderHistoryDefinition(ordersList []orders.Order, scopedName string) (orders.Order, bool) {
+	for _, order := range ordersList {
+		if order.ScopedName() == scopedName {
+			return order, true
+		}
+	}
+	order := orders.Order{Name: scopedName}
+	if idx := strings.Index(scopedName, ":rig:"); idx >= 0 {
+		order.Name = scopedName[:idx]
+		order.Rig = scopedName[idx+5:]
+	}
+	return order, false
+}
+
+func orderHistoryEntryFor(result orderHistoryStoreBead, scopedName string, order orders.Order, known bool) orderHistoryEntry {
+	name, rig := orderHistoryNameAndRig(scopedName, order, known)
+	bead := result.bead
+	entry := orderHistoryEntry{
+		BeadID:        bead.ID,
+		StoreRef:      result.storeRef,
+		Name:          name,
+		ScopedName:    scopedName,
+		Rig:           rig,
+		CreatedAt:     bead.CreatedAt.Format(time.RFC3339),
+		Labels:        bead.Labels,
+		CaptureOutput: known && order.IsExec(),
+	}
+	entry.DurationMs, entry.ExitCode = orderHistoryMetadata(bead)
+	entry.HasOutput = entry.CaptureOutput
+	return entry
+}
+
+func orderHistoryNameAndRig(scopedName string, order orders.Order, known bool) (string, string) {
+	if known {
+		return order.Name, order.Rig
+	}
+	idx := strings.Index(scopedName, ":rig:")
+	if idx < 0 {
+		return scopedName, ""
+	}
+	return scopedName[:idx], scopedName[idx+5:]
+}
+
+func orderHistoryMetadata(bead beads.Bead) (*string, *string) {
+	if bead.Metadata == nil {
+		return nil, nil
+	}
+	duration, durationOK := bead.Metadata["convergence.gate_duration_ms"]
+	exitCode, exitCodeOK := bead.Metadata["convergence.gate_exit_code"]
+	if !durationOK || duration == "" {
+		duration = ""
+	}
+	if !exitCodeOK || exitCode == "" {
+		exitCode = ""
+	}
+	var durationPtr, exitCodePtr *string
+	if duration != "" {
+		durationPtr = &duration
+	}
+	if exitCode != "" {
+		exitCodePtr = &exitCode
+	}
+	return durationPtr, exitCodePtr
 }
 
 // orderHistoryEntry is a single entry in the order history response.
@@ -303,38 +334,48 @@ func (s *Server) humaHandleOrderHistoryDetail(_ context.Context, input *OrderHis
 	}
 	result, err := orderHistoryBeadAcrossStoreInfos(storeInfos, input.BeadID)
 	if err != nil {
-		if errors.Is(err, beads.ErrNotFound) {
-			return nil, huma.Error404NotFound("bead not found")
-		}
-		if errors.Is(err, errNoOrderStores) {
-			return nil, huma.Error503ServiceUnavailable(err.Error())
-		}
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	b := result.bead
-
-	output := ""
-	if b.Metadata != nil {
-		if stdout := b.Metadata["convergence.gate_stdout"]; stdout != "" {
-			output = stdout
-		}
-		if stderr := b.Metadata["convergence.gate_stderr"]; stderr != "" {
-			if output != "" {
-				output += "\n"
-			}
-			output += stderr
-		}
+		return nil, orderHistoryDetailError(err)
 	}
 
 	return &struct {
 		Body orderHistoryDetailResponse
-	}{Body: orderHistoryDetailResponse{
-		BeadID:    b.ID,
+	}{Body: orderHistoryDetailResponseFor(result)}, nil
+}
+
+func orderHistoryDetailError(err error) error {
+	if errors.Is(err, beads.ErrNotFound) {
+		return huma.Error404NotFound("bead not found")
+	}
+	if errors.Is(err, errNoOrderStores) {
+		return huma.Error503ServiceUnavailable(err.Error())
+	}
+	return huma.Error500InternalServerError(err.Error())
+}
+
+func orderHistoryDetailResponseFor(result orderHistoryStoreBead) orderHistoryDetailResponse {
+	bead := result.bead
+	return orderHistoryDetailResponse{
+		BeadID:    bead.ID,
 		StoreRef:  result.storeRef,
-		CreatedAt: b.CreatedAt.Format(time.RFC3339),
-		Labels:    b.Labels,
-		Output:    output,
-	}}, nil
+		CreatedAt: bead.CreatedAt.Format(time.RFC3339),
+		Labels:    bead.Labels,
+		Output:    orderHistoryDetailOutput(bead),
+	}
+}
+
+func orderHistoryDetailOutput(bead beads.Bead) string {
+	if bead.Metadata == nil {
+		return ""
+	}
+	output := bead.Metadata["convergence.gate_stdout"]
+	stderr := bead.Metadata["convergence.gate_stderr"]
+	if output == "" {
+		return stderr
+	}
+	if stderr == "" {
+		return output
+	}
+	return output + "\n" + stderr
 }
 
 // orderHistoryDetailResponse is the response for GET /v0/order/history/{bead_id}.
@@ -398,6 +439,14 @@ func orderHistoryBeadsAcrossStoreInfosForCheck(infos []workflowStoreInfo, scoped
 }
 
 func orderHistoryBeadsAcrossStoreInfosCachedFirst(infos []workflowStoreInfo, scopedName string, limit int, beforeTime time.Time) ([]orderHistoryStoreBead, error) {
+	return orderHistoryBeadsAcrossStoreInfosMode(infos, scopedName, limit, beforeTime, true)
+}
+
+func orderHistoryBeadsAcrossStoreInfos(infos []workflowStoreInfo, scopedName string, limit int, beforeTime time.Time) ([]orderHistoryStoreBead, error) {
+	return orderHistoryBeadsAcrossStoreInfosMode(infos, scopedName, limit, beforeTime, false)
+}
+
+func orderHistoryBeadsAcrossStoreInfosMode(infos []workflowStoreInfo, scopedName string, limit int, beforeTime time.Time, cachedFirst bool) ([]orderHistoryStoreBead, error) {
 	if len(infos) == 0 {
 		return nil, errNoOrderStores
 	}
@@ -409,26 +458,13 @@ func orderHistoryBeadsAcrossStoreInfosCachedFirst(infos []workflowStoreInfo, sco
 		if info.store == nil {
 			continue
 		}
-		query := beads.ListQuery{
+		rows, err := listOrderHistoryRows(info, beads.ListQuery{
 			Label:         label,
 			CreatedBefore: beforeTime,
 			Limit:         limit,
 			IncludeClosed: true,
 			Sort:          beads.SortCreatedDesc,
-		}
-		var (
-			rows []beads.Bead
-			err  error
-		)
-		if cached, ok := info.store.(cachedListStore); ok {
-			var cacheOK bool
-			rows, cacheOK = cached.CachedList(query)
-			if !cacheOK {
-				rows, err = info.store.List(query)
-			}
-		} else {
-			rows, err = info.store.List(query)
-		}
+		}, cachedFirst)
 		if err != nil {
 			if i == 0 {
 				return nil, err
@@ -436,17 +472,7 @@ func orderHistoryBeadsAcrossStoreInfosCachedFirst(infos []workflowStoreInfo, sco
 			log.Printf("api: order history list failed for %s: %v", info.ref, err)
 			continue
 		}
-		for _, row := range rows {
-			if !beforeTime.IsZero() && !row.CreatedAt.Before(beforeTime) {
-				continue
-			}
-			key := info.ref + "\x00" + row.ID
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			results = append(results, orderHistoryStoreBead{storeRef: info.ref, bead: row})
-		}
+		results = appendOrderHistoryRows(results, seen, info, rows, beforeTime)
 	}
 
 	sort.SliceStable(results, func(i, j int) bool {
@@ -458,52 +484,30 @@ func orderHistoryBeadsAcrossStoreInfosCachedFirst(infos []workflowStoreInfo, sco
 	return results, nil
 }
 
-func orderHistoryBeadsAcrossStoreInfos(infos []workflowStoreInfo, scopedName string, limit int, beforeTime time.Time) ([]orderHistoryStoreBead, error) {
-	if len(infos) == 0 {
-		return nil, errNoOrderStores
+func listOrderHistoryRows(info workflowStoreInfo, query beads.ListQuery, cachedFirst bool) ([]beads.Bead, error) {
+	if cachedFirst {
+		if cached, ok := info.store.(cachedListStore); ok {
+			if rows, cacheOK := cached.CachedList(query); cacheOK {
+				return rows, nil
+			}
+		}
 	}
+	return info.store.List(query)
+}
 
-	label := "order-run:" + scopedName
-	seen := make(map[string]bool)
-	results := make([]orderHistoryStoreBead, 0)
-	for i, info := range infos {
-		if info.store == nil {
+func appendOrderHistoryRows(results []orderHistoryStoreBead, seen map[string]bool, info workflowStoreInfo, rows []beads.Bead, beforeTime time.Time) []orderHistoryStoreBead {
+	for _, row := range rows {
+		if !beforeTime.IsZero() && !row.CreatedAt.Before(beforeTime) {
 			continue
 		}
-		rows, err := info.store.List(beads.ListQuery{
-			Label:         label,
-			CreatedBefore: beforeTime,
-			Limit:         limit,
-			IncludeClosed: true,
-			Sort:          beads.SortCreatedDesc,
-		})
-		if err != nil {
-			if i == 0 {
-				return nil, err
-			}
-			log.Printf("api: order history list failed for %s: %v", info.ref, err)
+		key := info.ref + "\x00" + row.ID
+		if seen[key] {
 			continue
 		}
-		for _, row := range rows {
-			if !beforeTime.IsZero() && !row.CreatedAt.Before(beforeTime) {
-				continue
-			}
-			key := info.ref + "\x00" + row.ID
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			results = append(results, orderHistoryStoreBead{storeRef: info.ref, bead: row})
-		}
+		seen[key] = true
+		results = append(results, orderHistoryStoreBead{storeRef: info.ref, bead: row})
 	}
-
-	sort.SliceStable(results, func(i, j int) bool {
-		return results[i].bead.CreatedAt.After(results[j].bead.CreatedAt)
-	})
-	if limit > 0 && len(results) > limit {
-		results = results[:limit]
-	}
-	return results, nil
+	return results
 }
 
 func orderHistoryBeadAcrossStoreInfos(infos []workflowStoreInfo, beadID string) (orderHistoryStoreBead, error) {
@@ -568,13 +572,26 @@ func (s *Server) humaHandleOrdersFeed(_ context.Context, input *OrdersFeedInput)
 		}{Body: body}, nil
 	}
 
+	body, err := s.buildOrdersFeedBody(scopeKind, scopeRef, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	s.storeResponse(cacheKey, index, body)
+
+	return &struct {
+		Body ordersFeedBody
+	}{Body: body}, nil
+}
+
+func (s *Server) buildOrdersFeedBody(scopeKind, scopeRef string, limit int) (ordersFeedBody, error) {
 	workflowRuns, err := buildWorkflowRunProjections(s.state, scopeKind, scopeRef, "")
 	if err != nil {
-		return nil, huma.Error500InternalServerError("workflow feed failed")
+		return ordersFeedBody{}, huma.Error500InternalServerError("workflow feed failed")
 	}
 	orderRuns, err := buildOrderRunFeedItems(s.state, scopeKind, scopeRef)
 	if err != nil {
-		return nil, huma.Error500InternalServerError("order feed failed")
+		return ordersFeedBody{}, huma.Error500InternalServerError("order feed failed")
 	}
 
 	items := make([]monitorFeedItemResponse, 0, len(workflowRuns.Items)+len(orderRuns.Items))
@@ -582,7 +599,18 @@ func (s *Server) humaHandleOrdersFeed(_ context.Context, input *OrdersFeedInput)
 		items = append(items, workflowRunProjectionFeedItem(run))
 	}
 	items = append(items, orderRuns.Items...)
+	sortOrderFeedItems(items)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
 
+	body := ordersFeedBody{Items: items, Partial: workflowRuns.Partial || orderRuns.Partial}
+	body.PartialErrors = appendUniqueStrings(body.PartialErrors, workflowRuns.PartialErrors...)
+	body.PartialErrors = appendUniqueStrings(body.PartialErrors, orderRuns.PartialErrors...)
+	return body, nil
+}
+
+func sortOrderFeedItems(items []monitorFeedItemResponse) {
 	sort.SliceStable(items, func(i, j int) bool {
 		iRank := monitorStatusRank(items[i].Status)
 		jRank := monitorStatusRank(items[j].Status)
@@ -601,23 +629,6 @@ func (s *Server) humaHandleOrdersFeed(_ context.Context, input *OrdersFeedInput)
 		}
 		return items[i].Title < items[j].Title
 	})
-
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-
-	body := ordersFeedBody{
-		Items:   items,
-		Partial: workflowRuns.Partial || orderRuns.Partial,
-	}
-	body.PartialErrors = appendUniqueStrings(body.PartialErrors, workflowRuns.PartialErrors...)
-	body.PartialErrors = appendUniqueStrings(body.PartialErrors, orderRuns.PartialErrors...)
-
-	s.storeResponse(cacheKey, index, body)
-
-	return &struct {
-		Body ordersFeedBody
-	}{Body: body}, nil
 }
 
 func appendUniqueStrings(dst []string, values ...string) []string {

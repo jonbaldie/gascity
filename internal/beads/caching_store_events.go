@@ -17,17 +17,23 @@ func (c *CachingStore) ApplyEvent(eventType string, payload json.RawMessage) {
 	if len(payload) == 0 {
 		return
 	}
-
 	patch, fields, err := decodeCacheEvent(payload)
 	if err != nil {
 		c.recordProblem(fmt.Sprintf("apply %s event", eventType), err)
 		return
 	}
+	b, active := c.prepareCacheEvent(eventType, patch)
+	if !active {
+		return
+	}
+	c.commitCacheEvent(eventType, patch, fields, b)
+}
 
+func (c *CachingStore) prepareCacheEvent(eventType string, patch Bead) (Bead, bool) {
 	c.mu.RLock()
 	if c.state != cacheLive {
 		c.mu.RUnlock()
-		return
+		return Bead{}, false
 	}
 	_, cached := c.beads[patch.ID]
 	c.mu.RUnlock()
@@ -40,7 +46,10 @@ func (c *CachingStore) ApplyEvent(eventType string, payload json.RawMessage) {
 			c.recordProblem(fmt.Sprintf("refresh %s event", eventType), err)
 		}
 	}
+	return b, true
+}
 
+func (c *CachingStore) commitCacheEvent(eventType string, patch Bead, fields map[string]json.RawMessage, b Bead) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state != cacheLive {
@@ -49,8 +58,13 @@ func (c *CachingStore) ApplyEvent(eventType string, payload json.RawMessage) {
 	if current, ok := c.beads[patch.ID]; ok {
 		b = mergeCacheEventPatch(current, patch, fields)
 	}
+	if !applyCacheEventMutationLocked(c, eventType, b) {
+		return
+	}
+	c.markFreshLocked(time.Now())
+}
 
-	mutated := false
+func applyCacheEventMutationLocked(c *CachingStore, eventType string, b Bead) bool {
 	switch eventType {
 	case "bead.created":
 		if _, exists := c.beads[b.ID]; !exists {
@@ -60,13 +74,11 @@ func (c *CachingStore) ApplyEvent(eventType string, payload json.RawMessage) {
 			delete(c.deletedSeq, b.ID)
 		}
 		c.updateStatsLocked()
-		mutated = true
 	case "bead.updated":
 		c.noteMutationLocked(b.ID)
 		c.beads[b.ID] = cloneBead(b)
 		delete(c.dirty, b.ID)
 		delete(c.deletedSeq, b.ID)
-		mutated = true
 	case "bead.closed":
 		c.noteMutationLocked(b.ID)
 		if _, exists := c.beads[b.ID]; !exists {
@@ -75,14 +87,10 @@ func (c *CachingStore) ApplyEvent(eventType string, payload json.RawMessage) {
 		c.beads[b.ID] = cloneBead(b)
 		delete(c.dirty, b.ID)
 		delete(c.deletedSeq, b.ID)
-		mutated = true
 	default:
-		return
+		return false
 	}
-
-	if mutated {
-		c.markFreshLocked(time.Now())
-	}
+	return true
 }
 
 // ApplyDepEvent updates the dep cache for a bead. Call after dep
@@ -103,6 +111,18 @@ func (c *CachingStore) ApplyDepEvent(beadID string, deps []Dep) {
 
 func mergeCacheEventPatch(base, patch Bead, fields map[string]json.RawMessage) Bead {
 	merged := cloneBead(base)
+	mergeCacheEventTextFields(&merged, patch, fields)
+	mergeCacheEventValueFields(&merged, patch, fields)
+	mergeCacheEventCollections(&merged, patch, fields)
+	return merged
+}
+
+func mergeCacheEventTextFields(merged *Bead, patch Bead, fields map[string]json.RawMessage) {
+	mergeCacheEventIdentityFields(merged, patch, fields)
+	mergeCacheEventMetadataFields(merged, patch, fields)
+}
+
+func mergeCacheEventIdentityFields(merged *Bead, patch Bead, fields map[string]json.RawMessage) {
 	if hasCacheEventField(fields, "title") {
 		merged.Title = patch.Title
 	}
@@ -112,9 +132,9 @@ func mergeCacheEventPatch(base, patch Bead, fields map[string]json.RawMessage) B
 	if hasCacheEventField(fields, "issue_type") || hasCacheEventField(fields, "type") {
 		merged.Type = patch.Type
 	}
-	if hasCacheEventField(fields, "priority") {
-		merged.Priority = cloneIntPtr(patch.Priority)
-	}
+}
+
+func mergeCacheEventMetadataFields(merged *Bead, patch Bead, fields map[string]json.RawMessage) {
 	if hasCacheEventField(fields, "created_at") {
 		merged.CreatedAt = patch.CreatedAt
 	}
@@ -130,11 +150,20 @@ func mergeCacheEventPatch(base, patch Bead, fields map[string]json.RawMessage) B
 	if hasCacheEventField(fields, "ref") {
 		merged.Ref = patch.Ref
 	}
-	if hasCacheEventField(fields, "needs") {
-		merged.Needs = slices.Clone(patch.Needs)
+}
+
+func mergeCacheEventValueFields(merged *Bead, patch Bead, fields map[string]json.RawMessage) {
+	if hasCacheEventField(fields, "priority") {
+		merged.Priority = cloneIntPtr(patch.Priority)
 	}
 	if hasCacheEventField(fields, "description") {
 		merged.Description = patch.Description
+	}
+}
+
+func mergeCacheEventCollections(merged *Bead, patch Bead, fields map[string]json.RawMessage) {
+	if hasCacheEventField(fields, "needs") {
+		merged.Needs = slices.Clone(patch.Needs)
 	}
 	if hasCacheEventField(fields, "labels") {
 		merged.Labels = slices.Clone(patch.Labels)
@@ -145,7 +174,6 @@ func mergeCacheEventPatch(base, patch Bead, fields map[string]json.RawMessage) B
 	if hasCacheEventField(fields, "dependencies") {
 		merged.Dependencies = slices.Clone(patch.Dependencies)
 	}
-	return merged
 }
 
 func hasCacheEventField(fields map[string]json.RawMessage, name string) bool {
@@ -204,17 +232,7 @@ func (c *CachingStore) notifyChanges(notifications []cacheNotification) {
 }
 
 func beadChanged(old, fresh Bead) bool {
-	if old.ID != fresh.ID ||
-		old.Title != fresh.Title ||
-		old.Status != fresh.Status ||
-		old.Type != fresh.Type ||
-		!intPtrEqual(old.Priority, fresh.Priority) ||
-		!old.CreatedAt.Equal(fresh.CreatedAt) ||
-		old.Assignee != fresh.Assignee ||
-		old.From != fresh.From ||
-		old.ParentID != fresh.ParentID ||
-		old.Ref != fresh.Ref ||
-		old.Description != fresh.Description {
+	if beadIdentityChanged(old, fresh) || beadStateChanged(old, fresh) {
 		return true
 	}
 	if !maps.Equal(old.Metadata, fresh.Metadata) {
@@ -227,6 +245,23 @@ func beadChanged(old, fresh Bead) bool {
 		return true
 	}
 	return !slices.Equal(old.Dependencies, fresh.Dependencies)
+}
+
+func beadIdentityChanged(old, fresh Bead) bool {
+	return old.ID != fresh.ID ||
+		old.Title != fresh.Title ||
+		old.Status != fresh.Status ||
+		old.Type != fresh.Type
+}
+
+func beadStateChanged(old, fresh Bead) bool {
+	return !intPtrEqual(old.Priority, fresh.Priority) ||
+		!old.CreatedAt.Equal(fresh.CreatedAt) ||
+		old.Assignee != fresh.Assignee ||
+		old.From != fresh.From ||
+		old.ParentID != fresh.ParentID ||
+		old.Ref != fresh.Ref ||
+		old.Description != fresh.Description
 }
 
 func depsChanged(old, fresh []Dep) bool {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/materialize"
 	"github.com/gastownhall/gascity/internal/shellquote"
 	"github.com/spf13/cobra"
@@ -46,65 +46,72 @@ func newMcpListCmd(stdout, stderr io.Writer) *cobra.Command {
 		Long:  "Show the precedence-resolved MCP servers that Gas City would project into the provider-native config for one agent or session target.",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			agentName = strings.TrimSpace(agentName)
-			sessionID = strings.TrimSpace(sessionID)
-			switch {
-			case agentName != "" && sessionID != "":
-				fmt.Fprintln(stderr, "gc mcp list: --agent and --session are mutually exclusive") //nolint:errcheck // best-effort stderr
-				return errExit
-			case agentName == "" && sessionID == "":
-				fmt.Fprintln(stderr, "gc mcp list: projected MCP is target-specific; pass --agent or --session") //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-
-			cityPath, err := resolveCity()
-			if err != nil {
-				fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-			cfg, err := loadCityConfig(cityPath, stderr)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-
-			var (
-				store beads.Store
-				view  resolvedMCPProjection
-			)
-			if sessionID != "" {
-				store, err = openCityStoreAt(cityPath)
-				if err != nil {
-					fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
-					return errExit
-				}
-				view, err = resolveSessionMCPProjection(cityPath, cfg, store, sessionID, exec.LookPath)
-			} else {
-				agent, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
-				if !ok {
-					fmt.Fprintf(stderr, "gc mcp list: unknown agent %q\n", agentName) //nolint:errcheck // best-effort stderr
-					return errExit
-				}
-				template := resolveAgentTemplate(agent.QualifiedName(), cfg)
-				cfgAgent := findAgentByTemplate(cfg, template)
-				if cfgAgent == nil {
-					fmt.Fprintf(stderr, "gc mcp list: unknown agent %q\n", agentName) //nolint:errcheck // best-effort stderr
-					return errExit
-				}
-				view, err = resolveDeterministicAgentMCPProjection(cityPath, cfg, cfgAgent, exec.LookPath)
-			}
-			if err != nil {
-				fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
-				return errExit
-			}
-
-			writeProjectedMCPView(stdout, cityPath, view)
-			return nil
+			return runMcpList(stdout, stderr, agentName, sessionID)
 		},
 	}
 	cmd.Flags().StringVar(&agentName, "agent", "", "show the projected MCP config for this agent")
 	cmd.Flags().StringVar(&sessionID, "session", "", "show the projected MCP config for this session")
 	return cmd
+}
+
+func runMcpList(stdout, stderr io.Writer, agentName, sessionID string) error {
+	agentName = strings.TrimSpace(agentName)
+	sessionID = strings.TrimSpace(sessionID)
+	if message := mcpListTargetError(agentName, sessionID); message != "" {
+		fmt.Fprintf(stderr, "gc mcp list: %s\n", message) //nolint:errcheck // best-effort stderr
+		return errExit
+	}
+	cityPath, err := resolveCity()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
+		return errExit
+	}
+	cfg, err := loadCityConfig(cityPath, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
+		return errExit
+	}
+	view, err := resolveMcpListView(cityPath, cfg, agentName, sessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc mcp list: %v\n", err) //nolint:errcheck // best-effort stderr
+		return errExit
+	}
+	writeProjectedMCPView(stdout, cityPath, view)
+	return nil
+}
+
+func mcpListTargetError(agentName, sessionID string) string {
+	if agentName != "" && sessionID != "" {
+		return "--agent and --session are mutually exclusive"
+	}
+	if agentName == "" && sessionID == "" {
+		return "projected MCP is target-specific; pass --agent or --session"
+	}
+	return ""
+}
+
+func resolveMcpListView(cityPath string, cfg *config.City, agentName, sessionID string) (resolvedMCPProjection, error) {
+	if sessionID != "" {
+		store, err := openCityStoreAt(cityPath)
+		if err != nil {
+			return resolvedMCPProjection{}, err
+		}
+		return resolveSessionMCPProjection(cityPath, cfg, store, sessionID, exec.LookPath)
+	}
+	return resolveMcpAgentView(cityPath, cfg, agentName)
+}
+
+func resolveMcpAgentView(cityPath string, cfg *config.City, agentName string) (resolvedMCPProjection, error) {
+	agent, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
+	if !ok {
+		return resolvedMCPProjection{}, fmt.Errorf("unknown agent %q", agentName)
+	}
+	template := resolveAgentTemplate(agent.QualifiedName(), cfg)
+	cfgAgent := findAgentByTemplate(cfg, template)
+	if cfgAgent == nil {
+		return resolvedMCPProjection{}, fmt.Errorf("unknown agent %q", agentName)
+	}
+	return resolveDeterministicAgentMCPProjection(cityPath, cfg, cfgAgent, exec.LookPath)
 }
 
 func writeProjectedMCPView(w io.Writer, cityPath string, view resolvedMCPProjection) {
