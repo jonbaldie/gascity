@@ -125,11 +125,11 @@ func (testNotifier) PokeControlDispatch(_ string) {}
 
 func testDeps(cfg *config.City, sp runtime.Provider, runner SlingRunner) SlingDeps {
 	if cfg != nil && len(cfg.FormulaLayers.City) == 0 {
-		cfg.FormulaLayers.City = []string{sharedTestFormulaDir}
+		cfg.FormulaLayers.City = []string{sharedTestFormulaDir.v}
 	}
 	return SlingDeps{
 		CityName: "test-city",
-		CityPath: sharedTestCityDir,
+		CityPath: sharedTestCityDir.v,
 		Cfg:      cfg,
 		SP:       sp,
 		Runner:   runner,
@@ -144,9 +144,13 @@ func testOpts(a config.Agent, beadOrFormula string) SlingOpts {
 	return SlingOpts{Target: a, BeadOrFormula: beadOrFormula}
 }
 
+type testHook[T any] struct{ v T }
+
+func (h *testHook[T]) set(v T) { h.v = v }
+
 var (
-	sharedTestFormulaDir string
-	sharedTestCityDir    string
+	sharedTestFormulaDir = &testHook[string]{}
+	sharedTestCityDir    = &testHook[string]{}
 )
 
 func init() {
@@ -164,13 +168,13 @@ func init() {
 		content := fmt.Sprintf("formula = %q\nversion = 1\n\n[[steps]]\nid = \"work\"\ntitle = \"Work\"\n", name)
 		_ = os.WriteFile(filepath.Join(dir, name+".formula.toml"), []byte(content), 0o644)
 	}
-	sharedTestFormulaDir = dir
+	sharedTestFormulaDir.set(dir)
 
 	cityDir, err := os.MkdirTemp("", "gc-sling-test-city-*")
 	if err != nil {
 		panic(err)
 	}
-	sharedTestCityDir = cityDir
+	sharedTestCityDir.set(cityDir)
 }
 
 // --- Pure helper tests ---
@@ -2250,7 +2254,7 @@ func TestSlingAttachNonGraphFormulaAllowsExistingLiveWorkflow(t *testing.T) {
 		cfg := &config.City{}
 		cfg.Workspace = config.Workspace{Name: "test"}
 		cfg.FormulaLayers = config.FormulaLayers{
-			City: []string{sharedTestFormulaDir},
+			City: []string{sharedTestFormulaDir.v},
 		}
 		return cfg
 	}()

@@ -225,7 +225,9 @@ func removeContiguousArgs(args, remove []string) []string {
 	if len(args) == 0 || len(remove) == 0 || len(remove) > len(args) {
 		return args
 	}
-	for i := 0; i <= len(args)-len(remove); i++ {
+	argCount := len(args)
+	removeCount := len(remove)
+	for i := 0; i <= argCount-removeCount; i++ {
 		matched := true
 		for j := range remove {
 			if args[i+j] != remove[j] {

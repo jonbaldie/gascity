@@ -184,7 +184,10 @@ func TestCmdSessionWake_ManagedBdPokesControllerAndMovesSuspendedToAsleep(t *tes
 
 	gotCommands := make([]string, 0, 2)
 	deadline := time.After(2 * time.Second)
-	for len(gotCommands) < 2 {
+	for {
+		if len(gotCommands) >= 2 {
+			break
+		}
 		select {
 		case err := <-errCh:
 			if err != nil {
@@ -299,7 +302,10 @@ func TestCmdSessionWake_PokesManagedControllerAndMovesSuspendedToAsleep(t *testi
 
 	gotCommands := make([]string, 0, 2)
 	deadline := time.After(2 * time.Second)
-	for len(gotCommands) < 2 {
+	for {
+		if len(gotCommands) >= 2 {
+			break
+		}
 		select {
 		case err := <-errCh:
 			if err != nil {

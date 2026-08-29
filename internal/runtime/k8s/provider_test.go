@@ -1691,7 +1691,9 @@ func contains(s, substr string) bool {
 }
 
 func containsStr(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
+	sLen := len(s)
+	subLen := len(sub)
+	for i := 0; i+subLen <= sLen; i++ {
 		if s[i:i+len(sub)] == sub {
 			return true
 		}

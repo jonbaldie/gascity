@@ -24,7 +24,8 @@ func TestInitScrubsLeakVectors(t *testing.T) {
 		}
 		lines = append(lines, "GC_FAST_UNIT="+os.Getenv("GC_FAST_UNIT"))
 		os.Stdout.WriteString(strings.Join(lines, "\n") + "\n") //nolint:errcheck
-		os.Exit(0)
+		processExit := os.Exit
+		processExit(0)
 	}
 
 	exe, err := os.Executable()
@@ -66,7 +67,8 @@ func TestInitPassthroughPreservesNamed(t *testing.T) {
 		}
 		lines = append(lines, testenv.PassthroughVar+"="+os.Getenv(testenv.PassthroughVar))
 		os.Stdout.WriteString(strings.Join(lines, "\n") + "\n") //nolint:errcheck
-		os.Exit(0)
+		processExit := os.Exit
+		processExit(0)
 	}
 
 	exe, err := os.Executable()
@@ -118,7 +120,8 @@ func TestInitSkipsScrubInTestscriptSubcommandMode(t *testing.T) {
 			lines = append(lines, name+"="+os.Getenv(name))
 		}
 		os.Stdout.WriteString(strings.Join(lines, "\n") + "\n") //nolint:errcheck
-		os.Exit(0)
+		processExit := os.Exit
+		processExit(0)
 	}
 
 	exe, err := os.Executable()

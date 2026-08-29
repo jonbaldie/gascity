@@ -25,10 +25,14 @@ type fakeStartupRun struct {
 	LaunchToWait time.Duration
 }
 
+type testHook[T any] struct{ v T }
+
+func (h *testHook[T]) set(v T) { h.v = v }
+
 var (
 	fakeWorkerBinaryOnce sync.Once
-	fakeWorkerBinaryPath string
-	fakeWorkerBinaryErr  error
+	fakeWorkerBinaryPath = &testHook[string]{}
+	fakeWorkerBinaryErr  = &testHook[error]{}
 )
 
 const (
@@ -219,28 +223,28 @@ func fakeWorkerBinary(t *testing.T) string {
 	fakeWorkerBinaryOnce.Do(func() {
 		root, err := workerRepoRoot()
 		if err != nil {
-			fakeWorkerBinaryErr = err
+			fakeWorkerBinaryErr.set(err)
 			return
 		}
 		buildDir, err := os.MkdirTemp("", "gc-fake-worker-*")
 		if err != nil {
-			fakeWorkerBinaryErr = err
+			fakeWorkerBinaryErr.set(err)
 			return
 		}
-		fakeWorkerBinaryPath = filepath.Join(buildDir, "fake-worker")
-		cmd := exec.Command("go", "build", "-o", fakeWorkerBinaryPath, "./internal/worker/fakecmd")
+		fakeWorkerBinaryPath.set(filepath.Join(buildDir, "fake-worker"))
+		cmd := exec.Command("go", "build", "-o", fakeWorkerBinaryPath.v, "./internal/worker/fakecmd")
 		cmd.Dir = root
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			fakeWorkerBinaryErr = fmt.Errorf("build fake worker: %w: %s", err, strings.TrimSpace(stderr.String()))
+			fakeWorkerBinaryErr.set(fmt.Errorf("build fake worker: %w: %s", err, strings.TrimSpace(stderr.String())))
 		}
 	})
 
-	if fakeWorkerBinaryErr != nil {
-		t.Fatal(fakeWorkerBinaryErr)
+	if fakeWorkerBinaryErr.v != nil {
+		t.Fatal(fakeWorkerBinaryErr.v)
 	}
-	return fakeWorkerBinaryPath
+	return fakeWorkerBinaryPath.v
 }
 
 func workerRepoRoot() (string, error) {

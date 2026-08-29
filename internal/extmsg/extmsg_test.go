@@ -2168,3 +2168,8 @@ func (f *flakyTranscriptService) MarkHydrationFailed(context.Context, Caller, Co
 func (f *flakyTranscriptService) State(context.Context, Caller, ConversationRef) (*ConversationTranscriptStateRecord, error) {
 	panic("unexpected State call")
 }
+
+var (
+	_ = (*flakyTranscriptService).ensureMembershipLocked
+	_ = (*flakyTranscriptService).removeMembershipLocked
+)

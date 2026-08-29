@@ -241,7 +241,8 @@ func TestLifecycleCoordination_StartOrder(t *testing.T) {
 	}
 
 	// All subsequent ops must be init.
-	for i := 1; i < len(ops); i++ {
+	opCount := len(ops)
+	for i := 1; i < opCount; i++ {
 		if !strings.HasPrefix(ops[i], "init ") {
 			t.Fatalf("op[%d] should be init, got: %s", i, ops[i])
 		}

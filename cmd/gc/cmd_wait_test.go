@@ -48,12 +48,12 @@ func (s *waitGetSpyStore) Get(id string) (beads.Bead, error) {
 
 var (
 	waitTestRealBDPathOnce sync.Once
-	waitTestRealBDCached   string
-	waitTestRealBDErr      error
+	waitTestRealBDCached   = newHook("")
+	waitTestRealBDErr      = newHook[error](nil)
 
 	managedBdWaitTemplateOnce sync.Once
-	managedBdWaitTemplatePath string
-	managedBdWaitTemplateErr  error
+	managedBdWaitTemplatePath = newHook("")
+	managedBdWaitTemplateErr  = newHook[error](nil)
 )
 
 func waitTestEnv(overrides map[string]string) []string {
@@ -86,21 +86,21 @@ func waitTestRealBDPath(t *testing.T) string {
 	waitTestRealBDPathOnce.Do(func() {
 		candidate, err := findPreferredBinary("bd")
 		if err != nil {
-			waitTestRealBDErr = errors.New("bd with init not installed")
+			waitTestRealBDErr.set(errors.New("bd with init not installed"))
 			return
 		}
 		cmd := exec.Command(candidate, "init", "--help")
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), `unknown subcommand "init"`) {
-			waitTestRealBDCached = candidate
+			waitTestRealBDCached.set(candidate)
 			return
 		}
-		waitTestRealBDErr = errors.New("bd with init not installed")
+		waitTestRealBDErr.set(errors.New("bd with init not installed"))
 	})
-	if waitTestRealBDErr != nil {
+	if waitTestRealBDErr.v != nil {
 		t.Skip(waitTestRealBDErr.Error())
 	}
-	return waitTestRealBDCached
+	return waitTestRealBDCached.v
 }
 
 func writeWaitTestDoltIdentity(homeDir string) error {
@@ -142,26 +142,26 @@ func managedBdWaitTestTemplate(t *testing.T, bdPath, doltPath string) string {
 	managedBdWaitTemplateOnce.Do(func() {
 		cityPath, err := os.MkdirTemp("/tmp", "gc-bd-template-city-")
 		if err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("MkdirTemp(template city): %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("MkdirTemp(template city): %w", err))
 			return
 		}
 		rigPath, err := writeManagedBdWaitTestCityScaffold(cityPath)
 		if err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("write template scaffold: %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("write template scaffold: %w", err))
 			return
 		}
 		if err := MaterializeBuiltinPacks(cityPath); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("MaterializeBuiltinPacks(template): %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("MaterializeBuiltinPacks(template): %w", err))
 			return
 		}
 		script := gcBeadsBdScriptPath(cityPath)
 		homeDir, err := os.MkdirTemp("/tmp", "gc-bd-template-home-")
 		if err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("MkdirTemp(template home): %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("MkdirTemp(template home): %w", err))
 			return
 		}
 		if err := writeWaitTestDoltIdentity(homeDir); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("write template dolt identity: %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("write template dolt identity: %w", err))
 			return
 		}
 		env := waitTestEnv(map[string]string{
@@ -184,43 +184,43 @@ func managedBdWaitTestTemplate(t *testing.T, bdPath, doltPath string) string {
 			return nil
 		}
 		if err := runScript("start"); err != nil {
-			managedBdWaitTemplateErr = err
+			managedBdWaitTemplateErr.set(err)
 			return
 		}
 		if err := runScript("init", cityPath, "gc", "hq"); err != nil {
-			managedBdWaitTemplateErr = err
+			managedBdWaitTemplateErr.set(err)
 			return
 		}
 		if err := runScript("init", rigPath, "fe", "fe"); err != nil {
-			managedBdWaitTemplateErr = err
+			managedBdWaitTemplateErr.set(err)
 			return
 		}
 		stopCmd := exec.Command(script, "stop")
 		stopCmd.Env = env
 		if out, err := stopCmd.CombinedOutput(); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("stop template city: %w\n%s", err, out)
+			managedBdWaitTemplateErr.set(fmt.Errorf("stop template city: %w\n%s", err, out))
 			return
 		}
 		if err := clearManagedDoltRuntimeState(cityPath); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("clear published dolt runtime state: %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("clear published dolt runtime state: %w", err))
 			return
 		}
 		if err := removeDoltRuntimeStateFile(providerManagedDoltStatePath(cityPath)); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("remove provider dolt runtime state: %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("remove provider dolt runtime state: %w", err))
 			return
 		}
 		if err := os.RemoveAll(filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt")); err != nil {
-			managedBdWaitTemplateErr = fmt.Errorf("remove template runtime pack state: %w", err)
+			managedBdWaitTemplateErr.set(fmt.Errorf("remove template runtime pack state: %w", err))
 			return
 		}
 		removeDoltPortFile(cityPath)
 		removeDoltPortFile(rigPath)
-		managedBdWaitTemplatePath = cityPath
+		managedBdWaitTemplatePath.set(cityPath)
 	})
-	if managedBdWaitTemplateErr != nil {
-		t.Fatal(managedBdWaitTemplateErr)
+	if managedBdWaitTemplateErr.v != nil {
+		t.Fatal(managedBdWaitTemplateErr.v)
 	}
-	return managedBdWaitTemplatePath
+	return managedBdWaitTemplatePath.v
 }
 
 func (s waitErrorStore) ListByLabel(label string, limit int, _ ...beads.QueryOpt) ([]beads.Bead, error) {

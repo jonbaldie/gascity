@@ -1143,7 +1143,9 @@ func contains(s, substr string) bool {
 }
 
 func searchString(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
+	sLen := len(s)
+	subLen := len(substr)
+	for i := 0; i <= sLen-subLen; i++ {
 		if s[i:i+len(substr)] == substr {
 			return true
 		}

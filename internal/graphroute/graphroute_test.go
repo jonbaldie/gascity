@@ -107,7 +107,8 @@ func TestApplyGraphRouting_LegacyStampsRoutedTo(t *testing.T) {
 	if got := r.Steps[0].Metadata["gc.routed_to"]; got != "" {
 		t.Errorf("root gc.routed_to = %q, want empty (root carries routing via InstantiateSlingFormula, not graphroute)", got)
 	}
-	for i := 1; i < len(r.Steps); i++ {
+	stepCount := len(r.Steps)
+	for i := 1; i < stepCount; i++ {
 		if got := r.Steps[i].Metadata["gc.routed_to"]; got != "worker" {
 			t.Errorf("step %d (%s) gc.routed_to = %q, want worker", i, r.Steps[i].ID, got)
 		}

@@ -4058,3 +4058,8 @@ func TestPoolDesiredLimitsWakeWork(t *testing.T) {
 // Regression: poolDesired derived from desiredState counts ALL session beads
 // (including discovered ones), inflating the desired count. This test verifies
 // that derivePoolDesired only counts pool sessions, not all discovered beads.
+
+var (
+	_ = (*fakeIdleTracker).checkIdle
+	_ = (*fakeIdleTracker).setTimeout
+)

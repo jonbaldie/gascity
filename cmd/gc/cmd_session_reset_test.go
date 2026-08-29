@@ -91,7 +91,10 @@ func TestCmdSessionReset_RequestsFreshRestartWithController(t *testing.T) {
 
 	gotCommands := make([]string, 0, 3)
 	deadline := time.After(2 * time.Second)
-	for len(gotCommands) < 3 {
+	for {
+		if len(gotCommands) >= 3 {
+			break
+		}
 		select {
 		case err := <-errCh:
 			if err != nil {

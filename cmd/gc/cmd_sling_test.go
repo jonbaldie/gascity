@@ -228,12 +228,12 @@ func testOpts(a config.Agent, beadOrFormula string) slingOpts {
 // is automatically populated with common test formulas.
 func testDeps(cfg *config.City, sp runtime.Provider, runner SlingRunner) (slingDeps, *bytes.Buffer, *bytes.Buffer) {
 	if cfg != nil && len(cfg.FormulaLayers.City) == 0 {
-		cfg.FormulaLayers.City = []string{sharedTestFormulaDir}
+		cfg.FormulaLayers.City = []string{sharedTestFormulaDir.v}
 	}
 	var stdout, stderr bytes.Buffer
 	return slingDeps{
 		CityName: "test-city",
-		CityPath: sharedTestCityDir,
+		CityPath: sharedTestCityDir.v,
 		Cfg:      cfg,
 		SP:       sp,
 		Runner:   runner,
@@ -277,11 +277,11 @@ func assertStoreRoutedTo(t *testing.T, store beads.Store, beadID, want string) {
 	}
 }
 
-// sharedTestFormulaDir is a package-level temp directory containing minimal
+// sharedTestFormulaDir.v is a package-level temp directory containing minimal
 // formula TOML files for all formula names commonly used in sling tests.
 var (
-	sharedTestFormulaDir string
-	sharedTestCityDir    string
+	sharedTestFormulaDir = newHook("")
+	sharedTestCityDir    = newHook("")
 )
 
 func init() {
@@ -299,13 +299,13 @@ func init() {
 		content := fmt.Sprintf("formula = %q\nversion = 1\n\n[[steps]]\nid = \"work\"\ntitle = \"Work\"\n", name)
 		_ = os.WriteFile(filepath.Join(dir, name+".formula.toml"), []byte(content), 0o644)
 	}
-	sharedTestFormulaDir = dir
+	sharedTestFormulaDir.set(dir)
 
 	cityDir, err := os.MkdirTemp("", "gc-sling-test-city-*")
 	if err != nil {
 		panic(err)
 	}
-	sharedTestCityDir = cityDir
+	sharedTestCityDir.set(cityDir)
 }
 
 func testFormulaDir(t *testing.T) string {
@@ -2444,7 +2444,10 @@ func TestOnFormulaCopiesSourcePriorityToCreatedBeads(t *testing.T) {
 	queue := []string{rootID}
 	seenIDs := map[string]struct{}{rootID: {}}
 	seenDescendants := false
-	for len(queue) > 0 {
+	for {
+		if len(queue) == 0 {
+			break
+		}
 		parentID := queue[0]
 		queue = queue[1:]
 

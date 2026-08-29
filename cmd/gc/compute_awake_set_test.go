@@ -7,7 +7,9 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 )
 
-var now = time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
+func awakeNow() time.Time {
+	return time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
+}
 
 func assertAwake(t *testing.T, result map[string]AwakeDecision, sessionName string) {
 	t.Helper()
@@ -53,7 +55,7 @@ func TestNamedAlways_AsleepWakes(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "deacon"}},
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep", NamedIdentity: "deacon"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAwake(t, result, "deacon")
 }
@@ -70,7 +72,7 @@ func TestNamedAlways_DrainedCompatibilityStateStillWakes(t *testing.T) {
 			NamedIdentity: "deacon",
 			Drained:       true,
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAwake(t, result, "deacon")
 	assertReason(t, result, "deacon", "named-always")
@@ -82,7 +84,7 @@ func TestNamedAlways_ActiveStaysAwake(t *testing.T) {
 		NamedSessions:   []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:    []AwakeSessionBead{{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "active", NamedIdentity: "deacon"}},
 		RunningSessions: map[string]bool{"deacon": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "deacon")
 }
@@ -92,7 +94,7 @@ func TestNamedAlways_NoBead(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "deacon"}},
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	if len(result) != 0 {
 		t.Errorf("expected empty result (no beads), got %d", len(result))
@@ -105,9 +107,9 @@ func TestNamedAlways_Quarantined(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads: []AwakeSessionBead{{
 			ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep",
-			NamedIdentity: "deacon", QuarantinedUntil: now.Add(5 * time.Minute),
+			NamedIdentity: "deacon", QuarantinedUntil: awakeNow().Add(5 * time.Minute),
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAsleep(t, result, "deacon")
 }
@@ -117,7 +119,7 @@ func TestNamedAlways_TemplateRemoved(t *testing.T) {
 		Agents:        []AwakeAgent{},
 		NamedSessions: []AwakeNamedSession{},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep", NamedIdentity: "deacon"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "deacon")
 }
@@ -127,7 +129,7 @@ func TestNamedAlways_AgentSuspended(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "deacon", Suspended: true}},
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep", NamedIdentity: "deacon"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "deacon")
 }
@@ -137,7 +139,7 @@ func TestNamedAlways_AgentSuspended_NoBead(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "deacon", Suspended: true}},
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	if len(result) != 0 {
 		t.Errorf("expected empty result for suspended agent with no bead, got %d", len(result))
@@ -149,7 +151,7 @@ func TestNamedAlways_AgentNotSuspended(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "deacon", Suspended: false}},
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep", NamedIdentity: "deacon"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAwake(t, result, "deacon")
 	assertReason(t, result, "deacon", "named-always")
@@ -164,7 +166,7 @@ func TestNamedOnDemand_NoWork(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "hello-world/refinery"}},
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -175,7 +177,7 @@ func TestNamedOnDemand_ExactNamedIdentityAssigneeWakes(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAwake(t, result, "hello-world--refinery")
 	assertReason(t, result, "hello-world--refinery", "assigned-work")
@@ -193,7 +195,7 @@ func TestNamedOnDemand_PendingCreateWakesWithoutDemand(t *testing.T) {
 			PendingCreate: true,
 			NamedIdentity: "hello-world/refinery",
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAwake(t, result, "hello-world--refinery")
 	assertReason(t, result, "hello-world--refinery", "pending-create")
@@ -208,7 +210,7 @@ func TestNamedOnDemand_WorkDone_StaysAwakeUntilIdle(t *testing.T) {
 		NamedSessions:   []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:    []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "active", NamedIdentity: "hello-world/refinery"}},
 		RunningSessions: map[string]bool{"hello-world--refinery": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "hello-world--refinery")
 	if d := result["hello-world--refinery"]; d.Reason != "on-demand:running" {
@@ -223,10 +225,10 @@ func TestNamedOnDemand_WorkDone_DrainsAfterDefaultIdle(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads: []AwakeSessionBead{{
 			ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery",
-			State: "active", NamedIdentity: "hello-world/refinery", IdleSince: now.Add(-6 * time.Minute),
+			State: "active", NamedIdentity: "hello-world/refinery", IdleSince: awakeNow().Add(-6 * time.Minute),
 		}},
 		RunningSessions: map[string]bool{"hello-world--refinery": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -238,7 +240,7 @@ func TestNamedOnDemand_Attached_StaysAwake(t *testing.T) {
 		SessionBeads:     []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "active", NamedIdentity: "hello-world/refinery"}},
 		RunningSessions:  map[string]bool{"hello-world--refinery": true},
 		AttachedSessions: map[string]bool{"hello-world--refinery": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "hello-world--refinery")
 }
@@ -250,7 +252,7 @@ func TestNamedOnDemand_ScaleCheckDoesNotWake(t *testing.T) {
 		NamedSessions:    []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:     []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		ScaleCheckCounts: map[string]int{"hello-world/refinery": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -262,7 +264,7 @@ func TestNamedOnDemand_ScaleCheckZeroStaysAsleep(t *testing.T) {
 		NamedSessions:    []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:     []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		ScaleCheckCounts: map[string]int{"hello-world/refinery": 0},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -273,7 +275,7 @@ func TestNamedOnDemand_AgentSuspended_WithWork(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -286,7 +288,7 @@ func TestScaled_NoDemand_NoBeads(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:           []AwakeAgent{{QualifiedName: "hello-world/polecat"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	if len(result) != 0 {
 		t.Errorf("expected no decisions, got %d", len(result))
@@ -297,7 +299,7 @@ func TestScaled_Demand1_NoBeads(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:           []AwakeAgent{{QualifiedName: "hello-world/polecat"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	if len(result) != 0 {
 		t.Errorf("expected no decisions (no beads yet), got %d", len(result))
@@ -313,7 +315,7 @@ func TestScaled_Demand2_OneActive(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 2},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertAsleep(t, result, "polecat-mc-2") // asleep ephemerals not reused
@@ -328,7 +330,7 @@ func TestScaled_Demand1_TwoActive(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true, "polecat-mc-2": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	awake := 0
 	for _, d := range result {
@@ -349,7 +351,7 @@ func TestScaled_Demand0_OneActive(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -361,7 +363,7 @@ func TestScaled_CreatingBead(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "creating"},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 }
@@ -373,7 +375,7 @@ func TestScaled_AsleepEphemeral_NotReused(t *testing.T) {
 			{ID: "mc-old", SessionName: "polecat-mc-old", Template: "hello-world/polecat", State: "asleep"},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-old")
 }
@@ -388,7 +390,7 @@ func TestScaled_MultipleCapped(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 2},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true, "polecat-mc-2": true, "polecat-mc-3": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	awake := 0
 	for _, d := range result {
@@ -409,7 +411,7 @@ func TestManual_ImplicitAgent(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:       []AwakeAgent{{QualifiedName: "gascity/claude"}},
 		SessionBeads: []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "creating", ManualSession: true}},
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -418,7 +420,7 @@ func TestManual_ExplicitAgent(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:       []AwakeAgent{{QualifiedName: "hello-world/polecat"}},
 		SessionBeads: []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "hello-world/polecat", State: "creating", ManualSession: true}},
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -429,7 +431,7 @@ func TestManual_NoDemand_StaysAwake(t *testing.T) {
 		SessionBeads:     []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active", ManualSession: true}},
 		ScaleCheckCounts: map[string]int{"gascity/claude": 0},
 		RunningSessions:  map[string]bool{"s-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -438,7 +440,7 @@ func TestManual_Closed(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:       []AwakeAgent{{QualifiedName: "gascity/claude"}},
 		SessionBeads: []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "closed", ManualSession: true}},
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAsleep(t, result, "s-mc-1")
 }
@@ -449,7 +451,7 @@ func TestManual_PendingInteraction(t *testing.T) {
 		SessionBeads:    []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active", ManualSession: true}},
 		RunningSessions: map[string]bool{"s-mc-1": true},
 		PendingSessions: map[string]bool{"s-mc-1": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -465,7 +467,7 @@ func TestDrained_NotWokenByDemand(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", Drained: true},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -477,7 +479,7 @@ func TestDrained_WokenByAttach(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", Drained: true},
 		},
 		AttachedSessions: map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 }
@@ -489,7 +491,7 @@ func TestDrained_WokenByPending(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", Drained: true},
 		},
 		PendingSessions: map[string]bool{"polecat-mc-1": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 }
@@ -498,7 +500,7 @@ func TestDrained_ManualNotWoken(t *testing.T) {
 	result := ComputeAwakeSet(AwakeInput{
 		Agents:       []AwakeAgent{{QualifiedName: "gascity/claude"}},
 		SessionBeads: []AwakeSessionBead{{ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "asleep", ManualSession: true, Drained: true}},
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAsleep(t, result, "s-mc-1")
 }
@@ -510,7 +512,7 @@ func TestDrained_WithAssignedWork_Wakes(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", Drained: true},
 		},
 		WorkBeads: []AwakeWorkBead{{ID: "hw-1", Assignee: "mc-1", Status: "in_progress"}},
-		Now:       now,
+		Now:       awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertReason(t, result, "polecat-mc-1", "assigned-work")
@@ -522,7 +524,7 @@ func TestDrained_PinnedStaysAsleepUntilUndrained(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", Drained: true, Pinned: true},
 		},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -537,11 +539,11 @@ func TestHeld_SuppressesEverything(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads: []AwakeSessionBead{{
 			ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "active",
-			NamedIdentity: "deacon", HeldUntil: now.Add(10 * time.Minute),
+			NamedIdentity: "deacon", HeldUntil: awakeNow().Add(10 * time.Minute),
 		}},
 		RunningSessions:  map[string]bool{"deacon": true},
 		AttachedSessions: map[string]bool{"deacon": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "deacon")
 	assertReason(t, result, "deacon", "held")
@@ -553,9 +555,9 @@ func TestHeld_Expired_Wakes(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "deacon", Template: "deacon", Mode: "always"}},
 		SessionBeads: []AwakeSessionBead{{
 			ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep",
-			NamedIdentity: "deacon", HeldUntil: now.Add(-1 * time.Minute),
+			NamedIdentity: "deacon", HeldUntil: awakeNow().Add(-1 * time.Minute),
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAwake(t, result, "deacon")
 }
@@ -573,7 +575,7 @@ func TestWaitHold_SuppressesAttachAndPending(t *testing.T) {
 		}},
 		AttachedSessions: map[string]bool{"s-mc-1": true},
 		PendingSessions:  map[string]bool{"s-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "s-mc-1")
 }
@@ -586,7 +588,7 @@ func TestWaitHold_SuppressesNamedAlwaysDemand(t *testing.T) {
 			ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep",
 			NamedIdentity: "deacon", WaitHold: true,
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAsleep(t, result, "deacon")
 }
@@ -602,7 +604,7 @@ func TestWaitHold_SuppressesAssignedWorkDemand(t *testing.T) {
 			ID: "hw-1", Assignee: "mc-p1", Status: "in_progress",
 		}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-p1")
 }
@@ -614,7 +616,7 @@ func TestWaitHold_PendingCreateStillWakes(t *testing.T) {
 			ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "creating",
 			PendingCreate: true, WaitHold: true,
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertReason(t, result, "polecat-mc-1", "pending-create")
@@ -627,7 +629,7 @@ func TestWaitHold_PendingCreateStillWakesWithManualDemand(t *testing.T) {
 			ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "creating",
 			PendingCreate: true, ManualSession: true, WaitHold: true,
 		}},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 	assertReason(t, result, "s-mc-1", "manual")
@@ -641,7 +643,7 @@ func TestReadyWait_Wakes(t *testing.T) {
 			WaitHold: true,
 		}},
 		ReadyWaitSet: map[string]bool{"mc-1": true},
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 	assertReason(t, result, "s-mc-1", "wait-ready")
@@ -655,7 +657,7 @@ func TestReadyWait_NotReady_StaysAsleep(t *testing.T) {
 			WaitHold: true,
 		}},
 		ReadyWaitSet: map[string]bool{}, // not ready
-		Now:          now,
+		Now:          awakeNow(),
 	})
 	assertAsleep(t, result, "s-mc-1")
 }
@@ -671,7 +673,7 @@ func TestDependencyOnly_NotWokenByDemand(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "asleep", DependencyOnly: true},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -692,7 +694,7 @@ func TestDependency_DepRunning(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		RunningSessions:  map[string]bool{"hello-world--witness": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-p")
 }
@@ -712,7 +714,7 @@ func TestDependency_DepNotRunning_StillDesired(t *testing.T) {
 			{ID: "mc-p", SessionName: "polecat-mc-p", Template: "hello-world/polecat", State: "creating"},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-p")
 }
@@ -727,12 +729,12 @@ func TestIdleSleep_ManualSession_Sleeps(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active",
-				ManualSession: true, IdleSince: now.Add(-20 * time.Minute),
+				ManualSession: true, IdleSince: awakeNow().Add(-20 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"s-mc-1": true},
 		ChatIdleTimeout: 15 * time.Minute,
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "s-mc-1")
 }
@@ -743,12 +745,12 @@ func TestIdleSleep_ManualSession_NotLongEnough(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active",
-				ManualSession: true, IdleSince: now.Add(-5 * time.Minute),
+				ManualSession: true, IdleSince: awakeNow().Add(-5 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"s-mc-1": true},
 		ChatIdleTimeout: 15 * time.Minute,
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -759,13 +761,13 @@ func TestIdleSleep_ManualSession_Attached_NeverSleeps(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active",
-				ManualSession: true, IdleSince: now.Add(-1 * time.Hour),
+				ManualSession: true, IdleSince: awakeNow().Add(-1 * time.Hour),
 			},
 		},
 		RunningSessions:  map[string]bool{"s-mc-1": true},
 		AttachedSessions: map[string]bool{"s-mc-1": true},
 		ChatIdleTimeout:  15 * time.Minute,
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -776,12 +778,12 @@ func TestIdleSleep_Disabled_NeverSleeps(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "s-mc-1", Template: "gascity/claude", State: "active",
-				ManualSession: true, IdleSince: now.Add(-24 * time.Hour),
+				ManualSession: true, IdleSince: awakeNow().Add(-24 * time.Hour),
 			},
 		},
 		RunningSessions: map[string]bool{"s-mc-1": true},
 		ChatIdleTimeout: 0,
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -792,12 +794,12 @@ func TestIdleSleep_AgentSleepAfterIdle(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "active",
-				IdleSince: now.Add(-3 * time.Hour),
+				IdleSince: awakeNow().Add(-3 * time.Hour),
 			},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -808,13 +810,13 @@ func TestIdleSleep_PendingInteractionSuppressesAgentSleepAfterIdle(t *testing.T)
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "active",
-				IdleSince: now.Add(-3 * time.Hour),
+				IdleSince: awakeNow().Add(-3 * time.Hour),
 			},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
 		PendingSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertReason(t, result, "polecat-mc-1", "pending")
@@ -826,12 +828,12 @@ func TestIdleSleep_AgentNotIdleEnough(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "active",
-				IdleSince: now.Add(-30 * time.Minute),
+				IdleSince: awakeNow().Add(-30 * time.Minute),
 			},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 }
@@ -843,12 +845,12 @@ func TestIdleSleep_OnDemandNamed(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "active",
-				NamedIdentity: "hello-world/refinery", IdleSince: now.Add(-1 * time.Hour),
+				NamedIdentity: "hello-world/refinery", IdleSince: awakeNow().Add(-1 * time.Hour),
 			},
 		},
 		WorkBeads:       []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
 		RunningSessions: map[string]bool{"hello-world--refinery": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -864,7 +866,7 @@ func TestRegression_PoolManagedCreatingBead(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "creating"},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 }
@@ -877,7 +879,7 @@ func TestRegression_ManualSessionNotDrained(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"gascity/claude": 0},
 		RunningSessions:  map[string]bool{"s-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "s-mc-1")
 }
@@ -888,7 +890,7 @@ func TestRegression_OnDemandRefineryExactNamedIdentityAssigneeWakes(t *testing.T
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAwake(t, result, "hello-world--refinery")
 }
@@ -902,7 +904,7 @@ func TestRegression_PolecatWithInProgressWork_StaysAwake(t *testing.T) {
 		WorkBeads:        []AwakeWorkBead{{ID: "hw-1", Assignee: "mc-p1", Status: "in_progress"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-p1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-p1")
 }
@@ -916,7 +918,7 @@ func TestRegression_SessionWithOpenWorkByBeadID_StaysAwake(t *testing.T) {
 		WorkBeads:        []AwakeWorkBead{{ID: "hw-1", Assignee: "mc-p1", Status: "open"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-p1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-p1")
 }
@@ -930,7 +932,7 @@ func TestRegression_SessionWithWorkByAlias_DoesNotWake(t *testing.T) {
 		WorkBeads:        []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/polecat", Status: "in_progress"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-p1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-p1")
 }
@@ -952,7 +954,7 @@ func TestRegression_AsleepEphemeralWithAssignedWork_WakesViaAssignedWork(t *test
 		},
 		WorkBeads:        []AwakeWorkBead{{ID: "hw-8lb", Assignee: "mc-sctve", Status: "in_progress"}},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-sctve")
 	if result["polecat-mc-sctve"].Reason != "assigned-work" {
@@ -976,7 +978,7 @@ func TestWorkSet_WakesOneSession_WhenScaleCheckZero(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true, "polecat-mc-2": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	awake := 0
 	for _, d := range result {
@@ -998,7 +1000,7 @@ func TestWorkSet_ReasonIsWorkQuery(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertReason(t, result, "polecat-mc-1", "work-query")
@@ -1016,7 +1018,7 @@ func TestWorkSet_NoOpWhenScaleCheckCovers(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true, "polecat-mc-2": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	awake := 0
 	for _, d := range result {
@@ -1041,7 +1043,7 @@ func TestWorkSet_SkipsDependencyOnly(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1054,7 +1056,7 @@ func TestWorkSet_SkipsDrained(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1068,7 +1070,7 @@ func TestWorkSet_SkipsSuspendedAgent(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": true},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1079,7 +1081,7 @@ func TestWorkSet_DoesNotWakeNamedSessionFromTemplateKey(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/worker", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/worker", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkSet:       map[string]bool{"hello-world/worker": true},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "hello-world--refinery")
 }
@@ -1090,7 +1092,7 @@ func TestWorkSet_DoesNotWakeRigScopedNamedSessionFromQualifiedTemplateKey(t *tes
 		NamedSessions: []AwakeNamedSession{{Identity: "rig-a/refinery", Template: "rig-a/worker", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "gc-test--rig-a--refinery", Template: "rig-a/worker", State: "asleep", NamedIdentity: "rig-a/refinery"}},
 		WorkSet:       map[string]bool{"rig-a/worker": true},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "gc-test--rig-a--refinery")
 }
@@ -1105,7 +1107,7 @@ func TestWorkSet_SkipsOrdinarySiblingForNamedTemplate(t *testing.T) {
 		},
 		WorkSet:         map[string]bool{"hello-world/worker": true},
 		RunningSessions: map[string]bool{"worker-pool-1": true, "hello-world--refinery": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "worker-pool-1")
 	assertAwake(t, result, "hello-world--refinery")
@@ -1122,7 +1124,7 @@ func TestScaleCheck_WakesOrdinarySiblingForNamedTemplate(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/worker": 1},
 		RunningSessions:  map[string]bool{"worker-pool-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "worker-pool-1")
 	assertReason(t, result, "worker-pool-1", "scaled:demand")
@@ -1139,7 +1141,7 @@ func TestScaleCheck_WakesOrdinarySiblingForRigScopedNamedTemplate(t *testing.T) 
 		},
 		ScaleCheckCounts: map[string]int{"rig-a/worker": 1},
 		RunningSessions:  map[string]bool{"worker-pool-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAwake(t, result, "worker-pool-1")
 	assertReason(t, result, "worker-pool-1", "scaled:demand")
@@ -1154,7 +1156,7 @@ func TestWorkSet_FallsBackToCreating(t *testing.T) {
 			{ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "creating"},
 		},
 		WorkSet: map[string]bool{"hello-world/polecat": true},
-		Now:     now,
+		Now:     awakeNow(),
 	})
 	assertAwake(t, result, "polecat-mc-1")
 	assertReason(t, result, "polecat-mc-1", "work-query")
@@ -1169,7 +1171,7 @@ func TestWorkSet_FalseValue_NoEffect(t *testing.T) {
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		WorkSet:          map[string]bool{"hello-world/polecat": false},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1182,7 +1184,7 @@ func TestWorkSet_NilMap_NoEffect(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1195,12 +1197,12 @@ func TestWorkSet_SuppressedByHeldUntil(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "polecat-mc-1", Template: "hello-world/polecat", State: "active",
-				HeldUntil: now.Add(5 * time.Minute),
+				HeldUntil: awakeNow().Add(5 * time.Minute),
 			},
 		},
 		WorkSet:         map[string]bool{"hello-world/polecat": true},
 		RunningSessions: map[string]bool{"polecat-mc-1": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }
@@ -1214,7 +1216,7 @@ func TestRegression_AsleepEphemeralWithoutWork_StaysAsleep(t *testing.T) {
 			{ID: "mc-old", SessionName: "polecat-mc-old", Template: "hello-world/polecat", State: "asleep"},
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 1},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-old")
 }
@@ -1231,7 +1233,7 @@ func TestOnDemand_RunningStaysAwake(t *testing.T) {
 			{ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "active", NamedIdentity: "gascity/quinn"},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "gascity--quinn")
 	if d := result["gascity--quinn"]; d.Reason != "on-demand:running" {
@@ -1248,7 +1250,7 @@ func TestOnDemand_AsleepNotForced(t *testing.T) {
 			{ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "asleep", NamedIdentity: "gascity/quinn"},
 		},
 		RunningSessions: map[string]bool{},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "gascity--quinn")
 }
@@ -1261,11 +1263,11 @@ func TestOnDemand_RunningDrainsAfterIdleTimeout(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "active", NamedIdentity: "gascity/quinn",
-				IdleSince: now.Add(-6 * time.Minute),
+				IdleSince: awakeNow().Add(-6 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "gascity--quinn")
 }
@@ -1278,11 +1280,11 @@ func TestOnDemand_DefaultIdleTimeoutDrains(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "active", NamedIdentity: "gascity/quinn",
-				IdleSince: now.Add(-6 * time.Minute),
+				IdleSince: awakeNow().Add(-6 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "gascity--quinn")
 }
@@ -1295,11 +1297,11 @@ func TestOnDemand_DefaultIdleTimeoutKeepsAlive(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "active", NamedIdentity: "gascity/quinn",
-				IdleSince: now.Add(-2 * time.Minute),
+				IdleSince: awakeNow().Add(-2 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "gascity--quinn")
 }
@@ -1321,7 +1323,7 @@ func TestOnDemand_IdleTimeoutSleepSuppressesStaleRunningOverride(t *testing.T) {
 			},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAsleep(t, result, "gascity--quinn")
 }
@@ -1334,11 +1336,11 @@ func TestOnDemand_RunningNotIdleYet(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "gascity--quinn", Template: "gascity/quinn", State: "active", NamedIdentity: "gascity/quinn",
-				IdleSince: now.Add(-2 * time.Minute),
+				IdleSince: awakeNow().Add(-2 * time.Minute),
 			},
 		},
 		RunningSessions: map[string]bool{"gascity--quinn": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "gascity--quinn")
 }
@@ -1350,11 +1352,11 @@ func TestAlwaysNamed_IgnoresIdleTimeout(t *testing.T) {
 		SessionBeads: []AwakeSessionBead{
 			{
 				ID: "mc-1", SessionName: "mayor", Template: "mayor", State: "active", NamedIdentity: "mayor",
-				IdleSince: now.Add(-10 * time.Second),
+				IdleSince: awakeNow().Add(-10 * time.Second),
 			},
 		},
 		RunningSessions: map[string]bool{"mayor": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "mayor")
 	assertReason(t, result, "mayor", "named-always")
@@ -1369,7 +1371,7 @@ func TestAlwaysNamed_NotAffectedByRunningOverride(t *testing.T) {
 			{ID: "mc-1", SessionName: "mayor", Template: "mayor", State: "active", NamedIdentity: "mayor"},
 		},
 		RunningSessions: map[string]bool{"mayor": true},
-		Now:             now,
+		Now:             awakeNow(),
 	})
 	assertAwake(t, result, "mayor")
 	if d := result["mayor"]; d.Reason != "named-always" {
@@ -1393,7 +1395,7 @@ func TestNamedAlways_Suspended_Sleeps(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "monorepo/witness", Suspended: true}},
 		NamedSessions: []AwakeNamedSession{{Identity: "monorepo/witness", Template: "witness", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "witness", Template: "monorepo/witness", State: "active", NamedIdentity: "monorepo/witness"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAsleep(t, result, "witness")
 }
@@ -1413,7 +1415,7 @@ func TestNamedAlways_CitySuspended_AllSleep(t *testing.T) {
 			{ID: "mc-1", SessionName: "witness", Template: "monorepo/witness", State: "active", NamedIdentity: "monorepo/witness"},
 			{ID: "mc-2", SessionName: "refinery", Template: "monorepo/refinery", State: "active", NamedIdentity: "monorepo/refinery"},
 		},
-		Now: now,
+		Now: awakeNow(),
 	})
 	assertAsleep(t, result, "witness")
 	assertAsleep(t, result, "refinery")
@@ -1425,7 +1427,7 @@ func TestNamedAlways_NotSuspended_StillWakes(t *testing.T) {
 		Agents:        []AwakeAgent{{QualifiedName: "monorepo/witness", Suspended: false}},
 		NamedSessions: []AwakeNamedSession{{Identity: "monorepo/witness", Template: "witness", Mode: "always"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "witness", Template: "monorepo/witness", State: "active", NamedIdentity: "monorepo/witness"}},
-		Now:           now,
+		Now:           awakeNow(),
 	})
 	assertAwake(t, result, "witness")
 	assertReason(t, result, "witness", "named-always")
@@ -1483,7 +1485,7 @@ func TestNamedAlways_SuspensionPropagation(t *testing.T) {
 				Agents:        []AwakeAgent{{QualifiedName: qn, Suspended: true}},
 				NamedSessions: []AwakeNamedSession{{Identity: qn, Template: qn, Mode: "always"}},
 				SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "witness", Template: qn, State: "active", NamedIdentity: qn}},
-				Now:           now,
+				Now:           awakeNow(),
 			})
 			assertAsleep(t, result, "witness")
 		})
@@ -1500,7 +1502,7 @@ func TestScaledPool_NotAffectedByRunningOverride(t *testing.T) {
 		},
 		ScaleCheckCounts: map[string]int{"hello-world/polecat": 0},
 		RunningSessions:  map[string]bool{"polecat-mc-1": true},
-		Now:              now,
+		Now:              awakeNow(),
 	})
 	assertAsleep(t, result, "polecat-mc-1")
 }

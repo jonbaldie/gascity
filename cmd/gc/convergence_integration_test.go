@@ -299,7 +299,8 @@ func TestConvergence_EnqueueTimeout(t *testing.T) {
 	cr, _ := setupConvergenceRuntime(t)
 
 	// Fill the channel to capacity.
-	for i := 0; i < cap(cr.convergenceReqCh); i++ {
+	chCap := cap(cr.convergenceReqCh)
+	for i := 0; i < chCap; i++ {
 		cr.convergenceReqCh <- convergenceRequest{
 			Command: "create",
 			replyCh: make(chan convergenceReply, 1),
@@ -330,7 +331,10 @@ func TestConvergence_EnqueueTimeout(t *testing.T) {
 	}
 
 	// Drain the channel.
-	for len(cr.convergenceReqCh) > 0 {
+	for {
+		if len(cr.convergenceReqCh) == 0 {
+			break
+		}
 		<-cr.convergenceReqCh
 	}
 }

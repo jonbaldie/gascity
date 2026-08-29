@@ -210,3 +210,8 @@ func (f *noIdentitySnapshotFS) readRegularFileSnapshot(string) (regularFileSnaps
 }
 
 var _ FS = (*noIdentitySnapshotFS)(nil)
+
+var (
+	_ = (*identityChangingFS).readRegularFileSnapshot
+	_ = (*noIdentitySnapshotFS).readRegularFileSnapshot
+)

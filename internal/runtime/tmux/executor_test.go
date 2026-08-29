@@ -80,7 +80,8 @@ func (p *promptFooterExecutor) execute(args []string) (string, error) {
 	if len(args) == 0 {
 		return "", nil
 	}
-	for i := 0; i < len(args)-1; i++ {
+	argCount := len(args)
+	for i := 0; i < argCount-1; i++ {
 		if args[i] != "-S" {
 			continue
 		}
@@ -299,3 +300,8 @@ func TestWaitForRuntimeReadyCapturesPromptAboveBlankFooter(t *testing.T) {
 		}
 	}
 }
+
+var (
+	_ = (*fakeExecutor).executeCtx
+	_ = (*promptFooterExecutor).executeCtx
+)

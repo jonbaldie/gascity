@@ -29,8 +29,17 @@ func newPostRequest(url string, body io.Reader) *http.Request {
 	return req
 }
 
+type fakeStateCity struct {
+	cityName    string
+	cityPath    string
+	startedAt   time.Time
+	quarantined map[string]bool
+	pokeCount   int
+}
+
 // fakeState implements State for testing.
 type fakeState struct {
+	fakeStateCity
 	cfg           *config.City
 	rawCfg        *config.City // optional: raw config for provenance detection
 	sp            *runtime.Fake
@@ -38,13 +47,8 @@ type fakeState struct {
 	cityBeadStore beads.Store   // city-level store for session beads
 	cityMailProv  mail.Provider // city-level mail provider (all mail is city-scoped)
 	eventProv     events.Provider
-	cityName      string
-	cityPath      string
-	startedAt     time.Time
-	quarantined   map[string]bool
 	autos         []orders.Order
 	services      workspacesvc.Registry
-	pokeCount     int
 	extmsgSvc     *extmsg.Services
 	adapterReg    *extmsg.AdapterRegistry
 }
@@ -53,7 +57,7 @@ func newFakeState(t *testing.T) *fakeState {
 	t.Helper()
 	store := beads.NewMemStore()
 	mp := beadmail.New(store)
-	return &fakeState{
+	s := &fakeState{
 		cfg: &config.City{
 			Workspace: config.Workspace{Name: "test-city"},
 			Agents: []config.Agent{
@@ -73,10 +77,11 @@ func newFakeState(t *testing.T) *fakeState {
 		stores:       map[string]beads.Store{"myrig": store},
 		cityMailProv: mp,
 		eventProv:    events.NewFake(),
-		cityName:     "test-city",
-		cityPath:     t.TempDir(),
-		startedAt:    time.Now(),
 	}
+	s.cityName = "test-city"
+	s.cityPath = t.TempDir()
+	s.startedAt = time.Now()
+	return s
 }
 
 func (f *fakeState) Config() *config.City                { return f.cfg }
@@ -420,3 +425,8 @@ func (f *fakeMutatorState) DeleteProviderPatch(name string) error {
 }
 
 func intPtr(n int) *int { return &n }
+
+func init() {
+	var f fakeState
+	_ = f.fakeStateCity
+}

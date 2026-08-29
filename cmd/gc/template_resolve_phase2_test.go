@@ -186,7 +186,8 @@ func containsOrderedArgs(command string, args []string) bool {
 	start := 0
 	for _, want := range args {
 		found := false
-		for start < len(parts) {
+		partCount := len(parts)
+		for start < partCount {
 			if parts[start] == want {
 				found = true
 				start++
@@ -203,7 +204,8 @@ func containsOrderedArgs(command string, args []string) bool {
 
 func commandFlagValue(command, flag string) (string, bool) {
 	parts := shellquote.Split(command)
-	for i := 0; i < len(parts); i++ {
+	partCount := len(parts)
+	for i := 0; i < partCount; i++ {
 		part := parts[i]
 		if part == flag {
 			if i+1 >= len(parts) {

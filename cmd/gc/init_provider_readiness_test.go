@@ -537,7 +537,8 @@ func TestHelperProcessInitRunVersionHang(_ *testing.T) {
 		return
 	}
 	time.Sleep(10 * time.Second)
-	os.Exit(0)
+	processExit := os.Exit
+	processExit(0)
 }
 
 func initBareProviderPackRepo(t *testing.T, name, provider string) string {

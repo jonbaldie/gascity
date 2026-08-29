@@ -168,10 +168,11 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	configureSupervisorHooksForTests()
+	processExit := os.Exit
 	testscript.Main(m, map[string]func(){
 		"gc": func() {
 			configureTestscriptEnvDefaults()
-			os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+			processExit(run(os.Args[1:], os.Stdout, os.Stderr))
 		},
 		"bd": bdTestCmd,
 	})

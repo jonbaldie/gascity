@@ -1482,7 +1482,8 @@ func formatRuntimeCalls(calls []runtime.Call) string {
 	if start > 0 {
 		lines = append(lines, fmt.Sprintf("... %d earlier calls omitted", start))
 	}
-	for i := start; i < len(calls); i++ {
+	callCount := len(calls)
+	for i := start; i < callCount; i++ {
 		call := calls[i]
 		detail := call.Method
 		if call.Name != "" {

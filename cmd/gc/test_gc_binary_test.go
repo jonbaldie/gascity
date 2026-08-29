@@ -11,8 +11,8 @@ import (
 
 var (
 	testGCBinaryOnce sync.Once
-	testGCBinaryPath string
-	testGCBinaryErr  error
+	testGCBinaryPath = newHook("")
+	testGCBinaryErr  = newHook[error](nil)
 )
 
 func currentGCBinaryForTests(t *testing.T) string {
@@ -20,26 +20,26 @@ func currentGCBinaryForTests(t *testing.T) string {
 	testGCBinaryOnce.Do(func() {
 		buildDir, err := os.MkdirTemp("", "gc-test-binary-")
 		if err != nil {
-			testGCBinaryErr = fmt.Errorf("mktemp gc binary dir: %w", err)
+			testGCBinaryErr.set(fmt.Errorf("mktemp gc binary dir: %w", err))
 			return
 		}
 		binPath := filepath.Join(buildDir, "gc")
 		wd, err := os.Getwd()
 		if err != nil {
-			testGCBinaryErr = fmt.Errorf("getwd: %w", err)
+			testGCBinaryErr.set(fmt.Errorf("getwd: %w", err))
 			return
 		}
 		cmd := exec.Command("go", "build", "-o", binPath, ".")
 		cmd.Dir = wd
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			testGCBinaryErr = fmt.Errorf("go build -o %s .: %w\n%s", binPath, err, string(out))
+			testGCBinaryErr.set(fmt.Errorf("go build -o %s .: %w\n%s", binPath, err, string(out)))
 			return
 		}
-		testGCBinaryPath = binPath
+		testGCBinaryPath.set(binPath)
 	})
-	if testGCBinaryErr != nil {
-		t.Fatal(testGCBinaryErr)
+	if testGCBinaryErr.v != nil {
+		t.Fatal(testGCBinaryErr.v)
 	}
-	return testGCBinaryPath
+	return testGCBinaryPath.v
 }

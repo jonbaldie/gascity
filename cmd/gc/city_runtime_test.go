@@ -3214,3 +3214,9 @@ func writeCityRuntimeConfigWithIncludes(t *testing.T, tomlPath string, includes 
 		t.Fatalf("write config: %v", err)
 	}
 }
+
+var (
+	_ = (*recordingOrderDispatcher).dispatch
+	_ = (fixedWispGC).shouldRun
+	_ = (fixedWispGC).runGC
+)

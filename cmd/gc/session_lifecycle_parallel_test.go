@@ -237,7 +237,10 @@ func (p *gatedStartProvider) waitForStarts(t *testing.T, n int) []string {
 	t.Helper()
 	var names []string
 	timeout := time.After(3 * time.Second)
-	for len(names) < n {
+	for {
+		if len(names) >= n {
+			break
+		}
 		select {
 		case name := <-p.startSignals:
 			names = append(names, name)
@@ -372,7 +375,10 @@ func (p *gatedStopProvider) waitForStops(t *testing.T, n int) []string {
 	t.Helper()
 	var names []string
 	timeout := time.After(3 * time.Second)
-	for len(names) < n {
+	for {
+		if len(names) >= n {
+			break
+		}
 		select {
 		case name := <-p.stopSignals:
 			names = append(names, name)
@@ -396,7 +402,10 @@ func (p *gatedStopProvider) waitForInterrupts(t *testing.T, n int) []string {
 	t.Helper()
 	var names []string
 	timeout := time.After(3 * time.Second)
-	for len(names) < n {
+	for {
+		if len(names) >= n {
+			break
+		}
 		select {
 		case name := <-p.interrupts:
 			names = append(names, name)

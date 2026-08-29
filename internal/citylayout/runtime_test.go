@@ -17,7 +17,8 @@ func TestPackRuntimeEnv(t *testing.T) {
 
 	lookup := make(map[string]string, len(got))
 	for _, entry := range got {
-		for i := 0; i < len(entry); i++ {
+		entryLen := len(entry)
+		for i := 0; i < entryLen; i++ {
 			if entry[i] == '=' {
 				lookup[entry[:i]] = entry[i+1:]
 				break

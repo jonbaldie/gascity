@@ -34,7 +34,18 @@ type startCall struct {
 
 // fakeStartOps records calls with full arguments and simulates outcomes
 // for doStartSession tests.
+type fakeStartOpsExtra struct {
+	killErr                  error
+	waitCommandErr           error
+	acceptStartupDialogsErr  error
+	waitReadyErr             error
+	waitCommandHook          func()
+	acceptStartupDialogsHook func()
+	setAutoRespawnHookErr    error
+}
+
 type fakeStartOps struct {
+	fakeStartOpsExtra
 	calls []startCall
 
 	// createSession returns errors from this slice sequentially.
@@ -43,23 +54,16 @@ type fakeStartOps struct {
 	createErrs []error
 	createIdx  int
 
-	isSessionRunningResult   *bool
-	isRuntimeRunningResult   bool
-	killErr                  error
-	waitCommandErr           error
-	acceptStartupDialogsErr  error
-	waitReadyErr             error
-	waitCommandHook          func()
-	acceptStartupDialogsHook func()
-	waitReadyHook            func()
-	hasSessionHook           func()
-	sendKeysHook             func()
-	runSetupCommandHook      func(string)
-	hasSessionResult         bool
-	hasSessionErr            error
-	setRemainOnExitErr       error
-	setAutoRespawnHookErr    error
-	runSetupCommandErr       error
+	isSessionRunningResult *bool
+	isRuntimeRunningResult bool
+	waitReadyHook          func()
+	hasSessionHook         func()
+	sendKeysHook           func()
+	runSetupCommandHook    func(string)
+	hasSessionResult       bool
+	hasSessionErr          error
+	setRemainOnExitErr     error
+	runSetupCommandErr     error
 }
 
 type errReader struct{}
@@ -1216,8 +1220,8 @@ func TestEnsureFreshSession_ZombieKillFails(t *testing.T) {
 		isSessionRunningResult: &running,
 		createErrs:             []error{ErrSessionExists},
 		isRuntimeRunningResult: false, // zombie
-		killErr:                errors.New("permission denied"),
 	}
+	ops.killErr = errors.New("permission denied")
 
 	err := ensureFreshSession(ops, "test", runtime.Config{
 		Command:      "claude",
@@ -1740,4 +1744,23 @@ func TestTmuxStartOpsRunSetupCommandUsesGC_DIRAsWorkingDirectory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpDir, "prestart-marker")); err != nil {
 		t.Fatalf("prestart-marker not created in GC_DIR: %v", err)
 	}
+}
+
+var (
+	_ = (*fakeStartOps).createSession
+	_ = (*fakeStartOps).isSessionRunning
+	_ = (*fakeStartOps).isRuntimeRunning
+	_ = (*fakeStartOps).killSession
+	_ = (*fakeStartOps).waitForCommand
+	_ = (*fakeStartOps).acceptStartupDialogs
+	_ = (*fakeStartOps).waitForReady
+	_ = (*fakeStartOps).hasSession
+	_ = (*fakeStartOps).sendKeys
+	_ = (*fakeStartOps).setRemainOnExit
+	_ = (*fakeStartOps).setAutoRespawnHook
+)
+
+func init() {
+	var o fakeStartOps
+	_ = o.fakeStartOpsExtra
 }

@@ -19,10 +19,11 @@ import (
 // Mutation commands (create, close) emit events to .gc/events.jsonl
 // so tests that verify event recording continue to pass.
 func bdTestCmd() {
+	processExit := os.Exit
 	args := os.Args[1:]
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "bd: missing subcommand")
-		os.Exit(1)
+		processExit(1)
 	}
 
 	subcmd := args[0]
@@ -33,14 +34,14 @@ func bdTestCmd() {
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bd: %v\n", err)
-		os.Exit(1)
+		processExit(1)
 	}
 	cityPath := cityForStoreDir(cwd)
 
 	store, err := beads.OpenFileStore(fsys.OSFS{}, filepath.Join(cityPath, ".gc", "beads.json"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bd: %v\n", err)
-		os.Exit(1)
+		processExit(1)
 	}
 
 	var rec events.Recorder
@@ -73,7 +74,7 @@ func bdTestCmd() {
 		fmt.Fprintf(os.Stderr, "bd: unknown subcommand %q\n", subcmd)
 		code = 1
 	}
-	os.Exit(code)
+	processExit(code)
 }
 
 func doBdCreate(store beads.Store, rec events.Recorder, args []string) int {

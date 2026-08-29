@@ -218,7 +218,10 @@ func TestControllerShutdown(t *testing.T) {
 func TestControllerSocketFallbackUsesShortPathForLongCityPath(t *testing.T) {
 	base := shortSocketTempDir(t, "gc-controller-long-")
 	cityPath := base
-	for len(filepath.Join(normalizePathForCompare(cityPath), ".gc", "controller.sock")) <= controllerSocketPathLimit {
+	for {
+		if len(filepath.Join(normalizePathForCompare(cityPath), ".gc", "controller.sock")) > controllerSocketPathLimit {
+			break
+		}
 		cityPath = filepath.Join(cityPath, "segment-1234567890")
 	}
 	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
