@@ -767,17 +767,6 @@ type cachedOnlyOrderHistoryStore struct {
 	includeClosedListCalls int
 }
 
-func (s *cachedOnlyOrderHistoryStore) CachedList(query beads.ListQuery) ([]beads.Bead, bool) {
-	return beads.ApplyListQuery(s.cached, query), s.cacheOK
-}
-
-func (s *cachedOnlyOrderHistoryStore) List(query beads.ListQuery) ([]beads.Bead, error) {
-	if query.IncludeClosed {
-		s.includeClosedListCalls++
-	}
-	return s.Store.List(query)
-}
-
 func TestHandleOrderCheckUsesCachedHistoryWhenAvailable(t *testing.T) {
 	fs := newFakeState(t)
 	run := beads.Bead{
