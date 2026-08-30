@@ -12,8 +12,9 @@ import (
 	"github.com/gastownhall/gascity/internal/fsys"
 )
 
-func TestResolveTemplateMCPIntegration(t *testing.T) {
-	cityPath := t.TempDir()
+func setupMCPIntegrationCity(t *testing.T) (cityPath string, cityCfg *config.City) {
+	t.Helper()
+	cityPath = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -22,32 +23,36 @@ name = "notes"
 command = "uvx"
 args = ["notes-mcp"]
 `)
+	cityCfg = &config.City{}
+	cityCfg.Workspace = config.Workspace{Provider: "gemini"}
+	cityCfg.Providers = map[string]config.ProviderSpec{"gemini": {Command: "echo", PromptMode: "none"}, "cursor": {Command: "echo", PromptMode: "none"}}
+	cityCfg.PackMCPDir = filepath.Join(cityPath, "mcp")
+	return cityPath, cityCfg
+}
 
-	cityCfg := func() *config.City {
-		cfg := &config.City{}
-		cfg.Workspace = config.Workspace{Provider: "gemini"}
-		cfg.Providers = map[string]config.ProviderSpec{"gemini": {Command: "echo", PromptMode: "none"}, "cursor": {Command: "echo", PromptMode: "none"}}
-		cfg.PackMCPDir = filepath.Join(cityPath, "mcp")
-		return cfg
-	}()
+func mcpIntegrationBuildParams(cityCfg *config.City, cityPath, sessionProvider string) *agentBuildParams {
+	return &agentBuildParams{
+		city:      cityCfg,
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &cityCfg.Workspace,
+		providers: cityCfg.Providers,
+		agentBuildState: agentBuildState{
+			lookPath:        stubLookPath,
+			beaconTime:      time.Unix(0, 0),
+			beadNames:       make(map[string]string),
+			sessionProvider: sessionProvider,
+		},
+		fs:     fsys.OSFS{},
+		rigs:   nil,
+		stderr: io.Discard,
+	}
+}
 
+func TestResolveTemplateMCPIntegration(t *testing.T) {
+	cityPath, cityCfg := setupMCPIntegrationCity(t)
 	buildParams := func(sessionProvider string) *agentBuildParams {
-		return &agentBuildParams{
-			city:      cityCfg,
-			cityName:  "city",
-			cityPath:  cityPath,
-			workspace: &cityCfg.Workspace,
-			providers: cityCfg.Providers,
-			agentBuildState: agentBuildState{
-				lookPath:        stubLookPath,
-				beaconTime:      time.Unix(0, 0),
-				beadNames:       make(map[string]string),
-				sessionProvider: sessionProvider,
-			},
-			fs:     fsys.OSFS{},
-			rigs:   nil,
-			stderr: io.Discard,
-		}
+		return mcpIntegrationBuildParams(cityCfg, cityPath, sessionProvider)
 	}
 
 	t.Run("scope root uses stage1 hash only", func(t *testing.T) {
@@ -109,6 +114,14 @@ args = ["notes-mcp"]
 		}
 	})
 
+}
+
+func TestResolveTemplateMCPIntegrationErrors(t *testing.T) {
+	cityPath, cityCfg := setupMCPIntegrationCity(t)
+	buildParams := func(sessionProvider string) *agentBuildParams {
+		return mcpIntegrationBuildParams(cityCfg, cityPath, sessionProvider)
+	}
+
 	t.Run("undeliverable runtime hard errors", func(t *testing.T) {
 		agent := &config.Agent{
 			Name:     "worker",
@@ -137,12 +150,6 @@ args = ["notes-mcp"]
 	})
 
 	t.Run("nil city hard-errors when MCP would resolve non-empty", func(t *testing.T) {
-		// Regression guard: the prior fallback silently constructed a
-		// synthetic City that omitted imports/implicit/bootstrap layers,
-		// so tests saw a different MCP precedence stack than production.
-		// resolveTemplate now refuses to proceed when the synthetic
-		// fallback would yield non-empty MCP — tests exercising MCP
-		// must construct a real config.City.
 		params := buildParams("tmux")
 		params.city = nil
 		params.packDirs = []string{cityPath}

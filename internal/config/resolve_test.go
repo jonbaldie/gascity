@@ -1396,11 +1396,7 @@ func TestMergeProviderOverBuiltinFieldSync(t *testing.T) {
 //	Layer 1: schema-declared default       (permission_mode → "plan")
 //	Layer 2: provider-level option_defaults (model → "sonnet", overriding schema "opus")
 //	Layer 3: agent-level option_defaults    (permission_mode → "unrestricted", model → "haiku" via patch)
-func TestOptionDefaultsTOMLThroughResolve(t *testing.T) {
-	fs := fsys.NewFake()
-
-	// city.toml: custom provider with options_schema + option_defaults,
-	// an agent with its own option_defaults, and a patch that adds more.
+func writeOptionDefaultsCityFixtures(fs *fsys.Fake) {
 	fs.Files["/city/city.toml"] = []byte(`
 include = ["overrides.toml"]
 
@@ -1492,13 +1488,10 @@ name = "worker"
 [patches.agent.option_defaults]
 model = "haiku"
 `)
+}
 
-	cfg, _, err := LoadWithIncludes(fs, "/city/city.toml")
-	if err != nil {
-		t.Fatalf("LoadWithIncludes: %v", err)
-	}
-
-	// Find the worker agent.
+func assertOptionDefaultsResolved(t *testing.T, cfg *City) {
+	t.Helper()
 	var worker *Agent
 	for i := range cfg.Agents {
 		if cfg.Agents[i].Name == "worker" {
@@ -1509,40 +1502,35 @@ model = "haiku"
 	if worker == nil {
 		t.Fatal("worker agent not found in loaded config")
 	}
-
-	// After patching, agent.OptionDefaults should have both keys.
 	if got := worker.OptionDefaults["permission_mode"]; got != "unrestricted" {
 		t.Errorf("after patch: agent.OptionDefaults[permission_mode] = %q, want %q", got, "unrestricted")
 	}
 	if got := worker.OptionDefaults["model"]; got != "haiku" {
 		t.Errorf("after patch: agent.OptionDefaults[model] = %q, want %q", got, "haiku")
 	}
-
-	// Resolve the provider — this merges all three layers into EffectiveDefaults.
 	rp, err := ResolveProvider(worker, &cfg.Workspace, cfg.Providers, lookPathOnly("testprov"))
 	if err != nil {
 		t.Fatalf("ResolveProvider: %v", err)
 	}
-
-	// Layer 1 (schema default "opus") overridden by Layer 2 (provider "sonnet"),
-	// then overridden by Layer 3 (agent "haiku" via patch).
-	// This also proves overwrite semantics: agent inline had model = "sonnet",
-	// but the patch overwrites it to "haiku".
 	if got := rp.EffectiveDefaults["model"]; got != "haiku" {
 		t.Errorf("EffectiveDefaults[model] = %q, want %q (agent patch should override agent inline and provider default)", got, "haiku")
 	}
-
-	// Layer 1 (schema default "plan") overridden by Layer 3 (agent "unrestricted").
 	if got := rp.EffectiveDefaults["permission_mode"]; got != "unrestricted" {
 		t.Errorf("EffectiveDefaults[permission_mode] = %q, want %q (agent default should override schema default)", got, "unrestricted")
 	}
-
-	// Layer 2 (provider "json") is NOT overridden by any agent-level source.
-	// This proves the provider layer independently participates in the merge —
-	// without it, output_format would remain at schema default "text".
 	if got := rp.EffectiveDefaults["output_format"]; got != "json" {
 		t.Errorf("EffectiveDefaults[output_format] = %q, want %q (provider default should override schema default)", got, "json")
 	}
+}
+
+func TestOptionDefaultsTOMLThroughResolve(t *testing.T) {
+	fs := fsys.NewFake()
+	writeOptionDefaultsCityFixtures(fs)
+	cfg, _, err := LoadWithIncludes(fs, "/city/city.toml")
+	if err != nil {
+		t.Fatalf("LoadWithIncludes: %v", err)
+	}
+	assertOptionDefaultsResolved(t, cfg)
 }
 
 // TestOptionDefaultsRigOverrideThroughResolve exercises the rig-level override

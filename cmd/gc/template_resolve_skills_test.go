@@ -392,7 +392,8 @@ func TestResolveTemplateRemovesStaleSharedCatalogSnapshotFileWhenCatalogUnavaila
 // assigned-skills appendix lands at the tail of the rendered prompt
 // for every stage-1-eligible agent with a vendor sink (by default).
 // Opt-out via InjectAssignedSkills = &false is honored.
-func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
+func setupAssignedSkillsPrompt(t *testing.T) (string, materialize.CityCatalog) {
+	t.Helper()
 	cityPath := t.TempDir()
 	writeTemplateResolveCityConfig(t, cityPath, "file")
 	if err := os.WriteFile(filepath.Join(cityPath, "pack.toml"),
@@ -407,31 +408,23 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 		[]byte("---\nname: plan\ndescription: Plan the work\n---\nbody\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
 	sharedCat, err := materialize.LoadCityCatalog(filepath.Join(cityPath, "skills"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cityPath, sharedCat
+}
 
+func assignedSkillsPromptParams(cityPath string, cat materialize.CityCatalog) *agentBuildParams {
+	p := templateSkillsBuildParams(cityPath, cat, "tmux")
+	p.providers["claude"] = config.ProviderSpec{Command: "echo", PromptMode: "none"}
+	return p
+}
+
+func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
+	cityPath, sharedCat := setupAssignedSkillsPrompt(t)
 	buildParams := func() *agentBuildParams {
-		return &agentBuildParams{
-			cityName:  "city",
-			cityPath:  cityPath,
-			workspace: &config.Workspace{Provider: "claude"},
-			providers: map[string]config.ProviderSpec{
-				"claude": {Command: "echo", PromptMode: "none"},
-			},
-			agentBuildState: agentBuildState{
-				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-				beaconTime:      time.Unix(0, 0),
-				beadNames:       make(map[string]string),
-				skillCatalog:    &sharedCat,
-				sessionProvider: "tmux",
-			},
-			fs:     fsys.OSFS{},
-			rigs:   []config.Rig{},
-			stderr: io.Discard,
-		}
+		return assignedSkillsPromptParams(cityPath, sharedCat)
 	}
 
 	t.Run("default inject", func(t *testing.T) {
@@ -452,7 +445,8 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 
 	t.Run("opt out", func(t *testing.T) {
 		no := false
-		a := &config.Agent{Name: "quiet", Scope: "city", Provider: "claude", InjectAssignedSkills: &no}
+		a := &config.Agent{Name: "quiet", Scope: "city", Provider: "claude"}
+		a.InjectAssignedSkills = &no
 		tp, err := resolveTemplate(buildParams(), a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -476,10 +470,14 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 		}
 	})
 
-	// Runtime gating — pass-1 Codex review regression. The appendix
-	// must NOT fire for agents whose runtime can't deliver the skills,
-	// otherwise the prompt lies ("skills are materialized and load
-	// automatically") to an agent whose sink is never populated.
+}
+
+func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
+	cityPath, sharedCat := setupAssignedSkillsPrompt(t)
+	buildParams := func() *agentBuildParams {
+		return assignedSkillsPromptParams(cityPath, sharedCat)
+	}
+
 	t.Run("k8s city session skipped", func(t *testing.T) {
 		params := buildParams()
 		params.sessionProvider = "k8s"
@@ -499,7 +497,8 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 		// reject it.
 		params := buildParams()
 		params.providers["claude"] = config.ProviderSpec{Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}
-		a := &config.Agent{Name: "witness", Scope: "city", Provider: "claude", Session: "acp"}
+		a := &config.Agent{Name: "witness", Scope: "city", Provider: "claude"}
+		a.Session = "acp"
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)

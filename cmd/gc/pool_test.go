@@ -649,69 +649,74 @@ func TestCountRunningPoolInstancesNoneRunning(t *testing.T) {
 // field from config.Agent. Uses reflection to detect fields added to Agent
 // but not handled in the deep-copy, preventing silent data loss for pool
 // instances.
-func TestDeepCopyAgentCoversAllFields(t *testing.T) {
+func fullDeepCopyAgentSrc() config.Agent {
 	trueVal := true
 	intVal := 42
 	src := config.Agent{
-		Name:                         "original",
-		Description:                  "test agent description",
-		Dir:                          "original-dir",
-		WorkDir:                      ".gc/agents/original",
-		Scope:                        "city",
-		Suspended:                    true,
-		PreStart:                     []string{"pre-cmd"},
-		PromptTemplate:               "prompts/test.md",
-		Nudge:                        "nudge text",
-		Session:                      "acp",
-		Provider:                     "claude",
-		StartCommand:                 "claude --dangerously",
-		Args:                         []string{"--arg1"},
-		PromptMode:                   "flag",
-		PromptFlag:                   "--prompt",
-		ReadyDelayMs:                 &intVal,
-		ReadyPromptPrefix:            "ready>",
-		ProcessNames:                 []string{"claude"},
-		EmitsPermissionWarning:       &trueVal,
-		Env:                          map[string]string{"K": "V"},
-		MaxActiveSessions:            intPtr(5),
-		MinActiveSessions:            intPtr(1),
-		ScaleCheck:                   "echo 3",
-		WorkQuery:                    "bd ready",
-		SlingQuery:                   "bd update {}",
-		IdleTimeout:                  "15m",
-		SleepAfterIdle:               "30s",
-		SleepAfterIdleSource:         "agent",
-		InstallAgentHooks:            []string{"claude"},
-		SkillsDir:                    "/skills",
-		MCPDir:                       "/mcp",
-		HooksInstalled:               &trueVal,
-		InjectAssignedSkills:         &trueVal,
-		SessionSetup:                 []string{"setup-cmd"},
-		SessionSetupScript:           "scripts/setup.sh",
-		SessionLive:                  []string{"live-cmd"},
-		OverlayDir:                   "overlays/test",
-		SourceDir:                    "/src",
-		DefaultSlingFormula:          strPtr("mol-work"),
-		InheritedDefaultSlingFormula: strPtr("mol-pack"),
-		InjectFragments:              []string{"frag1"},
-		AppendFragments:              []string{"agent-footer"},
-		InheritedAppendFragments:     []string{"pack-footer"},
-		Attach:                       &trueVal,
-		Fallback:                     true,
-		PoolName:                     "template/name",
-		ResumeCommand:                "claude --resume {{.SessionKey}} --dangerously",
-		DependsOn:                    []string{"other-agent"},
-		WakeMode:                     "fresh",
-		Implicit:                     true,
-		DrainTimeout:                 "10m",
-		OnBoot:                       "echo boot",
-		OnDeath:                      "echo death",
-		Namepool:                     "names.txt",
-		NamepoolNames:                []string{"alpha", "bravo"},
-		OptionDefaults:               map[string]string{"effort": "max"},
-		BindingName:                  "gastown",
-		PackName:                     "gastown",
+		Name:              "original",
+		Dir:               "original-dir",
+		WorkDir:           ".gc/agents/original",
+		Scope:             "city",
+		Suspended:         true,
+		Provider:          "claude",
+		StartCommand:      "claude --dangerously",
+		PromptTemplate:    "prompts/test.md",
+		MaxActiveSessions: intPtr(5),
+		MinActiveSessions: intPtr(1),
 	}
+	src.Description = "test agent description"
+	src.PreStart = []string{"pre-cmd"}
+	src.Nudge = "nudge text"
+	src.Session = "acp"
+	src.Args = []string{"--arg1"}
+	src.PromptMode = "flag"
+	src.PromptFlag = "--prompt"
+	src.ReadyDelayMs = &intVal
+	src.ReadyPromptPrefix = "ready>"
+	src.ProcessNames = []string{"claude"}
+	src.EmitsPermissionWarning = &trueVal
+	src.Env = map[string]string{"K": "V"}
+	src.ScaleCheck = "echo 3"
+	src.WorkQuery = "bd ready"
+	src.SlingQuery = "bd update {}"
+	src.IdleTimeout = "15m"
+	src.SleepAfterIdle = "30s"
+	src.SleepAfterIdleSource = "agent"
+	src.InstallAgentHooks = []string{"claude"}
+	src.SkillsDir = "/skills"
+	src.MCPDir = "/mcp"
+	src.HooksInstalled = &trueVal
+	src.InjectAssignedSkills = &trueVal
+	src.SessionSetup = []string{"setup-cmd"}
+	src.SessionSetupScript = "scripts/setup.sh"
+	src.SessionLive = []string{"live-cmd"}
+	src.OverlayDir = "overlays/test"
+	src.SourceDir = "/src"
+	src.DefaultSlingFormula = strPtr("mol-work")
+	src.InheritedDefaultSlingFormula = strPtr("mol-pack")
+	src.InjectFragments = []string{"frag1"}
+	src.AppendFragments = []string{"agent-footer"}
+	src.InheritedAppendFragments = []string{"pack-footer"}
+	src.Attach = &trueVal
+	src.Fallback = true
+	src.PoolName = "template/name"
+	src.ResumeCommand = "claude --resume {{.SessionKey}} --dangerously"
+	src.DependsOn = []string{"other-agent"}
+	src.WakeMode = "fresh"
+	src.Implicit = true
+	src.DrainTimeout = "10m"
+	src.OnBoot = "echo boot"
+	src.OnDeath = "echo death"
+	src.Namepool = "names.txt"
+	src.NamepoolNames = []string{"alpha", "bravo"}
+	src.OptionDefaults = map[string]string{"effort": "max"}
+	src.BindingName = "gastown"
+	src.PackName = "gastown"
+	return src
+}
+
+func TestDeepCopyAgentCoversAllFields(t *testing.T) {
+	src := fullDeepCopyAgentSrc()
 
 	// Tombstone fields (deprecated in v0.15.1, removed in v0.16) are not
 	// deep-copied; they are accepted by the TOML parser but not propagated

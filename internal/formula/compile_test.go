@@ -396,18 +396,17 @@ title = "Scan"
 // TestCompileExtendsPhasePour regresses the merge bug where the 'extends'
 // resolver dropped Phase and Pour from the merged formula, silently coercing
 // vapor formulas to persistent and pour formulas back to root-only.
-func TestCompileExtendsPhasePour(t *testing.T) {
-	cases := []struct {
-		name         string
-		parent       string
-		child        string
-		wantPhase    string
-		wantPour     bool
-		wantRootOnly bool
-	}{
-		{
-			name: "parent_sets_phase_child_inherits",
-			parent: `
+var compileExtendsPhasePourCases = []struct {
+	name         string
+	parent       string
+	child        string
+	wantPhase    string
+	wantPour     bool
+	wantRootOnly bool
+}{
+	{
+		name: "parent_sets_phase_child_inherits",
+		parent: `
 formula = "base"
 version = 1
 phase = "vapor"
@@ -416,18 +415,18 @@ phase = "vapor"
 id = "scan"
 title = "Scan"
 `,
-			child: `
+		child: `
 formula = "derived"
 version = 1
 extends = ["base"]
 `,
-			wantPhase:    "vapor",
-			wantPour:     false,
-			wantRootOnly: true,
-		},
-		{
-			name: "child_sets_phase_overrides_parent",
-			parent: `
+		wantPhase:    "vapor",
+		wantPour:     false,
+		wantRootOnly: true,
+	},
+	{
+		name: "child_sets_phase_overrides_parent",
+		parent: `
 formula = "base"
 version = 1
 phase = "liquid"
@@ -436,19 +435,19 @@ phase = "liquid"
 id = "scan"
 title = "Scan"
 `,
-			child: `
+		child: `
 formula = "derived"
 version = 1
 extends = ["base"]
 phase = "vapor"
 `,
-			wantPhase:    "vapor",
-			wantPour:     false,
-			wantRootOnly: true,
-		},
-		{
-			name: "parent_sets_pour_child_inherits",
-			parent: `
+		wantPhase:    "vapor",
+		wantPour:     false,
+		wantRootOnly: true,
+	},
+	{
+		name: "parent_sets_pour_child_inherits",
+		parent: `
 formula = "base"
 version = 1
 pour = true
@@ -457,18 +456,18 @@ pour = true
 id = "scan"
 title = "Scan"
 `,
-			child: `
+		child: `
 formula = "derived"
 version = 1
 extends = ["base"]
 `,
-			wantPhase:    "",
-			wantPour:     true,
-			wantRootOnly: false,
-		},
-		{
-			name: "parent_sets_both_child_inherits",
-			parent: `
+		wantPhase:    "",
+		wantPour:     true,
+		wantRootOnly: false,
+	},
+	{
+		name: "parent_sets_both_child_inherits",
+		parent: `
 formula = "base"
 version = 1
 phase = "vapor"
@@ -478,22 +477,22 @@ pour = true
 id = "scan"
 title = "Scan"
 `,
-			child: `
+		child: `
 formula = "derived"
 version = 1
 extends = ["base"]
 `,
-			wantPhase: "vapor",
-			wantPour:  true,
-			// RootOnly is gated on !Pour && Phase=="vapor"; Pour=true overrides.
-			wantRootOnly: false,
-		},
-		{
-			// Guards against a future refactor that stops seeding merged
-			// from the child: without seeding, a child-only Pour=true would
-			// be dropped because the parent loop only propagates true values.
-			name: "child_sets_pour_parent_unset",
-			parent: `
+		wantPhase: "vapor",
+		wantPour:  true,
+		// RootOnly is gated on !Pour && Phase=="vapor"; Pour=true overrides.
+		wantRootOnly: false,
+	},
+	{
+		// Guards against a future refactor that stops seeding merged
+		// from the child: without seeding, a child-only Pour=true would
+		// be dropped because the parent loop only propagates true values.
+		name: "child_sets_pour_parent_unset",
+		parent: `
 formula = "base"
 version = 1
 
@@ -501,19 +500,20 @@ version = 1
 id = "scan"
 title = "Scan"
 `,
-			child: `
+		child: `
 formula = "derived"
 version = 1
 extends = ["base"]
 pour = true
 `,
-			wantPhase:    "",
-			wantPour:     true,
-			wantRootOnly: false,
-		},
-	}
+		wantPhase:    "",
+		wantPour:     true,
+		wantRootOnly: false,
+	},
+}
 
-	for _, tc := range cases {
+func TestCompileExtendsPhasePour(t *testing.T) {
+	for _, tc := range compileExtendsPhasePourCases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "base.toml"), []byte(tc.parent), 0o644); err != nil {
