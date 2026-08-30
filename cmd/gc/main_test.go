@@ -2445,6 +2445,19 @@ func TestCmdInitFromTOMLFileSuccess(t *testing.T) {
 	}
 
 	src := filepath.Join(dir, "my-config.toml")
+	writeInitTOMLFileSuccessSource(t, src)
+
+	var stdout, stderr bytes.Buffer
+	code := cmdInitFromTOMLFile(fsys.OSFS{}, src, cityPath, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdInitFromTOMLFile = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	assertInitFromTOMLFileSuccess(t, cityPath, stdout.String())
+}
+
+func writeInitTOMLFileSuccessSource(t *testing.T, src string) {
+	t.Helper()
 	tomlContent := []byte(`[workspace]
 name = "placeholder"
 provider = "claude"
@@ -2462,14 +2475,10 @@ scale_check = "echo 3"
 	if err := os.WriteFile(src, tomlContent, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	var stdout, stderr bytes.Buffer
-	code := cmdInitFromTOMLFile(fsys.OSFS{}, src, cityPath, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("cmdInitFromTOMLFile = %d, want 0; stderr: %s", code, stderr.String())
-	}
-
-	out := stdout.String()
+func assertInitFromTOMLFileSuccess(t *testing.T, cityPath, out string) {
+	t.Helper()
 	if !strings.Contains(out, "Welcome to Gas City!") {
 		t.Errorf("stdout missing welcome: %q", out)
 	}
@@ -2479,9 +2488,6 @@ scale_check = "echo 3"
 	if !strings.Contains(out, "my-config.toml") {
 		t.Errorf("stdout missing source filename: %q", out)
 	}
-
-	// Verify city.toml was written and the composed config carries the
-	// expected provider + pack-first agents.
 	data, err := os.ReadFile(filepath.Join(cityPath, "city.toml"))
 	if err != nil {
 		t.Fatalf("reading city.toml: %v", err)
@@ -2516,7 +2522,6 @@ scale_check = "echo 3"
 	if !strings.HasSuffix(explicit[0].PromptTemplate, filepath.Join("agents", "mayor", "prompt.template.md")) {
 		t.Errorf("explicitAgents[0].PromptTemplate = %q, want suffix %q", explicit[0].PromptTemplate, filepath.Join("agents", "mayor", "prompt.template.md"))
 	}
-
 	packData, err := os.ReadFile(filepath.Join(cityPath, "pack.toml"))
 	if err != nil {
 		t.Fatalf("reading pack.toml: %v", err)

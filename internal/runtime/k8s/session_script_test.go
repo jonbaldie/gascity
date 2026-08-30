@@ -149,19 +149,8 @@ type sessionScriptStartResult struct {
 	err                 error
 }
 
-func runSessionScriptStart(t *testing.T, opts sessionScriptStartOptions) sessionScriptStartResult {
-	t.Helper()
-
-	tmpDir := t.TempDir()
-	manifestPath := filepath.Join(tmpDir, "manifest.json")
-	callLogPath := filepath.Join(tmpDir, "call.log")
-	binDir := filepath.Join(tmpDir, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatalf("mkdir bin dir: %v", err)
-	}
-
-	fakeKubectl := filepath.Join(binDir, "kubectl")
-	kubectlScript := fmt.Sprintf(`#!/usr/bin/env bash
+func fakeKubectlSessionScript(manifestPath, callLogPath string) string {
+	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 manifest_out=%q
 call_log=%q
@@ -198,32 +187,10 @@ fi
 printf 'unexpected kubectl call: %%s\n' "$*" >&2
 exit 1
 `, manifestPath, callLogPath)
-	if err := os.WriteFile(fakeKubectl, []byte(kubectlScript), 0o755); err != nil {
-		t.Fatalf("write fake kubectl: %v", err)
-	}
+}
 
-	workDir := opts.WorkDir
-	if workDir == "" {
-		workDir = filepath.Join(tmpDir, "missing-workdir")
-	}
-	payload := map[string]any{
-		"command":  "echo hi",
-		"env":      opts.PayloadEnv,
-		"work_dir": workDir,
-	}
-	configJSON, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
-
-	cmd := exec.Command(sessionScriptPath(t), "start", "mayor")
-	cmd.Stdin = bytes.NewReader(configJSON)
-	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "GC_K8S_IMAGE=gc-agent:latest")
-	for key, value := range opts.ProcessEnv {
-		cmd.Env = append(cmd.Env, key+"="+value)
-	}
-	out, err := cmd.CombinedOutput()
-
+func parseSessionScriptManifest(t *testing.T, manifestPath string) (map[string]string, map[string]string, string) {
+	t.Helper()
 	manifestEnv := map[string]string{}
 	manifestMounts := map[string]string{}
 	containerWorkingDir := ""
@@ -259,6 +226,48 @@ exit 1
 	} else if readManifestErr != nil && !os.IsNotExist(readManifestErr) {
 		t.Fatalf("read manifest: %v", readManifestErr)
 	}
+	return manifestEnv, manifestMounts, containerWorkingDir
+}
+
+func runSessionScriptStart(t *testing.T, opts sessionScriptStartOptions) sessionScriptStartResult {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+	manifestPath := filepath.Join(tmpDir, "manifest.json")
+	callLogPath := filepath.Join(tmpDir, "call.log")
+	binDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin dir: %v", err)
+	}
+
+	fakeKubectl := filepath.Join(binDir, "kubectl")
+	if err := os.WriteFile(fakeKubectl, []byte(fakeKubectlSessionScript(manifestPath, callLogPath)), 0o755); err != nil {
+		t.Fatalf("write fake kubectl: %v", err)
+	}
+
+	workDir := opts.WorkDir
+	if workDir == "" {
+		workDir = filepath.Join(tmpDir, "missing-workdir")
+	}
+	payload := map[string]any{
+		"command":  "echo hi",
+		"env":      opts.PayloadEnv,
+		"work_dir": workDir,
+	}
+	configJSON, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+
+	cmd := exec.Command(sessionScriptPath(t), "start", "mayor")
+	cmd.Stdin = bytes.NewReader(configJSON)
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "GC_K8S_IMAGE=gc-agent:latest")
+	for key, value := range opts.ProcessEnv {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+
+	manifestEnv, manifestMounts, containerWorkingDir := parseSessionScriptManifest(t, manifestPath)
 
 	callLogBytes, readCallErr := os.ReadFile(callLogPath)
 	if readCallErr != nil && !os.IsNotExist(readCallErr) {

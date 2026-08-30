@@ -14,62 +14,63 @@ import (
 // city.toml but is silently ignored by patches and pack overrides.
 //
 // See CLAUDE.md "Adding agent config fields" for the convention.
-func TestAgentFieldSync(t *testing.T) {
-	// Fields that exist on Agent but are NOT overridable via patch/override.
-	// Add to this list with a comment explaining why.
-	excluded := map[string]string{
-		"Name":        "identity field, not overridable",
-		"Description": "display field for MC session creation UI, not overridable via patch",
-		// Provider-level fields: set during ResolveProvider, not typically
-		// overridden per-rig. Agent-level overrides happen in the Agent
-		// struct itself (which feeds into ResolveProvider).
-		"Args":                         "provider field, set via ResolveProvider",
-		"PromptMode":                   "provider field, set via ResolveProvider",
-		"PromptFlag":                   "provider field, set via ResolveProvider",
-		"ReadyDelayMs":                 "provider field, set via ResolveProvider",
-		"ReadyPromptPrefix":            "provider field, set via ResolveProvider",
-		"ProcessNames":                 "provider field, set via ResolveProvider",
-		"EmitsPermissionWarning":       "provider field, set via ResolveProvider",
-		"WorkQuery":                    "agent-specific, derived from name — not a patch concern",
-		"SlingQuery":                   "agent-specific, derived from name/pool — not a patch concern",
-		"MaxActiveSessions":            "cap field, inherits from rig/workspace — not a patch concern",
-		"MinActiveSessions":            "cap field, inherits from rig/workspace — not a patch concern",
-		"ScaleCheck":                   "agent-specific scaling, derived from pool config — not a patch concern",
-		"SourceDir":                    "runtime-only, set during pack/fragment loading",
-		"InheritedDefaultSlingFormula": "runtime-only, derived from imported pack [agent_defaults]",
-		"InheritedAppendFragments":     "runtime-only, derived from imported pack [agent_defaults]",
-		"SharedSkills":                 "runtime-only legacy tombstone field retained for backwards compatibility",
-		"SharedMCP":                    "runtime-only legacy tombstone field retained for backwards compatibility",
-		"SkillsDir":                    "runtime-only, set during agent discovery from agents/<name>/skills/",
-		"MCPDir":                       "runtime-only, set during agent discovery from agents/<name>/mcp/",
-		"Fallback":                     "pack composition hint, not overridable at runtime",
-		"PoolName":                     "internal field set during pool expansion, not user-configurable",
-		"Implicit":                     "runtime-only, set during InjectImplicitAgents, not user-configurable",
-		"SleepAfterIdleSource":         "runtime-only provenance, derived from the layer that set SleepAfterIdle",
-		"DrainTimeout":                 "scaling field, patched via PoolOverride.DrainTimeout",
-		"OnBoot":                       "scaling field, patched via PoolOverride.OnBoot",
-		"OnDeath":                      "scaling field, patched via PoolOverride.OnDeath",
-		"Namepool":                     "agent-specific file path, not a patch concern",
-		"NamepoolNames":                "runtime-only, loaded from Namepool file at config load time",
-		"BindingName":                  "runtime-only, set during V2 import expansion, not user-configurable",
-		"PackName":                     "runtime-only, set during V2 import expansion, not user-configurable",
-	}
+var agentFieldSyncExcluded = map[string]string{
+	"Name":        "identity field, not overridable",
+	"Description": "display field for MC session creation UI, not overridable via patch",
+	// Provider-level fields: set during ResolveProvider, not typically
+	// overridden per-rig. Agent-level overrides happen in the Agent
+	// struct itself (which feeds into ResolveProvider).
+	"Args":                         "provider field, set via ResolveProvider",
+	"PromptMode":                   "provider field, set via ResolveProvider",
+	"PromptFlag":                   "provider field, set via ResolveProvider",
+	"ReadyDelayMs":                 "provider field, set via ResolveProvider",
+	"ReadyPromptPrefix":            "provider field, set via ResolveProvider",
+	"ProcessNames":                 "provider field, set via ResolveProvider",
+	"EmitsPermissionWarning":       "provider field, set via ResolveProvider",
+	"WorkQuery":                    "agent-specific, derived from name — not a patch concern",
+	"SlingQuery":                   "agent-specific, derived from name/pool — not a patch concern",
+	"MaxActiveSessions":            "cap field, inherits from rig/workspace — not a patch concern",
+	"MinActiveSessions":            "cap field, inherits from rig/workspace — not a patch concern",
+	"ScaleCheck":                   "agent-specific scaling, derived from pool config — not a patch concern",
+	"SourceDir":                    "runtime-only, set during pack/fragment loading",
+	"InheritedDefaultSlingFormula": "runtime-only, derived from imported pack [agent_defaults]",
+	"InheritedAppendFragments":     "runtime-only, derived from imported pack [agent_defaults]",
+	"SharedSkills":                 "runtime-only legacy tombstone field retained for backwards compatibility",
+	"SharedMCP":                    "runtime-only legacy tombstone field retained for backwards compatibility",
+	"SkillsDir":                    "runtime-only, set during agent discovery from agents/<name>/skills/",
+	"MCPDir":                       "runtime-only, set during agent discovery from agents/<name>/mcp/",
+	"Fallback":                     "pack composition hint, not overridable at runtime",
+	"PoolName":                     "internal field set during pool expansion, not user-configurable",
+	"Implicit":                     "runtime-only, set during InjectImplicitAgents, not user-configurable",
+	"SleepAfterIdleSource":         "runtime-only provenance, derived from the layer that set SleepAfterIdle",
+	"DrainTimeout":                 "scaling field, patched via PoolOverride.DrainTimeout",
+	"OnBoot":                       "scaling field, patched via PoolOverride.OnBoot",
+	"OnDeath":                      "scaling field, patched via PoolOverride.OnDeath",
+	"Namepool":                     "agent-specific file path, not a patch concern",
+	"NamepoolNames":                "runtime-only, loaded from Namepool file at config load time",
+	"BindingName":                  "runtime-only, set during V2 import expansion, not user-configurable",
+	"PackName":                     "runtime-only, set during V2 import expansion, not user-configurable",
+}
 
-	// Fields on AgentOverride/AgentPatch that don't map 1:1 to Agent fields.
-	// "Agent" is the targeting key on AgentOverride, "EnvRemove" is a
-	// remove-only modifier that has no Agent equivalent.
-	patchOnly := map[string]bool{
-		"Agent":                   true, // targeting key on AgentOverride
-		"EnvRemove":               true, // remove modifier, no Agent field
-		"PreStartAppend":          true, // append modifier, no Agent field
-		"SessionSetupAppend":      true, // append modifier, no Agent field
-		"SessionLiveAppend":       true, // append modifier, no Agent field
-		"InstallAgentHooksAppend": true, // append modifier, no Agent field
-		"InjectFragmentsAppend":   true, // append modifier, no Agent field
-		"SkillsAppend":            true, // append modifier, no Agent field
-		"MCPAppend":               true, // append modifier, no Agent field
-		"Pool":                    true, // legacy PoolOverride, maps to flat Agent fields via applyPoolOverride
-	}
+// Fields on AgentOverride/AgentPatch that don't map 1:1 to Agent fields.
+// "Agent" is the targeting key on AgentOverride, "EnvRemove" is a
+// remove-only modifier that has no Agent equivalent.
+var agentPatchOnlyFields = map[string]bool{
+	"Agent":                   true, // targeting key on AgentOverride
+	"EnvRemove":               true, // remove modifier, no Agent field
+	"PreStartAppend":          true, // append modifier, no Agent field
+	"SessionSetupAppend":      true, // append modifier, no Agent field
+	"SessionLiveAppend":       true, // append modifier, no Agent field
+	"InstallAgentHooksAppend": true, // append modifier, no Agent field
+	"InjectFragmentsAppend":   true, // append modifier, no Agent field
+	"SkillsAppend":            true, // append modifier, no Agent field
+	"MCPAppend":               true, // append modifier, no Agent field
+	"Pool":                    true, // legacy PoolOverride, maps to flat Agent fields via applyPoolOverride
+}
+
+func TestAgentFieldSync(t *testing.T) {
+	excluded := agentFieldSyncExcluded
+	patchOnly := agentPatchOnlyFields
 
 	agentFields := structFields(reflect.TypeOf(Agent{}))
 	patchFields := structFields(reflect.TypeOf(AgentPatch{}))

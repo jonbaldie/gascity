@@ -238,92 +238,92 @@ func TestIsTruthy(t *testing.T) {
 	}
 }
 
-func TestFilterStepsByCondition(t *testing.T) {
-	tests := []struct {
-		name    string
-		steps   []*Step
-		vars    map[string]string
-		wantIDs []string // Expected step IDs in result
-		wantErr bool
-	}{
-		{
-			name: "no conditions - all included",
-			steps: []*Step{
-				{ID: "step1", Title: "Step 1"},
-				{ID: "step2", Title: "Step 2"},
-			},
-			vars:    nil,
-			wantIDs: []string{"step1", "step2"},
+var filterStepsByConditionCases = []struct {
+	name    string
+	steps   []*Step
+	vars    map[string]string
+	wantIDs []string // Expected step IDs in result
+	wantErr bool
+}{
+	{
+		name: "no conditions - all included",
+		steps: []*Step{
+			{ID: "step1", Title: "Step 1"},
+			{ID: "step2", Title: "Step 2"},
 		},
-		{
-			name: "truthy condition - included",
-			steps: []*Step{
-				{ID: "step1", Title: "Step 1", Condition: "{{enabled}}"},
-			},
-			vars:    map[string]string{"enabled": "true"},
-			wantIDs: []string{"step1"},
+		vars:    nil,
+		wantIDs: []string{"step1", "step2"},
+	},
+	{
+		name: "truthy condition - included",
+		steps: []*Step{
+			{ID: "step1", Title: "Step 1", Condition: "{{enabled}}"},
 		},
-		{
-			name: "truthy condition - excluded",
-			steps: []*Step{
-				{ID: "step1", Title: "Step 1", Condition: "{{enabled}}"},
-			},
-			vars:    map[string]string{"enabled": "false"},
-			wantIDs: []string{},
+		vars:    map[string]string{"enabled": "true"},
+		wantIDs: []string{"step1"},
+	},
+	{
+		name: "truthy condition - excluded",
+		steps: []*Step{
+			{ID: "step1", Title: "Step 1", Condition: "{{enabled}}"},
 		},
-		{
-			name: "mixed conditions",
-			steps: []*Step{
-				{ID: "step1", Title: "Step 1"},
-				{ID: "step2", Title: "Step 2", Condition: "{{run_tests}}"},
-				{ID: "step3", Title: "Step 3", Condition: "{{env}} == production"},
-			},
-			vars:    map[string]string{"run_tests": "yes", "env": "staging"},
-			wantIDs: []string{"step1", "step2"},
+		vars:    map[string]string{"enabled": "false"},
+		wantIDs: []string{},
+	},
+	{
+		name: "mixed conditions",
+		steps: []*Step{
+			{ID: "step1", Title: "Step 1"},
+			{ID: "step2", Title: "Step 2", Condition: "{{run_tests}}"},
+			{ID: "step3", Title: "Step 3", Condition: "{{env}} == production"},
 		},
-		{
-			name: "children inherit parent filter",
-			steps: []*Step{
-				{
-					ID:        "parent",
-					Title:     "Parent",
-					Condition: "{{include_parent}}",
-					Children: []*Step{
-						{ID: "child1", Title: "Child 1"},
-						{ID: "child2", Title: "Child 2"},
-					},
+		vars:    map[string]string{"run_tests": "yes", "env": "staging"},
+		wantIDs: []string{"step1", "step2"},
+	},
+	{
+		name: "children inherit parent filter",
+		steps: []*Step{
+			{
+				ID:        "parent",
+				Title:     "Parent",
+				Condition: "{{include_parent}}",
+				Children: []*Step{
+					{ID: "child1", Title: "Child 1"},
+					{ID: "child2", Title: "Child 2"},
 				},
 			},
-			vars:    map[string]string{"include_parent": "false"},
-			wantIDs: []string{}, // Parent excluded, children go with it
 		},
-		{
-			name: "child with own condition",
-			steps: []*Step{
-				{
-					ID:    "parent",
-					Title: "Parent",
-					Children: []*Step{
-						{ID: "child1", Title: "Child 1"},
-						{ID: "child2", Title: "Child 2", Condition: "{{include_child2}}"},
-					},
+		vars:    map[string]string{"include_parent": "false"},
+		wantIDs: []string{}, // Parent excluded, children go with it
+	},
+	{
+		name: "child with own condition",
+		steps: []*Step{
+			{
+				ID:    "parent",
+				Title: "Parent",
+				Children: []*Step{
+					{ID: "child1", Title: "Child 1"},
+					{ID: "child2", Title: "Child 2", Condition: "{{include_child2}}"},
 				},
 			},
-			vars:    map[string]string{"include_child2": "no"},
-			wantIDs: []string{"parent", "child1"},
 		},
-		{
-			name: "equality condition",
-			steps: []*Step{
-				{ID: "deploy-staging", Title: "Deploy Staging", Condition: "{{env}} == staging"},
-				{ID: "deploy-prod", Title: "Deploy Prod", Condition: "{{env}} == production"},
-			},
-			vars:    map[string]string{"env": "staging"},
-			wantIDs: []string{"deploy-staging"},
+		vars:    map[string]string{"include_child2": "no"},
+		wantIDs: []string{"parent", "child1"},
+	},
+	{
+		name: "equality condition",
+		steps: []*Step{
+			{ID: "deploy-staging", Title: "Deploy Staging", Condition: "{{env}} == staging"},
+			{ID: "deploy-prod", Title: "Deploy Prod", Condition: "{{env}} == production"},
 		},
-	}
+		vars:    map[string]string{"env": "staging"},
+		wantIDs: []string{"deploy-staging"},
+	},
+}
 
-	for _, tt := range tests {
+func TestFilterStepsByCondition(t *testing.T) {
+	for _, tt := range filterStepsByConditionCases {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := FilterStepsByCondition(tt.steps, tt.vars)
 			if (err != nil) != tt.wantErr {

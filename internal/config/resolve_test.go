@@ -1551,10 +1551,7 @@ model = "haiku"
 //
 // This complements TestOptionDefaultsTOMLThroughResolve which tests the patch path.
 // The rig override path is a separate code flow through applyAgentOverride (pack.go).
-func TestOptionDefaultsRigOverrideThroughResolve(t *testing.T) {
-	fs := fsys.NewFake()
-
-	// Pack defines an agent with no option_defaults.
+func writeOptionDefaultsRigOverrideFixtures(fs *fsys.Fake) {
 	fs.Files["/city/packs/svc/pack.toml"] = []byte(`[pack]
 name = "svc"
 schema = 1
@@ -1563,9 +1560,6 @@ schema = 1
 name = "coder"
 provider = "testprov"
 `)
-
-	// city.toml: provider with options_schema + rig with override option_defaults.
-	// No provider-level option_defaults — only schema defaults + agent overrides.
 	fs.Files["/city/city.toml"] = []byte(`
 [workspace]
 name = "test"
@@ -1618,6 +1612,11 @@ agent = "coder"
 model = "haiku"
 permission_mode = "unrestricted"
 `)
+}
+
+func TestOptionDefaultsRigOverrideThroughResolve(t *testing.T) {
+	fs := fsys.NewFake()
+	writeOptionDefaultsRigOverrideFixtures(fs)
 
 	// LoadWithIncludes handles the full pipeline: parse TOML → apply patches →
 	// ExpandPacks (which applies rig overrides). No separate ExpandPacks call needed.
@@ -1664,11 +1663,8 @@ permission_mode = "unrestricted"
 	}
 }
 
-func TestResolveProviderImportedPackProvidersMergeAndCityOverrideWins(t *testing.T) {
-	dir := t.TempDir()
-	cityDir := filepath.Join(dir, "city")
-	helperDir := filepath.Join(cityDir, "assets", "helper")
-
+func writeImportedPackProviderFixtures(t *testing.T, cityDir, helperDir string) {
+	t.Helper()
 	writeTestFile(t, cityDir, "pack.toml", `
 [pack]
 name = "test-city"
@@ -1683,7 +1679,6 @@ args = ["--city"]
 prompt_mode = "flag"
 prompt_flag = "--city-prompt"
 `)
-
 	writeTestFile(t, helperDir, "pack.toml", `
 [pack]
 name = "helper"
@@ -1700,7 +1695,6 @@ args = ["--from-helper"]
 prompt_mode = "flag"
 prompt_flag = "--message"
 `)
-
 	writeTestFile(t, cityDir, "city.toml", `
 [workspace]
 name = "test-city"
@@ -1713,6 +1707,13 @@ provider = "claude"
 name = "worker"
 provider = "codex"
 `)
+}
+
+func TestResolveProviderImportedPackProvidersMergeAndCityOverrideWins(t *testing.T) {
+	dir := t.TempDir()
+	cityDir := filepath.Join(dir, "city")
+	helperDir := filepath.Join(cityDir, "assets", "helper")
+	writeImportedPackProviderFixtures(t, cityDir, helperDir)
 
 	cfg, _, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
 	if err != nil {

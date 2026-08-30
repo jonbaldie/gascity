@@ -978,30 +978,16 @@ title = "Work"
 	}
 }
 
-func TestCompileScopedWorkCarriesScopeAndCleanupMetadata(t *testing.T) {
-	enableV2ForTest(t)
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
-	searchDir := filepath.Join(repoRoot, "internal", "bootstrap", "packs", "core", "formulas")
-
-	recipe, err := Compile(context.Background(), "mol-scoped-work", []string{searchDir}, nil)
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
-	}
-
-	root := recipe.RootStep()
+func assertScopedWorkMetadata(t *testing.T, recipe *Recipe) (root, body, cleanup, finalizer *RecipeStep) {
+	t.Helper()
+	root = recipe.RootStep()
 	if root == nil {
 		t.Fatal("root step missing")
 	}
 	if got := root.Metadata["gc.formula_contract"]; got != "graph.v2" {
 		t.Fatalf("root gc.formula_contract = %q, want graph.v2", got)
 	}
-
-	body := recipe.StepByID("mol-scoped-work.body")
+	body = recipe.StepByID("mol-scoped-work.body")
 	if body == nil {
 		t.Fatal("body step missing")
 	}
@@ -1011,8 +997,7 @@ func TestCompileScopedWorkCarriesScopeAndCleanupMetadata(t *testing.T) {
 	if got := body.Metadata["gc.scope_name"]; got != "worktree" {
 		t.Fatalf("body gc.scope_name = %q, want worktree", got)
 	}
-
-	cleanup := recipe.StepByID("mol-scoped-work.cleanup-worktree")
+	cleanup = recipe.StepByID("mol-scoped-work.cleanup-worktree")
 	if cleanup == nil {
 		t.Fatal("cleanup step missing")
 	}
@@ -1032,14 +1017,18 @@ func TestCompileScopedWorkCarriesScopeAndCleanupMetadata(t *testing.T) {
 	if got := scopeCheck.Metadata["gc.kind"]; got != "scope-check" {
 		t.Fatalf("scope-check gc.kind = %q, want scope-check", got)
 	}
-	finalizer := recipe.StepByID("mol-scoped-work.workflow-finalize")
+	finalizer = recipe.StepByID("mol-scoped-work.workflow-finalize")
 	if finalizer == nil {
 		t.Fatal("workflow-finalize step missing")
 	}
 	if got := finalizer.Metadata["gc.kind"]; got != "workflow-finalize" {
 		t.Fatalf("workflow-finalize gc.kind = %q, want workflow-finalize", got)
 	}
+	return root, body, cleanup, finalizer
+}
 
+func assertScopedWorkDeps(t *testing.T, recipe *Recipe, root, body, cleanup, finalizer *RecipeStep) {
+	t.Helper()
 	foundCleanupDep := false
 	foundRootFinalize := false
 	foundFinalizeBody := false
@@ -1063,6 +1052,24 @@ func TestCompileScopedWorkCarriesScopeAndCleanupMetadata(t *testing.T) {
 	if !foundFinalizeBody {
 		t.Fatalf("missing workflow-finalize -> body blocks dep")
 	}
+}
+
+func TestCompileScopedWorkCarriesScopeAndCleanupMetadata(t *testing.T) {
+	enableV2ForTest(t)
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+	searchDir := filepath.Join(repoRoot, "internal", "bootstrap", "packs", "core", "formulas")
+
+	recipe, err := Compile(context.Background(), "mol-scoped-work", []string{searchDir}, nil)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	root, body, cleanup, finalizer := assertScopedWorkMetadata(t, recipe)
+	assertScopedWorkDeps(t, recipe, root, body, cleanup, finalizer)
 
 	indexByID := make(map[string]int, len(recipe.Steps))
 	for i, step := range recipe.Steps {
@@ -1741,6 +1748,22 @@ func writeReviewWorkflowFixtures(t *testing.T, dir string) {
 	}
 }
 
+func writeCompileFormula(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name+".formula.toml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func compileNamedFormula(t *testing.T, dir, name string) *Recipe {
+	t.Helper()
+	recipe, err := Compile(context.Background(), name, []string{dir}, nil)
+	if err != nil {
+		t.Fatalf("Compile(%s): %v", name, err)
+	}
+	return recipe
+}
+
 func TestCompileV2FormulaFailsWhenFormulaV2Disabled(t *testing.T) {
 	prev := IsFormulaV2Enabled()
 	SetFormulaV2Enabled(false)
@@ -1749,7 +1772,7 @@ func TestCompileV2FormulaFailsWhenFormulaV2Disabled(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Run("version 2 formula errors", func(t *testing.T) {
-		formulaContent := `
+		writeCompileFormula(t, dir, "needs-v2", `
 formula = "needs-v2"
 version = 2
 contract = "graph.v2"
@@ -1757,11 +1780,7 @@ contract = "graph.v2"
 [[steps]]
 id = "work"
 title = "Do work"
-`
-		if err := os.WriteFile(filepath.Join(dir, "needs-v2.formula.toml"), []byte(formulaContent), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
+`)
 		_, err := Compile(context.Background(), "needs-v2", []string{dir}, nil)
 		if err == nil {
 			t.Fatal("Compile(needs-v2) succeeded, want error for v2 formula with FormulaV2Enabled=false")
@@ -1772,48 +1791,34 @@ title = "Do work"
 	})
 
 	t.Run("legacy revision formula stays on molecule contract", func(t *testing.T) {
-		formulaContent := `
+		writeCompileFormula(t, dir, "legacy-v8", `
 formula = "legacy-v8"
 version = 8
 
 [[steps]]
 id = "work"
 title = "Do work"
-`
-		if err := os.WriteFile(filepath.Join(dir, "legacy-v8.formula.toml"), []byte(formulaContent), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		recipe, err := Compile(context.Background(), "legacy-v8", []string{dir}, nil)
-		if err != nil {
-			t.Fatalf("Compile(legacy-v8): %v", err)
-		}
+`)
+		recipe := compileNamedFormula(t, dir, "legacy-v8")
 		if recipe.RootStep().Type != "molecule" {
 			t.Fatalf("root type = %q, want molecule", recipe.RootStep().Type)
 		}
 	})
 
 	t.Run("version 1 formula still compiles", func(t *testing.T) {
-		formulaContent := `
+		writeCompileFormula(t, dir, "still-v1", `
 formula = "still-v1"
 version = 1
 
 [[steps]]
 id = "work"
 title = "Do work"
-`
-		if err := os.WriteFile(filepath.Join(dir, "still-v1.formula.toml"), []byte(formulaContent), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		_, err := Compile(context.Background(), "still-v1", []string{dir}, nil)
-		if err != nil {
-			t.Fatalf("Compile(still-v1) = %v, want nil for v1 formula", err)
-		}
+`)
+		_ = compileNamedFormula(t, dir, "still-v1")
 	})
 
 	t.Run("check syntax without graph contract stays on molecule contract", func(t *testing.T) {
-		formulaContent := `
+		writeCompileFormula(t, dir, "legacy-check", `
 formula = "legacy-check"
 version = 1
 
@@ -1827,15 +1832,8 @@ max_attempts = 1
 [steps.check.check]
 mode = "exec"
 path = "check.sh"
-`
-		if err := os.WriteFile(filepath.Join(dir, "legacy-check.formula.toml"), []byte(formulaContent), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		recipe, err := Compile(context.Background(), "legacy-check", []string{dir}, nil)
-		if err != nil {
-			t.Fatalf("Compile(legacy-check): %v", err)
-		}
+`)
+		recipe := compileNamedFormula(t, dir, "legacy-check")
 		root := recipe.RootStep()
 		if root == nil {
 			t.Fatal("root step missing")

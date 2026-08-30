@@ -1756,9 +1756,8 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	}
 }
 
-func TestInstantiateRejectsResidualTitleVars(t *testing.T) {
-	store := beads.NewMemStore()
-	recipe := &formula.Recipe{
+func residualTitleVarsRecipe() *formula.Recipe {
+	return &formula.Recipe{
 		Name: "residual-check",
 		Steps: []formula.RecipeStep{
 			{ID: "residual-check", Title: "{{title}}", Type: "molecule", IsRoot: true},
@@ -1773,21 +1772,31 @@ func TestInstantiateRejectsResidualTitleVars(t *testing.T) {
 			"feature": {Description: "Feature slug"},
 		},
 	}
+}
+
+func assertUnresolvedFeatureVar(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("Instantiate should reject unresolved {{feature}} in step title")
+	}
+	if !strings.Contains(err.Error(), "unresolved variable") {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "feature") {
+		t.Errorf("error should mention 'feature': %v", err)
+	}
+}
+
+func TestInstantiateRejectsResidualTitleVars(t *testing.T) {
+	store := beads.NewMemStore()
+	recipe := residualTitleVarsRecipe()
 
 	t.Run("unresolved vars in child title rejected", func(t *testing.T) {
 		_, err := Instantiate(context.Background(), store, recipe, Options{
 			Title: "My Feature",
 			Vars:  map[string]string{"epic": "CLOUD-123"},
 		})
-		if err == nil {
-			t.Fatal("Instantiate should reject unresolved {{feature}} in step title")
-		}
-		if !strings.Contains(err.Error(), "unresolved variable") {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if !strings.Contains(err.Error(), "feature") {
-			t.Errorf("error should mention 'feature': %v", err)
-		}
+		assertUnresolvedFeatureVar(t, err)
 	})
 
 	t.Run("all vars resolved succeeds", func(t *testing.T) {
@@ -1870,15 +1879,7 @@ func TestInstantiateRejectsResidualTitleVars(t *testing.T) {
 			Title: "My Feature",
 			Vars:  map[string]string{"epic": "CLOUD-123"},
 		})
-		if err == nil {
-			t.Fatal("graph-apply Instantiate should reject unresolved {{feature}}")
-		}
-		if !strings.Contains(err.Error(), "unresolved variable") {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if !strings.Contains(err.Error(), "feature") {
-			t.Errorf("error should mention 'feature': %v", err)
-		}
+		assertUnresolvedFeatureVar(t, err)
 	})
 }
 
