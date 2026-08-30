@@ -1248,3 +1248,160 @@ func concurrentStarterWaitGCScript(invocationFile, startedFile, nowFile string, 
 		concurrentStarterWaitGCQueryProbeCase() +
 		concurrentStarterWaitGCWriteProviderCase()
 }
+
+func remainingBudgetWaitGCHeader(invocationFile, nowFile string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+invocation_file=%q
+now_file=%q
+subcmd="$1 $2"
+shift 2
+case "$subcmd" in
+`, invocationFile, nowFile)
+}
+
+func remainingBudgetWaitGCNowMSCase() string {
+	return `  "dolt-state now-ms")
+    if [ -f "$now_file" ]; then
+      step=$(cat "$now_file")
+    else
+      step=0
+    fi
+    case "$step" in
+      0)
+        printf '1000000\n'
+        printf '1\n' > "$now_file"
+        ;;
+      1)
+        printf '1000000\n'
+        printf '2\n' > "$now_file"
+        ;;
+      *)
+        printf '1001000\n'
+        printf '3\n' > "$now_file"
+        ;;
+    esac
+    ;;
+`
+}
+
+func remainingBudgetWaitGCExistingManagedCase() string {
+	return `  "dolt-state existing-managed")
+    timeout_ms=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port|--user)
+          shift 2
+          ;;
+        --timeout-ms)
+          timeout_ms="$2"
+          shift 2
+          ;;
+        *)
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state existing-managed timeout=%s\n' "$timeout_ms" >> "$invocation_file"
+    if [ "${timeout_ms:-0}" -gt 1500 ]; then
+      sleep 2
+    fi
+    printf 'managed_pid\t4242\n'
+    printf 'managed_owned\ttrue\n'
+    printf 'deleted_inodes\tfalse\n'
+    printf 'state_port\t3311\n'
+    printf 'ready\tfalse\n'
+    printf 'reusable\tfalse\n'
+    ;;
+`
+}
+
+func remainingBudgetWaitGCProbeManagedCase() string {
+	return `  "dolt-state probe-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port)
+          shift 2
+          ;;
+        *)
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state probe-managed\n' >> "$invocation_file"
+    printf 'running\tfalse\n'
+    printf 'port_holder_pid\t0\n'
+    printf 'port_holder_owned\tfalse\n'
+    printf 'port_holder_deleted_inodes\tfalse\n'
+    printf 'tcp_reachable\tfalse\n'
+    ;;
+  *)
+    echo "unexpected gc args: $subcmd $*" >&2
+    exit 64
+    ;;
+esac
+`
+}
+
+func remainingBudgetWaitGCScript(invocationFile, nowFile string, layout managedDoltRuntimeLayout) string {
+	return remainingBudgetWaitGCHeader(invocationFile, nowFile) +
+		remainingBudgetWaitGCNowMSCase() +
+		concurrentStarterWaitGCRuntimeLayoutCase(layout) +
+		remainingBudgetWaitGCExistingManagedCase() +
+		remainingBudgetWaitGCProbeManagedCase()
+}
+
+func liveLockInodeFakeDoltScript() string {
+	return `#!/bin/sh
+set -eu
+case "${1:-}" in
+  config)
+    exit 0
+    ;;
+  sql-server)
+    printf 'sql-server\n' >> "$GC_FAKE_DOLT_INVOCATION_FILE"
+    config_file=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--config" ]; then
+        config_file="$arg"
+        break
+      fi
+      prev="$arg"
+    done
+    port=$(awk '/port:/ {print $2; exit}' "$config_file")
+    data_dir=$(awk '/data_dir:/ {print $2; exit}' "$config_file" | tr -d '"')
+    exec python3 - "$port" "$data_dir" <<'INNERPY'
+import os
+import signal
+import socket
+import sys
+import time
+port = int(sys.argv[1])
+data_dir = sys.argv[2]
+if data_dir:
+    os.makedirs(data_dir, exist_ok=True)
+    os.chdir(data_dir)
+sock = socket.socket()
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("0.0.0.0", port))
+sock.listen(128)
+sock.settimeout(1.0)
+def _stop(*_args):
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+while True:
+    try:
+        conn, _ = sock.accept()
+        conn.close()
+    except socket.timeout:
+        continue
+INNERPY
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+}

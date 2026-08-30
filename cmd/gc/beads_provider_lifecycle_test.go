@@ -5066,94 +5066,43 @@ esac
 	}
 }
 
-func TestGcBeadsBdStartDoesNotReplaceLiveLockFileInode(t *testing.T) {
+func setupLiveLockInodeStart(t *testing.T) (cityPath, script, binDir, invocationFile string, layout managedDoltRuntimeLayout) {
+	t.Helper()
 	skipSlowCmdGCTest(t, "starts the real gc-beads-bd lifecycle script; run make test-cmd-gc-process for full coverage")
 	if _, err := exec.LookPath("flock"); err != nil {
 		t.Skip("flock not installed")
 	}
-
-	cityPath := t.TempDir()
+	cityPath = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := MaterializeBuiltinPacks(cityPath); err != nil {
 		t.Fatalf("MaterializeBuiltinPacks: %v", err)
 	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
+	script = gcBeadsBdScriptPath(cityPath)
+	binDir = filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	invocationFile := filepath.Join(t.TempDir(), "dolt-invocation")
-	fakeDolt := filepath.Join(binDir, "dolt")
-	fakeDoltScript := `#!/bin/sh
-set -eu
-case "${1:-}" in
-  config)
-    exit 0
-    ;;
-  sql-server)
-    printf 'sql-server\n' >> "$GC_FAKE_DOLT_INVOCATION_FILE"
-    config_file=""
-    prev=""
-    for arg in "$@"; do
-      if [ "$prev" = "--config" ]; then
-        config_file="$arg"
-        break
-      fi
-      prev="$arg"
-    done
-    port=$(awk '/port:/ {print $2; exit}' "$config_file")
-    data_dir=$(awk '/data_dir:/ {print $2; exit}' "$config_file" | tr -d '"')
-    exec python3 - "$port" "$data_dir" <<'INNERPY'
-import os
-import signal
-import socket
-import sys
-import time
-port = int(sys.argv[1])
-data_dir = sys.argv[2]
-if data_dir:
-    os.makedirs(data_dir, exist_ok=True)
-    os.chdir(data_dir)
-sock = socket.socket()
-sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-sock.bind(("0.0.0.0", port))
-sock.listen(128)
-sock.settimeout(1.0)
-def _stop(*_args):
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM, _stop)
-signal.signal(signal.SIGINT, _stop)
-while True:
-    try:
-        conn, _ = sock.accept()
-        conn.close()
-    except socket.timeout:
-        continue
-INNERPY
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeDolt, []byte(fakeDoltScript), 0o755); err != nil {
+	invocationFile = filepath.Join(t.TempDir(), "dolt-invocation")
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte(liveLockInodeFakeDoltScript()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	var err error
+	layout, err = resolveManagedDoltRuntimeLayout(cityPath)
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(layout.LockFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return cityPath, script, binDir, invocationFile, layout
+}
 
+func startLiveLockHolder(t *testing.T, lockFile string) (releaseFile string) {
+	t.Helper()
 	readyFile := filepath.Join(t.TempDir(), "holder-ready")
-	releaseFile := filepath.Join(t.TempDir(), "holder-release")
+	releaseFile = filepath.Join(t.TempDir(), "holder-release")
 	holder := exec.Command("sh", "-c", `
 set -eu
 lock_file="$1"
@@ -5166,7 +5115,7 @@ printf 'ready\n' > "$ready_file"
 while [ ! -f "$release_file" ]; do
   sleep 0.1
  done
-`, "sh", layout.LockFile, readyFile, releaseFile)
+`, "sh", lockFile, readyFile, releaseFile)
 	holder.Env = sanitizedBaseEnv("PATH=" + os.Getenv("PATH"))
 	if err := holder.Start(); err != nil {
 		t.Fatalf("start lock holder: %v", err)
@@ -5188,7 +5137,6 @@ while [ ! -f "$release_file" ]; do
 			t.Errorf("timed out waiting for lock holder to exit")
 		}
 	})
-
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(readyFile); err == nil {
@@ -5199,31 +5147,24 @@ while [ ! -f "$release_file" ]; do
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	return releaseFile
+}
 
-	inodeFor := func(path string) uint64 {
-		t.Helper()
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("Stat(%s): %v", path, err)
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			t.Fatalf("Stat(%s) did not expose syscall.Stat_t", path)
-		}
-		return stat.Ino
+func lockFileInode(t *testing.T, path string) uint64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", path, err)
 	}
-	beforeInode := inodeFor(layout.LockFile)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("Stat(%s) did not expose syscall.Stat_t", path)
+	}
+	return stat.Ino
+}
 
-	env := sanitizedBaseEnv(
-		"GC_CITY_PATH="+cityPath,
-		"GC_DOLT_PORT=3311",
-		"GC_DOLT_CONCURRENT_START_READY_TIMEOUT_MS=1000",
-		"GC_FAKE_DOLT_INVOCATION_FILE="+invocationFile,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)
-	cmd := exec.Command(script, "start")
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+func assertLiveLockInodeStartFailure(t *testing.T, script string, env []string, out []byte, err error, invocationFile string, beforeInode uint64, layout managedDoltRuntimeLayout) {
+	t.Helper()
 	exitCode := 0
 	if err != nil {
 		exitErr := &exec.ExitError{}
@@ -5245,13 +5186,30 @@ while [ ! -f "$release_file" ]; do
 	if !strings.Contains(string(out), "could not acquire dolt start lock") {
 		t.Fatalf("gc-beads-bd start output = %q, want lock acquisition failure", out)
 	}
-	afterInode := inodeFor(layout.LockFile)
+	afterInode := lockFileInode(t, layout.LockFile)
 	if afterInode != beforeInode {
 		t.Fatalf("lock inode changed from %d to %d while original holder was still live", beforeInode, afterInode)
 	}
 	if invocation, err := os.ReadFile(invocationFile); err == nil && strings.TrimSpace(string(invocation)) != "" {
 		t.Fatalf("dolt should not have been invoked while the start lock was held:\n%s", string(invocation))
 	}
+}
+
+func TestGcBeadsBdStartDoesNotReplaceLiveLockFileInode(t *testing.T) {
+	cityPath, script, binDir, invocationFile, layout := setupLiveLockInodeStart(t)
+	_ = startLiveLockHolder(t, layout.LockFile)
+	beforeInode := lockFileInode(t, layout.LockFile)
+	env := sanitizedBaseEnv(
+		"GC_CITY_PATH="+cityPath,
+		"GC_DOLT_PORT=3311",
+		"GC_DOLT_CONCURRENT_START_READY_TIMEOUT_MS=1000",
+		"GC_FAKE_DOLT_INVOCATION_FILE="+invocationFile,
+		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)
+	cmd := exec.Command(script, "start")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	assertLiveLockInodeStartFailure(t, script, env, out, err, invocationFile, beforeInode, layout)
 }
 
 func setupGcBeadsBdStartConcurrentWait(t *testing.T) (cityPath, script, binDir, invocationFile, startedFile, nowFile string, layout managedDoltRuntimeLayout) {
@@ -5384,175 +5342,21 @@ func TestGcBeadsBdStartWaitsForSlowConcurrentStarterSuccess(t *testing.T) {
 	runGcBeadsBdStartConcurrentWait(t, 11, []string{"GC_DOLT_CONCURRENT_START_READY_TIMEOUT_MS=12000"}, "gc-beads-bd start failed while slow concurrent starter was making progress: %v\n%s")
 }
 
-func TestGcBeadsBdStartConcurrentWaitPassesRemainingExistingManagedBudget(t *testing.T) {
-	skipSlowCmdGCTest(t, "starts the real gc-beads-bd lifecycle script; run make test-cmd-gc-process for full coverage")
-	cityPath := t.TempDir()
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
-	if err != nil {
-		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(layout.LockFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	invocationFile := filepath.Join(t.TempDir(), "gc-invocation")
-	nowFile := filepath.Join(t.TempDir(), "gc-now-ms")
+func writeRemainingBudgetWaitBinaries(t *testing.T, binDir, invocationFile, nowFile string, layout managedDoltRuntimeLayout) string {
+	t.Helper()
 	fakeGC := filepath.Join(binDir, "gc")
-	fakeGCScript := fmt.Sprintf(`#!/bin/sh
-set -eu
-invocation_file=%q
-now_file=%q
-subcmd="$1 $2"
-shift 2
-case "$subcmd" in
-  "dolt-state now-ms")
-    if [ -f "$now_file" ]; then
-      step=$(cat "$now_file")
-    else
-      step=0
-    fi
-    case "$step" in
-      0)
-        printf '1000000\n'
-        printf '1\n' > "$now_file"
-        ;;
-      1)
-        printf '1000000\n'
-        printf '2\n' > "$now_file"
-        ;;
-      *)
-        printf '1001000\n'
-        printf '3\n' > "$now_file"
-        ;;
-    esac
-    ;;
-  "dolt-state runtime-layout")
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --city)
-          shift 2
-          ;;
-        *)
-          exit 66
-          ;;
-      esac
-    done
-    printf 'gc dolt-state runtime-layout\n' >> "$invocation_file"
-    printf 'GC_PACK_STATE_DIR\t%%s\n' %q
-    printf 'GC_DOLT_DATA_DIR\t%%s\n' %q
-    printf 'GC_DOLT_LOG_FILE\t%%s\n' %q
-    printf 'GC_DOLT_STATE_FILE\t%%s\n' %q
-    printf 'GC_DOLT_PID_FILE\t%%s\n' %q
-    printf 'GC_DOLT_LOCK_FILE\t%%s\n' %q
-    printf 'GC_DOLT_CONFIG_FILE\t%%s\n' %q
-    ;;
-  "dolt-state existing-managed")
-    timeout_ms=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --city|--host|--port|--user)
-          shift 2
-          ;;
-        --timeout-ms)
-          timeout_ms="$2"
-          shift 2
-          ;;
-        *)
-          exit 66
-          ;;
-      esac
-    done
-    printf 'gc dolt-state existing-managed timeout=%%s\n' "$timeout_ms" >> "$invocation_file"
-    if [ "${timeout_ms:-0}" -gt 1500 ]; then
-      sleep 2
-    fi
-    printf 'managed_pid\t4242\n'
-    printf 'managed_owned\ttrue\n'
-    printf 'deleted_inodes\tfalse\n'
-    printf 'state_port\t3311\n'
-    printf 'ready\tfalse\n'
-    printf 'reusable\tfalse\n'
-    ;;
-  "dolt-state probe-managed")
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --city|--host|--port)
-          shift 2
-          ;;
-        *)
-          exit 66
-          ;;
-      esac
-    done
-    printf 'gc dolt-state probe-managed\n' >> "$invocation_file"
-    printf 'running\tfalse\n'
-    printf 'port_holder_pid\t0\n'
-    printf 'port_holder_owned\tfalse\n'
-    printf 'port_holder_deleted_inodes\tfalse\n'
-    printf 'tcp_reachable\tfalse\n'
-    ;;
-  *)
-    echo "unexpected gc args: $subcmd $*" >&2
-    exit 64
-    ;;
-esac
-`, invocationFile, nowFile, layout.PackStateDir, layout.DataDir, layout.LogFile, layout.StateFile, layout.PIDFile, layout.LockFile, layout.ConfigFile)
-	if err := os.WriteFile(fakeGC, []byte(fakeGCScript), 0o755); err != nil {
+	if err := os.WriteFile(fakeGC, []byte(remainingBudgetWaitGCScript(invocationFile, nowFile, layout)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeDolt := filepath.Join(binDir, "dolt")
 	if err := os.WriteFile(fakeDolt, []byte("#!/bin/sh\nset -eu\ncase \"${1:-}\" in\n  config)\n    exit 0\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return fakeGC
+}
 
-	readyFile := filepath.Join(t.TempDir(), "holder-ready")
-	holder := exec.Command("sh", "-c", `
-set -eu
-lock_file="$1"
-ready_file="$2"
-: > "$lock_file"
-exec 9>"$lock_file"
-flock 9
-printf 'ready\n' > "$ready_file"
-sleep 5
-`, "sh", layout.LockFile, readyFile)
-	holder.Env = sanitizedBaseEnv("PATH=" + os.Getenv("PATH"))
-	if err := holder.Start(); err != nil {
-		t.Fatalf("start lock holder: %v", err)
-	}
-	defer func() {
-		_ = holder.Process.Kill()
-		_ = holder.Wait()
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(readyFile); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for lock holder to acquire flock")
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	env := sanitizedBaseEnv(
-		"GC_CITY_PATH="+cityPath,
-		"GC_DOLT_PORT=3311",
-		"GC_DOLT_CONCURRENT_START_READY_TIMEOUT_MS=1000",
-		"GC_BIN="+fakeGC,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)
-	cmd := exec.Command(script, "start")
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+func assertRemainingBudgetWaitFailure(t *testing.T, out []byte, err error, invocationFile string) {
+	t.Helper()
 	exitCode := 0
 	if err != nil {
 		exitErr := &exec.ExitError{}
@@ -5575,6 +5379,23 @@ sleep 5
 	if !strings.Contains(invocation, "timeout=1000") {
 		t.Fatalf("existing-managed should receive the remaining wait budget on the first attempt:\n%s", invocation)
 	}
+}
+
+func TestGcBeadsBdStartConcurrentWaitPassesRemainingExistingManagedBudget(t *testing.T) {
+	cityPath, script, binDir, invocationFile, startedFile, nowFile, layout := setupGcBeadsBdStartConcurrentWait(t)
+	fakeGC := writeRemainingBudgetWaitBinaries(t, binDir, invocationFile, nowFile, layout)
+	startConcurrentStarterLockHolder(t, layout.LockFile, startedFile, 5)
+	env := sanitizedBaseEnv(
+		"GC_CITY_PATH="+cityPath,
+		"GC_DOLT_PORT=3311",
+		"GC_DOLT_CONCURRENT_START_READY_TIMEOUT_MS=1000",
+		"GC_BIN="+fakeGC,
+		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)
+	cmd := exec.Command(script, "start")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	assertRemainingBudgetWaitFailure(t, out, err, invocationFile)
 }
 
 func TestGcBeadsBdStartUsesGCBinManagedConfigWriter(t *testing.T) {

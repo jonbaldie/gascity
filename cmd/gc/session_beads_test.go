@@ -454,12 +454,8 @@ func TestSyncSessionBeads_DoesNotCreateFallbackForConfiguredNamedConflict(t *tes
 	}
 }
 
-func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *testing.T) {
-	store := beads.NewMemStore()
-	clk := &clock.Fake{Time: time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)}
-	sp := runtime.NewFake()
-
-	cfgNamed := &config.City{
+func namedWitnessSessionConfigs() (named, plain *config.City) {
+	named = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
 			{Name: "witness", Dir: "myrig"},
@@ -468,14 +464,17 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 			{Template: "witness", Dir: "myrig"},
 		},
 	}
-	cfgPlain := &config.City{
+	plain = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
 			{Name: "witness", Dir: "myrig"},
 		},
 	}
+	return named, plain
+}
 
-	ds := map[string]TemplateParams{
+func namedWitnessDesiredState() map[string]TemplateParams {
+	return map[string]TemplateParams{
 		"myrig--witness": {
 			TemplateName:            "myrig/witness",
 			InstanceName:            "myrig/witness",
@@ -485,19 +484,12 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 			ConfiguredNamedMode:     "on_demand",
 		},
 	}
+}
 
-	var stderr bytes.Buffer
-	syncSessionBeads("", store, ds, sp, allConfiguredDS(ds), cfgNamed, clk, &stderr, false)
-
-	all, err := store.ListByLabel(sessionBeadLabel, 0)
-	if err != nil {
-		t.Fatalf("listing beads after create: %v", err)
-	}
-	if len(all) != 1 {
-		t.Fatalf("expected 1 bead after create, got %d", len(all))
-	}
-	originalID := all[0].ID
-	assignedOpen, err := store.Create(beads.Bead{
+func seedRemovedNamedSessionWork(t *testing.T, store beads.Store, originalID string, clk *clock.Fake) (assignedOpen, assignedInProgress, wait beads.Bead, fabric extmsg.Services, ref extmsg.ConversationRef) {
+	t.Helper()
+	var err error
+	assignedOpen, err = store.Create(beads.Bead{
 		Title:    "open work owned by removed named session",
 		Type:     "task",
 		Assignee: originalID,
@@ -505,7 +497,7 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if err != nil {
 		t.Fatalf("Create(assigned open work): %v", err)
 	}
-	assignedInProgress, err := store.Create(beads.Bead{
+	assignedInProgress, err = store.Create(beads.Bead{
 		Title:    "in-progress work owned by removed named session",
 		Type:     "task",
 		Assignee: originalID,
@@ -517,7 +509,7 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if err := store.Update(assignedInProgress.ID, beads.UpdateOpts{Status: &inProgressStatus}); err != nil {
 		t.Fatalf("Update(%s, in_progress): %v", assignedInProgress.ID, err)
 	}
-	wait, err := store.Create(beads.Bead{
+	wait, err = store.Create(beads.Bead{
 		Title:  "removed wait",
 		Type:   session.WaitBeadType,
 		Labels: []string{session.WaitBeadLabel, "session:" + originalID},
@@ -530,8 +522,8 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if err != nil {
 		t.Fatalf("Create(wait): %v", err)
 	}
-	fabric := extmsg.NewServices(store)
-	ref := extmsg.ConversationRef{
+	fabric = extmsg.NewServices(store)
+	ref = extmsg.ConversationRef{
 		ScopeID:        "test-city",
 		Provider:       "discord",
 		AccountID:      "acct",
@@ -546,11 +538,12 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	}); err != nil {
 		t.Fatalf("Bind(original named session): %v", err)
 	}
+	return assignedOpen, assignedInProgress, wait, fabric, ref
+}
 
-	clk.Advance(5 * time.Second)
-	syncSessionBeads("", store, nil, sp, map[string]bool{}, cfgPlain, clk, &stderr, false)
-
-	all, err = store.ListByLabel(sessionBeadLabel, 0)
+func assertNamedSessionArchivedAfterRemoval(t *testing.T, store beads.Store, assignedOpen, assignedInProgress, wait beads.Bead, fabric extmsg.Services, ref extmsg.ConversationRef) {
+	t.Helper()
+	all, err := store.ListByLabel(sessionBeadLabel, 0)
 	if err != nil {
 		t.Fatalf("listing beads after downgrade: %v", err)
 	}
@@ -601,6 +594,7 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if gotBinding != nil {
 		t.Fatalf("binding after named session removal = %#v, want nil", gotBinding)
 	}
+	caller := extmsg.Caller{Kind: extmsg.CallerController, ID: "test"}
 	memberships, err := fabric.Transcript.ListMemberships(context.Background(), caller, ref)
 	if err != nil {
 		t.Fatalf("ListMemberships(after removal): %v", err)
@@ -608,11 +602,11 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if len(memberships) != 0 {
 		t.Fatalf("memberships after named session removal = %#v, want none", memberships)
 	}
+}
 
-	clk.Advance(5 * time.Second)
-	syncSessionBeads("", store, ds, sp, allConfiguredDS(ds), cfgNamed, clk, &stderr, false)
-
-	all, err = store.ListByLabel(sessionBeadLabel, 0)
+func assertNamedSessionFreshAfterReadd(t *testing.T, store beads.Store, originalID string) {
+	t.Helper()
+	all, err := store.ListByLabel(sessionBeadLabel, 0)
 	if err != nil {
 		t.Fatalf("listing beads after re-adopt: %v", err)
 	}
@@ -636,6 +630,34 @@ func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *te
 	if got := fresh.Metadata[namedSessionIdentityMetadata]; got != "myrig/witness" {
 		t.Fatalf("configured_named_identity after re-adopt = %q, want myrig/witness", got)
 	}
+}
+
+func TestSyncSessionBeads_RetiresRemovedNamedSessionAndCreatesFreshOnReadd(t *testing.T) {
+	store := beads.NewMemStore()
+	clk := &clock.Fake{Time: time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)}
+	sp := runtime.NewFake()
+	cfgNamed, cfgPlain := namedWitnessSessionConfigs()
+	ds := namedWitnessDesiredState()
+	var stderr bytes.Buffer
+	syncSessionBeads("", store, ds, sp, allConfiguredDS(ds), cfgNamed, clk, &stderr, false)
+
+	all, err := store.ListByLabel(sessionBeadLabel, 0)
+	if err != nil {
+		t.Fatalf("listing beads after create: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("expected 1 bead after create, got %d", len(all))
+	}
+	originalID := all[0].ID
+	assignedOpen, assignedInProgress, wait, fabric, ref := seedRemovedNamedSessionWork(t, store, originalID, clk)
+
+	clk.Advance(5 * time.Second)
+	syncSessionBeads("", store, nil, sp, map[string]bool{}, cfgPlain, clk, &stderr, false)
+	assertNamedSessionArchivedAfterRemoval(t, store, assignedOpen, assignedInProgress, wait, fabric, ref)
+
+	clk.Advance(5 * time.Second)
+	syncSessionBeads("", store, ds, sp, allConfiguredDS(ds), cfgNamed, clk, &stderr, false)
+	assertNamedSessionFreshAfterReadd(t, store, originalID)
 }
 
 func TestSyncSessionBeads_AdoptsCanonicalSessionNameBeadIntoConfiguredNamedSession(t *testing.T) {
