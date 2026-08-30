@@ -1354,13 +1354,42 @@ dolt.auto-start: true
 	}
 }
 
-func TestSyncConfiguredDoltPortFilesPreservesCanonicalCityAndExplicitRigOverCompatInputs(t *testing.T) {
-	cityDir := t.TempDir()
-	inheritedRigDir := filepath.Join(t.TempDir(), "fe")
-	explicitRigDir := filepath.Join(t.TempDir(), "ops")
+func writeStaleBeadsConfig(t *testing.T, dir, cfg string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".beads", "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".beads", "dolt-server.port"), []byte("3307\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
-	files := map[string]string{
-		cityDir: `issue_prefix: stale
+func assertBeadsConfigScope(t *testing.T, dir string, needles, forbids []string) {
+	t.Helper()
+	cfgData, err := os.ReadFile(filepath.Join(dir, ".beads", "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config for %s: %v", dir, err)
+	}
+	cfg := string(cfgData)
+	for _, needle := range needles {
+		if !strings.Contains(cfg, needle) {
+			t.Fatalf("%s config missing %q:\n%s", dir, needle, cfg)
+		}
+	}
+	for _, forbid := range forbids {
+		if strings.Contains(cfg, forbid) {
+			t.Fatalf("%s config should not contain %q:\n%s", dir, forbid, cfg)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".beads", "dolt-server.port")); !os.IsNotExist(err) {
+		t.Fatalf("expected no port file for %s, stat err = %v", dir, err)
+	}
+}
+
+const staleCityCanonicalBeadsConfig = `issue_prefix: stale
 issue-prefix: stale
 gc.endpoint_origin: city_canonical
 gc.endpoint_status: verified
@@ -1368,8 +1397,9 @@ dolt.host: canonical-db.example.com
 dolt.port: 3307
 dolt.user: city-user
 dolt.auto-start: true
-`,
-		inheritedRigDir: `issue_prefix: stale
+`
+
+const staleInheritedCityBeadsConfig = `issue_prefix: stale
 issue-prefix: stale
 gc.endpoint_origin: inherited_city
 gc.endpoint_status: verified
@@ -1377,8 +1407,9 @@ dolt.host: canonical-db.example.com
 dolt.port: 3307
 dolt.user: city-user
 dolt.auto-start: true
-`,
-		explicitRigDir: `issue_prefix: stale
+`
+
+const staleExplicitRigBeadsConfig = `issue_prefix: stale
 issue-prefix: stale
 gc.endpoint_origin: explicit
 gc.endpoint_status: verified
@@ -1386,48 +1417,22 @@ dolt.host: canonical-rig-db.example.com
 dolt.port: 4406
 dolt.user: rig-user
 dolt.auto-start: true
-`,
-	}
-	for dir, cfg := range files {
-		if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".beads", "config.yaml"), []byte(cfg), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".beads", "dolt-server.port"), []byte("3307\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+`
+
+func TestSyncConfiguredDoltPortFilesPreservesCanonicalCityAndExplicitRigOverCompatInputs(t *testing.T) {
+	cityDir := t.TempDir()
+	inheritedRigDir := filepath.Join(t.TempDir(), "fe")
+	explicitRigDir := filepath.Join(t.TempDir(), "ops")
+	writeStaleBeadsConfig(t, cityDir, staleCityCanonicalBeadsConfig)
+	writeStaleBeadsConfig(t, inheritedRigDir, staleInheritedCityBeadsConfig)
+	writeStaleBeadsConfig(t, explicitRigDir, staleExplicitRigBeadsConfig)
 
 	requireSyncConfiguredDoltPortFiles(t, cityDir, "bd", config.DoltConfig{Host: "compat-db.example.com", Port: 5507}, "gc", []config.Rig{
 		{Name: "fe", Path: inheritedRigDir},
 		{Name: "ops", Path: explicitRigDir, DoltHost: "compat-rig-db.example.com", DoltPort: "6608"},
 	})
 
-	assertScope := func(dir string, needles []string, forbids []string) {
-		t.Helper()
-		cfgData, err := os.ReadFile(filepath.Join(dir, ".beads", "config.yaml"))
-		if err != nil {
-			t.Fatalf("read config for %s: %v", dir, err)
-		}
-		cfg := string(cfgData)
-		for _, needle := range needles {
-			if !strings.Contains(cfg, needle) {
-				t.Fatalf("%s config missing %q:\n%s", dir, needle, cfg)
-			}
-		}
-		for _, forbid := range forbids {
-			if strings.Contains(cfg, forbid) {
-				t.Fatalf("%s config should not contain %q:\n%s", dir, forbid, cfg)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(dir, ".beads", "dolt-server.port")); !os.IsNotExist(err) {
-			t.Fatalf("expected no port file for %s, stat err = %v", dir, err)
-		}
-	}
-
-	assertScope(cityDir,
+	assertBeadsConfigScope(t, cityDir,
 		[]string{
 			"issue_prefix: gc",
 			"issue-prefix: gc",
@@ -1439,7 +1444,7 @@ dolt.auto-start: true
 		},
 		[]string{"compat-db.example.com", "5507"},
 	)
-	assertScope(inheritedRigDir,
+	assertBeadsConfigScope(t, inheritedRigDir,
 		[]string{
 			"issue_prefix: fe",
 			"issue-prefix: fe",
@@ -1451,7 +1456,7 @@ dolt.auto-start: true
 		},
 		[]string{"compat-db.example.com", "5507"},
 	)
-	assertScope(explicitRigDir,
+	assertBeadsConfigScope(t, explicitRigDir,
 		[]string{
 			"issue_prefix: ops",
 			"issue-prefix: ops",
@@ -3204,8 +3209,9 @@ esac
 	}
 }
 
-func TestHealthBeadsProviderWaitsForStorePingAfterRecovery(t *testing.T) {
-	cityPath := t.TempDir()
+func setupHealthBeadsProviderRecovery(t *testing.T) (cityPath, bdCalls, opsFile string) {
+	t.Helper()
+	cityPath = t.TempDir()
 	writeMinimalCityToml(t, cityPath)
 	if err := os.MkdirAll(filepath.Join(cityPath, ".beads", "dolt"), 0o755); err != nil {
 		t.Fatal(err)
@@ -3216,10 +3222,10 @@ func TestHealthBeadsProviderWaitsForStorePingAfterRecovery(t *testing.T) {
 	}
 	port := reserveRandomTCPPort(t)
 	listener := startTCPListenerProcess(t, port)
-	defer func() {
+	t.Cleanup(func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
-	}()
+	})
 	state := doltRuntimeState{
 		Running:   true,
 		PID:       listener.Process.Pid,
@@ -3230,8 +3236,7 @@ func TestHealthBeadsProviderWaitsForStorePingAfterRecovery(t *testing.T) {
 	if err := writeDoltRuntimeStateFile(providerManagedDoltStatePath(cityPath), state); err != nil {
 		t.Fatalf("write provider state: %v", err)
 	}
-
-	opsFile := filepath.Join(t.TempDir(), "provider-ops.log")
+	opsFile = filepath.Join(t.TempDir(), "provider-ops.log")
 	script := gcBeadsBdScriptPath(cityPath)
 	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -3255,12 +3260,11 @@ esac
 	if err := os.WriteFile(script, []byte(scriptBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
 	binDir := t.TempDir()
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bdCalls := filepath.Join(t.TempDir(), "bd-calls.log")
+	bdCalls = filepath.Join(t.TempDir(), "bd-calls.log")
 	countFile := bdCalls + ".count"
 	fakeBD := filepath.Join(binDir, "bd")
 	fakeBody := fmt.Sprintf(`#!/bin/sh
@@ -3286,9 +3290,12 @@ exit 2
 	if err := os.WriteFile(fakeBD, []byte(fakeBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
+	return cityPath, bdCalls, opsFile
+}
 
-	oldPath := os.Getenv("PATH")
-	t.Setenv("PATH", strings.Join([]string{binDir, oldPath}, string(os.PathListSeparator)))
+func TestHealthBeadsProviderWaitsForStorePingAfterRecovery(t *testing.T) {
+	cityPath, bdCalls, opsFile := setupHealthBeadsProviderRecovery(t)
 
 	if err := healthBeadsProvider(cityPath); err != nil {
 		t.Fatalf("healthBeadsProvider() error = %v", err)
@@ -3495,48 +3502,16 @@ esac
 	}
 }
 
-func TestGcBeadsBdInitTightensBeadsDirPermissions(t *testing.T) {
-	tests := []struct {
-		name             string
-		preexistingDir   bool
-		existingMetadata bool
-		wantInitPerm     string
-	}{
-		{name: "fresh_init", preexistingDir: false, existingMetadata: false, wantInitPerm: "700"},
-		{name: "preexisting_dir_without_metadata", preexistingDir: true, existingMetadata: false, wantInitPerm: "700"},
-		{name: "existing_metadata", preexistingDir: true, existingMetadata: true, wantInitPerm: ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cityPath := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+type beadsDirPermCase struct {
+	name             string
+	preexistingDir   bool
+	existingMetadata bool
+	wantInitPerm     string
+}
 
-			if tc.preexistingDir {
-				if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o775); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.existingMetadata {
-				if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"), []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"gascity"}`), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			if err := MaterializeBuiltinPacks(cityPath); err != nil {
-				t.Fatalf("MaterializeBuiltinPacks: %v", err)
-			}
-			script := gcBeadsBdScriptPath(cityPath)
-
-			binDir := filepath.Join(t.TempDir(), "bin")
-			if err := os.MkdirAll(binDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-
-			initPermFile := filepath.Join(t.TempDir(), "bd-init-perm")
-			fakeBd := filepath.Join(binDir, "bd")
-			fakeBdScript := `#!/bin/sh
+func writeBdInitPermissionCapture(t *testing.T, binDir, initPermFile string) {
+	t.Helper()
+	fakeBdScript := `#!/bin/sh
 set -eu
 perm_file="` + initPermFile + `"
 case "${1:-}" in
@@ -3570,50 +3545,75 @@ JSON
     ;;
 esac
 `
-			if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-				t.Fatal(err)
-			}
+	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(fakeBdScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
 
-			fakeDolt := filepath.Join(binDir, "dolt")
-			if err := os.WriteFile(fakeDolt, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+func runTightensBeadsDirPermissionsCase(t *testing.T, tc beadsDirPermCase) {
+	t.Helper()
+	cityPath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if tc.preexistingDir {
+		if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o775); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tc.existingMetadata {
+		if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"), []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"gascity"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := MaterializeBuiltinPacks(cityPath); err != nil {
+		t.Fatalf("MaterializeBuiltinPacks: %v", err)
+	}
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initPermFile := filepath.Join(t.TempDir(), "bd-init-perm")
+	writeBdInitPermissionCapture(t, binDir, initPermFile)
+	runGcBeadsBdInit(t, gcBeadsBdScriptPath(cityPath), cityPath, binDir, "gc", "gascity")
+	if tc.wantInitPerm == "" {
+		if _, err := os.Stat(initPermFile); !os.IsNotExist(err) {
+			t.Fatalf("bd init should not run for existing metadata, stat err=%v", err)
+		}
+	} else {
+		data, err := os.ReadFile(initPermFile)
+		if err != nil {
+			t.Fatalf("read init perm: %v", err)
+		}
+		got := strings.TrimSpace(string(data))
+		if len(got) > 3 {
+			got = got[len(got)-3:]
+		}
+		if got != tc.wantInitPerm {
+			t.Fatalf("bd init saw .beads perm %q, want effective bits %q", strings.TrimSpace(string(data)), tc.wantInitPerm)
+		}
+	}
+	info, err := os.Stat(filepath.Join(cityPath, ".beads"))
+	if err != nil {
+		t.Fatalf("stat .beads: %v", err)
+	}
+	if got := info.Mode().Perm(); got != beadsDirPerm {
+		t.Fatalf(".beads perm = %o, want %o", got, beadsDirPerm)
+	}
+}
 
-			cmd := exec.Command(script, "init", cityPath, "gc", "gascity")
-			cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-				"GC_CITY_PATH="+cityPath,
-				"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-			)...)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-			}
-
-			if tc.wantInitPerm == "" {
-				if _, err := os.Stat(initPermFile); !os.IsNotExist(err) {
-					t.Fatalf("bd init should not run for existing metadata, stat err=%v", err)
-				}
-			} else {
-				data, err := os.ReadFile(initPermFile)
-				if err != nil {
-					t.Fatalf("read init perm: %v", err)
-				}
-				got := strings.TrimSpace(string(data))
-				if len(got) > 3 {
-					got = got[len(got)-3:]
-				}
-				if got != tc.wantInitPerm {
-					t.Fatalf("bd init saw .beads perm %q, want effective bits %q", strings.TrimSpace(string(data)), tc.wantInitPerm)
-				}
-			}
-
-			info, err := os.Stat(filepath.Join(cityPath, ".beads"))
-			if err != nil {
-				t.Fatalf("stat .beads: %v", err)
-			}
-			if got := info.Mode().Perm(); got != beadsDirPerm {
-				t.Fatalf(".beads perm = %o, want %o", got, beadsDirPerm)
-			}
+func TestGcBeadsBdInitTightensBeadsDirPermissions(t *testing.T) {
+	tests := []beadsDirPermCase{
+		{name: "fresh_init", preexistingDir: false, existingMetadata: false, wantInitPerm: "700"},
+		{name: "preexisting_dir_without_metadata", preexistingDir: true, existingMetadata: false, wantInitPerm: "700"},
+		{name: "existing_metadata", preexistingDir: true, existingMetadata: true, wantInitPerm: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runTightensBeadsDirPermissionsCase(t, tc)
 		})
 	}
 }
@@ -3677,26 +3677,71 @@ exec %q "$@"
 	}
 }
 
-func TestGcBeadsBdInitPinsManagedDoltEnvForBdSubcommands(t *testing.T) {
-	cityPath := t.TempDir()
+func setupGcBeadsBdInitCity(t *testing.T, metadata string) (cityPath, script, binDir string) {
+	t.Helper()
+	cityPath = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte("[workspace]\nname = \"demo\"\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if metadata != "" {
+		if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"), []byte(metadata), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-
 	if err := MaterializeBuiltinPacks(cityPath); err != nil {
 		t.Fatalf("MaterializeBuiltinPacks: %v", err)
 	}
-
-	binDir := filepath.Join(t.TempDir(), "bin")
+	script = gcBeadsBdScriptPath(cityPath)
+	binDir = filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return cityPath, script, binDir
+}
 
-	captureDir := t.TempDir()
-	fakeBd := filepath.Join(binDir, "bd")
+func writeNoopBd(t *testing.T, binDir string) {
+	t.Helper()
+	body := `#!/bin/sh
+set -eu
+case "${1:-}" in
+  init|config|migrate|list)
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeNoopDolt(t *testing.T, binDir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runGcBeadsBdInit(t *testing.T, script, cityPath, binDir string, extra ...string) {
+	t.Helper()
+	cmd := exec.Command(script, append([]string{"init", cityPath}, extra...)...)
+	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
+		"GC_CITY_PATH="+cityPath,
+		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
+	}
+}
+
+func writeBdSubcommandEnvCapture(t *testing.T, binDir, captureDir string) {
+	t.Helper()
 	fakeBdScript := `#!/bin/sh
 set -eu
 capture_dir="` + captureDir + `"
@@ -3732,14 +3777,29 @@ case "$cmd" in
     ;;
 esac
 `
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(fakeBdScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeNoopDolt(t, binDir)
+}
 
-	fakeDolt := filepath.Join(binDir, "dolt")
-	if err := os.WriteFile(fakeDolt, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+func TestGcBeadsBdInitPinsManagedDoltEnvForBdSubcommands(t *testing.T) {
+	cityPath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte("[workspace]\nname = \"demo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MaterializeBuiltinPacks(cityPath); err != nil {
+		t.Fatalf("MaterializeBuiltinPacks: %v", err)
+	}
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	captureDir := t.TempDir()
+	writeBdSubcommandEnvCapture(t, binDir, captureDir)
 
 	rigDir := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(rigDir, 0o755); err != nil {
@@ -4513,48 +4573,8 @@ func TestEnforceCanonicalScopeMetadataForInitScrubsDeprecatedMetadataEndpointAut
 	}
 }
 
-func TestGcBeadsBdInitPreservesMetadataIdentityWhenCanonicalUnknownAndDatabaseMustBeCreated(t *testing.T) {
-	cityPath := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"), []byte(`{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"gascity"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	sqlLog := filepath.Join(t.TempDir(), "dolt-sql.log")
-	createdFile := filepath.Join(t.TempDir(), "created-gascity")
-
-	fakeBd := filepath.Join(binDir, "bd")
-	fakeBdScript := `#!/bin/sh
-set -eu
-case "${1:-}" in
-  list|config|migrate)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeDolt := filepath.Join(binDir, "dolt")
+func writeCreateGascityDolt(t *testing.T, binDir, sqlLog, createdFile string) {
+	t.Helper()
 	fakeDoltScript := `#!/bin/sh
 set -eu
 query=""
@@ -4583,19 +4603,18 @@ case "$query" in
     ;;
 esac
 `
-	if err := os.WriteFile(fakeDolt, []byte(fakeDoltScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte(fakeDoltScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	cmd := exec.Command(script, "init", cityPath, "gc")
-	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-		"GC_CITY_PATH="+cityPath,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-	}
+func TestGcBeadsBdInitPreservesMetadataIdentityWhenCanonicalUnknownAndDatabaseMustBeCreated(t *testing.T) {
+	cityPath, script, binDir := setupGcBeadsBdInitCity(t, `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"gascity"}`)
+	sqlLog := filepath.Join(t.TempDir(), "dolt-sql.log")
+	createdFile := filepath.Join(t.TempDir(), "created-gascity")
+	writeNoopBd(t, binDir)
+	writeCreateGascityDolt(t, binDir, sqlLog, createdFile)
+	runGcBeadsBdInit(t, script, cityPath, binDir, "gc")
 
 	metaData, err := os.ReadFile(filepath.Join(cityPath, ".beads", "metadata.json"))
 	if err != nil {
@@ -4719,33 +4738,8 @@ esac
 	}
 }
 
-func TestGcBeadsBdInitMetadataOnlyFallsThroughToForcedBdInitWithPinnedDatabaseWhenSchemaMissing(t *testing.T) {
-	cityPath := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"),
-		[]byte(`{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"hq"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	initArgsFile := filepath.Join(t.TempDir(), "bd-init-args")
-	initCountFile := filepath.Join(t.TempDir(), "bd-init-count")
-	sqlLogFile := filepath.Join(t.TempDir(), "dolt-sql-args")
-	fakeBd := filepath.Join(binDir, "bd")
+func writeForcedBdInitCapture(t *testing.T, binDir, initCountFile, initArgsFile string) {
+	t.Helper()
 	fakeBdScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 cmd="${1:-}"
@@ -4773,11 +4767,13 @@ case "$cmd" in
     ;;
 esac
 `, initCountFile, initArgsFile)
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "bd"), []byte(fakeBdScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	fakeDolt := filepath.Join(binDir, "dolt")
+func writeHqSchemaMissingDolt(t *testing.T, binDir, sqlLogFile, initCountFile string) {
+	t.Helper()
 	fakeDoltScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 query=""
@@ -4809,19 +4805,19 @@ case "$query" in
     ;;
 esac
 `, sqlLogFile, initCountFile)
-	if err := os.WriteFile(fakeDolt, []byte(fakeDoltScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte(fakeDoltScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	cmd := exec.Command(script, "init", cityPath, "gc", "hq")
-	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-		"GC_CITY_PATH="+cityPath,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-	}
+func TestGcBeadsBdInitMetadataOnlyFallsThroughToForcedBdInitWithPinnedDatabaseWhenSchemaMissing(t *testing.T) {
+	cityPath, script, binDir := setupGcBeadsBdInitCity(t, `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"hq"}`)
+	initArgsFile := filepath.Join(t.TempDir(), "bd-init-args")
+	initCountFile := filepath.Join(t.TempDir(), "bd-init-count")
+	sqlLogFile := filepath.Join(t.TempDir(), "dolt-sql-args")
+	writeForcedBdInitCapture(t, binDir, initCountFile, initArgsFile)
+	writeHqSchemaMissingDolt(t, binDir, sqlLogFile, initCountFile)
+	runGcBeadsBdInit(t, script, cityPath, binDir, "gc", "hq")
 
 	data, err := os.ReadFile(initArgsFile)
 	if err != nil {
@@ -4838,47 +4834,8 @@ esac
 	}
 }
 
-func TestGcBeadsBdInitWaitsForSchemaVisibilityBeforeRuntimeRepair(t *testing.T) {
-	cityPath := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"),
-		[]byte(`{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"hq"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	probeCountFile := filepath.Join(t.TempDir(), "schema-probe-count")
-	fakeBd := filepath.Join(binDir, "bd")
-	fakeBdScript := `#!/bin/sh
-set -eu
-case "${1:-}" in
-  init|config|migrate|list)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeDolt := filepath.Join(binDir, "dolt")
+func writeHqSchemaProbeDolt(t *testing.T, binDir, probeCountFile string) {
+	t.Helper()
 	fakeDoltScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 query=""
@@ -4923,19 +4880,17 @@ case "$query" in
     ;;
 esac
 `, probeCountFile, probeCountFile, probeCountFile, probeCountFile, probeCountFile, probeCountFile, probeCountFile)
-	if err := os.WriteFile(fakeDolt, []byte(fakeDoltScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "dolt"), []byte(fakeDoltScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	cmd := exec.Command(script, "init", cityPath, "gc", "hq")
-	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-		"GC_CITY_PATH="+cityPath,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-	}
+func TestGcBeadsBdInitWaitsForSchemaVisibilityBeforeRuntimeRepair(t *testing.T) {
+	cityPath, script, binDir := setupGcBeadsBdInitCity(t, `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_database":"hq"}`)
+	probeCountFile := filepath.Join(t.TempDir(), "schema-probe-count")
+	writeNoopBd(t, binDir)
+	writeHqSchemaProbeDolt(t, binDir, probeCountFile)
+	runGcBeadsBdInit(t, script, cityPath, binDir, "gc", "hq")
 
 	data, err := os.ReadFile(probeCountFile)
 	if err != nil {

@@ -971,10 +971,9 @@ max = -1
 	}
 }
 
-func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
-	t.Parallel()
-
-	store := beads.NewMemStore()
+func setupRalphRetryNestedBeads(t *testing.T) (store beads.Store, logical, run1, check1, nestedLogical, nestedRun, nestedEval beads.Bead) {
+	t.Helper()
+	store = beads.NewMemStore()
 	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -983,7 +982,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.formula_contract": "graph.v2",
 		},
 	})
-	logical := mustCreateWorkflowBead(t, store, beads.Bead{
+	logical = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review loop",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -993,7 +992,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.root_bead_id": workflow.ID,
 		},
 	})
-	run1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	run1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "attempt 1 body",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -1008,7 +1007,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.logical_bead_id": logical.ID,
 		},
 	})
-	check1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	check1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "check review loop",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -1022,7 +1021,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.step_ref":        "demo.review-loop.check.1",
 		},
 	})
-	nestedLogical := mustCreateWorkflowBead(t, store, beads.Bead{
+	nestedLogical = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review claude",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -1034,7 +1033,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.root_bead_id": workflow.ID,
 		},
 	})
-	nestedRun := mustCreateWorkflowBead(t, store, beads.Bead{
+	nestedRun = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review claude run 1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -1047,7 +1046,7 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.logical_bead_id": nestedLogical.ID,
 		},
 	})
-	nestedEval := mustCreateWorkflowBead(t, store, beads.Bead{
+	nestedEval = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review claude eval 1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -1061,11 +1060,17 @@ func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
 			"gc.logical_bead_id": nestedLogical.ID,
 		},
 	})
-
 	mustDepAdd(t, store, nestedLogical.ID, nestedEval.ID, "blocks")
 	mustDepAdd(t, store, nestedEval.ID, nestedRun.ID, "blocks")
 	mustDepAdd(t, store, check1.ID, run1.ID, "blocks")
 	mustDepAdd(t, store, logical.ID, check1.ID, "blocks")
+	return store, logical, run1, check1, nestedLogical, nestedRun, nestedEval
+}
+
+func TestAppendRalphRetryRemapsNestedRetryLogicalRefs(t *testing.T) {
+	t.Parallel()
+
+	store, logical, run1, check1, nestedLogical, nestedRun, nestedEval := setupRalphRetryNestedBeads(t)
 
 	mapping, err := appendRalphRetry(store, logical.ID, run1, check1, 2, "")
 	if err != nil {
@@ -1851,6 +1856,17 @@ id = "{target}.review"
 title = "Review {reviewer}"
 `
 
+const expansionReviewOnlyFormula = `
+formula = "expansion-review"
+type = "expansion"
+version = 2
+contract = "graph.v2"
+
+[[template]]
+id = "{target}.review"
+title = "Review {reviewer}"
+`
+
 func TestProcessFanoutResumesExistingFragmentsWithoutDuplicates(t *testing.T) {
 	formulatest.EnableV2ForTest(t)
 
@@ -2519,25 +2535,10 @@ func TestCanDiscardPartialFragmentBeadWaitsForDependents(t *testing.T) {
 	}
 }
 
-func TestProcessFanoutClosesScopeWhenLastMember(t *testing.T) {
-	formulatest.EnableV2ForTest(t)
-
-	dir := t.TempDir()
-	expansion := `
-formula = "expansion-review"
-type = "expansion"
-version = 2
-contract = "graph.v2"
-
-[[template]]
-id = "{target}.review"
-title = "Review {reviewer}"
-`
-	if err := os.WriteFile(filepath.Join(dir, "expansion-review.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
-
-	store := beads.NewMemStore()
+func setupFanoutLastMemberBeads(t *testing.T, dir string) (store beads.Store, body, fanout beads.Bead) {
+	t.Helper()
+	writeExpansionFormula(t, dir, "expansion-review", expansionReviewOnlyFormula)
+	store = beads.NewMemStore()
 	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -2546,7 +2547,7 @@ title = "Review {reviewer}"
 			"gc.formula_contract": "graph.v2",
 		},
 	})
-	body := mustCreateWorkflowBead(t, store, beads.Bead{
+	body = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "body",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -2569,7 +2570,7 @@ title = "Review {reviewer}"
 			"gc.output_json":  `{"items":[{"name":"claude"}]}`,
 		},
 	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
+	fanout = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Expand fanout for survey",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -2586,6 +2587,14 @@ title = "Review {reviewer}"
 	})
 	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 	mustDepAdd(t, store, body.ID, fanout.ID, "blocks")
+	return store, body, fanout
+}
+
+func TestProcessFanoutClosesScopeWhenLastMember(t *testing.T) {
+	formulatest.EnableV2ForTest(t)
+
+	dir := t.TempDir()
+	store, body, fanout := setupFanoutLastMemberBeads(t, dir)
 
 	result, err := ProcessControl(store, fanout, ProcessOptions{FormulaSearchPaths: []string{dir}})
 	if err != nil {
