@@ -159,60 +159,59 @@ func TestSessionSleepFieldSync(t *testing.T) {
 // TestApplyAgentPatchCoversAllFields verifies that applyAgentPatchFields
 // actually handles every field on AgentPatch. If a new field is added to
 // AgentPatch but not wired into applyAgentPatchFields, this test catches it.
-func TestApplyAgentPatchCoversAllFields(t *testing.T) {
+func fullAgentPatch() AgentPatch {
 	trueVal := true
 	strVal := func(s string) *string { return &s }
 	intVal := func(n int) *int { return &n }
+	v := AgentPatch{}
+	v.Dir = "target-dir"
+	v.Name = "target-name"
+	v.WorkDir = strVal(".gc/agents/worker")
+	v.Scope = strVal("city")
+	v.Suspended = &trueVal
+	v.Attach = &trueVal
+	v.Pool = &PoolOverride{Min: intVal(2), Max: intVal(10), Check: strVal("echo 5"), OnDeath: strVal("echo dead"), OnBoot: strVal("echo boot")}
+	v.Env = map[string]string{"KEY": "val"}
+	v.PreStart = []string{"pre-cmd"}
+	v.PromptTemplate = strVal("prompts/test.md")
+	v.Session = strVal("acp")
+	v.Provider = strVal("claude")
+	v.StartCommand = strVal("claude --dangerously")
+	v.Nudge = strVal("wake up")
+	v.IdleTimeout = strVal("15m")
+	v.SleepAfterIdle = strVal("30s")
+	v.InstallAgentHooks = []string{"claude"}
+	v.HooksInstalled = &trueVal
+	v.InjectAssignedSkills = &trueVal
+	v.SessionSetup = []string{"setup-cmd"}
+	v.SessionSetupScript = strVal("scripts/setup.sh")
+	v.SessionLive = []string{"live-cmd"}
+	v.OverlayDir = strVal("overlays/test")
+	v.DefaultSlingFormula = strVal("mol-work")
+	v.InjectFragments = []string{"frag1"}
+	v.AppendFragments = []string{"append1"}
+	v.DependsOn = []string{"other-agent"}
+	v.ResumeCommand = strVal("claude --resume {{.SessionKey}}")
+	v.WakeMode = strVal("fresh")
+	v.PreStartAppend = []string{"pre-append"}
+	v.SessionSetupAppend = []string{"setup-append"}
+	v.SessionLiveAppend = []string{"live-append"}
+	v.InstallAgentHooksAppend = []string{"gemini"}
+	v.InjectFragmentsAppend = []string{"frag2"}
+	v.Skills = []string{"code-review"}
+	v.SkillsAppend = []string{"security"}
+	v.MCP = []string{"beads-health"}
+	v.MCPAppend = []string{"tmux-helper"}
+	v.EnvRemove = []string{"REMOVE_ME"}
+	v.MaxActiveSessions = intVal(5)
+	v.MinActiveSessions = intVal(1)
+	v.ScaleCheck = strVal("echo 3")
+	v.OptionDefaults = map[string]string{"model": "sonnet"}
+	return v
+}
 
-	patch := func() AgentPatch {
-		v := AgentPatch{}
-		v.Dir = "target-dir"
-		v.Name = "target-name"
-		v.WorkDir = strVal(".gc/agents/worker")
-		v.Scope = strVal("city")
-		v.Suspended = &trueVal
-		v.Attach = &trueVal
-		v.Pool = &PoolOverride{Min: intVal(2), Max: intVal(10), Check: strVal("echo 5"), OnDeath: strVal("echo dead"), OnBoot: strVal("echo boot")}
-		v.Env = map[string]string{"KEY": "val"}
-		v.PreStart = []string{"pre-cmd"}
-		v.PromptTemplate = strVal("prompts/test.md")
-		v.Session = strVal("acp")
-		v.Provider = strVal("claude")
-		v.StartCommand = strVal("claude --dangerously")
-		v.Nudge = strVal("wake up")
-		v.IdleTimeout = strVal("15m")
-		v.SleepAfterIdle = strVal("30s")
-		v.InstallAgentHooks = []string{"claude"}
-		v.HooksInstalled = &trueVal
-		v.InjectAssignedSkills = &trueVal
-		v.SessionSetup = []string{"setup-cmd"}
-		v.SessionSetupScript = strVal("scripts/setup.sh")
-		v.SessionLive = []string{"live-cmd"}
-		v.OverlayDir = strVal("overlays/test")
-		v.DefaultSlingFormula = strVal("mol-work")
-		v.InjectFragments = []string{"frag1"}
-		v.AppendFragments = []string{"append1"}
-		v.DependsOn = []string{"other-agent"}
-		v.ResumeCommand = strVal("claude --resume {{.SessionKey}}")
-		v.WakeMode = strVal("fresh")
-		v.PreStartAppend = []string{"pre-append"}
-		v.SessionSetupAppend = []string{"setup-append"}
-		v.SessionLiveAppend = []string{"live-append"}
-		v.InstallAgentHooksAppend = []string{"gemini"}
-		v.InjectFragmentsAppend = []string{"frag2"}
-		v.Skills = []string{"code-review"}
-		v.SkillsAppend = []string{"security"}
-		v.MCP = []string{"beads-health"}
-		v.MCPAppend = []string{"tmux-helper"}
-		v.EnvRemove = []string{"REMOVE_ME"}
-		v.MaxActiveSessions = intVal(5)
-		v.MinActiveSessions = intVal(1)
-		v.ScaleCheck = strVal("echo 3")
-		v.OptionDefaults = map[string]string{"model": "sonnet"}
-		return v
-	}()
-
-	// Verify every AgentPatch field is set (non-zero).
+func assertAgentPatchApplied(t *testing.T, patch AgentPatch) {
+	t.Helper()
 	pv := reflect.ValueOf(patch)
 	pt := pv.Type()
 	for i := 0; i < pt.NumField(); i++ {
@@ -221,18 +220,9 @@ func TestApplyAgentPatchCoversAllFields(t *testing.T) {
 			t.Errorf("AgentPatch field %q is zero in test data — add it to the test patch", f.Name)
 		}
 	}
-
-	// Apply the patch to a zero-valued agent.
-	agent := func() Agent {
-		agent := Agent{}
-		agent.Env = map[string]string{"REMOVE_ME": "gone"}
-		return agent
-	}()
+	agent := Agent{}
+	agent.Env = map[string]string{"REMOVE_ME": "gone"}
 	applyAgentPatchFields(&agent, &patch)
-
-	// Fields on AgentPatch that target the agent (Dir/Name are targeting keys,
-	// not applied to the agent). EnvRemove removes keys. *Append modifiers
-	// append to the base list set by the non-Append field.
 	targeting := map[string]bool{"Dir": true, "Name": true}
 	modifiers := map[string]bool{
 		"EnvRemove":               true,
@@ -241,57 +231,45 @@ func TestApplyAgentPatchCoversAllFields(t *testing.T) {
 		"SessionLiveAppend":       true,
 		"InstallAgentHooksAppend": true,
 		"InjectFragmentsAppend":   true,
-		// Tombstone fields (deprecated in v0.15.1, removed in v0.16) are
-		// parsed but not applied. See engdocs/proposals/skill-materialization.md
-		"Skills":       true,
-		"MCP":          true,
-		"SkillsAppend": true,
-		"MCPAppend":    true,
+		"Skills":                  true,
+		"MCP":                     true,
+		"SkillsAppend":            true,
+		"MCPAppend":               true,
 	}
-
-	// Check that all non-targeting, non-modifier fields were applied.
 	av := reflect.ValueOf(agent)
 	at := av.Type()
 	agentFieldByName := make(map[string]int, at.NumField())
 	for i := 0; i < at.NumField(); i++ {
 		agentFieldByName[at.Field(i).Name] = i
 	}
-
 	for i := 0; i < pt.NumField(); i++ {
 		fname := pt.Field(i).Name
 		if targeting[fname] || modifiers[fname] {
 			continue
 		}
-		// Env, OptionDefaults, and Pool are handled specially (not a direct field copy).
 		if fname == "Env" || fname == "OptionDefaults" || fname == "Pool" {
 			continue
 		}
 		idx, ok := agentFieldByName[fname]
 		if !ok {
-			continue // patchOnly field
+			continue
 		}
 		if av.Field(idx).IsZero() {
 			t.Errorf("applyAgentPatchFields did not apply field %q to Agent", fname)
 		}
 	}
-
-	// Verify Env was merged.
 	if agent.Env["KEY"] != "val" {
 		t.Errorf("Env[KEY] = %q, want %q", agent.Env["KEY"], "val")
 	}
-	// Verify OptionDefaults was merged.
 	if agent.OptionDefaults["model"] != "sonnet" {
 		t.Errorf("OptionDefaults[model] = %q, want %q", agent.OptionDefaults["model"], "sonnet")
 	}
-	// Verify EnvRemove worked.
 	if _, exists := agent.Env["REMOVE_ME"]; exists {
 		t.Error("EnvRemove did not remove REMOVE_ME from Env")
 	}
-	// Verify scaling was applied (via PoolOverride).
 	if agent.MinActiveSessions == nil || *agent.MinActiveSessions != 2 || agent.MaxActiveSessions == nil || *agent.MaxActiveSessions != 10 {
 		t.Errorf("Scaling not applied correctly: min=%v max=%v", agent.MinActiveSessions, agent.MaxActiveSessions)
 	}
-	// Verify append modifiers extended the lists (not replaced).
 	if len(agent.PreStart) != 2 || agent.PreStart[1] != "pre-append" {
 		t.Errorf("PreStartAppend not applied: %v", agent.PreStart)
 	}
@@ -309,61 +287,66 @@ func TestApplyAgentPatchCoversAllFields(t *testing.T) {
 	}
 }
 
+func TestApplyAgentPatchCoversAllFields(t *testing.T) {
+	assertAgentPatchApplied(t, fullAgentPatch())
+}
+
 // TestApplyAgentOverrideCoversAllFields verifies that applyAgentOverride
 // actually handles every field on AgentOverride. Same approach as the patch
 // test: set every field, apply, check no Agent field is left at zero.
-func TestApplyAgentOverrideCoversAllFields(t *testing.T) {
+func fullAgentOverride() AgentOverride {
 	trueVal := true
 	strVal := func(s string) *string { return &s }
 	intVal := func(n int) *int { return &n }
+	v := AgentOverride{}
+	v.Agent = "target"
+	v.Dir = strVal("new-dir")
+	v.WorkDir = strVal(".gc/agents/target")
+	v.Scope = strVal("city")
+	v.Suspended = &trueVal
+	v.Attach = &trueVal
+	v.Pool = &PoolOverride{Min: intVal(2), Max: intVal(10), Check: strVal("echo 5"), OnDeath: strVal("echo dead"), OnBoot: strVal("echo boot")}
+	v.Env = map[string]string{"KEY": "val"}
+	v.EnvRemove = []string{"REMOVE_ME"}
+	v.PreStart = []string{"pre-cmd"}
+	v.PromptTemplate = strVal("prompts/test.md")
+	v.Session = strVal("acp")
+	v.Provider = strVal("claude")
+	v.StartCommand = strVal("claude --dangerously")
+	v.Nudge = strVal("wake up")
+	v.IdleTimeout = strVal("15m")
+	v.SleepAfterIdle = strVal("30s")
+	v.InstallAgentHooks = []string{"claude"}
+	v.HooksInstalled = &trueVal
+	v.InjectAssignedSkills = &trueVal
+	v.SessionSetup = []string{"setup-cmd"}
+	v.SessionSetupScript = strVal("scripts/setup.sh")
+	v.SessionLive = []string{"live-cmd"}
+	v.OverlayDir = strVal("overlays/test")
+	v.DefaultSlingFormula = strVal("mol-work")
+	v.InjectFragments = []string{"frag1"}
+	v.AppendFragments = []string{"append1"}
+	v.DependsOn = []string{"other-agent"}
+	v.ResumeCommand = strVal("claude --resume {{.SessionKey}}")
+	v.WakeMode = strVal("fresh")
+	v.PreStartAppend = []string{"pre-append"}
+	v.SessionSetupAppend = []string{"setup-append"}
+	v.SessionLiveAppend = []string{"live-append"}
+	v.InstallAgentHooksAppend = []string{"gemini"}
+	v.InjectFragmentsAppend = []string{"frag2"}
+	v.Skills = []string{"code-review"}
+	v.SkillsAppend = []string{"security"}
+	v.MCP = []string{"beads-health"}
+	v.MCPAppend = []string{"tmux-helper"}
+	v.MaxActiveSessions = intVal(5)
+	v.MinActiveSessions = intVal(1)
+	v.ScaleCheck = strVal("echo 3")
+	v.OptionDefaults = map[string]string{"model": "sonnet"}
+	return v
+}
 
-	override := func() AgentOverride {
-		v := AgentOverride{}
-		v.Agent = "target"
-		v.Dir = strVal("new-dir")
-		v.WorkDir = strVal(".gc/agents/target")
-		v.Scope = strVal("city")
-		v.Suspended = &trueVal
-		v.Attach = &trueVal
-		v.Pool = &PoolOverride{Min: intVal(2), Max: intVal(10), Check: strVal("echo 5"), OnDeath: strVal("echo dead"), OnBoot: strVal("echo boot")}
-		v.Env = map[string]string{"KEY": "val"}
-		v.EnvRemove = []string{"REMOVE_ME"}
-		v.PreStart = []string{"pre-cmd"}
-		v.PromptTemplate = strVal("prompts/test.md")
-		v.Session = strVal("acp")
-		v.Provider = strVal("claude")
-		v.StartCommand = strVal("claude --dangerously")
-		v.Nudge = strVal("wake up")
-		v.IdleTimeout = strVal("15m")
-		v.SleepAfterIdle = strVal("30s")
-		v.InstallAgentHooks = []string{"claude"}
-		v.HooksInstalled = &trueVal
-		v.InjectAssignedSkills = &trueVal
-		v.SessionSetup = []string{"setup-cmd"}
-		v.SessionSetupScript = strVal("scripts/setup.sh")
-		v.SessionLive = []string{"live-cmd"}
-		v.OverlayDir = strVal("overlays/test")
-		v.DefaultSlingFormula = strVal("mol-work")
-		v.InjectFragments = []string{"frag1"}
-		v.AppendFragments = []string{"append1"}
-		v.DependsOn = []string{"other-agent"}
-		v.ResumeCommand = strVal("claude --resume {{.SessionKey}}")
-		v.WakeMode = strVal("fresh")
-		v.PreStartAppend = []string{"pre-append"}
-		v.SessionSetupAppend = []string{"setup-append"}
-		v.SessionLiveAppend = []string{"live-append"}
-		v.InstallAgentHooksAppend = []string{"gemini"}
-		v.InjectFragmentsAppend = []string{"frag2"}
-		v.Skills = []string{"code-review"}
-		v.SkillsAppend = []string{"security"}
-		v.MCP = []string{"beads-health"}
-		v.MCPAppend = []string{"tmux-helper"}
-		v.MaxActiveSessions = intVal(5)
-		v.MinActiveSessions = intVal(1)
-		v.ScaleCheck = strVal("echo 3")
-		v.OptionDefaults = map[string]string{"model": "sonnet"}
-		return v
-	}()
+func TestApplyAgentOverrideCoversAllFields(t *testing.T) {
+	override := fullAgentOverride()
 
 	// Verify every AgentOverride field is set (non-zero).
 	ov := reflect.ValueOf(override)

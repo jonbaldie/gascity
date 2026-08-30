@@ -696,13 +696,9 @@ func TestProcessRalphCheckPassClosesCheckBeforeLogicalAndPropagatesOutputJSON(t 
 	}
 }
 
-func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
-	t.Parallel()
-
-	cityPath := t.TempDir()
-	checkPath := writeCheckScript(t, cityPath, "nested-pass-check.sh", "#!/bin/bash\nset -euo pipefail\nexit 0\n")
-
-	store := beads.NewMemStore()
+func setupNestedRalphScopePassBeads(t *testing.T, checkPath string) (store beads.Store, logical, run1, control, check1 beads.Bead) {
+	t.Helper()
+	store = beads.NewMemStore()
 	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -711,7 +707,7 @@ func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
 			"gc.formula_contract": "graph.v2",
 		},
 	})
-	logical := mustCreateWorkflowBead(t, store, beads.Bead{
+	logical = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review-loop",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -721,7 +717,7 @@ func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
 			"gc.root_bead_id": workflow.ID,
 		},
 	})
-	run1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	run1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review-loop.run.1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -753,7 +749,7 @@ func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
 			"gc.root_bead_id":         workflow.ID,
 		},
 	})
-	control := mustCreateWorkflowBead(t, store, beads.Bead{
+	control = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Finalize scope for review-loop.run.1.synthesize",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -768,7 +764,7 @@ func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
 			"gc.root_bead_id":  workflow.ID,
 		},
 	})
-	check1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	check1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "check 1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -785,11 +781,19 @@ func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
 			"gc.logical_bead_id": logical.ID,
 		},
 	})
-
 	mustDepAdd(t, store, control.ID, member.ID, "blocks")
 	mustDepAdd(t, store, run1.ID, control.ID, "blocks")
 	mustDepAdd(t, store, check1.ID, run1.ID, "blocks")
 	mustDepAdd(t, store, logical.ID, check1.ID, "blocks")
+	return store, logical, run1, control, check1
+}
+
+func TestNestedRalphScopePassPropagatesOutputJSONToLogical(t *testing.T) {
+	t.Parallel()
+
+	cityPath := t.TempDir()
+	checkPath := writeCheckScript(t, cityPath, "nested-pass-check.sh", "#!/bin/bash\nset -euo pipefail\nexit 0\n")
+	store, logical, run1, control, check1 := setupNestedRalphScopePassBeads(t, checkPath)
 
 	scopeResult, err := ProcessControl(store, control, ProcessOptions{})
 	if err != nil {
@@ -1643,59 +1647,11 @@ func TestProcessFanoutSpawnsFragmentsAndClosesOnSecondPass(t *testing.T) {
 	formulatest.EnableV2ForTest(t)
 
 	dir := t.TempDir()
-	expansion := `
-formula = "expansion-review"
-type = "expansion"
-version = 2
-contract = "graph.v2"
-
-[[template]]
-id = "{target}.review"
-title = "Review {reviewer}"
-
-[[template]]
-id = "{target}.synth"
-title = "Synthesize {reviewer}"
-needs = ["{target}.review"]
-`
-	if err := os.WriteFile(filepath.Join(dir, "expansion-review.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
-
-	store := beads.NewMemStore()
-	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "workflow",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":             "workflow",
-			"gc.formula_contract": "graph.v2",
-		},
+	writeExpansionFormula(t, dir, "expansion-review", expansionReviewFormula)
+	store, workflow, _, fanout := setupFanoutSurveyBeads(t, fanoutSurveyItemsJSON, map[string]string{
+		"gc.bond":        "expansion-review",
+		"gc.fanout_mode": "parallel",
 	})
-	source := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title:  "survey",
-		Type:   "task",
-		Status: "closed",
-		Metadata: map[string]string{
-			"gc.root_bead_id": workflow.ID,
-			"gc.step_ref":     "demo.survey",
-			"gc.outcome":      "pass",
-			"gc.output_json":  `{"items":[{"name":"claude"},{"name":"codex"}]}`,
-		},
-	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "Expand fanout for survey",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":         "fanout",
-			"gc.root_bead_id": workflow.ID,
-			"gc.control_for":  "demo.survey",
-			"gc.for_each":     "output.items",
-			"gc.bond":         "expansion-review",
-			"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
-			"gc.fanout_mode":  "parallel",
-		},
-	})
-	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 
 	result1, err := ProcessControl(store, fanout, ProcessOptions{FormulaSearchPaths: []string{dir}})
 	if err != nil {

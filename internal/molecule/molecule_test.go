@@ -1526,9 +1526,8 @@ depends_on = ["implement"]
 	}
 }
 
-func TestCookEndToEndCheckSyntax(t *testing.T) {
-	formulatest.EnableV2ForTest(t)
-	dir := t.TempDir()
+func writeRalphDemoCheckFormula(t *testing.T, dir string) {
+	t.Helper()
 	toml := `
 formula = "ralph-demo"
 description = "Check cook test"
@@ -1556,20 +1555,16 @@ timeout = "2m"
 	if err := os.WriteFile(filepath.Join(dir, "ralph-demo.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatalf("writing formula: %v", err)
 	}
+}
 
-	store := beads.NewMemStore()
-	result, err := Cook(context.Background(), store, "ralph-demo", []string{dir}, Options{})
-	if err != nil {
-		t.Fatalf("Cook: %v", err)
-	}
-
+func assertCookCheckSyntaxResult(t *testing.T, store beads.Store, result *Result) {
+	t.Helper()
 	if result.Created != 5 {
 		t.Fatalf("Created = %d, want 5 (root + design + control + spec + iteration)", result.Created)
 	}
 	if result.GraphWorkflow {
 		t.Fatal("result.GraphWorkflow = true, want false without graph.v2 contract")
 	}
-
 	root, err := store.Get(result.RootID)
 	if err != nil {
 		t.Fatalf("get root: %v", err)
@@ -1652,6 +1647,18 @@ timeout = "2m"
 	if !foundIterBlock {
 		t.Fatalf("control bead does not block on iteration bead; deps=%v", controlDeps)
 	}
+}
+
+func TestCookEndToEndCheckSyntax(t *testing.T) {
+	formulatest.EnableV2ForTest(t)
+	dir := t.TempDir()
+	writeRalphDemoCheckFormula(t, dir)
+	store := beads.NewMemStore()
+	result, err := Cook(context.Background(), store, "ralph-demo", []string{dir}, Options{})
+	if err != nil {
+		t.Fatalf("Cook: %v", err)
+	}
+	assertCookCheckSyntaxResult(t, store, result)
 }
 
 func writeScopedDemoFormula(t *testing.T, dir string) {

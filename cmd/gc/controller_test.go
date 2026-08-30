@@ -427,6 +427,47 @@ func writeControllerNamedSessionCityTOML(t *testing.T, dir, cityName, mode, idle
 	return tomlPath
 }
 
+func waitForControllerStdout(t *testing.T, stdout *bytes.Buffer, needle string, reconcileCount *atomic.Int32) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(stdout.String(), needle) {
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q; reconciles=%d stdout=%q",
+				needle, reconcileCount.Load(), stdout.String())
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func waitForLastAgentNames(t *testing.T, lastAgentNames *atomic.Value, want ...string) {
+	t.Helper()
+	deadline := time.After(1500 * time.Millisecond)
+	for {
+		names, _ := lastAgentNames.Load().([]string)
+		if len(names) == len(want) {
+			match := true
+			for i := range want {
+				if names[i] != want[i] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Errorf("expected %v, got %v", want, names)
+			return
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func TestControllerReloadsConfig(t *testing.T) {
 	old := debounceDelay.v
 	debounceDelay.set(5 * time.Millisecond)
@@ -442,7 +483,6 @@ func TestControllerReloadsConfig(t *testing.T) {
 
 	sp := runtime.NewFake()
 
-	// buildFn creates TemplateParams from the config it receives.
 	var lastAgentNames atomic.Value
 	var reconcileCount atomic.Int32
 	buildFn := func(c *config.City, _ runtime.Provider, _ beads.Store) DesiredStateResult {
@@ -478,7 +518,6 @@ func TestControllerReloadsConfig(t *testing.T) {
 		close(loopDone)
 	}()
 
-	// Ensure cleanup: cancel and wait for the goroutine to exit.
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -487,45 +526,14 @@ func TestControllerReloadsConfig(t *testing.T) {
 		}
 	})
 
-	// Wait for initial reconcile.
 	for reconcileCount.Load() < 1 {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Overwrite city.toml with a new agent.
 	writeCityTOML(t, dir, "test", "mayor", "worker")
-
-	// Wait for the reload to appear in stdout. The fsnotify watcher fires on
-	// the directory write, debounce (5ms) sets dirty, and the next tick reloads
-	// config and writes "Config reloaded" to stdout. Polling stdout directly
-	// avoids depending on reconcile count which varies with tick timing.
-	deadline := time.After(5 * time.Second)
-	for !strings.Contains(stdout.String(), "Config reloaded") {
-		select {
-		case <-deadline:
-			t.Fatalf("timed out waiting for config reload; reconciles=%d stdout=%q stderr=%q",
-				reconcileCount.Load(), stdout.String(), stderr.String())
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-
+	waitForControllerStdout(t, &stdout, "Config reloaded", &reconcileCount)
 	cancel()
-
-	deadline = time.After(1500 * time.Millisecond)
-	for {
-		names, _ := lastAgentNames.Load().([]string)
-		if len(names) == 2 && names[0] == "mayor" && names[1] == "worker" {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Errorf("expected [mayor worker], got %v", names)
-			return
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
+	waitForLastAgentNames(t, &lastAgentNames, "mayor", "worker")
 }
 
 func TestControllerReloadsConfigImmediatelyOnWatchEvent(t *testing.T) {
