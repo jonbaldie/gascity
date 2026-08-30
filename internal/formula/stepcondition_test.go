@@ -4,192 +4,194 @@ import (
 	"testing"
 )
 
-func TestEvaluateStepCondition(t *testing.T) {
-	tests := []struct {
-		name      string
-		condition string
-		vars      map[string]string
-		want      bool
-		wantErr   bool
-	}{
-		// Empty condition - always include
-		{
-			name:      "empty condition",
-			condition: "",
-			vars:      nil,
-			want:      true,
-			wantErr:   false,
-		},
-		// Truthy checks: {{var}}
-		{
-			name:      "truthy - non-empty value",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "yes"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - empty value",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": ""},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - missing variable",
-			condition: "{{enabled}}",
-			vars:      map[string]string{},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - false string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "false"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - FALSE string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "FALSE"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - 0 string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "0"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - no string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "no"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - off string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "off"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "truthy - true string",
-			condition: "{{enabled}}",
-			vars:      map[string]string{"enabled": "true"},
-			want:      true,
-			wantErr:   false,
-		},
-		// Negated truthy checks: !{{var}}
-		{
-			name:      "negated - truthy value becomes false",
-			condition: "!{{enabled}}",
-			vars:      map[string]string{"enabled": "true"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "negated - falsy value becomes true",
-			condition: "!{{enabled}}",
-			vars:      map[string]string{"enabled": "false"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "negated - empty value becomes true",
-			condition: "!{{enabled}}",
-			vars:      map[string]string{"enabled": ""},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "negated - missing variable becomes true",
-			condition: "!{{enabled}}",
-			vars:      map[string]string{},
-			want:      true,
-			wantErr:   false,
-		},
-		// Equality checks: {{var}} == value
-		{
-			name:      "equality - match",
-			condition: "{{env}} == staging",
-			vars:      map[string]string{"env": "staging"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "equality - no match",
-			condition: "{{env}} == production",
-			vars:      map[string]string{"env": "staging"},
-			want:      false,
-			wantErr:   false,
-		},
-		{
-			name:      "equality - quoted value match",
-			condition: "{{env}} == 'staging'",
-			vars:      map[string]string{"env": "staging"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "equality - double quoted value match",
-			condition: `{{env}} == "staging"`,
-			vars:      map[string]string{"env": "staging"},
-			want:      true,
-			wantErr:   false,
-		},
-		// Inequality checks: {{var}} != value
-		{
-			name:      "inequality - different value",
-			condition: "{{env}} != production",
-			vars:      map[string]string{"env": "staging"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "inequality - same value",
-			condition: "{{env}} != staging",
-			vars:      map[string]string{"env": "staging"},
-			want:      false,
-			wantErr:   false,
-		},
-		// Invalid conditions
-		{
-			name:      "invalid - no variable braces",
-			condition: "env == staging",
-			vars:      map[string]string{"env": "staging"},
-			want:      false,
-			wantErr:   true,
-		},
-		{
-			name:      "invalid - random text",
-			condition: "something random",
-			vars:      map[string]string{},
-			want:      false,
-			wantErr:   true,
-		},
-		// Edge cases
-		{
-			name:      "whitespace in condition",
-			condition: "  {{env}}  ==  staging  ",
-			vars:      map[string]string{"env": "staging"},
-			want:      true,
-			wantErr:   false,
-		},
-		{
-			name:      "value with spaces",
-			condition: "{{msg}} == 'hello world'",
-			vars:      map[string]string{"msg": "hello world"},
-			want:      true,
-			wantErr:   false,
-		},
-	}
+type evaluateStepConditionCase struct {
+	name      string
+	condition string
+	vars      map[string]string
+	want      bool
+	wantErr   bool
+}
 
-	for _, tt := range tests {
+var evaluateStepConditionCases = []evaluateStepConditionCase{
+	// Empty condition - always include
+	{
+		name:      "empty condition",
+		condition: "",
+		vars:      nil,
+		want:      true,
+		wantErr:   false,
+	},
+	// Truthy checks: {{var}}
+	{
+		name:      "truthy - non-empty value",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "yes"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - empty value",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": ""},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - missing variable",
+		condition: "{{enabled}}",
+		vars:      map[string]string{},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - false string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "false"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - FALSE string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "FALSE"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - 0 string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "0"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - no string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "no"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - off string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "off"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "truthy - true string",
+		condition: "{{enabled}}",
+		vars:      map[string]string{"enabled": "true"},
+		want:      true,
+		wantErr:   false,
+	},
+	// Negated truthy checks: !{{var}}
+	{
+		name:      "negated - truthy value becomes false",
+		condition: "!{{enabled}}",
+		vars:      map[string]string{"enabled": "true"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "negated - falsy value becomes true",
+		condition: "!{{enabled}}",
+		vars:      map[string]string{"enabled": "false"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "negated - empty value becomes true",
+		condition: "!{{enabled}}",
+		vars:      map[string]string{"enabled": ""},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "negated - missing variable becomes true",
+		condition: "!{{enabled}}",
+		vars:      map[string]string{},
+		want:      true,
+		wantErr:   false,
+	},
+	// Equality checks: {{var}} == value
+	{
+		name:      "equality - match",
+		condition: "{{env}} == staging",
+		vars:      map[string]string{"env": "staging"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "equality - no match",
+		condition: "{{env}} == production",
+		vars:      map[string]string{"env": "staging"},
+		want:      false,
+		wantErr:   false,
+	},
+	{
+		name:      "equality - quoted value match",
+		condition: "{{env}} == 'staging'",
+		vars:      map[string]string{"env": "staging"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "equality - double quoted value match",
+		condition: `{{env}} == "staging"`,
+		vars:      map[string]string{"env": "staging"},
+		want:      true,
+		wantErr:   false,
+	},
+	// Inequality checks: {{var}} != value
+	{
+		name:      "inequality - different value",
+		condition: "{{env}} != production",
+		vars:      map[string]string{"env": "staging"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "inequality - same value",
+		condition: "{{env}} != staging",
+		vars:      map[string]string{"env": "staging"},
+		want:      false,
+		wantErr:   false,
+	},
+	// Invalid conditions
+	{
+		name:      "invalid - no variable braces",
+		condition: "env == staging",
+		vars:      map[string]string{"env": "staging"},
+		want:      false,
+		wantErr:   true,
+	},
+	{
+		name:      "invalid - random text",
+		condition: "something random",
+		vars:      map[string]string{},
+		want:      false,
+		wantErr:   true,
+	},
+	// Edge cases
+	{
+		name:      "whitespace in condition",
+		condition: "  {{env}}  ==  staging  ",
+		vars:      map[string]string{"env": "staging"},
+		want:      true,
+		wantErr:   false,
+	},
+	{
+		name:      "value with spaces",
+		condition: "{{msg}} == 'hello world'",
+		vars:      map[string]string{"msg": "hello world"},
+		want:      true,
+		wantErr:   false,
+	},
+}
+
+func TestEvaluateStepCondition(t *testing.T) {
+	for _, tt := range evaluateStepConditionCases {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := EvaluateStepCondition(tt.condition, tt.vars)
 			if (err != nil) != tt.wantErr {

@@ -170,11 +170,8 @@ type controllerScriptDeployResult struct {
 	err         error
 }
 
-func runControllerScriptDeploy(t *testing.T, opts controllerScriptDeployOptions) controllerScriptDeployResult {
-	t.Helper()
-
-	if opts.CityToml == "" {
-		opts.CityToml = `[workspace]
+func defaultControllerScriptCityToml() string {
+	return `[workspace]
 name = "sample-city"
 prefix = "gc"
 
@@ -183,6 +180,11 @@ name = "frontend"
 prefix = "fe"
 path = "frontend"
 `
+}
+
+func applyControllerScriptDeployDefaults(opts controllerScriptDeployOptions) controllerScriptDeployOptions {
+	if opts.CityToml == "" {
+		opts.CityToml = defaultControllerScriptCityToml()
 	}
 	if opts.ResolvedConfig == "" {
 		opts.ResolvedConfig = opts.CityToml
@@ -190,7 +192,24 @@ path = "frontend"
 	if len(opts.LogOutputs) == 0 {
 		opts.LogOutputs = []string{"City started."}
 	}
+	return opts
+}
 
+type controllerScriptDeployPaths struct {
+	tmpDir             string
+	cityDir            string
+	binDir             string
+	manifestPath       string
+	callLogPath        string
+	logsPath           string
+	logsIndexPath      string
+	resolvedConfigPath string
+	failExecCountPath  string
+	claudeDir          string
+}
+
+func setupControllerScriptDeployDir(t *testing.T, opts controllerScriptDeployOptions) controllerScriptDeployPaths {
+	t.Helper()
 	tmpDir := t.TempDir()
 	cityDir := filepath.Join(tmpDir, "city")
 	if err := os.MkdirAll(cityDir, 0o755); err != nil {
@@ -199,39 +218,39 @@ path = "frontend"
 	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(opts.CityToml), 0o644); err != nil {
 		t.Fatalf("write city.toml: %v", err)
 	}
-
-	manifestPath := filepath.Join(tmpDir, "manifest.json")
-	callLogPath := filepath.Join(tmpDir, "call.log")
-	logsPath := filepath.Join(tmpDir, "logs.txt")
-	logsIndexPath := filepath.Join(tmpDir, "logs.index")
-	resolvedConfigPath := filepath.Join(tmpDir, "resolved-config.toml")
-	failExecCountPath := filepath.Join(tmpDir, "fail-exec-count.txt")
 	claudeDir := filepath.Join(tmpDir, "empty-claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		t.Fatalf("mkdir claude dir: %v", err)
 	}
-	if err := os.WriteFile(logsPath, []byte(strings.Join(opts.LogOutputs, "\n")+"\n"), 0o644); err != nil {
+	paths := controllerScriptDeployPaths{
+		tmpDir:             tmpDir,
+		cityDir:            cityDir,
+		binDir:             filepath.Join(tmpDir, "bin"),
+		manifestPath:       filepath.Join(tmpDir, "manifest.json"),
+		callLogPath:        filepath.Join(tmpDir, "call.log"),
+		logsPath:           filepath.Join(tmpDir, "logs.txt"),
+		logsIndexPath:      filepath.Join(tmpDir, "logs.index"),
+		resolvedConfigPath: filepath.Join(tmpDir, "resolved-config.toml"),
+		failExecCountPath:  filepath.Join(tmpDir, "fail-exec-count.txt"),
+		claudeDir:          claudeDir,
+	}
+	if err := os.WriteFile(paths.logsPath, []byte(strings.Join(opts.LogOutputs, "\n")+"\n"), 0o644); err != nil {
 		t.Fatalf("write logs file: %v", err)
 	}
-	if err := os.WriteFile(resolvedConfigPath, []byte(opts.ResolvedConfig), 0o644); err != nil {
+	if err := os.WriteFile(paths.resolvedConfigPath, []byte(opts.ResolvedConfig), 0o644); err != nil {
 		t.Fatalf("write resolved config: %v", err)
 	}
-	if err := os.WriteFile(failExecCountPath, []byte(fmt.Sprintf("%d\n", opts.FailExecCount)), 0o644); err != nil {
+	if err := os.WriteFile(paths.failExecCountPath, []byte(fmt.Sprintf("%d\n", opts.FailExecCount)), 0o644); err != nil {
 		t.Fatalf("write fail-exec count: %v", err)
 	}
-
-	binDir := filepath.Join(tmpDir, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	if err := os.MkdirAll(paths.binDir, 0o755); err != nil {
 		t.Fatalf("mkdir bin dir: %v", err)
 	}
+	return paths
+}
 
-	fakeSleep := filepath.Join(binDir, "sleep")
-	if err := os.WriteFile(fakeSleep, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("write fake sleep: %v", err)
-	}
-
-	fakeGC := filepath.Join(binDir, "gc")
-	gcScript := fmt.Sprintf(`#!/usr/bin/env bash
+func controllerScriptGCScript(resolvedConfigPath string) string {
+	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 resolved_config=%q
 if [ "$#" -ge 3 ] && [ "$1" = "config" ] && [ "$2" = "show" ] && [ "$3" = "--city" ]; then
@@ -241,12 +260,10 @@ fi
 printf 'unexpected gc call: %%s\n' "$*" >&2
 exit 1
 `, resolvedConfigPath)
-	if err := os.WriteFile(fakeGC, []byte(gcScript), 0o755); err != nil {
-		t.Fatalf("write fake gc: %v", err)
-	}
+}
 
-	fakeKubectl := filepath.Join(binDir, "kubectl")
-	kubectlScript := fmt.Sprintf(`#!/usr/bin/env bash
+func controllerScriptKubectlScript(paths controllerScriptDeployPaths, failExecSubstring string) string {
+	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 manifest_out=%q
 call_log=%q
@@ -308,25 +325,25 @@ if [[ "$joined" == *" exec gc-controller -- sh -c "* ]]; then
 fi
 printf 'unexpected kubectl call: %%s\n' "$*" >&2
 exit 1
-`, manifestPath, callLogPath, logsPath, logsIndexPath, opts.FailExecSubstring, failExecCountPath)
-	if err := os.WriteFile(fakeKubectl, []byte(kubectlScript), 0o755); err != nil {
+`, paths.manifestPath, paths.callLogPath, paths.logsPath, paths.logsIndexPath, failExecSubstring, paths.failExecCountPath)
+}
+
+func writeControllerScriptFakeBinaries(t *testing.T, paths controllerScriptDeployPaths, opts controllerScriptDeployOptions) {
+	t.Helper()
+	fakeSleep := filepath.Join(paths.binDir, "sleep")
+	if err := os.WriteFile(fakeSleep, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake sleep: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.binDir, "gc"), []byte(controllerScriptGCScript(paths.resolvedConfigPath)), 0o755); err != nil {
+		t.Fatalf("write fake gc: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.binDir, "kubectl"), []byte(controllerScriptKubectlScript(paths, opts.FailExecSubstring)), 0o755); err != nil {
 		t.Fatalf("write fake kubectl: %v", err)
 	}
+}
 
-	cmd := exec.Command(controllerScriptPath(t), "deploy", cityDir)
-	cmd.Env = append(os.Environ(),
-		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"CLAUDE_DIR="+claudeDir,
-	)
-	for key, value := range opts.Env {
-		cmd.Env = append(cmd.Env, key+"="+value)
-	}
-	out, err := cmd.CombinedOutput()
-
-	callLogBytes, readCallErr := os.ReadFile(callLogPath)
-	if readCallErr != nil && !os.IsNotExist(readCallErr) {
-		t.Fatalf("read call log: %v", readCallErr)
-	}
+func parseControllerScriptManifestEnv(t *testing.T, manifestPath string) map[string]string {
+	t.Helper()
 	manifestEnv := map[string]string{}
 	manifestBytes, readManifestErr := os.ReadFile(manifestPath)
 	if readManifestErr == nil && len(manifestBytes) > 0 {
@@ -352,12 +369,31 @@ exit 1
 	} else if readManifestErr != nil && !os.IsNotExist(readManifestErr) {
 		t.Fatalf("read manifest: %v", readManifestErr)
 	}
+	return manifestEnv
+}
 
-	// Strip tmpDir from the call log so substring assertions (e.g. searching
-	// for a port number) aren't corrupted by random digits Go inserts into
-	// t.TempDir() paths — those digits leak into the log via `kubectl cp`.
-	callLog := strings.ReplaceAll(string(callLogBytes), tmpDir, "<TMPDIR>")
+func runControllerScriptDeploy(t *testing.T, opts controllerScriptDeployOptions) controllerScriptDeployResult {
+	t.Helper()
+	opts = applyControllerScriptDeployDefaults(opts)
+	paths := setupControllerScriptDeployDir(t, opts)
+	writeControllerScriptFakeBinaries(t, paths, opts)
 
+	cmd := exec.Command(controllerScriptPath(t), "deploy", paths.cityDir)
+	cmd.Env = append(os.Environ(),
+		"PATH="+paths.binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"CLAUDE_DIR="+paths.claudeDir,
+	)
+	for key, value := range opts.Env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+
+	callLogBytes, readCallErr := os.ReadFile(paths.callLogPath)
+	if readCallErr != nil && !os.IsNotExist(readCallErr) {
+		t.Fatalf("read call log: %v", readCallErr)
+	}
+	manifestEnv := parseControllerScriptManifestEnv(t, paths.manifestPath)
+	callLog := strings.ReplaceAll(string(callLogBytes), paths.tmpDir, "<TMPDIR>")
 	return controllerScriptDeployResult{
 		manifestEnv: manifestEnv,
 		callLog:     callLog,

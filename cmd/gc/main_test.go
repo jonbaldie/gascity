@@ -280,391 +280,406 @@ func TestConfigureTestscriptEnvDefaultsPreservesOverrides(t *testing.T) {
 
 // --- findCity ---
 
-func TestFindCity(t *testing.T) {
-	t.Run("canonical", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "city.toml"), []byte("[workspace]\nname = \"test\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+func testFindCityCanonical(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "city.toml"), []byte("[workspace]\nname = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-		got, err := findCity(dir)
-		if err != nil {
-			t.Fatalf("findCity(%q) error: %v", dir, err)
-		}
-		if got != dir {
-			t.Errorf("findCity(%q) = %q, want %q", dir, got, dir)
-		}
-	})
-
-	t.Run("found", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := findCity(dir)
-		if err != nil {
-			t.Fatalf("findCity(%q) error: %v", dir, err)
-		}
-		if got != dir {
-			t.Errorf("findCity(%q) = %q, want %q", dir, got, dir)
-		}
-	})
-
-	t.Run("nested", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		nested := filepath.Join(dir, "sub", "deep")
-		if err := os.MkdirAll(nested, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := findCity(nested)
-		if err != nil {
-			t.Fatalf("findCity(%q) error: %v", nested, err)
-		}
-		if got != dir {
-			t.Errorf("findCity(%q) = %q, want %q", nested, got, dir)
-		}
-	})
-
-	t.Run("parent_canonical_outranks_child_legacy", func(t *testing.T) {
-		parent := t.TempDir()
-		if err := os.WriteFile(filepath.Join(parent, "city.toml"), []byte("[workspace]\nname = \"parent\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		child := filepath.Join(parent, "child")
-		if err := os.MkdirAll(filepath.Join(child, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		nested := filepath.Join(child, "deep")
-		if err := os.MkdirAll(nested, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := findCity(nested)
-		if err != nil {
-			t.Fatalf("findCity(%q) error: %v", nested, err)
-		}
-		if got != parent {
-			t.Errorf("findCity(%q) = %q, want %q", nested, got, parent)
-		}
-	})
-
-	t.Run("not_found", func(t *testing.T) {
-		// Use an explicit /tmp-rooted dir so the upward walk cannot
-		// accidentally hit a real .gc/ directory on the host (e.g.
-		// a running city under $HOME).
-		dir, err := os.MkdirTemp("/tmp", "gc-test-notfound-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = os.RemoveAll(dir) }()
-
-		_, err = findCity(dir)
-		if err == nil {
-			t.Fatal("findCity() should fail without city.toml or .gc/")
-		}
-		if !strings.Contains(err.Error(), "not in a city directory") {
-			t.Errorf("error = %q, want 'not in a city directory'", err)
-		}
-	})
-
-	t.Run("not_found_ignores_stray_home_city_toml", func(t *testing.T) {
-		homeDir := t.TempDir()
-		t.Setenv("HOME", homeDir)
-		t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
-
-		if err := os.WriteFile(filepath.Join(homeDir, "city.toml"), []byte("[workspace]\nname = \"stray\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		dir := filepath.Join(homeDir, "project", "deep")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		_, err := findCity(dir)
-		if err == nil {
-			t.Fatal("findCity() should fail when only a stray $HOME/city.toml exists")
-		}
-		if !strings.Contains(err.Error(), "not in a city directory") {
-			t.Errorf("error = %q, want 'not in a city directory'", err)
-		}
-	})
-
-	t.Run("not_found_ignores_supervisor_home_runtime_root", func(t *testing.T) {
-		homeDir := t.TempDir()
-		t.Setenv("HOME", homeDir)
-		t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
-
-		if err := os.MkdirAll(filepath.Join(homeDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		dir := filepath.Join(homeDir, "project", "deep")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		_, err := findCity(dir)
-		if err == nil {
-			t.Fatal("findCity() should fail when only supervisor $HOME/.gc exists")
-		}
-		if !strings.Contains(err.Error(), "not in a city directory") {
-			t.Errorf("error = %q, want 'not in a city directory'", err)
-		}
-	})
-
-	t.Run("nested_city_below_home_boundary_still_found", func(t *testing.T) {
-		homeDir := t.TempDir()
-		t.Setenv("HOME", homeDir)
-		t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
-
-		cityDir := filepath.Join(homeDir, "cities", "alpha")
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte("[workspace]\nname = \"alpha\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		dir := filepath.Join(cityDir, "project", "deep")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := findCity(dir)
-		if err != nil {
-			t.Fatalf("findCity(%q) error: %v", dir, err)
-		}
-		if got != cityDir {
-			t.Errorf("findCity(%q) = %q, want %q", dir, got, cityDir)
-		}
-	})
-
-	t.Run("respects_gc_ceiling_directories", func(t *testing.T) {
-		root := t.TempDir()
-		parent := filepath.Join(root, "parent")
-		if err := os.MkdirAll(parent, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(parent, "city.toml"), []byte("[workspace]\nname = \"parent\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		dir := filepath.Join(parent, "child", "deep")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("GC_CEILING_DIRECTORIES", parent)
-
-		_, err := findCity(dir)
-		if err == nil {
-			t.Fatal("findCity() should fail when GC_CEILING_DIRECTORIES excludes the ancestor city root")
-		}
-		if !strings.Contains(err.Error(), "not in a city directory") {
-			t.Errorf("error = %q, want 'not in a city directory'", err)
-		}
-	})
+	got, err := findCity(dir)
+	if err != nil {
+		t.Fatalf("findCity(%q) error: %v", dir, err)
+	}
+	if got != dir {
+		t.Errorf("findCity(%q) = %q, want %q", dir, got, dir)
+	}
 }
 
-// --- resolveCity ---
+func testFindCityFound(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := findCity(dir)
+	if err != nil {
+		t.Fatalf("findCity(%q) error: %v", dir, err)
+	}
+	if got != dir {
+		t.Errorf("findCity(%q) = %q, want %q", dir, got, dir)
+	}
+}
+
+func testFindCityNested(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(dir, "sub", "deep")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := findCity(nested)
+	if err != nil {
+		t.Fatalf("findCity(%q) error: %v", nested, err)
+	}
+	if got != dir {
+		t.Errorf("findCity(%q) = %q, want %q", nested, got, dir)
+	}
+}
+
+func testFindCityParentCanonicalOutranksChildLegacy(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.WriteFile(filepath.Join(parent, "city.toml"), []byte("[workspace]\nname = \"parent\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(parent, "child")
+	if err := os.MkdirAll(filepath.Join(child, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(child, "deep")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := findCity(nested)
+	if err != nil {
+		t.Fatalf("findCity(%q) error: %v", nested, err)
+	}
+	if got != parent {
+		t.Errorf("findCity(%q) = %q, want %q", nested, got, parent)
+	}
+}
+
+func testFindCityNotFound(t *testing.T) {
+	// Use an explicit /tmp-rooted dir so the upward walk cannot
+	// accidentally hit a real .gc/ directory on the host (e.g.
+	// a running city under $HOME).
+	dir, err := os.MkdirTemp("/tmp", "gc-test-notfound-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	_, err = findCity(dir)
+	if err == nil {
+		t.Fatal("findCity() should fail without city.toml or .gc/")
+	}
+	if !strings.Contains(err.Error(), "not in a city directory") {
+		t.Errorf("error = %q, want 'not in a city directory'", err)
+	}
+}
+
+func testFindCityNotFoundIgnoresStrayHomeCityToml(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
+
+	if err := os.WriteFile(filepath.Join(homeDir, "city.toml"), []byte("[workspace]\nname = \"stray\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(homeDir, "project", "deep")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := findCity(dir)
+	if err == nil {
+		t.Fatal("findCity() should fail when only a stray $HOME/city.toml exists")
+	}
+	if !strings.Contains(err.Error(), "not in a city directory") {
+		t.Errorf("error = %q, want 'not in a city directory'", err)
+	}
+}
+
+func testFindCityNotFoundIgnoresSupervisorHomeRuntimeRoot(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(homeDir, "project", "deep")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := findCity(dir)
+	if err == nil {
+		t.Fatal("findCity() should fail when only supervisor $HOME/.gc exists")
+	}
+	if !strings.Contains(err.Error(), "not in a city directory") {
+		t.Errorf("error = %q, want 'not in a city directory'", err)
+	}
+}
+
+func testFindCityNestedCityBelowHomeBoundaryStillFound(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("GC_HOME", filepath.Join(homeDir, ".gc"))
+
+	cityDir := filepath.Join(homeDir, "cities", "alpha")
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte("[workspace]\nname = \"alpha\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cityDir, "project", "deep")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := findCity(dir)
+	if err != nil {
+		t.Fatalf("findCity(%q) error: %v", dir, err)
+	}
+	if got != cityDir {
+		t.Errorf("findCity(%q) = %q, want %q", dir, got, cityDir)
+	}
+}
+
+func testFindCityRespectsGcCeilingDirectories(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "parent")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "city.toml"), []byte("[workspace]\nname = \"parent\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "child", "deep")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GC_CEILING_DIRECTORIES", parent)
+
+	_, err := findCity(dir)
+	if err == nil {
+		t.Fatal("findCity() should fail when GC_CEILING_DIRECTORIES excludes the ancestor city root")
+	}
+	if !strings.Contains(err.Error(), "not in a city directory") {
+		t.Errorf("error = %q, want 'not in a city directory'", err)
+	}
+}
+
+func TestFindCity(t *testing.T) {
+	t.Run("canonical", testFindCityCanonical)
+	t.Run("found", testFindCityFound)
+	t.Run("nested", testFindCityNested)
+	t.Run("parent_canonical_outranks_child_legacy", testFindCityParentCanonicalOutranksChildLegacy)
+	t.Run("not_found", testFindCityNotFound)
+	t.Run("not_found_ignores_stray_home_city_toml", testFindCityNotFoundIgnoresStrayHomeCityToml)
+	t.Run("not_found_ignores_supervisor_home_runtime_root", testFindCityNotFoundIgnoresSupervisorHomeRuntimeRoot)
+	t.Run("nested_city_below_home_boundary_still_found", testFindCityNestedCityBelowHomeBoundaryStillFound)
+	t.Run("respects_gc_ceiling_directories", testFindCityRespectsGcCeilingDirectories)
+}
+
+func testResolveCityFlagFlagValid(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cityFlag.String()
+	_ = cityFlag.Set(dir)
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if canonicalTestPath(got) != canonicalTestPath(dir) {
+		t.Errorf("resolveCity() = %q, want %q", got, dir)
+	}
+}
+
+func testResolveCityFlagFlagNoGcDir(t *testing.T) {
+	dir := t.TempDir() // no .gc/ inside
+	old := cityFlag.String()
+	_ = cityFlag.Set(dir)
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+
+	_, err := resolveCity()
+	if err == nil {
+		t.Fatal("resolveCity() should fail without .gc/")
+	}
+	if !strings.Contains(err.Error(), "not a city directory") {
+		t.Errorf("error = %q, want 'not a city directory'", err)
+	}
+}
+
+func testResolveCityFlagFlagEmptyFallback(t *testing.T) {
+	// With empty flag, should fall back to cwd-based discovery.
+	// Clear GC_CITY so the cwd fallback is actually exercised.
+	t.Setenv("GC_CITY", "")
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+
+	orig, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(orig) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	// os.Getwd() resolves symlinks (e.g. /var → /private/var on macOS),
+	// so compare against the resolved path.
+	want, _ := filepath.EvalSymlinks(dir)
+	if got != want {
+		t.Errorf("resolveCity() = %q, want %q", got, want)
+	}
+}
+
+func testResolveCityFlagGcCityEnvPrefersRealCityFromWorktree(t *testing.T) {
+	cityDir := t.TempDir()
+	workDir := filepath.Join(cityDir, ".gc", "worktrees", "demo", "polecat-1")
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"),
+		[]byte("[workspace]\nname = \"test\"\n\n[[agent]]\nname = \"mayor\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+	t.Setenv("GC_CITY", cityDir)
+
+	orig, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(orig) })
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if canonicalTestPath(got) != canonicalTestPath(cityDir) {
+		t.Errorf("resolveCity() = %q, want %q", got, cityDir)
+	}
+}
+
+func testResolveCityFlagGcCityPathEnvFallback(t *testing.T) {
+	cityDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", cityDir)
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if canonicalTestPath(got) != canonicalTestPath(cityDir) {
+		t.Errorf("resolveCity() = %q, want %q", got, cityDir)
+	}
+}
+
+func testResolveCityFlagGcDirEnvFallback(t *testing.T) {
+	cityDir := t.TempDir()
+	workDir := filepath.Join(cityDir, "rigs", "demo")
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", "")
+	t.Setenv("GC_CITY_ROOT", "")
+	t.Setenv("GC_DIR", workDir)
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if got != cityDir {
+		t.Errorf("resolveCity() = %q, want %q", got, cityDir)
+	}
+}
+
+func testResolveCityFlagGcCityPathEnvFallback2(t *testing.T) {
+	cityDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", cityDir)
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if got != cityDir {
+		t.Errorf("resolveCity() = %q, want %q", got, cityDir)
+	}
+}
+
+func testResolveCityFlagGcDirEnvFallback2(t *testing.T) {
+	cityDir := t.TempDir()
+	workDir := filepath.Join(cityDir, "rigs", "demo")
+	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	old := cityFlag.String()
+	_ = cityFlag.Set("")
+	t.Cleanup(func() { _ = cityFlag.Set(old) })
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", "")
+	t.Setenv("GC_CITY_ROOT", "")
+	t.Setenv("GC_DIR", workDir)
+
+	got, err := resolveCity()
+	if err != nil {
+		t.Fatalf("resolveCity() error: %v", err)
+	}
+	if got != cityDir {
+		t.Errorf("resolveCity() = %q, want %q", got, cityDir)
+	}
+}
 
 func TestResolveCityFlag(t *testing.T) {
-	t.Run("flag_valid", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		old := cityFlag.String()
-		_ = cityFlag.Set(dir)
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if canonicalTestPath(got) != canonicalTestPath(dir) {
-			t.Errorf("resolveCity() = %q, want %q", got, dir)
-		}
-	})
-
-	t.Run("flag_no_gc_dir", func(t *testing.T) {
-		dir := t.TempDir() // no .gc/ inside
-		old := cityFlag.String()
-		_ = cityFlag.Set(dir)
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-
-		_, err := resolveCity()
-		if err == nil {
-			t.Fatal("resolveCity() should fail without .gc/")
-		}
-		if !strings.Contains(err.Error(), "not a city directory") {
-			t.Errorf("error = %q, want 'not a city directory'", err)
-		}
-	})
-
-	t.Run("flag_empty_fallback", func(t *testing.T) {
-		// With empty flag, should fall back to cwd-based discovery.
-		// Clear GC_CITY so the cwd fallback is actually exercised.
-		t.Setenv("GC_CITY", "")
-		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-
-		orig, _ := os.Getwd()
-		t.Cleanup(func() { _ = os.Chdir(orig) })
-		if err := os.Chdir(dir); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		// os.Getwd() resolves symlinks (e.g. /var → /private/var on macOS),
-		// so compare against the resolved path.
-		want, _ := filepath.EvalSymlinks(dir)
-		if got != want {
-			t.Errorf("resolveCity() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("gc_city_env_prefers_real_city_from_worktree", func(t *testing.T) {
-		cityDir := t.TempDir()
-		workDir := filepath.Join(cityDir, ".gc", "worktrees", "demo", "polecat-1")
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(cityDir, "city.toml"),
-			[]byte("[workspace]\nname = \"test\"\n\n[[agent]]\nname = \"mayor\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(workDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-		t.Setenv("GC_CITY", cityDir)
-
-		orig, _ := os.Getwd()
-		t.Cleanup(func() { _ = os.Chdir(orig) })
-		if err := os.Chdir(workDir); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if canonicalTestPath(got) != canonicalTestPath(cityDir) {
-			t.Errorf("resolveCity() = %q, want %q", got, cityDir)
-		}
-	})
-
-	t.Run("gc_city_path_env_fallback", func(t *testing.T) {
-		cityDir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-		t.Setenv("GC_CITY", "")
-		t.Setenv("GC_CITY_PATH", cityDir)
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if canonicalTestPath(got) != canonicalTestPath(cityDir) {
-			t.Errorf("resolveCity() = %q, want %q", got, cityDir)
-		}
-	})
-
-	t.Run("gc_dir_env_fallback", func(t *testing.T) {
-		cityDir := t.TempDir()
-		workDir := filepath.Join(cityDir, "rigs", "demo")
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-		t.Setenv("GC_CITY", "")
-		t.Setenv("GC_CITY_PATH", "")
-		t.Setenv("GC_CITY_ROOT", "")
-		t.Setenv("GC_DIR", workDir)
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if got != cityDir {
-			t.Errorf("resolveCity() = %q, want %q", got, cityDir)
-		}
-	})
-
-	t.Run("gc_city_path_env_fallback", func(t *testing.T) {
-		cityDir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-		t.Setenv("GC_CITY", "")
-		t.Setenv("GC_CITY_PATH", cityDir)
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if got != cityDir {
-			t.Errorf("resolveCity() = %q, want %q", got, cityDir)
-		}
-	})
-
-	t.Run("gc_dir_env_fallback", func(t *testing.T) {
-		cityDir := t.TempDir()
-		workDir := filepath.Join(cityDir, "rigs", "demo")
-		if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(workDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		old := cityFlag.String()
-		_ = cityFlag.Set("")
-		t.Cleanup(func() { _ = cityFlag.Set(old) })
-		t.Setenv("GC_CITY", "")
-		t.Setenv("GC_CITY_PATH", "")
-		t.Setenv("GC_CITY_ROOT", "")
-		t.Setenv("GC_DIR", workDir)
-
-		got, err := resolveCity()
-		if err != nil {
-			t.Fatalf("resolveCity() error: %v", err)
-		}
-		if got != cityDir {
-			t.Errorf("resolveCity() = %q, want %q", got, cityDir)
-		}
-	})
+	t.Run("flag_valid", testResolveCityFlagFlagValid)
+	t.Run("flag_no_gc_dir", testResolveCityFlagFlagNoGcDir)
+	t.Run("flag_empty_fallback", testResolveCityFlagFlagEmptyFallback)
+	t.Run("gc_city_env_prefers_real_city_from_worktree", testResolveCityFlagGcCityEnvPrefersRealCityFromWorktree)
+	t.Run("gc_city_path_env_fallback", testResolveCityFlagGcCityPathEnvFallback)
+	t.Run("gc_dir_env_fallback", testResolveCityFlagGcDirEnvFallback)
+	t.Run("gc_city_path_env_fallback", testResolveCityFlagGcCityPathEnvFallback2)
+	t.Run("gc_dir_env_fallback", testResolveCityFlagGcDirEnvFallback2)
 }
-
-// --- doRigAdd (with fsys.Fake) ---
 
 func TestDoRigAddCreatesDirIfMissing(t *testing.T) {
 	t.Setenv("GC_BEADS", "file")
