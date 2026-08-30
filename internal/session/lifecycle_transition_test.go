@@ -6,8 +6,10 @@ import (
 	"time"
 )
 
-var lifecycleTransitionPatchNow = time.Date(2026, 4, 15, 13, 0, 0, 0, time.UTC)
-var lifecycleTransitionPatchLater = lifecycleTransitionPatchNow.Add(5 * time.Minute)
+var (
+	lifecycleTransitionPatchNow   = time.Date(2026, 4, 15, 13, 0, 0, 0, time.UTC)
+	lifecycleTransitionPatchLater = lifecycleTransitionPatchNow.Add(5 * time.Minute)
+)
 
 var lifecycleTransitionPatchCases = []struct {
 	name  string

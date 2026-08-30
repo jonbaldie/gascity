@@ -28,6 +28,9 @@ func builtinFormulaDir(t *testing.T) string {
 
 func buildMemGraphWorkflowConfig(t *testing.T) *config.City {
 	t.Helper()
+	oldFormulaV2 := formula.IsFormulaV2Enabled()
+	formula.SetFormulaV2Enabled(true)
+	t.Cleanup(func() { formula.SetFormulaV2Enabled(oldFormulaV2) })
 	cfg := func() *config.City {
 		cfg := &config.City{}
 		cfg.Daemon = config.DaemonConfig{
@@ -39,6 +42,7 @@ func buildMemGraphWorkflowConfig(t *testing.T) *config.City {
 		}
 		cfg.Agents = []config.Agent{
 			{Name: "worker", MaxActiveSessions: intPtr(1)},
+			{Name: config.ControlDispatcherAgentName, MaxActiveSessions: intPtr(1)},
 		}
 		return cfg
 	}()

@@ -1749,11 +1749,8 @@ func InjectImplicitAgents(cfg *City) {
 		if existing[agentKey{"", name}] {
 			continue
 		}
-		agent := Agent{
-			Name:           name,
-			Provider:       name,
-			PromptTemplate: promptTemplate,
-		}
+		agent := Agent{Name: name, Provider: name}
+		agent.PromptTemplate = promptTemplate
 		agent.DefaultSlingFormula = &slingFormula
 		agent.Implicit = true
 		cfg.Agents = append(cfg.Agents, agent)
@@ -1768,12 +1765,12 @@ func InjectImplicitAgents(cfg *City) {
 				continue
 			}
 			agent := Agent{
-				Name:           name,
-				Dir:            rig.Name,
-				Provider:       name,
-				PromptTemplate: promptTemplate,
-				WorkDir:        ImplicitRigPoolWorkDir,
+				Name:     name,
+				Dir:      rig.Name,
+				Provider: name,
+				WorkDir:  ImplicitRigPoolWorkDir,
 			}
+			agent.PromptTemplate = promptTemplate
 			agent.DefaultSlingFormula = &slingFormula
 			agent.PreStart = []string{ImplicitEnsureWorktreePreStart}
 			agent.Implicit = true
@@ -2299,7 +2296,6 @@ func validateDependencyReferences(agents []Agent, names map[string]bool) error {
 }
 
 func validateDependencyCycles(agents []Agent) error {
-
 	// Detect cycles via DFS with visiting/visited coloring.
 	const (
 		white = 0 // unvisited
@@ -2374,9 +2370,11 @@ func ValidateRigs(rigs []Rig, hqPrefix string) error {
 // DefaultCity returns a City with the given name and a single default
 // agent named "mayor". This is the config written by "gc init".
 func DefaultCity(name string) City {
+	agent := Agent{Name: "mayor"}
+	agent.PromptTemplate = "prompts/mayor.md"
 	return City{
 		Workspace:     Workspace{Name: name},
-		Agents:        []Agent{{Name: "mayor", PromptTemplate: "prompts/mayor.md"}},
+		Agents:        []Agent{agent},
 		NamedSessions: []NamedSession{{Template: "mayor", Mode: "always"}},
 	}
 }
@@ -2402,11 +2400,11 @@ func WizardCity(name, provider, startCommand string) City {
 		ws.Provider = provider
 		ws.InstallAgentHooks = defaultInstallAgentHooksForProvider(provider)
 	}
+	agent := Agent{Name: "mayor"}
+	agent.PromptTemplate = "prompts/mayor.md"
 	return City{
-		Workspace: ws,
-		Agents: []Agent{
-			{Name: "mayor", PromptTemplate: "prompts/mayor.md"},
-		},
+		Workspace:     ws,
+		Agents:        []Agent{agent},
 		NamedSessions: []NamedSession{{Template: "mayor", Mode: "always"}},
 	}
 }

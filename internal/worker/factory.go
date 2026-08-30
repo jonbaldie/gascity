@@ -27,8 +27,10 @@ type FactoryConfig struct {
 	ResolveSessionRuntime SessionRuntimeResolver
 }
 
-type handleOps struct{ *Factory }
-type transcriptOps struct{ *Factory }
+type (
+	handleOps     struct{ *Factory }
+	transcriptOps struct{ *Factory }
+)
 
 // Factory centralizes worker-boundary object construction for callers such as
 // the API server and gc CLI.

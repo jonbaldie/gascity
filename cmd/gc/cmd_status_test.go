@@ -63,7 +63,7 @@ func TestDoRigStatusSuspendedRig(t *testing.T) {
 	dops := newFakeDrainOps()
 	rig := config.Rig{Name: "frontend", Path: "/tmp/frontend", Suspended: true}
 	agents := []config.Agent{
-		{Name: "polecat", Dir: "frontend", Suspended: true},
+		agentFixture(config.Agent{Name: "polecat", Dir: "frontend"}, agentFixtureOptions{suspended: true}),
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -109,7 +109,7 @@ func TestDoRigStatusSuspendedAgent(t *testing.T) {
 	dops := newFakeDrainOps()
 	rig := config.Rig{Name: "frontend", Path: "/tmp/frontend"}
 	agents := []config.Agent{
-		{Name: "worker", Dir: "frontend", Suspended: true, MaxActiveSessions: intPtr(1)},
+		agentFixture(config.Agent{Name: "worker", Dir: "frontend", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true}),
 	}
 
 	var stdout, stderr bytes.Buffer

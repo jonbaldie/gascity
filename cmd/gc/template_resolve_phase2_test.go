@@ -137,17 +137,18 @@ func resolvePhase2Template(t *testing.T, tc phase2ProviderCase) TemplateParams {
 		stderr: io.Discard,
 	}
 
-	agentCfg := &config.Agent{
-		Name:               "worker",
-		Provider:           tc.family,
-		WorkDir:            filepath.Join(".gc", "agents", "phase2", tc.family),
-		Nudge:              "nudge-" + tc.family,
-		PreStart:           []string{"echo pre-" + tc.family},
-		SessionSetup:       []string{"echo setup-" + tc.family},
-		SessionSetupScript: filepath.Join("scripts", tc.family+".sh"),
-		SessionLive:        []string{"echo live-" + tc.family},
-		Env:                map[string]string{"WORKER_CORE_MARKER": tc.family},
-	}
+	agentCfg := agentFixturePtr(config.Agent{
+		Name:     "worker",
+		Provider: tc.family,
+		WorkDir:  filepath.Join(".gc", "agents", "phase2", tc.family),
+	}, agentFixtureOptions{
+		nudge:              "nudge-" + tc.family,
+		preStart:           []string{"echo pre-" + tc.family},
+		sessionSetup:       []string{"echo setup-" + tc.family},
+		sessionSetupScript: filepath.Join("scripts", tc.family+".sh"),
+		sessionLive:        []string{"echo live-" + tc.family},
+		env:                map[string]string{"WORKER_CORE_MARKER": tc.family},
+	})
 
 	tp, err := resolveTemplate(params, agentCfg, agentCfg.QualifiedName(), map[string]string{"phase": "phase2"})
 	if err != nil {

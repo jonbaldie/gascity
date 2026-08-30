@@ -73,9 +73,9 @@ func newSessionConnFieldAnchor() {
 	sc := &sessionConn{}
 	_ = sc.connectionState
 	_ = sc.outputState
-	_ = sc.activityState
-	_ = sc.promptState
-	_ = sc.mu
+	_ = &sc.activityState
+	_ = &sc.promptState
+	_ = &sc.mu
 	_ = sc.cmd
 	_ = sc.stdin
 	_ = sc.done
@@ -88,9 +88,9 @@ func newSessionConnFieldAnchor() {
 	_ = sc.lastActivity
 	_ = sc.activityPublisher
 	_ = sc.activityPublisherClosed
-	_ = sc.stdinMu
+	_ = &sc.stdinMu
 	_ = sc.activePromptID
-	_ = sc.nudgeMu
+	_ = &sc.nudgeMu
 	_ = sc.pending
 	_ = sc.idleCh
 }
@@ -99,7 +99,7 @@ func newSessionConnFieldAnchor() {
 // static analysis.
 func newProviderFieldAnchor() {
 	p := &Provider{}
-	_ = p.mu
+	_ = &p.mu
 	_ = p.dir
 	_ = p.conns
 	_ = p.workDirs

@@ -119,7 +119,6 @@ func doRigSetEndpoint(fs fsys.FS, cityPath, rigName string, opts rigEndpointOpti
 }
 
 func prepareRigEndpointEdit(fs fsys.FS, cityPath, rigName string, opts rigEndpointOptions, stderr io.Writer) (rigEndpointEdit, bool) {
-
 	tomlPath := filepath.Join(cityPath, "city.toml")
 	cfg, err := loadCityConfigForEditFS(fs, tomlPath)
 	if err != nil {

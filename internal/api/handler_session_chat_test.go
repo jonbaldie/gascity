@@ -363,7 +363,9 @@ func TestBuildSessionResumeUsesStoredACPTransportForTemplateSession(t *testing.T
 	fs.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "worker", Provider: "opencode", Session: "acp"},
+			configuredAgent(config.Agent{Name: "worker", Provider: "opencode"}, func(agent *config.Agent) {
+				agent.Session = "acp"
+			}),
 		},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
@@ -402,7 +404,9 @@ func TestBuildSessionResumeDoesNotInferConfiguredACPTransportForTemplateSessionW
 	fs.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "worker", Provider: "opencode", Session: "acp"},
+			configuredAgent(config.Agent{Name: "worker", Provider: "opencode"}, func(agent *config.Agent) {
+				agent.Session = "acp"
+			}),
 		},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
@@ -534,7 +538,9 @@ func TestBuildSessionResumeUsesStoredACPCommandForLegacyTemplateSessionWithoutTr
 	fs.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "worker", Provider: "opencode", Session: "acp"},
+			configuredAgent(config.Agent{Name: "worker", Provider: "opencode"}, func(agent *config.Agent) {
+				agent.Session = "acp"
+			}),
 		},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
@@ -610,7 +616,9 @@ func TestBuildSessionResumeIgnoresMCPResolutionErrorForACPResume(t *testing.T) {
 	fs.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "worker", Provider: "opencode", Session: "acp"},
+			configuredAgent(config.Agent{Name: "worker", Provider: "opencode"}, func(agent *config.Agent) {
+				agent.Session = "acp"
+			}),
 		},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
@@ -702,15 +710,16 @@ func TestBuildSessionResumeUsesStoredAgentNameForResumeMCPMaterialization(t *tes
 	fs := newSessionFakeState(t)
 	fs.cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{configuredAgent(config.Agent{
 			Name:              "ant",
 			Dir:               "myrig",
 			Provider:          "opencode",
-			Session:           "acp",
 			WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 			MinActiveSessions: intPtr(0),
 			MaxActiveSessions: intPtr(4),
-		}},
+		}, func(agent *config.Agent) {
+			agent.Session = "acp"
+		})},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				DisplayName: "OpenCode",

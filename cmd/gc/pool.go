@@ -261,14 +261,14 @@ func deepCopyAgent(src *config.Agent, name, dir string) config.Agent {
 		Name:              name,
 		Dir:               dir,
 		WorkDir:           src.WorkDir,
-		Scope:             src.Scope,
 		Provider:          src.Provider,
-		PromptTemplate:    src.PromptTemplate,
 		StartCommand:      src.StartCommand,
-		Suspended:         src.Suspended,
 		MaxActiveSessions: clonePointer(src.MaxActiveSessions),
 		MinActiveSessions: clonePointer(src.MinActiveSessions),
 	}
+	dst.Scope = src.Scope
+	dst.PromptTemplate = src.PromptTemplate
+	dst.Suspended = src.Suspended
 	dst.Description = src.Description
 	dst.Session = src.Session
 	dst.Nudge = src.Nudge

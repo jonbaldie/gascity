@@ -296,6 +296,7 @@ func printSessionLogTail(stdout io.Writer, messages []*worker.TranscriptEntry, t
 		printLogEntry(stdout, msg)
 	}
 }
+
 func followSessionLogs(factory *worker.Factory, provider, path string, stdout, stderr io.Writer, sleep func(time.Duration), read sessionLogsReader, seen map[string]bool) int {
 	// Follow mode: poll every 2 seconds for new messages.
 	// Use tail=0 (all) for re-reads so compaction boundaries don't cause

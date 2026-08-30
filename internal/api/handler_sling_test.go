@@ -951,7 +951,9 @@ func TestApiVsAgentutilResolverParity(t *testing.T) {
 			// Pool agent (multi-session, unlimited)
 			{Name: "polecat", Dir: "myrig", MaxActiveSessions: intPtr(-1)},
 			// V2 bound pool (BindingName prefix)
-			{Name: "witness", Dir: "myrig", BindingName: "gastown", MaxActiveSessions: intPtr(-1)},
+			configuredAgent(config.Agent{Name: "witness", Dir: "myrig", MaxActiveSessions: intPtr(-1)}, func(agent *config.Agent) {
+				agent.BindingName = "gastown"
+			}),
 		},
 	}
 	apiRes := apiAgentResolver{}

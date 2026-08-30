@@ -25,7 +25,7 @@ func TestRunStage1SkillMaterializationCityScoped(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -76,7 +76,7 @@ func TestRunStage1CityScopedDirMatchingRigDoesNotGetRigSharedSkills(t *testing.T
 			}},
 		}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Dir: "fe", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Dir: "fe", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -111,7 +111,7 @@ func TestRunStage1MaterializesIntoRigScope(t *testing.T) {
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigPath}}
 		cfg.Agents = []config.Agent{
-			{Name: "polecat", Scope: "rig", Dir: "fe", Provider: "claude"},
+			agentFixture(config.Agent{Name: "polecat", Dir: "fe", Provider: "claude"}, agentFixtureOptions{scope: "rig"}),
 		}
 		return cfg
 	}()
@@ -161,7 +161,7 @@ func TestRunStage1SkipsIneligibleRuntimes(t *testing.T) {
 				cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 				cfg.Session = config.SessionConfig{Provider: c.citySession}
 				cfg.Agents = []config.Agent{
-					{Name: "x", Scope: "city", Provider: "claude", Session: c.agentSession},
+					agentFixture(config.Agent{Name: "x", Provider: "claude"}, agentFixtureOptions{scope: "city", session: c.agentSession}),
 				}
 				return cfg
 			}()
@@ -191,7 +191,7 @@ func TestRunStage1SkipsUnsupportedProvider(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "copilot-agent", Scope: "city", Provider: "copilot"},
+			agentFixture(config.Agent{Name: "copilot-agent", Provider: "copilot"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -224,8 +224,8 @@ func TestRunStage1MixedProvidersCreateSiblingSinks(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
-			{Name: "deputy", Scope: "city", Provider: "codex"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "codex"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -274,7 +274,7 @@ func TestRunStage1UsesCachedCatalogAfterSharedCatalogFailureAcrossRepeatedFailur
 			PackName:    "helper",
 		}}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -319,8 +319,8 @@ func TestCheckSkillCollisionsReturnsFormattedError(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude", SkillsDir: agentASkills},
-			{Name: "deputy", Scope: "city", Provider: "claude", SkillsDir: agentBSkills},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city", skillsDir: agentASkills}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "claude"}, agentFixtureOptions{scope: "city", skillsDir: agentBSkills}),
 		},
 	}
 
@@ -345,7 +345,7 @@ func TestCheckSkillCollisionsReturnsFormattedError(t *testing.T) {
 func TestCheckSkillCollisionsPassesWhenClean(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		},
 	}
 	if err := checkSkillCollisions(cfg, "/city"); err != nil {
@@ -364,7 +364,7 @@ func TestRunStage1IdempotentConverges(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -399,7 +399,7 @@ func TestRunStage1MaterializesImportedPackSkills(t *testing.T) {
 			BindingName: "helper",
 		}}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -450,7 +450,7 @@ func TestRunStage1MaterializesAgentLocalWhenSharedCatalogFails(t *testing.T) {
 		cfg.Rigs = []config.Rig{{Name: "fe", Path: rigPath}}
 		cfg.RigPackSkills = map[string][]config.DiscoveredSkillCatalog{"fe": {{SourceDir: badRigCatalog, BindingName: "ops"}}}
 		cfg.Agents = []config.Agent{
-			{Name: "polecat", Scope: "rig", Dir: "fe", Provider: "claude", SkillsDir: agentSkills},
+			agentFixture(config.Agent{Name: "polecat", Dir: "fe", Provider: "claude"}, agentFixtureOptions{scope: "rig", skillsDir: agentSkills}),
 		}
 		return cfg
 	}()
@@ -480,7 +480,7 @@ func TestRunStage1SharedCatalogFailureKeepsLastGoodSharedSymlink(t *testing.T) {
 		cfg.PackSkillsDir = skillsDir
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -532,7 +532,7 @@ func TestRunStage1SubprocessEligible(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "subprocess"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -564,8 +564,8 @@ func TestRunStage1AgentLocalOnlyInItsOwnSink(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude", SkillsDir: mayorSkills},
-			{Name: "deputy", Scope: "city", Provider: "codex"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city", skillsDir: mayorSkills}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "codex"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -600,7 +600,7 @@ func TestRunStage1RenameSkillLifecycle(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -647,7 +647,7 @@ func TestRunStage1CleansRemovedSkills(t *testing.T) {
 		cfg.PackSkillsDir = filepath.Join(cityPath, "skills")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()

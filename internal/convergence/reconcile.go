@@ -24,11 +24,13 @@ type ReconcileReport struct {
 	Details   []ReconcileDetail
 }
 
-type reconcileDispatchOps struct{ *Reconciler }
-type reconcileTerminalOps struct{ *Reconciler }
-type reconcileWaitingOps struct{ *Reconciler }
-type reconcileActiveOps struct{ *Reconciler }
-type reconcileStateOps struct{ *Reconciler }
+type (
+	reconcileDispatchOps struct{ *Reconciler }
+	reconcileTerminalOps struct{ *Reconciler }
+	reconcileWaitingOps  struct{ *Reconciler }
+	reconcileActiveOps   struct{ *Reconciler }
+	reconcileStateOps    struct{ *Reconciler }
+)
 
 // Reconciler performs startup reconciliation for convergence beads that
 // were in-progress when the controller crashed.  It inspects each bead's

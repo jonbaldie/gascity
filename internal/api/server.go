@@ -90,7 +90,7 @@ func newServerMemberAnchor() {
 	var s *Server
 	_ = s.backgroundCtx
 	_ = s.sessionLogSearchPaths
-	_ = s.responseCacheMu
+	_ = &s.responseCacheMu
 	_ = s.responseCacheEntries
 	_ = s.cachedLookPath
 	_ = s.resolveTitleProvider

@@ -20,7 +20,7 @@ func TestPrintDryRunPreview(t *testing.T) {
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
 			{Name: "polecat", Dir: "hw", MaxActiveSessions: intPtr(1)},
-			{Name: "worker", Suspended: true},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{suspended: true}),
 		},
 	}
 

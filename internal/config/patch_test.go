@@ -174,10 +174,10 @@ func TestApplyPatches_AgentEnvRemove(t *testing.T) {
 }
 
 func TestApplyPatches_AgentScalars(t *testing.T) {
+	agent := Agent{Name: "worker", Provider: "claude"}
+	agent.PromptTemplate = "old.md"
 	cfg := &City{
-		Agents: []Agent{
-			{Name: "worker", PromptTemplate: "old.md", Provider: "claude"},
-		},
+		Agents: []Agent{agent},
 	}
 	err := ApplyPatches(cfg, Patches{
 		Agents: []AgentPatch{

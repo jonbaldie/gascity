@@ -7,6 +7,11 @@ import (
 	"testing"
 )
 
+func configuredRuntime(base Config, configure func(*Config)) Config {
+	configure(&base)
+	return base
+}
+
 func TestConfigFingerprintDeterministic(t *testing.T) {
 	cfg := Config{Command: "claude --skip", Env: map[string]string{"GC_CITY": "1", "GC_RIG": "2"}}
 	h1 := ConfigFingerprint(cfg)
@@ -175,17 +180,16 @@ func TestConfigFingerprintEmptyConfig(t *testing.T) {
 
 func TestConfigFingerprintExtraChangesHash(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", FingerprintExtra: map[string]string{"pool.max": "5"}}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.FingerprintExtra = map[string]string{"pool.max": "5"} })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("FingerprintExtra should change the hash")
 	}
 }
 
 func TestConfigFingerprintExtraDeterministic(t *testing.T) {
-	cfg := Config{
-		Command:          "claude",
-		FingerprintExtra: map[string]string{"pool.min": "1", "pool.max": "5"},
-	}
+	cfg := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.FingerprintExtra = map[string]string{"pool.min": "1", "pool.max": "5"}
+	})
 	h1 := ConfigFingerprint(cfg)
 	h2 := ConfigFingerprint(cfg)
 	if h1 != h2 {
@@ -194,8 +198,8 @@ func TestConfigFingerprintExtraDeterministic(t *testing.T) {
 }
 
 func TestConfigFingerprintExtraDifferentValues(t *testing.T) {
-	a := Config{Command: "claude", FingerprintExtra: map[string]string{"pool.max": "3"}}
-	b := Config{Command: "claude", FingerprintExtra: map[string]string{"pool.max": "10"}}
+	a := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.FingerprintExtra = map[string]string{"pool.max": "3"} })
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.FingerprintExtra = map[string]string{"pool.max": "10"} })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different FingerprintExtra values should produce different hashes")
 	}
@@ -238,16 +242,16 @@ func TestConfigFingerprintMCPServersOrderIndependent(t *testing.T) {
 }
 
 func TestConfigFingerprintNilVsEmptyExtra(t *testing.T) {
-	a := Config{Command: "claude", FingerprintExtra: nil}
-	b := Config{Command: "claude", FingerprintExtra: map[string]string{}}
+	a := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.FingerprintExtra = nil })
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.FingerprintExtra = map[string]string{} })
 	if ConfigFingerprint(a) != ConfigFingerprint(b) {
 		t.Error("nil and empty FingerprintExtra should produce the same hash")
 	}
 }
 
 func TestConfigFingerprintIgnoresNudge(t *testing.T) {
-	a := Config{Command: "claude", Nudge: ""}
-	b := Config{Command: "claude", Nudge: "hello agent"}
+	a := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.Nudge = "" })
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.Nudge = "hello agent" })
 	if ConfigFingerprint(a) != ConfigFingerprint(b) {
 		t.Error("different Nudge should not produce different hashes")
 	}
@@ -255,7 +259,7 @@ func TestConfigFingerprintIgnoresNudge(t *testing.T) {
 
 func TestConfigFingerprintIncludesPreStart(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", PreStart: []string{"mkdir -p /tmp/work"}}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.PreStart = []string{"mkdir -p /tmp/work"} })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different PreStart should produce different hashes")
 	}
@@ -263,7 +267,9 @@ func TestConfigFingerprintIncludesPreStart(t *testing.T) {
 
 func TestConfigFingerprintIncludesSessionSetup(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", SessionSetup: []string{"tmux set-option -t {{.Session}} remain-on-exit on"}}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.SessionSetup = []string{"tmux set-option -t {{.Session}} remain-on-exit on"}
+	})
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different SessionSetup should produce different hashes")
 	}
@@ -271,7 +277,7 @@ func TestConfigFingerprintIncludesSessionSetup(t *testing.T) {
 
 func TestConfigFingerprintIncludesSessionSetupScript(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", SessionSetupScript: "/path/to/setup.sh"}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.SessionSetupScript = "/path/to/setup.sh" })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different SessionSetupScript should produce different hashes")
 	}
@@ -279,7 +285,7 @@ func TestConfigFingerprintIncludesSessionSetupScript(t *testing.T) {
 
 func TestConfigFingerprintIncludesOverlayDir(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", OverlayDir: "/path/to/overlay"}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.OverlayDir = "/path/to/overlay" })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different OverlayDir should produce different hashes")
 	}
@@ -287,15 +293,17 @@ func TestConfigFingerprintIncludesOverlayDir(t *testing.T) {
 
 func TestConfigFingerprintIncludesCopyFiles(t *testing.T) {
 	a := Config{Command: "claude"}
-	b := Config{Command: "claude", CopyFiles: []CopyEntry{{Src: "/tmp/foo", RelDst: "bar"}}}
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{Src: "/tmp/foo", RelDst: "bar"}}
+	})
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different CopyFiles should produce different hashes")
 	}
 }
 
 func TestConfigFingerprintPreStartOrderMatters(t *testing.T) {
-	a := Config{Command: "claude", PreStart: []string{"a", "b"}}
-	b := Config{Command: "claude", PreStart: []string{"b", "a"}}
+	a := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.PreStart = []string{"a", "b"} })
+	b := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.PreStart = []string{"b", "a"} })
 	if ConfigFingerprint(a) == ConfigFingerprint(b) {
 		t.Error("different PreStart order should produce different hashes")
 	}
@@ -303,8 +311,10 @@ func TestConfigFingerprintPreStartOrderMatters(t *testing.T) {
 
 func TestContentHashChangesFingerprintDifferentlyThanSrc(t *testing.T) {
 	base := Config{Command: "claude"}
-	withSrc := Config{Command: "claude", CopyFiles: []CopyEntry{{Src: "/tmp/foo", RelDst: "bar"}}}
-	withHash := Config{Command: "claude", CopyFiles: []CopyEntry{{RelDst: "bar", Probed: true, ContentHash: "abc123"}}}
+	withSrc := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.CopyFiles = []CopyEntry{{Src: "/tmp/foo", RelDst: "bar"}} })
+	withHash := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{RelDst: "bar", Probed: true, ContentHash: "abc123"}}
+	})
 
 	baseH := CoreFingerprint(base)
 	srcH := CoreFingerprint(withSrc)
@@ -324,15 +334,15 @@ func TestContentHashChangesFingerprintDifferentlyThanSrc(t *testing.T) {
 func TestProbedEntryWithFailedHashUsesStableSentinel(t *testing.T) {
 	// A probed entry with empty ContentHash (transient I/O error) should
 	// produce a stable fingerprint, not fall back to Src-based hashing.
-	probedOK := Config{Command: "claude", CopyFiles: []CopyEntry{
-		{Src: "/tmp/skills", RelDst: ".claude/skills", Probed: true, ContentHash: "abc123"},
-	}}
-	probedFail := Config{Command: "claude", CopyFiles: []CopyEntry{
-		{Src: "/tmp/skills", RelDst: ".claude/skills", Probed: true, ContentHash: ""},
-	}}
-	configDerived := Config{Command: "claude", CopyFiles: []CopyEntry{
-		{Src: "/tmp/skills", RelDst: ".claude/skills"},
-	}}
+	probedOK := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{Src: "/tmp/skills", RelDst: ".claude/skills", Probed: true, ContentHash: "abc123"}}
+	})
+	probedFail := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{Src: "/tmp/skills", RelDst: ".claude/skills", Probed: true, ContentHash: ""}}
+	})
+	configDerived := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{Src: "/tmp/skills", RelDst: ".claude/skills"}}
+	})
 
 	hashOK := CoreFingerprint(probedOK)
 	hashFail := CoreFingerprint(probedFail)
@@ -357,11 +367,11 @@ func TestCoreFingerprintBreakdownConsistency(t *testing.T) {
 	cfgs := []Config{
 		{Command: "claude"},
 		{Command: "claude", Env: map[string]string{"GC_CITY": "/x"}},
-		{Command: "claude", CopyFiles: []CopyEntry{{Src: "/a", RelDst: "b"}}},
-		{Command: "claude", CopyFiles: []CopyEntry{{RelDst: "b", Probed: true, ContentHash: "h1"}}},
-		{Command: "claude", PreStart: []string{"echo hi"}},
-		{Command: "claude", SessionSetup: []string{"set -x"}},
-		{Command: "claude", OverlayDir: "/overlay"},
+		configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.CopyFiles = []CopyEntry{{Src: "/a", RelDst: "b"}} }),
+		configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.CopyFiles = []CopyEntry{{RelDst: "b", Probed: true, ContentHash: "h1"}} }),
+		configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.PreStart = []string{"echo hi"} }),
+		configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.SessionSetup = []string{"set -x"} }),
+		configuredRuntime(Config{Command: "claude"}, func(cfg *Config) { cfg.OverlayDir = "/overlay" }),
 	}
 	for i, a := range cfgs {
 		for j, b := range cfgs {
@@ -490,10 +500,9 @@ func TestLogCoreFingerprintDriftCopyFiles(t *testing.T) {
 		"CopyFiles": "oldhash",
 		"Command":   "samehash",
 	}
-	current := Config{
-		Command:   "claude",
-		CopyFiles: []CopyEntry{{RelDst: "bar", ContentHash: "h1"}},
-	}
+	current := configuredRuntime(Config{Command: "claude"}, func(cfg *Config) {
+		cfg.CopyFiles = []CopyEntry{{RelDst: "bar", ContentHash: "h1"}}
+	})
 	var buf bytes.Buffer
 	LogCoreFingerprintDrift(&buf, "test-agent", stored, current)
 	out := buf.String()

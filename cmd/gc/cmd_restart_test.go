@@ -347,13 +347,13 @@ func TestDoRigRestart_UsesFullCityGraphForStopOrdering(t *testing.T) {
 
 	fullCfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "api", Dir: "frontend", MaxActiveSessions: intPtr(1), DependsOn: []string{"backend/db"}},
+			agentFixture(config.Agent{Name: "api", Dir: "frontend", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"backend/db"}}),
 			{Name: "cache", Dir: "frontend", MaxActiveSessions: intPtr(1)},
-			{Name: "db", Dir: "backend", MaxActiveSessions: intPtr(1), DependsOn: []string{"frontend/cache"}},
+			agentFixture(config.Agent{Name: "db", Dir: "backend", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"frontend/cache"}}),
 		},
 	}
 	rigAgents := []config.Agent{
-		{Name: "api", Dir: "frontend", MaxActiveSessions: intPtr(1), DependsOn: []string{"backend/db"}},
+		agentFixture(config.Agent{Name: "api", Dir: "frontend", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"backend/db"}}),
 		{Name: "cache", Dir: "frontend", MaxActiveSessions: intPtr(1)},
 	}
 

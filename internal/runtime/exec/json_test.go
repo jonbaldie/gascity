@@ -9,17 +9,17 @@ import (
 
 func TestMarshalStartConfig(t *testing.T) {
 	cfg := runtime.Config{
-		WorkDir:            "/tmp/work",
-		Command:            "claude --dangerously-skip-permissions",
-		Env:                map[string]string{"FOO": "bar", "BAZ": "qux"},
-		ProcessNames:       []string{"claude", "node"},
-		Nudge:              "hello agent",
-		ReadyPromptPrefix:  "> ",
-		ReadyDelayMs:       2000,
-		SessionSetup:       []string{"echo setup1", "echo setup2"},
-		SessionSetupScript: "/tmp/setup.sh",
-		OverlayDir:         "/tmp/overlay",
+		WorkDir:           "/tmp/work",
+		Command:           "claude --dangerously-skip-permissions",
+		Env:               map[string]string{"FOO": "bar", "BAZ": "qux"},
+		ProcessNames:      []string{"claude", "node"},
+		ReadyPromptPrefix: "> ",
+		ReadyDelayMs:      2000,
 	}
+	cfg.Nudge = "hello agent"
+	cfg.SessionSetup = []string{"echo setup1", "echo setup2"}
+	cfg.SessionSetupScript = "/tmp/setup.sh"
+	cfg.OverlayDir = "/tmp/overlay"
 
 	data, err := marshalStartConfig(cfg)
 	if err != nil {
@@ -88,9 +88,9 @@ func TestMarshalStartConfig_doesNotLeakSessionFields(t *testing.T) {
 	// after the script returns, not passed to the script.
 	cfg := runtime.Config{
 		Command:                "test",
-		FingerprintExtra:       map[string]string{"x": "y"},
 		EmitsPermissionWarning: true,
 	}
+	cfg.FingerprintExtra = map[string]string{"x": "y"}
 
 	data, err := marshalStartConfig(cfg)
 	if err != nil {

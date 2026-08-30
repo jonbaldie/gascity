@@ -16,6 +16,11 @@ import (
 	"github.com/gastownhall/gascity/internal/shellquote"
 )
 
+func configuredRuntime(base runtime.Config, configure func(*runtime.Config)) runtime.Config {
+	configure(&base)
+	return base
+}
+
 func fallbackPromptDir(tmpRoot string) string {
 	return filepath.Join(tmpRoot, fmt.Sprintf(".gc-%d", os.Getuid()), "tmux-prompts")
 }
@@ -376,14 +381,13 @@ func TestDoStartSession_DoesNotRunSessionSetupAfterCancellation(t *testing.T) {
 		hasSessionHook:   cancel,
 	}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		Command:                "claude",
 		ProcessNames:           []string{"claude"},
 		ReadyPromptPrefix:      "> ",
 		ReadyDelayMs:           1,
 		EmitsPermissionWarning: true,
-		SessionSetup:           []string{"echo setup"},
-	}
+	}, func(cfg *runtime.Config) { cfg.SessionSetup = []string{"echo setup"} })
 
 	err := doStartSession(ctx, ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if !errors.Is(err, context.Canceled) {
@@ -403,15 +407,16 @@ func TestDoStartSession_DoesNotNudgeAfterCancellation(t *testing.T) {
 		runSetupCommandHook: func(_ string) { cancel() },
 	}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		Command:                "claude",
 		ProcessNames:           []string{"claude"},
 		ReadyPromptPrefix:      "> ",
 		ReadyDelayMs:           1,
 		EmitsPermissionWarning: true,
-		SessionSetup:           []string{"echo setup"},
-		Nudge:                  "hello",
-	}
+	}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{"echo setup"}
+		cfg.Nudge = "hello"
+	})
 
 	err := doStartSession(ctx, ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if !errors.Is(err, context.Canceled) {
@@ -431,16 +436,17 @@ func TestDoStartSession_DoesNotRunSessionLiveAfterCancellation(t *testing.T) {
 		sendKeysHook:     cancel,
 	}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		Command:                "claude",
 		ProcessNames:           []string{"claude"},
 		ReadyPromptPrefix:      "> ",
 		ReadyDelayMs:           1,
 		EmitsPermissionWarning: true,
-		SessionSetup:           []string{"echo setup"},
-		Nudge:                  "hello",
-		SessionLive:            []string{"echo live"},
-	}
+	}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{"echo setup"}
+		cfg.Nudge = "hello"
+		cfg.SessionLive = []string{"echo live"}
+	})
 
 	err := doStartSession(ctx, ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if !errors.Is(err, context.Canceled) {
@@ -789,14 +795,15 @@ func TestDoStartSession_SessionSetupRunsAfterAlive(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		Command:      "claude",
 		ProcessNames: []string{"claude"},
-		SessionSetup: []string{
+	}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{
 			"tmux set-option -t test status-style 'bg=blue'",
 			"tmux set-option -t test mouse on",
-		},
-	}
+		}
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -836,13 +843,11 @@ func TestDoStartSession_SessionSetupScriptRunsAfterCommands(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
-		Command:            "claude",
-		ProcessNames:       []string{"claude"},
-		SessionSetup:       []string{"tmux set mouse on"},
-		SessionSetupScript: "/city/scripts/setup.sh",
-		Nudge:              "start working",
-	}
+	cfg := configuredRuntime(runtime.Config{Command: "claude", ProcessNames: []string{"claude"}}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{"tmux set mouse on"}
+		cfg.SessionSetupScript = "/city/scripts/setup.sh"
+		cfg.Nudge = "start working"
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -905,12 +910,10 @@ func TestDoStartSession_SessionSetupFailureNonFatal(t *testing.T) {
 		runSetupCommandErr: errors.New("tmux option not supported"),
 	}
 
-	cfg := runtime.Config{
-		Command:      "claude",
-		ProcessNames: []string{"claude"},
-		SessionSetup: []string{"tmux bad-command"},
-		Nudge:        "continue",
-	}
+	cfg := configuredRuntime(runtime.Config{Command: "claude", ProcessNames: []string{"claude"}}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{"tmux bad-command"}
+		cfg.Nudge = "continue"
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -931,10 +934,9 @@ func TestDoStartSession_SetupOnlyTriggersHints(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
-		Command:      "sleep 300",
-		SessionSetup: []string{"tmux set mouse on"},
-	}
+	cfg := configuredRuntime(runtime.Config{Command: "sleep 300"}, func(cfg *runtime.Config) {
+		cfg.SessionSetup = []string{"tmux set mouse on"}
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -964,10 +966,9 @@ func TestDoStartSession_SetupScriptOnlyTriggersHints(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
-		Command:            "sleep 300",
-		SessionSetupScript: "/city/scripts/setup.sh",
-	}
+	cfg := configuredRuntime(runtime.Config{Command: "sleep 300"}, func(cfg *runtime.Config) {
+		cfg.SessionSetupScript = "/city/scripts/setup.sh"
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -990,11 +991,12 @@ func TestDoStartSession_PreStartRunsBeforeCreate(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
-		Command:  "claude",
-		WorkDir:  "/proj",
-		PreStart: []string{"setup-worktree"},
-	}
+	cfg := configuredRuntime(runtime.Config{
+		Command: "claude",
+		WorkDir: "/proj",
+	}, func(cfg *runtime.Config) {
+		cfg.PreStart = []string{"setup-worktree"}
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -1017,11 +1019,12 @@ func TestDoStartSession_PreStartFailureIsFatal(t *testing.T) {
 		runSetupCommandErr: errors.New("context canceled"),
 	}
 
-	cfg := runtime.Config{
-		Command:  "claude",
-		WorkDir:  "/proj",
-		PreStart: []string{"setup-worktree"},
-	}
+	cfg := configuredRuntime(runtime.Config{
+		Command: "claude",
+		WorkDir: "/proj",
+	}, func(cfg *runtime.Config) {
+		cfg.PreStart = []string{"setup-worktree"}
+	})
 
 	err := doStartSession(context.Background(), ops, "test", cfg, DefaultConfig().SetupTimeout)
 	if err == nil {
@@ -1039,12 +1042,11 @@ func TestDoStartSession_SetupEnvPassthrough(t *testing.T) {
 		hasSessionResult: true,
 	}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		Command:      "claude",
 		ProcessNames: []string{"claude"},
 		Env:          map[string]string{"GC_AGENT": "mayor", "GC_CITY": "/city"},
-		SessionSetup: []string{"echo setup"},
-	}
+	}, func(cfg *runtime.Config) { cfg.SessionSetup = []string{"echo setup"} })
 
 	err := doStartSession(context.Background(), ops, "test-sess", cfg, DefaultConfig().SetupTimeout)
 	if err != nil {
@@ -1327,12 +1329,13 @@ func TestEnsureFreshSession_PromptSuffixAppendedToCommand(t *testing.T) {
 func TestEnsureFreshSession_PromptSuffixWithFlagPrefix(t *testing.T) {
 	ops := &fakeStartOps{}
 
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		WorkDir:      "/proj",
 		Command:      "myprovider",
 		PromptSuffix: "'You are an agent.'",
-		PromptFlag:   "--prompt",
-	}
+	}, func(cfg *runtime.Config) {
+		cfg.PromptFlag = "--prompt"
+	})
 	err := ensureFreshSession(ops, "gc-test-flag", cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1401,12 +1404,13 @@ func TestEnsureFreshSession_LongPromptWithFlagUsesFileExpansion(t *testing.T) {
 	ops := &fakeStartOps{}
 
 	longPrompt := "'" + strings.Repeat("x", maxInlinePromptLen+100) + "'"
-	cfg := runtime.Config{
+	cfg := configuredRuntime(runtime.Config{
 		WorkDir:      t.TempDir(),
 		Command:      "myprovider",
 		PromptSuffix: longPrompt,
-		PromptFlag:   "--prompt",
-	}
+	}, func(cfg *runtime.Config) {
+		cfg.PromptFlag = "--prompt"
+	})
 	err := ensureFreshSession(ops, "gc-test-flag-long", cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

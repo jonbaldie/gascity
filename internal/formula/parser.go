@@ -181,6 +181,7 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 	}
 	return p.resolveExtendedFormula(formula)
 }
+
 func (p *Parser) beginResolve(name string) error {
 	if p.resolvingSet[name] {
 		chain := append(slices.Clone(p.resolvingChain), name)

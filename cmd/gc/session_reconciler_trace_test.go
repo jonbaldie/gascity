@@ -17,11 +17,10 @@ import (
 func TestTraceDetailScopesIncludesDependencies(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{
-				Name:      "polecat",
-				Dir:       "repo",
-				DependsOn: []string{"repo/db"},
-			},
+			agentFixture(config.Agent{
+				Name: "polecat",
+				Dir:  "repo",
+			}, agentFixtureOptions{dependsOn: []string{"repo/db"}}),
 			{
 				Name: "db",
 				Dir:  "repo",
@@ -287,17 +286,15 @@ func TestTraceRecoveryQuarantinesInteriorCorruption(t *testing.T) {
 		t.Fatalf("new store: %v", err)
 	}
 	base := SessionReconcilerTraceRecord{
+		TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
+		TraceID:            "cycle-a",
+		TickID:             "trace-1",
+		RecordType:         TraceRecordDecision,
+		Ts:                 time.Now().UTC(),
 		traceRecordIdentity: traceRecordIdentity{
-			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-			TraceID:            "cycle-a",
-			TickID:             "trace-1",
-			RecordType:         TraceRecordDecision,
-			SiteCode:           TraceSiteReconcilerWakeDecision,
-			TraceMode:          TraceModeDetail,
-			TraceSource:        TraceSourceManual,
-			Ts:                 time.Now().UTC(),
-		},
-		traceRecordSessionContext: traceRecordSessionContext{
+			SiteCode:    TraceSiteReconcilerWakeDecision,
+			TraceMode:   TraceModeDetail,
+			TraceSource: TraceSourceManual,
 			Template:    "repo/polecat",
 			SessionName: "polecat-1",
 		},
@@ -556,14 +553,18 @@ func TestTraceFlushCurrentBatchQueueFullDegrades(t *testing.T) {
 
 	var stderr bytes.Buffer
 	tracer := &SessionReconcilerTracer{
-		cityPath: cityDir,
-		cityName: "trace-town",
-		enabled:  true,
-		stderr:   &stderr,
-		store:    store,
-		armStore: newSessionReconcilerTraceArmStore(cityDir),
-		flushCh:  make(chan sessionReconcilerTraceFlushRequest),
-		closeCh:  make(chan struct{}),
+		sessionReconcilerTracerIdentity: sessionReconcilerTracerIdentity{
+			cityPath: cityDir,
+			cityName: "trace-town",
+		},
+		sessionReconcilerTracerRuntime: sessionReconcilerTracerRuntime{
+			enabled:  true,
+			stderr:   &stderr,
+			store:    store,
+			armStore: newSessionReconcilerTraceArmStore(cityDir),
+			flushCh:  make(chan sessionReconcilerTraceFlushRequest),
+			closeCh:  make(chan struct{}),
+		},
 	}
 	cycle := tracer.BeginCycle(TraceTickTriggerPatrol, "", time.Now().UTC(), &config.City{})
 	if cycle == nil {
@@ -594,14 +595,18 @@ func TestTraceFlushCurrentBatchWaitBudgetDegrades(t *testing.T) {
 
 	var stderr bytes.Buffer
 	tracer := &SessionReconcilerTracer{
-		cityPath: cityDir,
-		cityName: "trace-town",
-		enabled:  true,
-		stderr:   &stderr,
-		store:    store,
-		armStore: newSessionReconcilerTraceArmStore(cityDir),
-		flushCh:  make(chan sessionReconcilerTraceFlushRequest),
-		closeCh:  make(chan struct{}),
+		sessionReconcilerTracerIdentity: sessionReconcilerTracerIdentity{
+			cityPath: cityDir,
+			cityName: "trace-town",
+		},
+		sessionReconcilerTracerRuntime: sessionReconcilerTracerRuntime{
+			enabled:  true,
+			stderr:   &stderr,
+			store:    store,
+			armStore: newSessionReconcilerTraceArmStore(cityDir),
+			flushCh:  make(chan sessionReconcilerTraceFlushRequest),
+			closeCh:  make(chan struct{}),
+		},
 	}
 	release := make(chan struct{})
 	go func() {

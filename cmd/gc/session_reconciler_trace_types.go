@@ -857,7 +857,7 @@ func sessionReconcilerTraceFieldAnchor(rec SessionReconcilerTraceRecord, tracer 
 		return
 	}
 	_ = tracer.sessionReconcilerTracerIdentity
-	_ = tracer.sessionReconcilerTracerRuntime
+	_ = &tracer.sessionReconcilerTracerRuntime
 	_ = tracer.cityPath
 	_ = tracer.cityName
 	_ = tracer.version
@@ -866,7 +866,7 @@ func sessionReconcilerTraceFieldAnchor(rec SessionReconcilerTraceRecord, tracer 
 	_ = tracer.host
 	_ = tracer.pid
 	_ = tracer.startedAt
-	_ = tracer.mu
+	_ = &tracer.mu
 	_ = tracer.enabled
 	_ = tracer.stderr
 	_ = tracer.store
@@ -879,14 +879,14 @@ func sessionReconcilerTraceFieldAnchor(rec SessionReconcilerTraceRecord, tracer 
 	_ = tracer.closeCh
 	_ = tracer.closing
 	_ = tracer.autoArmInflight
-	_ = tracer.enqueueWG
+	_ = &tracer.enqueueWG
 	if cycle == nil {
 		return
 	}
-	_ = cycle.sessionReconcilerTraceCycleMeta
+	_ = &cycle.sessionReconcilerTraceCycleMeta
 	_ = cycle.sessionReconcilerTraceCycleRecords
 	_ = cycle.sessionReconcilerTraceCycleCounts
-	_ = cycle.mu
+	_ = &cycle.mu
 	_ = cycle.tracer
 	_ = cycle.cfg
 	_ = cycle.configRevision

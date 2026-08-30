@@ -10,9 +10,23 @@ import (
 	"time"
 )
 
+func TestAliveRejectsNonPositivePID(t *testing.T) {
+	for _, pid := range []int{0, -1} {
+		if Alive(pid) {
+			t.Fatalf("Alive(%d) = true, want false", pid)
+		}
+	}
+}
+
+func TestAliveReportsCurrentProcess(t *testing.T) {
+	if !Alive(os.Getpid()) {
+		t.Fatalf("Alive(%d) = false, want true", os.Getpid())
+	}
+}
+
 func TestAliveTreatsZombieAsDead(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("zombie detection uses /proc on linux")
+	if runtime.GOOS == "windows" {
+		t.Skip("process state is not available on windows")
 	}
 
 	cmd := exec.Command("sh", "-c", "exit 0")

@@ -818,87 +818,93 @@ func TestRigAnywhere_RigAddBeadsEnv(t *testing.T) {
 // ===========================================================================
 
 func TestRigAnywhere_RigRemove(t *testing.T) {
-	t.Run("removes_from_city_toml", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-		resetFlags(t)
+	t.Run("removes_from_city_toml", testRigRemoveRemovesFromCityToml)
+	t.Run("removes_from_site_binding_without_cities_toml_rig_entries", testRigRemoveRemovesFromSiteBindingWithoutCitiesTomlRigEntries)
+	t.Run("does_not_scan_unrelated_registered_cities_on_remove", testRigRemoveDoesNotScanUnrelatedRegisteredCitiesOnRemove)
+	t.Run("shared_rig_remove_only_updates_current_city_site_binding", testRigRemoveSharedRigRemoveOnlyUpdatesCurrentCitySiteBinding)
+}
 
-		cityPath := setupCity(t, "rm-city")
-		rigDir := filepath.Join(t.TempDir(), "rm-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
+func testRigRemoveRemovesFromCityToml(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+	resetFlags(t)
+
+	cityPath := setupCity(t, "rm-city")
+	rigDir := filepath.Join(t.TempDir(), "rm-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	toml := "[workspace]\nname = \"rm-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"rm-rig\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
+
+	registerCityForRigResolution(t, gcHome, cityPath, "rm-city")
+
+	_ = cityFlag.Set(cityPath)
+	var stdout, stderr bytes.Buffer
+	code := cmdRigRemove("rm-rig", &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
+	}
+
+	// Verify city.toml no longer has the rig.
+	cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range cfg.Rigs {
+		if r.Name == "rm-rig" {
+			t.Error("rig should be removed from city.toml")
 		}
+	}
+}
 
-		toml := "[workspace]\nname = \"rm-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"rm-rig\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
+func testRigRemoveRemovesFromSiteBindingWithoutCitiesTomlRigEntries(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+	resetFlags(t)
 
-		registerCityForRigResolution(t, gcHome, cityPath, "rm-city")
+	cityPath := setupCity(t, "solo-city")
+	rigDir := filepath.Join(t.TempDir(), "solo-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-		_ = cityFlag.Set(cityPath)
-		var stdout, stderr bytes.Buffer
-		code := cmdRigRemove("rm-rig", &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
-		}
+	toml := "[workspace]\nname = \"solo-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"solo-rig\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
 
-		// Verify city.toml no longer has the rig.
-		cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range cfg.Rigs {
-			if r.Name == "rm-rig" {
-				t.Error("rig should be removed from city.toml")
-			}
-		}
-	})
+	_ = cityFlag.Set(cityPath)
+	var stdout, stderr bytes.Buffer
+	code := cmdRigRemove("solo-rig", &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
+	}
 
-	t.Run("removes_from_site_binding_without_cities_toml_rig_entries", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-		resetFlags(t)
+	binding, err := config.LoadSiteBinding(fsys.OSFS{}, cityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(binding.Rigs) != 0 {
+		t.Fatalf("site binding rigs = %#v, want none", binding.Rigs)
+	}
+	assertNoGlobalRigEntries(t, gcHome)
+}
 
-		cityPath := setupCity(t, "solo-city")
-		rigDir := filepath.Join(t.TempDir(), "solo-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+func testRigRemoveDoesNotScanUnrelatedRegisteredCitiesOnRemove(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+	resetFlags(t)
 
-		toml := "[workspace]\nname = \"solo-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"solo-rig\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
+	cityPath := setupCity(t, "quiet-remove")
+	rigDir := filepath.Join(t.TempDir(), "quiet-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[workspace]\nname = \"quiet-remove\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"quiet-rig\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
 
-		_ = cityFlag.Set(cityPath)
-		var stdout, stderr bytes.Buffer
-		code := cmdRigRemove("solo-rig", &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
-		}
-
-		binding, err := config.LoadSiteBinding(fsys.OSFS{}, cityPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(binding.Rigs) != 0 {
-			t.Fatalf("site binding rigs = %#v, want none", binding.Rigs)
-		}
-		assertNoGlobalRigEntries(t, gcHome)
-	})
-
-	t.Run("does_not_scan_unrelated_registered_cities_on_remove", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-		resetFlags(t)
-
-		cityPath := setupCity(t, "quiet-remove")
-		rigDir := filepath.Join(t.TempDir(), "quiet-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		toml := "[workspace]\nname = \"quiet-remove\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"quiet-rig\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
-
-		unrelatedCity := setupCity(t, "unrelated-noisy")
-		unrelatedTOML := `[workspace]
+	unrelatedCity := setupCity(t, "unrelated-noisy")
+	unrelatedTOML := `[workspace]
 name = "unrelated-noisy"
 includes = ["missing-pack"]
 
@@ -910,90 +916,89 @@ source = "https://example.com/missing.git"
 ref = "main"
 path = "packs/missing"
 `
-		writeRigAnywhereCityToml(t, unrelatedCity, unrelatedTOML)
-		writeRigAnywhereLegacyOrderPack(t, unrelatedCity)
+	writeRigAnywhereCityToml(t, unrelatedCity, unrelatedTOML)
+	writeRigAnywhereLegacyOrderPack(t, unrelatedCity)
 
-		reg := registryAt(t, gcHome)
-		if err := reg.Register(cityPath, "quiet-remove"); err != nil {
-			t.Fatal(err)
-		}
-		if err := reg.Register(unrelatedCity, "unrelated-noisy"); err != nil {
-			t.Fatal(err)
-		}
+	reg := registryAt(t, gcHome)
+	if err := reg.Register(cityPath, "quiet-remove"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(unrelatedCity, "unrelated-noisy"); err != nil {
+		t.Fatal(err)
+	}
 
-		var logs bytes.Buffer
-		oldWriter := log.Writer()
-		oldFlags := log.Flags()
-		oldPrefix := log.Prefix()
-		log.SetOutput(&logs)
-		log.SetFlags(0)
-		log.SetPrefix("")
-		t.Cleanup(func() {
-			log.SetOutput(oldWriter)
-			log.SetFlags(oldFlags)
-			log.SetPrefix(oldPrefix)
-		})
-
-		_ = cityFlag.Set(cityPath)
-		var stdout, stderr bytes.Buffer
-		code := cmdRigRemove("quiet-rig", &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
-		}
-		if strings.Contains(logs.String(), "deprecated order path") {
-			t.Fatalf("cmdRigRemove emitted unrelated order migration warning:\n%s", logs.String())
-		}
-		if strings.Contains(logs.String(), "missing-pack") {
-			t.Fatalf("cmdRigRemove scanned unrelated registered city:\n%s", logs.String())
-		}
-		if !strings.Contains(stdout.String(), "Removed rig 'quiet-rig'") {
-			t.Fatalf("stdout = %q, want removal confirmation", stdout.String())
-		}
-		assertNoGlobalRigEntries(t, gcHome)
+	var logs bytes.Buffer
+	oldWriter := log.Writer()
+	oldFlags := log.Flags()
+	oldPrefix := log.Prefix()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	t.Cleanup(func() {
+		log.SetOutput(oldWriter)
+		log.SetFlags(oldFlags)
+		log.SetPrefix(oldPrefix)
 	})
 
-	t.Run("shared_rig_remove_only_updates_current_city_site_binding", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-		resetFlags(t)
+	_ = cityFlag.Set(cityPath)
+	var stdout, stderr bytes.Buffer
+	code := cmdRigRemove("quiet-rig", &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
+	}
+	if strings.Contains(logs.String(), "deprecated order path") {
+		t.Fatalf("cmdRigRemove emitted unrelated order migration warning:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), "missing-pack") {
+		t.Fatalf("cmdRigRemove scanned unrelated registered city:\n%s", logs.String())
+	}
+	if !strings.Contains(stdout.String(), "Removed rig 'quiet-rig'") {
+		t.Fatalf("stdout = %q, want removal confirmation", stdout.String())
+	}
+	assertNoGlobalRigEntries(t, gcHome)
+}
 
-		cityA := setupCity(t, "city-a")
-		cityB := setupCity(t, "city-b")
-		rigDir := filepath.Join(t.TempDir(), "shared-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+func testRigRemoveSharedRigRemoveOnlyUpdatesCurrentCitySiteBinding(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+	resetFlags(t)
 
-		// Rig is in both cities, default is city-a.
-		for _, cp := range []string{cityA, cityB} {
-			toml := "[workspace]\nname = \"" + filepath.Base(cp) + "\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"shared-rig\"\npath = \"" + rigDir + "\"\n"
-			writeRigAnywhereCityToml(t, cp, toml)
-		}
+	cityA := setupCity(t, "city-a")
+	cityB := setupCity(t, "city-b")
+	rigDir := filepath.Join(t.TempDir(), "shared-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-		_ = cityFlag.Set(cityA)
-		var stdout, stderr bytes.Buffer
-		code := cmdRigRemove("shared-rig", &stdout, &stderr)
-		if code != 0 {
-			t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
-		}
+	// Rig is in both cities, default is city-a.
+	for _, cp := range []string{cityA, cityB} {
+		toml := "[workspace]\nname = \"" + filepath.Base(cp) + "\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"shared-rig\"\npath = \"" + rigDir + "\"\n"
+		writeRigAnywhereCityToml(t, cp, toml)
+	}
 
-		bindingA, err := config.LoadSiteBinding(fsys.OSFS{}, cityA)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(bindingA.Rigs) != 0 {
-			t.Fatalf("city A site binding rigs = %#v, want none", bindingA.Rigs)
-		}
-		bindingB, err := config.LoadSiteBinding(fsys.OSFS{}, cityB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(bindingB.Rigs) != 1 {
-			t.Fatalf("city B site binding rigs = %#v, want one", bindingB.Rigs)
-		}
-		assertSameTestPath(t, bindingB.Rigs[0].Path, rigDir)
-		assertNoGlobalRigEntries(t, gcHome)
-	})
+	_ = cityFlag.Set(cityA)
+	var stdout, stderr bytes.Buffer
+	code := cmdRigRemove("shared-rig", &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdRigRemove = %d, stderr: %s", code, stderr.String())
+	}
+
+	bindingA, err := config.LoadSiteBinding(fsys.OSFS{}, cityA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindingA.Rigs) != 0 {
+		t.Fatalf("city A site binding rigs = %#v, want none", bindingA.Rigs)
+	}
+	bindingB, err := config.LoadSiteBinding(fsys.OSFS{}, cityB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindingB.Rigs) != 1 {
+		t.Fatalf("city B site binding rigs = %#v, want one", bindingB.Rigs)
+	}
+	assertSameTestPath(t, bindingB.Rigs[0].Path, rigDir)
+	assertNoGlobalRigEntries(t, gcHome)
 }
 
 // ===========================================================================
@@ -1001,180 +1006,188 @@ path = "packs/missing"
 // ===========================================================================
 
 func TestRigAnywhere_WriteBeadsEnvGTRoot(t *testing.T) {
-	t.Run("creates_env_from_scratch", func(t *testing.T) {
-		rigDir := t.TempDir()
+	t.Run("creates_env_from_scratch", testWriteBeadsEnvGTRootCreatesEnvFromScratch)
+	t.Run("updates_existing_gt_root", testWriteBeadsEnvGTRootUpdatesExistingGtRoot)
+	t.Run("preserves_other_env_entries", testWriteBeadsEnvGTRootPreservesOtherEnvEntries)
+	t.Run("adds_gt_root_when_missing_from_existing_env", testWriteBeadsEnvGTRootAddsGtRootWhenMissingFromExistingEnv)
+	t.Run("creates_beads_dir_if_needed", testWriteBeadsEnvGTRootCreatesBeadsDirIfNeeded)
+	t.Run("with_fake_fs", testWriteBeadsEnvGTRootWithFakeFs)
+	t.Run("with_fake_fs_updates_existing", testWriteBeadsEnvGTRootWithFakeFsUpdatesExisting)
+}
 
-		err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/my/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootCreatesEnvFromScratch(t *testing.T) {
+	rigDir := t.TempDir()
 
-		data, err := os.ReadFile(filepath.Join(rigDir, ".beads", ".env"))
-		if err != nil {
-			t.Fatalf("reading .env: %v", err)
-		}
-		content := string(data)
-		if !strings.Contains(content, "GT_ROOT=/my/city") {
-			t.Errorf(".env = %q, want GT_ROOT=/my/city", content)
-		}
-		if !strings.HasSuffix(content, "\n") {
-			t.Errorf(".env should end with newline")
-		}
-	})
+	err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/my/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("updates_existing_gt_root", func(t *testing.T) {
-		rigDir := t.TempDir()
-		beadsDir := filepath.Join(rigDir, ".beads")
-		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
-			[]byte("GT_ROOT=/old/path\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(filepath.Join(rigDir, ".beads", ".env"))
+	if err != nil {
+		t.Fatalf("reading .env: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "GT_ROOT=/my/city") {
+		t.Errorf(".env = %q, want GT_ROOT=/my/city", content)
+	}
+	if !strings.HasSuffix(content, "\n") {
+		t.Errorf(".env should end with newline")
+	}
+}
 
-		err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/path")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootUpdatesExistingGtRoot(t *testing.T) {
+	rigDir := t.TempDir()
+	beadsDir := filepath.Join(rigDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
+		[]byte("GT_ROOT=/old/path\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-		data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if !strings.Contains(content, "GT_ROOT=/new/path") {
-			t.Errorf(".env = %q, want GT_ROOT=/new/path", content)
-		}
-		if strings.Contains(content, "/old/path") {
-			t.Errorf(".env should not contain old path: %s", content)
-		}
-	})
+	err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/path")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("preserves_other_env_entries", func(t *testing.T) {
-		rigDir := t.TempDir()
-		beadsDir := filepath.Join(rigDir, ".beads")
-		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
-			[]byte("DOLT_PORT=3306\nGT_ROOT=/old/city\nCUSTOM_VAR=hello\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "GT_ROOT=/new/path") {
+		t.Errorf(".env = %q, want GT_ROOT=/new/path", content)
+	}
+	if strings.Contains(content, "/old/path") {
+		t.Errorf(".env should not contain old path: %s", content)
+	}
+}
 
-		err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootPreservesOtherEnvEntries(t *testing.T) {
+	rigDir := t.TempDir()
+	beadsDir := filepath.Join(rigDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
+		[]byte("DOLT_PORT=3306\nGT_ROOT=/old/city\nCUSTOM_VAR=hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-		data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if !strings.Contains(content, "GT_ROOT=/new/city") {
-			t.Errorf(".env missing updated GT_ROOT: %s", content)
-		}
-		if !strings.Contains(content, "DOLT_PORT=3306") {
-			t.Errorf(".env missing DOLT_PORT: %s", content)
-		}
-		if !strings.Contains(content, "CUSTOM_VAR=hello") {
-			t.Errorf(".env missing CUSTOM_VAR: %s", content)
-		}
-		// Exactly one GT_ROOT line.
-		count := strings.Count(content, "GT_ROOT=")
-		if count != 1 {
-			t.Errorf("expected 1 GT_ROOT line, got %d in: %s", count, content)
-		}
-	})
+	err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("adds_gt_root_when_missing_from_existing_env", func(t *testing.T) {
-		rigDir := t.TempDir()
-		beadsDir := filepath.Join(rigDir, ".beads")
-		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
-			[]byte("DOLT_PORT=3306\nOTHER=val\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "GT_ROOT=/new/city") {
+		t.Errorf(".env missing updated GT_ROOT: %s", content)
+	}
+	if !strings.Contains(content, "DOLT_PORT=3306") {
+		t.Errorf(".env missing DOLT_PORT: %s", content)
+	}
+	if !strings.Contains(content, "CUSTOM_VAR=hello") {
+		t.Errorf(".env missing CUSTOM_VAR: %s", content)
+	}
+	// Exactly one GT_ROOT line.
+	count := strings.Count(content, "GT_ROOT=")
+	if count != 1 {
+		t.Errorf("expected 1 GT_ROOT line, got %d in: %s", count, content)
+	}
+}
 
-		err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/appended/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootAddsGtRootWhenMissingFromExistingEnv(t *testing.T) {
+	rigDir := t.TempDir()
+	beadsDir := filepath.Join(rigDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, ".env"),
+		[]byte("DOLT_PORT=3306\nOTHER=val\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-		data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if !strings.Contains(content, "GT_ROOT=/appended/city") {
-			t.Errorf(".env should contain appended GT_ROOT: %s", content)
-		}
-		if !strings.Contains(content, "DOLT_PORT=3306") {
-			t.Errorf(".env should preserve existing entries: %s", content)
-		}
-	})
+	err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/appended/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("creates_beads_dir_if_needed", func(t *testing.T) {
-		rigDir := t.TempDir()
-		// No .beads dir exists.
+	data, err := os.ReadFile(filepath.Join(beadsDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "GT_ROOT=/appended/city") {
+		t.Errorf(".env should contain appended GT_ROOT: %s", content)
+	}
+	if !strings.Contains(content, "DOLT_PORT=3306") {
+		t.Errorf(".env should preserve existing entries: %s", content)
+	}
+}
 
-		err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootCreatesBeadsDirIfNeeded(t *testing.T) {
+	rigDir := t.TempDir()
+	// No .beads dir exists.
 
-		fi, err := os.Stat(filepath.Join(rigDir, ".beads"))
-		if err != nil {
-			t.Fatalf(".beads dir not created: %v", err)
-		}
-		if !fi.IsDir() {
-			t.Error(".beads should be a directory")
-		}
-	})
+	err := writeBeadsEnvGTRoot(fsys.OSFS{}, rigDir, "/new/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("with_fake_fs", func(t *testing.T) {
-		f := fsys.NewFake()
-		// No pre-existing .env.
-		f.Dirs["/rig/.beads"] = true
+	fi, err := os.Stat(filepath.Join(rigDir, ".beads"))
+	if err != nil {
+		t.Fatalf(".beads dir not created: %v", err)
+	}
+	if !fi.IsDir() {
+		t.Error(".beads should be a directory")
+	}
+}
 
-		err := writeBeadsEnvGTRoot(f, "/rig", "/my/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootWithFakeFs(t *testing.T) {
+	f := fsys.NewFake()
+	// No pre-existing .env.
+	f.Dirs["/rig/.beads"] = true
 
-		content, ok := f.Files["/rig/.beads/.env"]
-		if !ok {
-			t.Fatal(".env not written to fake fs")
-		}
-		if !strings.Contains(string(content), "GT_ROOT=/my/city") {
-			t.Errorf("fake .env = %q, want GT_ROOT", string(content))
-		}
-	})
+	err := writeBeadsEnvGTRoot(f, "/rig", "/my/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
 
-	t.Run("with_fake_fs_updates_existing", func(t *testing.T) {
-		f := fsys.NewFake()
-		f.Dirs["/rig/.beads"] = true
-		f.Files["/rig/.beads/.env"] = []byte("KEEP=me\nGT_ROOT=/old\n")
+	content, ok := f.Files["/rig/.beads/.env"]
+	if !ok {
+		t.Fatal(".env not written to fake fs")
+	}
+	if !strings.Contains(string(content), "GT_ROOT=/my/city") {
+		t.Errorf("fake .env = %q, want GT_ROOT", string(content))
+	}
+}
 
-		err := writeBeadsEnvGTRoot(f, "/rig", "/new/city")
-		if err != nil {
-			t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
-		}
+func testWriteBeadsEnvGTRootWithFakeFsUpdatesExisting(t *testing.T) {
+	f := fsys.NewFake()
+	f.Dirs["/rig/.beads"] = true
+	f.Files["/rig/.beads/.env"] = []byte("KEEP=me\nGT_ROOT=/old\n")
 
-		content := string(f.Files["/rig/.beads/.env"])
-		if !strings.Contains(content, "GT_ROOT=/new/city") {
-			t.Errorf("fake .env = %q, want updated GT_ROOT", content)
-		}
-		if !strings.Contains(content, "KEEP=me") {
-			t.Errorf("fake .env = %q, want KEEP preserved", content)
-		}
-		if strings.Contains(content, "/old") {
-			t.Errorf("fake .env = %q, should not have old GT_ROOT", content)
-		}
-	})
+	err := writeBeadsEnvGTRoot(f, "/rig", "/new/city")
+	if err != nil {
+		t.Fatalf("writeBeadsEnvGTRoot error: %v", err)
+	}
+
+	content := string(f.Files["/rig/.beads/.env"])
+	if !strings.Contains(content, "GT_ROOT=/new/city") {
+		t.Errorf("fake .env = %q, want updated GT_ROOT", content)
+	}
+	if !strings.Contains(content, "KEEP=me") {
+		t.Errorf("fake .env = %q, want KEEP preserved", content)
+	}
+	if strings.Contains(content, "/old") {
+		t.Errorf("fake .env = %q, should not have old GT_ROOT", content)
+	}
 }
 
 // ===========================================================================

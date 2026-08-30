@@ -2180,6 +2180,12 @@ includes = ["../mypk"]
 	}
 }
 
+func agentWithBinding(name, dir string) Agent {
+	agent := Agent{Name: name, Dir: dir}
+	agent.BindingName = "gastown"
+	return agent
+}
+
 func TestAgentMatchesIdentity(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -2201,25 +2207,25 @@ func TestAgentMatchesIdentity(t *testing.T) {
 		},
 		{
 			name:     "V2 binding.name match",
-			agent:    Agent{Name: "mayor", BindingName: "gastown"},
+			agent:    agentWithBinding("mayor", ""),
 			identity: "gastown.mayor",
 			want:     true,
 		},
 		{
 			name:     "V2 dir/binding.name match",
-			agent:    Agent{Name: "polecat", BindingName: "gastown", Dir: "proj"},
+			agent:    agentWithBinding("polecat", "proj"),
 			identity: "proj/gastown.polecat",
 			want:     true,
 		},
 		{
 			name:     "bare name does NOT match V2 agent with binding",
-			agent:    Agent{Name: "mayor", BindingName: "gastown"},
+			agent:    agentWithBinding("mayor", ""),
 			identity: "mayor",
 			want:     false,
 		},
 		{
 			name:     "no match",
-			agent:    Agent{Name: "mayor", BindingName: "gastown"},
+			agent:    agentWithBinding("mayor", ""),
 			identity: "maint.mayor",
 			want:     false,
 		},
@@ -2259,12 +2265,12 @@ func TestQualifiedName_WithBindingName(t *testing.T) {
 		},
 		{
 			name:   "with binding, no dir",
-			agent:  Agent{Name: "mayor", BindingName: "gastown"},
+			agent:  agentWithBinding("mayor", ""),
 			wantQN: "gastown.mayor",
 		},
 		{
 			name:   "with binding and dir",
-			agent:  Agent{Name: "polecat", BindingName: "gastown", Dir: "proj"},
+			agent:  agentWithBinding("polecat", "proj"),
 			wantQN: "proj/gastown.polecat",
 		},
 	}

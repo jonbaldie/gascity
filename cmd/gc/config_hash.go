@@ -47,7 +47,6 @@ type configHashWriter interface {
 }
 
 func hashCanonicalCommand(h configHashWriter, params TemplateParams, overlay map[string]string) {
-
 	// Command — may be overridden by overlay.
 	command := params.Command
 	if v, ok := overlay["command"]; ok && v != "" {

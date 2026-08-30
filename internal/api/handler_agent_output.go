@@ -117,7 +117,6 @@ func (s *Server) agentTranscriptSessionKey(sessionID string) string {
 }
 
 func (s *Server) discoverAgentTranscript(state *agentTranscriptState) error {
-
 	factory, err := s.workerFactory(s.state.CityBeadStore())
 	if err != nil {
 		return err

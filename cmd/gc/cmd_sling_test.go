@@ -24,6 +24,22 @@ import (
 	"github.com/gastownhall/gascity/internal/sourceworkflow"
 )
 
+//nolint:unparam // Preserve the legacy test-call shape while exercising the request adapter.
+func cmdSlingLegacy(args []string, formula, nudge, force bool, title string, vars []string, merge string, noConvoy, owned bool, onFormula string, noFormula, fromStdin, dryRun bool, scopeKind, scopeRef string, stdout, stderr io.Writer) int {
+	return cmdSling(slingCommandRequest{
+		args: args,
+		flags: slingCommandFlags{
+			formula: formula, nudge: nudge, force: force,
+			title: title, vars: vars, merge: merge,
+			noConvoy: noConvoy, owned: owned, onFormula: onFormula,
+			noFormula: noFormula, fromStdin: fromStdin, dryRun: dryRun,
+			scopeKind: scopeKind, scopeRef: scopeRef,
+		},
+		stdout: stdout,
+		stderr: stderr,
+	})
+}
+
 // selectiveErrStore wraps a beads.Store and injects Create errors for selected
 // beads. Used to simulate partial cook failures in batch operations.
 type selectiveErrStore struct {
@@ -388,11 +404,10 @@ func TestDoSlingPinnedDefaultSlingQueryUsesBuiltInRouting(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{
+	a := agentFixture(config.Agent{
 		Name:              "mayor",
 		MaxActiveSessions: intPtr(1),
-		SlingQuery:        "bd update {} --set-metadata gc.routed_to=mayor",
-	}
+	}, agentFixtureOptions{slingQuery: "bd update {} --set-metadata gc.routed_to=mayor"})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "BL-42")
@@ -421,7 +436,7 @@ func TestDoSlingEnvPassthrough(t *testing.T) {
 	t.Run("fixed agent", func(t *testing.T) {
 		runner := newFakeRunner()
 		sp := runtime.NewFake()
-		a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), SlingQuery: "custom-dispatch {}"}
+		a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{slingQuery: "custom-dispatch {}"})
 		cfg := &config.City{
 			Workspace: config.Workspace{Name: "test-city"},
 			Agents:    []config.Agent{a},
@@ -453,12 +468,11 @@ func TestDoSlingEnvPassthrough(t *testing.T) {
 	t.Run("pool agent", func(t *testing.T) {
 		runner := newFakeRunner()
 		sp := runtime.NewFake()
-		a := config.Agent{
+		a := agentFixture(config.Agent{
 			Name:              "polecat",
 			Dir:               "hello-world",
-			SlingQuery:        "custom-dispatch {}",
 			MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(3),
-		}
+		}, agentFixtureOptions{slingQuery: "custom-dispatch {}"})
 		cfg := &config.City{
 			Workspace: config.Workspace{Name: "test-city"},
 			Agents:    []config.Agent{a},
@@ -620,7 +634,7 @@ func TestDoSlingSuspendedAgentWarns(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "mayor", Suspended: true, MaxActiveSessions: intPtr(1)}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "BL-1")
@@ -642,7 +656,7 @@ func TestDoSlingSuspendedAgentForce(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "mayor", Suspended: true, MaxActiveSessions: intPtr(1)}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "BL-1")
@@ -706,7 +720,7 @@ func TestDoSlingRunnerError(t *testing.T) {
 	runner := newFakeRunner()
 	runner.on("custom-dispatch", "", fmt.Errorf("dispatch failed"))
 	sp := runtime.NewFake()
-	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), SlingQuery: "custom-dispatch {}"}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{slingQuery: "custom-dispatch {}"})
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents:    []config.Agent{a},
@@ -810,7 +824,7 @@ func TestDoSlingNudgeSuspended(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "mayor", Suspended: true, MaxActiveSessions: intPtr(1)}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "BL-1")
@@ -886,10 +900,9 @@ func TestDoSlingNudgePoolNoMembers(t *testing.T) {
 func TestDoSlingCustomSlingQuery(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
-	a := config.Agent{
-		Name:       "worker",
-		SlingQuery: "custom-dispatch {} --queue=priority",
-	}
+	a := agentFixture(config.Agent{
+		Name: "worker",
+	}, agentFixtureOptions{slingQuery: "custom-dispatch {} --queue=priority"})
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents:    []config.Agent{a},
@@ -913,11 +926,10 @@ func TestDoSlingCustomSlingQueryExpandsTemplateContext(t *testing.T) {
 	sp := runtime.NewFake()
 	cityPath := filepath.Join(t.TempDir(), "demo-city")
 	rigPath := filepath.Join(cityPath, "frontend")
-	a := config.Agent{
-		Name:       "worker",
-		Dir:        "frontend",
-		SlingQuery: "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
-	}
+	a := agentFixture(config.Agent{
+		Name: "worker",
+		Dir:  "frontend",
+	}, agentFixtureOptions{slingQuery: "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}"})
 	cfg := &config.City{
 		Rigs:   []config.Rig{{Name: "frontend", Path: rigPath}},
 		Agents: []config.Agent{a},
@@ -974,7 +986,7 @@ dir = "frontend"
 	t.Chdir(cityDir)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling([]string{"frontend/worker", "ship feature"}, false, false, true, "", nil, "", true, false, "", false, false, false, "", "", &stdout, &stderr)
+	code := cmdSlingLegacy([]string{"frontend/worker", "ship feature"}, false, false, true, "", nil, "", true, false, "", false, false, false, "", "", &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("cmdSling returned %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -1058,7 +1070,7 @@ func TestCmdSlingRefusesMissingBead(t *testing.T) {
 	setupCmdSlingBeadExistsFixture(t)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-ghost1"},
 		false, false, false, // isFormula, doNudge, force=false
 		"", nil, "",
@@ -1099,7 +1111,7 @@ func TestCmdSlingDryRunRefusesMissingBead(t *testing.T) {
 	setupCmdSlingBeadExistsFixture(t)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-ghost1"},
 		false, false, false,
 		"", nil, "",
@@ -1124,7 +1136,7 @@ func TestCmdSlingDryRunPreviewsInlineText(t *testing.T) {
 	cityDir := setupCmdSlingBeadExistsFixture(t)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "write docs"},
 		false, false, false,
 		"", nil, "",
@@ -1276,7 +1288,7 @@ dir = "orders"
 	t.Chdir(cityDir)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"orders/worker", "FE-abcde"},
 		false, false, true,
 		"", nil, "",
@@ -1321,7 +1333,7 @@ func TestCmdSlingConfiguredPrefixAllAlphaExistingBeadUsesSelectedPrefixStore(t *
 	cityDir, frontendDir := setupCmdSlingConfiguredPrefixAllAlphaFrontendFixture(t, false, true)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-abcde"},
 		false, false, false,
 		"", nil, "",
@@ -1361,7 +1373,7 @@ func TestCmdSlingOneArgConfiguredPrefixAllAlphaExistingBeadUsesDefaultTarget(t *
 	cityDir, frontendDir := setupCmdSlingConfiguredPrefixAllAlphaFrontendFixture(t, true, true)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"FE-abcde"},
 		false, false, false,
 		"", nil, "",
@@ -1462,7 +1474,7 @@ func TestCmdSlingForceBypassesMissingBeadCheck(t *testing.T) {
 	setupCmdSlingBeadExistsFixture(t)
 
 	var stdout, stderr bytes.Buffer
-	_ = cmdSling(
+	_ = cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-ghost1"},
 		false, false, true, // force=true
 		"", nil, "",
@@ -1513,7 +1525,7 @@ sling_query = "true"
 	t.Chdir(cityDir)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-ghost1"},
 		false, false, true,
 		"", nil, "",
@@ -1549,7 +1561,7 @@ func TestCmdSlingAcceptsExistingBead(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	_ = cmdSling(
+	_ = cmdSlingLegacy(
 		[]string{"frontend/worker", seeded.ID},
 		false, false, false, // force=false; existence check should pass naturally
 		"", nil, "",
@@ -1599,7 +1611,7 @@ dir = "orders"
 	t.Chdir(cityDir)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"orders/worker", "od-zzzz1"},
 		false, false, false,
 		"", nil, "",
@@ -1623,7 +1635,7 @@ func TestCmdSlingRefusesMissingConfiguredPrefixAllAlphaBeadID(t *testing.T) {
 	cityDir, _ := setupCmdSlingConfiguredPrefixAllAlphaFrontendFixture(t, false, false)
 
 	var stdout, stderr bytes.Buffer
-	code := cmdSling(
+	code := cmdSlingLegacy(
 		[]string{"frontend/worker", "FE-abcde"},
 		false, false, false,
 		"", nil, "",
@@ -2175,7 +2187,7 @@ func TestDoSlingBatchPartialFailure(t *testing.T) {
 	runner := newFakeRunner()
 	runner.on("custom-dispatch 'BL-2'", "", fmt.Errorf("dispatch failed"))
 	sp := runtime.NewFake()
-	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), SlingQuery: "custom-dispatch {}"}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{slingQuery: "custom-dispatch {}"})
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents:    []config.Agent{a},
@@ -2214,7 +2226,7 @@ func TestDoSlingBatchAllChildrenFail(t *testing.T) {
 	runner := newFakeRunner()
 	runner.on("custom-dispatch", "", fmt.Errorf("dispatch failed"))
 	sp := runtime.NewFake()
-	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), SlingQuery: "custom-dispatch {}"}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{slingQuery: "custom-dispatch {}"})
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents:    []config.Agent{a},
@@ -3833,10 +3845,8 @@ needs = ["prep"]
 	sp := runtime.NewFake()
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		FormulaLayers: config.FormulaLayers{
-			City: []string{dir},
-		},
 	}
+	cfg.FormulaLayers = config.FormulaLayers{City: []string{dir}}
 	a := config.Agent{Name: "polecat", Dir: "repo", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(5)}
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
@@ -4111,11 +4121,10 @@ func TestDryRunSingleBeadExpandsSlingQuerySummary(t *testing.T) {
 		Workspace: config.Workspace{Name: "test-city"},
 		Rigs:      []config.Rig{{Name: "frontend", Path: "/city/frontend"}},
 	}
-	a := config.Agent{
-		Name:       "worker",
-		Dir:        "frontend",
-		SlingQuery: "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
-	}
+	a := agentFixture(config.Agent{
+		Name: "worker",
+		Dir:  "frontend",
+	}, agentFixtureOptions{slingQuery: "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}"})
 	q := &fakeQuerier{bead: beads.Bead{ID: "FR-42", Title: "Implement login page", Type: "task", Status: "open"}}
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
@@ -4424,7 +4433,7 @@ func TestDryRunSuspendedWarning(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "mayor", Suspended: true, MaxActiveSessions: intPtr(1)}
+	a := agentFixture(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.Store = seededStore("BL-1")
@@ -4547,7 +4556,7 @@ func TestCheckBeadStateIdempotentPoolMultiLabels(t *testing.T) {
 
 func TestCheckBeadStateCustomQueryNoIdempotency(t *testing.T) {
 	q := &fakeQuerier{bead: beads.Bead{ID: "BL-42", Assignee: "mayor"}}
-	a := config.Agent{Name: "mayor", SlingQuery: "custom-script {} --route"}
+	a := agentFixture(config.Agent{Name: "mayor"}, agentFixtureOptions{slingQuery: "custom-script {} --route"})
 
 	result := checkBeadState(q, "BL-42", a)
 	if result.Idempotent {
@@ -5205,7 +5214,7 @@ func TestDefaultFormulaApplied(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.Store = beads.NewMemStoreFrom(1, []beads.Bead{{ID: "HW-42", Title: "Work", Type: "task", Status: "open"}}, nil)
@@ -5246,7 +5255,7 @@ func TestDefaultFormulaAppliedFromInheritedPackDefault(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", InheritedDefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{inheritedDefaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.Store = beads.NewMemStoreFrom(1, []beads.Bead{{ID: "HW-42", Title: "Work", Type: "task", Status: "open"}}, nil)
@@ -5284,7 +5293,7 @@ func TestDefaultFormulaNoFormulaOverride(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "HW-42")
@@ -5323,7 +5332,7 @@ title = "Work in {{workspace}}"
 		t.Fatal(err)
 	}
 
-	a := config.Agent{Name: "agent-two", Dir: "hw", DefaultSlingFormula: strPtr("default-requires-workspace")}
+	a := agentFixture(config.Agent{Name: "agent-two", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("default-requires-workspace")})
 	q := newFakeChildQuerier()
 	q.beadsByID["HW-42"] = beads.Bead{ID: "HW-42", Type: "task", Status: "open", Assignee: "hw/agent-two"}
 	q.childrenOf["HW-42"] = []beads.Bead{
@@ -5350,7 +5359,7 @@ func TestDefaultFormulaExplicitOnOverrides(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "HW-42")
@@ -5378,7 +5387,7 @@ func TestDefaultFormulaExplicitFormulaOverrides(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	opts := testOpts(a, "code-review")
@@ -5405,7 +5414,7 @@ func TestDefaultFormulaBatchApplied(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	querier := newFakeChildQuerier()
 	querier.beadsByID["CVY-1"] = beads.Bead{ID: "CVY-1", Type: "convoy", Status: "open"}
@@ -5441,7 +5450,7 @@ func TestDefaultFormulaDryRun(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "polecat", Dir: "hw", DefaultSlingFormula: strPtr("mol-polecat-work")}
+	a := agentFixture(config.Agent{Name: "polecat", Dir: "hw"}, agentFixtureOptions{defaultSlingFormula: strPtr("mol-polecat-work")})
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.Store = seededStore("HW-42")

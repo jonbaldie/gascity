@@ -1611,6 +1611,7 @@ func scanWorktrees(root string) (worktreeScan, error) {
 	}
 	return scan, nil
 }
+
 func (c *WorktreeCheck) worktreeResult(r *CheckResult, total int) *CheckResult {
 	if len(c.broken) == 0 {
 		r.Status = StatusOK

@@ -172,10 +172,10 @@ func TestControllerShutdown(t *testing.T) {
 
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test"},
-		Beads:     config.BeadsConfig{Provider: "file"},
 		Agents:    []config.Agent{{Name: "mayor", StartCommand: "echo hello"}},
-		Daemon:    config.DaemonConfig{ShutdownTimeout: "0s"},
 	}
+	cfg.Beads = config.BeadsConfig{Provider: "file"}
+	cfg.Daemon = config.DaemonConfig{ShutdownTimeout: "0s"}
 
 	// Write a city.toml so the controller uses the temp dir for bead store
 	// operations rather than falling back to cwd (which may contain a slow
@@ -1581,8 +1581,8 @@ func TestControllerPokeTriggersImmediate(t *testing.T) {
 
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test"},
-		Beads:     config.BeadsConfig{Provider: "file"},
 	}
+	cfg.Beads = config.BeadsConfig{Provider: "file"}
 
 	// Write a city.toml so the controller uses the temp dir for bead store
 	// operations rather than falling back to cwd.

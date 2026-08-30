@@ -16,19 +16,21 @@ const maxOrdersFeedLimit = 500
 var orderFeedLogf = newHook(log.Printf)
 
 type monitorFeedItemResponse struct {
-	monitorFeedIdentity
-	monitorFeedScope
-	monitorFeedLinks
+	MonitorFeedIdentity
+	MonitorFeedScope
+	MonitorFeedLinks
 }
 
-type monitorFeedIdentity struct {
+// MonitorFeedIdentity contains the stable identity fields for a monitor item.
+type MonitorFeedIdentity struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`
 	Status string `json:"status"`
 	Title  string `json:"title"`
 }
 
-type monitorFeedScope struct {
+// MonitorFeedScope contains the scope and timing fields for a monitor item.
+type MonitorFeedScope struct {
 	ScopeKind string `json:"scope_kind"`
 	ScopeRef  string `json:"scope_ref"`
 	Target    string `json:"target"`
@@ -36,7 +38,8 @@ type monitorFeedScope struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-type monitorFeedLinks struct {
+// MonitorFeedLinks contains related bead and workflow links for a monitor item.
+type MonitorFeedLinks struct {
 	BeadID             string `json:"bead_id,omitempty"`
 	DetailAvailable    bool   `json:"detail_available,omitempty"`
 	WorkflowID         string `json:"workflow_id,omitempty"`
@@ -323,20 +326,20 @@ func orderRunFeedItemFor(info workflowStoreInfo, bead beads.Bead, definitions ma
 	}
 	orderDef, known := definitions[scopedName]
 	return monitorFeedItemResponse{
-		monitorFeedIdentity: monitorFeedIdentity{
+		MonitorFeedIdentity: MonitorFeedIdentity{
 			ID:     "order:" + info.ref + ":" + bead.ID,
 			Type:   orderTrackingType(orderDef, known, bead),
 			Status: normalizeMonitorStatus(orderTrackingStatus(bead)),
 			Title:  orderTrackingTitle(scopedName, orderDef, known),
 		},
-		monitorFeedScope: monitorFeedScope{
+		MonitorFeedScope: MonitorFeedScope{
 			ScopeKind: scopeKind,
 			ScopeRef:  scopeRef,
 			Target:    orderTrackingTarget(orderDef, known, bead),
 			StartedAt: bead.CreatedAt.Format(time.RFC3339Nano),
 			UpdatedAt: orderTrackingUpdatedAt(info.store, bead, scopedName).Format(time.RFC3339Nano),
 		},
-		monitorFeedLinks: monitorFeedLinks{
+		MonitorFeedLinks: MonitorFeedLinks{
 			BeadID:             bead.ID,
 			StoreRef:           info.ref,
 			DetailAvailable:    known && orderDef.IsExec(),
@@ -533,20 +536,20 @@ func parseOrdersFeedLimit(raw string) int {
 
 func workflowRunProjectionFeedItem(run workflowRunProjection) monitorFeedItemResponse {
 	return monitorFeedItemResponse{
-		monitorFeedIdentity: monitorFeedIdentity{
+		MonitorFeedIdentity: MonitorFeedIdentity{
 			ID:     run.WorkflowID,
 			Type:   "formula",
 			Status: run.Status,
 			Title:  run.Title,
 		},
-		monitorFeedScope: monitorFeedScope{
+		MonitorFeedScope: MonitorFeedScope{
 			ScopeKind: run.ScopeKind,
 			ScopeRef:  run.ScopeRef,
 			Target:    run.Target,
 			StartedAt: run.StartedAt.Format(time.RFC3339Nano),
 			UpdatedAt: run.UpdatedAt.Format(time.RFC3339Nano),
 		},
-		monitorFeedLinks: monitorFeedLinks{
+		MonitorFeedLinks: MonitorFeedLinks{
 			WorkflowID:         run.WorkflowID,
 			RootBeadID:         run.RootBeadID,
 			RootStoreRef:       run.RootStoreRef,

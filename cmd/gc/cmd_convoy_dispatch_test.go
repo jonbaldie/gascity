@@ -2451,7 +2451,7 @@ func TestCmdWorkflowDeleteSourceStoreSelectorIgnoresLegacyRootInDifferentStore(t
 }
 
 func TestCmdWorkflowReopenSourceRejectsLiveRootInDifferentStore(t *testing.T) {
-	_, _, cityStore, rigStore := setupCityAlphaRigFileStores(t)
+	cityDir, rigDir, cityStore, rigStore := setupCityAlphaRigFileStores(t)
 
 	if _, err := rigStore.Create(beads.Bead{Title: "Rig warmup", Type: "task", Status: "closed"}); err != nil {
 		t.Fatalf("Create(rig warmup): %v", err)

@@ -14,7 +14,8 @@ import (
 	"github.com/gastownhall/gascity/internal/events"
 )
 
-type workflowEventTiming struct {
+// WorkflowEventTiming records the event and workflow sequence metadata.
+type WorkflowEventTiming struct {
 	EventSeq    uint64 `json:"event_seq"`
 	WorkflowSeq uint64 `json:"workflow_seq"`
 	EventTS     string `json:"event_ts"`
@@ -29,7 +30,7 @@ type workflowEventProjection struct {
 	ScopeKind       string `json:"scope_kind"`
 	ScopeRef        string `json:"scope_ref"`
 	WatchGeneration string `json:"watch_generation"`
-	workflowEventTiming
+	WorkflowEventTiming
 	Bead           workflowBeadResponse    `json:"bead"`
 	ChangedFields  []string                `json:"changed_fields"`
 	LogicalNodeID  string                  `json:"logical_node_id"`
@@ -294,7 +295,7 @@ func projectWorkflowEvent(state State, event events.Event) *workflowEventProject
 		// GC only knows the pre-broker projection. The dashboard overwrites this
 		// with the active relay generation before fan-out to workflow watchers.
 		WatchGeneration: "pending",
-		workflowEventTiming: workflowEventTiming{
+		WorkflowEventTiming: WorkflowEventTiming{
 			EventSeq:    event.Seq,
 			WorkflowSeq: event.Seq,
 			EventTS:     event.Ts.UTC().Format(time.RFC3339),

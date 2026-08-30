@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	helpers "github.com/gastownhall/gascity/test/acceptance/helpers"
@@ -38,21 +37,23 @@ type tutorialSnippet struct {
 	Body     string
 }
 
-var (
-	snapshotOnce sync.Once
-	snapshotData *tutorialSnapshot
-	snapshotErr  error
-)
+type pageParser struct {
+	lineNo           int
+	currentSection   string
+	inFence          bool
+	fenceLang        string
+	inMDXComment     bool
+	currentSnippet   []string
+	currentSnippetLn int
+}
 
 func loadTutorialSnapshot(t *testing.T) *tutorialSnapshot {
 	t.Helper()
-	snapshotOnce.Do(func() {
-		snapshotData, snapshotErr = parseTutorialSnapshot()
-	})
-	if snapshotErr != nil {
-		t.Fatalf("loading tutorial snapshot: %v", snapshotErr)
+	snapshot, err := parseTutorialSnapshot()
+	if err != nil {
+		t.Fatalf("loading tutorial snapshot: %v", err)
 	}
-	return snapshotData
+	return snapshot
 }
 
 func parseTutorialSnapshot() (*tutorialSnapshot, error) {
@@ -89,73 +90,88 @@ func parseTutorialPage(path, rel string) (*tutorialPage, error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	var (
-		lineNo           int
-		currentSection   string
-		inFence          bool
-		fenceLang        string
-		inMDXComment     bool
-		currentSnippet   []string
-		currentSnippetLn int
-	)
-
+	parser := &pageParser{}
 	for scanner.Scan() {
-		lineNo++
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
-
-		if strings.Contains(trimmed, "{/*") {
-			inMDXComment = true
-		}
-		if inMDXComment {
-			if strings.Contains(trimmed, "*/}") {
-				inMDXComment = false
-			}
-			continue
-		}
-
-		if strings.HasPrefix(trimmed, "title: ") && page.Title == "" {
-			page.Title = strings.Trim(strings.TrimPrefix(trimmed, "title: "), `"`)
-		}
-		if strings.HasPrefix(trimmed, "## ") {
-			currentSection = strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
-		}
-
-		if strings.HasPrefix(trimmed, "```") {
-			if inFence {
-				page.Snippets = append(page.Snippets, tutorialSnippet{
-					Section:  currentSection,
-					Language: fenceLang,
-					Line:     currentSnippetLn,
-					Body:     strings.Join(currentSnippet, "\n"),
-				})
-				inFence = false
-				fenceLang = ""
-				currentSnippet = nil
-				currentSnippetLn = 0
-				continue
-			}
-			inFence = true
-			fenceLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-			currentSnippetLn = lineNo + 1
-			currentSnippet = nil
-			continue
-		}
-
-		if !inFence {
-			continue
-		}
-		currentSnippet = append(currentSnippet, line)
-		if fenceLang == "shell" && strings.HasPrefix(strings.TrimSpace(line), "$ ") {
-			page.Commands = append(page.Commands, tutorialCommand{
-				Section: currentSection,
-				Line:    lineNo,
-				Text:    strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "$ ")),
-			})
-		}
+		parser.consume(page, scanner.Text())
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("scanning %s: %w", rel, err)
 	}
 	return page, nil
+}
+
+func (p *pageParser) consume(page *tutorialPage, line string) {
+	p.lineNo++
+	trimmed := strings.TrimSpace(line)
+	if p.consumeComment(trimmed) {
+		return
+	}
+	p.consumeMetadata(page, trimmed)
+	if p.consumeFence(page, trimmed) || !p.inFence {
+		return
+	}
+	p.currentSnippet = append(p.currentSnippet, line)
+	p.consumeCommand(page, line)
+}
+
+func (p *pageParser) consumeComment(line string) bool {
+	if strings.Contains(line, "{/*") {
+		p.inMDXComment = true
+	}
+	if !p.inMDXComment {
+		return false
+	}
+	if strings.Contains(line, "*/}") {
+		p.inMDXComment = false
+	}
+	return true
+}
+
+func (p *pageParser) consumeMetadata(page *tutorialPage, line string) {
+	if strings.HasPrefix(line, "title: ") && page.Title == "" {
+		page.Title = strings.Trim(strings.TrimPrefix(line, "title: "), `"`)
+	}
+	if strings.HasPrefix(line, "## ") {
+		p.currentSection = strings.TrimSpace(strings.TrimPrefix(line, "## "))
+	}
+}
+
+func (p *pageParser) consumeFence(page *tutorialPage, line string) bool {
+	if !strings.HasPrefix(line, "```") {
+		return false
+	}
+	if p.inFence {
+		p.closeFence(page)
+		return true
+	}
+	p.inFence = true
+	p.fenceLang = strings.TrimSpace(strings.TrimPrefix(line, "```"))
+	p.currentSnippetLn = p.lineNo + 1
+	p.currentSnippet = nil
+	return true
+}
+
+func (p *pageParser) closeFence(page *tutorialPage) {
+	page.Snippets = append(page.Snippets, tutorialSnippet{
+		Section:  p.currentSection,
+		Language: p.fenceLang,
+		Line:     p.currentSnippetLn,
+		Body:     strings.Join(p.currentSnippet, "\n"),
+	})
+	p.inFence = false
+	p.fenceLang = ""
+	p.currentSnippet = nil
+	p.currentSnippetLn = 0
+}
+
+func (p *pageParser) consumeCommand(page *tutorialPage, line string) {
+	trimmed := strings.TrimSpace(line)
+	if p.fenceLang != "shell" || !strings.HasPrefix(trimmed, "$ ") {
+		return
+	}
+	page.Commands = append(page.Commands, tutorialCommand{
+		Section: p.currentSection,
+		Line:    p.lineNo,
+		Text:    strings.TrimSpace(strings.TrimPrefix(trimmed, "$ ")),
+	})
 }

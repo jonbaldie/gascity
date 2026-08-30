@@ -33,12 +33,14 @@ func TestBuildPrimeContextExpandsTemplateCommands(t *testing.T) {
 	cityPath := filepath.Join(t.TempDir(), "demo-city")
 	rigs := []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}}
 
-	ctx := buildPrimeContext(cityPath, "", &config.Agent{
-		Name:       "worker",
-		Dir:        "demo",
-		WorkQuery:  "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
-		SlingQuery: "dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
-	}, rigs, nil)
+	agent := agentFixture(config.Agent{
+		Name: "worker",
+		Dir:  "demo",
+	}, agentFixtureOptions{
+		workQuery:  "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
+		slingQuery: "dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
+	})
+	ctx := buildPrimeContext(cityPath, "", &agent, rigs, nil)
 
 	if ctx.WorkQuery != "echo demo-city demo worker" {
 		t.Fatalf("WorkQuery = %q, want %q", ctx.WorkQuery, "echo demo-city demo worker")

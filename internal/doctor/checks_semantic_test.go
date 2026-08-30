@@ -115,9 +115,9 @@ func TestDurationRangeCheck_UnparseableSkipped(t *testing.T) {
 
 func TestDurationRangeCheck_AgentIdleTimeout(t *testing.T) {
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{Name: "worker", IdleTimeout: "1ms"},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "worker"}, func(agent *config.Agent) {
+			agent.IdleTimeout = "1ms"
+		})},
 	}
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})
@@ -137,12 +137,9 @@ func TestDurationRangeCheck_AgentIdleTimeout(t *testing.T) {
 
 func TestDurationRangeCheck_AgentPoolDrainTimeout(t *testing.T) {
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{
-				Name:         "pool-agent",
-				DrainTimeout: "10ns",
-			},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "pool-agent"}, func(agent *config.Agent) {
+			agent.DrainTimeout = "10ns"
+		})},
 	}
 	c := NewDurationRangeCheck(cfg)
 	r := c.Run(&CheckContext{})

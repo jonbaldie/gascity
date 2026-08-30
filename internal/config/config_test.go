@@ -2804,9 +2804,11 @@ func TestMarshalOmitsSuspendedFalse(t *testing.T) {
 }
 
 func TestMarshalIncludesSuspendedTrue(t *testing.T) {
+	builder := Agent{Name: "builder"}
+	builder.Suspended = true
 	c := City{
 		Workspace: Workspace{Name: "test"},
-		Agents:    []Agent{{Name: "builder", Suspended: true}},
+		Agents:    []Agent{builder},
 	}
 	data, err := c.Marshal()
 	if err != nil {
@@ -2818,11 +2820,13 @@ func TestMarshalIncludesSuspendedTrue(t *testing.T) {
 }
 
 func TestSuspendedRoundTrip(t *testing.T) {
+	builder := Agent{Name: "builder"}
+	builder.Suspended = true
 	c := City{
 		Workspace: Workspace{Name: "test"},
 		Agents: []Agent{
 			{Name: "mayor"},
-			{Name: "builder", Suspended: true},
+			builder,
 		},
 	}
 	data, err := c.Marshal()
@@ -4183,6 +4187,9 @@ func TestInjectImplicitAgents_ConfiguredOnly(t *testing.T) {
 		if a.Provider != wantName {
 			t.Errorf("agent[%d].Provider = %q, want %q", i, a.Provider, wantName)
 		}
+		if !strings.HasSuffix(a.PromptTemplate, "/core/assets/prompts/pool-worker.md") {
+			t.Errorf("agent[%d].PromptTemplate = %q, want core pool-worker prompt", i, a.PromptTemplate)
+		}
 		if !a.Implicit {
 			t.Errorf("agent[%d].Implicit = false, want true", i)
 		}
@@ -4356,6 +4363,12 @@ func TestInjectImplicitAgents_RigInjection(t *testing.T) {
 	// Verify all rig-scoped provider agents have nil scaling (on-demand).
 	for _, a := range cfg.Agents {
 		if a.Dir != "" && a.Implicit && a.Name != ControlDispatcherAgentName {
+			if a.Provider != a.Name {
+				t.Errorf("rig agent %s/%s: Provider = %q, want %q", a.Dir, a.Name, a.Provider, a.Name)
+			}
+			if !strings.HasSuffix(a.PromptTemplate, "/core/assets/prompts/pool-worker.md") {
+				t.Errorf("rig agent %s/%s: PromptTemplate = %q, want core pool-worker prompt", a.Dir, a.Name, a.PromptTemplate)
+			}
 			if a.MinActiveSessions != nil || a.MaxActiveSessions != nil {
 				t.Errorf("rig agent %s/%s: unexpected scaling min=%v max=%v, want nil/nil", a.Dir, a.Name, a.MinActiveSessions, a.MaxActiveSessions)
 			}

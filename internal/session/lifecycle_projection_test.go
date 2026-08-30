@@ -767,8 +767,8 @@ func TestLifecycleHighRiskWritersStayOnPatchHelpers(t *testing.T) {
 		{
 			file: "cmd/gc/session_reconcile.go",
 			required: []string{
-				`sessionpkg.ClearExpiredHoldPatch(session.Metadata["sleep_reason"])`,
-				`sessionpkg.ClearExpiredQuarantinePatch(session.Metadata["sleep_reason"])`,
+				`healExpiredTimer(session, store, "held_until", now, sessionpkg.ClearExpiredHoldPatch)`,
+				`healExpiredTimer(session, store, "quarantined_until", now, sessionpkg.ClearExpiredQuarantinePatch)`,
 			},
 			forbidden: []string{
 				`batch := map[string]string{"held_until": ""}`,
@@ -778,7 +778,7 @@ func TestLifecycleHighRiskWritersStayOnPatchHelpers(t *testing.T) {
 		{
 			file: "cmd/gc/session_beads.go",
 			required: []string{
-				`session.RetireNamedSessionPatch(now, "removed-configured-named-session", identity)`,
+				`session.RetireNamedSessionPatch(now, "removed-configured-named-session", namedSessionIdentity(b))`,
 			},
 			forbidden: []string{
 				`openBeads[idx].Metadata["state"] = "archived"`,

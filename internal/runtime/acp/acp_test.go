@@ -403,11 +403,9 @@ func TestStartStagesSingleFileCopyIntoWorkDirRoot(t *testing.T) {
 
 	p := newTestProvider(t)
 	name := testName()
-	err := p.Start(context.Background(), name, runtime.Config{
-		Command:   fakeACPShellCommand(),
-		WorkDir:   workDir,
-		CopyFiles: []runtime.CopyEntry{{Src: src}},
-	})
+	cfg := runtime.Config{Command: fakeACPShellCommand(), WorkDir: workDir}
+	cfg.CopyFiles = []runtime.CopyEntry{{Src: src}}
+	err := p.Start(context.Background(), name, cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -436,14 +434,12 @@ func TestStartFailsWhenCopyFileCannotBeStaged(t *testing.T) {
 
 	p := newTestProvider(t)
 	name := testName()
-	err := p.Start(context.Background(), name, runtime.Config{
-		Command: fakeACPShellCommand(),
-		WorkDir: workDir,
-		CopyFiles: []runtime.CopyEntry{{
-			Src:    src,
-			RelDst: filepath.Join("blocked", "seed.txt"),
-		}},
-	})
+	cfg := runtime.Config{Command: fakeACPShellCommand(), WorkDir: workDir}
+	cfg.CopyFiles = []runtime.CopyEntry{{
+		Src:    src,
+		RelDst: filepath.Join("blocked", "seed.txt"),
+	}}
+	err := p.Start(context.Background(), name, cfg)
 	if err == nil {
 		t.Fatal("Start should fail when staging a copy file fails")
 	}

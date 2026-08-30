@@ -187,7 +187,7 @@ func TestCityRuntimeDemandSnapshotReusesStablePatrolDemand(t *testing.T) {
 			Workspace: config.Workspace{Name: "test-city"},
 		}
 		cr.cs = &controllerState{
-			eventProv: events.NewFake(),
+			controllerStateCore: controllerStateCore{eventProv: events.NewFake()},
 		}
 		cr.stderr = io.Discard
 		return cr
@@ -315,7 +315,7 @@ func TestCityRuntimeDemandSnapshotRefreshesWhenDemandCommandsAreCustom(t *testin
 					Agents:    []config.Agent{tc.agent},
 				}
 				cr.cs = &controllerState{
-					eventProv: events.NewFake(),
+					controllerStateCore: controllerStateCore{eventProv: events.NewFake()},
 				}
 				cr.stderr = io.Discard
 				return cr
@@ -349,16 +349,17 @@ func TestCityRuntimeDemandSnapshotReplaysACPRoutesOnCacheHit(t *testing.T) {
 		}
 		cr.sp = sp
 		cr.cs = &controllerState{
-			eventProv: events.NewFake(),
+			controllerStateCore: controllerStateCore{eventProv: events.NewFake()},
 		}
 		cr.demandSnapshot = &runtimeDemandSnapshot{
 			createdAt:          time.Now(),
 			sessionFingerprint: "",
 			result: DesiredStateResult{State: map[string]TemplateParams{
-				"headless-agent": {
-					SessionName: "headless-agent",
-					IsACP:       true,
-				},
+				"headless-agent": func() TemplateParams {
+					params := TemplateParams{SessionName: "headless-agent"}
+					params.IsACP = true
+					return params
+				}(),
 			}},
 		}
 		cr.stderr = io.Discard
@@ -1356,11 +1357,11 @@ func setupManualSessionOverlayTick(t *testing.T) (cityPath string, store beads.S
 		},
 		Agents: []config.Agent{{
 			Name:              "helper",
-			PromptTemplate:    "prompts/worker.md",
 			MinActiveSessions: intPtr(0),
 			MaxActiveSessions: intPtr(3),
 		}},
 	}
+	cfg.Agents[0].PromptTemplate = "prompts/worker.md"
 	cfg.Agents[0].ScaleCheck = "printf 0"
 	return cityPath, store, manual, cfg
 }

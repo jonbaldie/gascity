@@ -127,6 +127,36 @@ func TestProjectWorkflowEventUsesRootStoreRefHint(t *testing.T) {
 	if projection.ScopeKind != "rig" || projection.ScopeRef != "alpha" {
 		t.Fatalf("scope = %s:%s, want rig:alpha", projection.ScopeKind, projection.ScopeRef)
 	}
+	if projection.Type != "workflow:event" {
+		t.Fatalf("type = %q, want workflow:event", projection.Type)
+	}
+	if projection.RootBeadID != cityRoot.ID {
+		t.Fatalf("root_bead_id = %q, want %q", projection.RootBeadID, cityRoot.ID)
+	}
+	if projection.WatchGeneration != "pending" {
+		t.Fatalf("watch_generation = %q, want pending", projection.WatchGeneration)
+	}
+	if projection.EventSeq != 7 || projection.WorkflowSeq != 7 {
+		t.Fatalf("event timing = (%d, %d), want (7, 7)", projection.EventSeq, projection.WorkflowSeq)
+	}
+	if projection.EventTS != "2024-03-24T17:06:40Z" {
+		t.Fatalf("event_ts = %q, want %q", projection.EventTS, "2024-03-24T17:06:40Z")
+	}
+	if projection.EventType != events.BeadUpdated {
+		t.Fatalf("event_type = %q, want %q", projection.EventType, events.BeadUpdated)
+	}
+	if projection.Bead.ID != child.ID || projection.Bead.Title != "Rig step" {
+		t.Fatalf("bead identity = (%q, %q), want (%q, Rig step)", projection.Bead.ID, projection.Bead.Title, child.ID)
+	}
+	if projection.Bead.Status != "pending" || projection.Bead.Kind != "task" {
+		t.Fatalf("bead state = (%q, %q), want (pending, task)", projection.Bead.Status, projection.Bead.Kind)
+	}
+	if projection.LogicalNodeID != "node-1" {
+		t.Fatalf("logical_node_id = %q, want node-1", projection.LogicalNodeID)
+	}
+	if len(projection.ChangedFields) != 1 || projection.ChangedFields[0] != "snapshot" {
+		t.Fatalf("changed_fields = %v, want [snapshot]", projection.ChangedFields)
+	}
 }
 
 func TestProjectWorkflowEventDropsAmbiguousLegacyWorkflowWithoutStoreHint(t *testing.T) {

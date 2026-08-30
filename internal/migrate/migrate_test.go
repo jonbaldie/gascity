@@ -612,14 +612,14 @@ func persistedAgentForFieldSync() config.Agent {
 		Name:              "worker",
 		Dir:               "demo",
 		WorkDir:           ".gc/agents/worker",
-		Scope:             "city",
-		Suspended:         true,
-		PromptTemplate:    "prompts/worker.md",
 		Provider:          "claude",
 		StartCommand:      "claude --dangerously",
 		MaxActiveSessions: intPtr(5),
 		MinActiveSessions: intPtr(1),
 	}
+	src.Scope = "city"
+	src.Suspended = true
+	src.PromptTemplate = "prompts/worker.md"
 	src.Description = "test agent description"
 	src.PreStart = []string{"pre-cmd"}
 	src.Nudge = "nudge text"
@@ -687,6 +687,12 @@ func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
 		"SharedMCP":    true,
 		"SkillsDir":    true, // runtime-only (discovered from agents/<n>/skills/)
 		"MCPDir":       true, // runtime-only (discovered from agents/<n>/mcp/)
+		// Exported embedded groups are implementation details of config.Agent.
+		// Their fields are checked through the flattened Agent value below.
+		"AgentPrompt": true,
+		"AgentScale":  true,
+		"AgentHooks":  true,
+		"AgentMeta":   true,
 	}
 
 	cfgFields := make(map[string]bool)

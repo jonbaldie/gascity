@@ -703,11 +703,10 @@ func TestPhase0StatusText_DegradesAlwaysNamedIdentityBlockedByCitySuspend(t *tes
 func TestPhase0StatusText_DegradesAlwaysNamedIdentityBlockedByAgentSuspend(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:         "worker",
 			StartCommand: "true",
-			Suspended:    true,
-		}},
+		}, agentFixtureOptions{suspended: true})},
 		NamedSessions: []config.NamedSession{{
 			Template: "worker",
 			Mode:     "always",

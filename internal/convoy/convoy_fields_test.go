@@ -1,6 +1,7 @@
 package convoy
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/gastownhall/gascity/internal/beads"
@@ -9,10 +10,11 @@ import (
 func TestApplyConvoyFields(t *testing.T) {
 	b := beads.Bead{}
 	fields := ConvoyFields{
-		Owner:  "mayor",
-		Notify: "human",
-		Merge:  "direct",
-		Target: "main",
+		Owner:    "mayor",
+		Notify:   "human",
+		Molecule: "mol-1",
+		Merge:    "direct",
+		Target:   "main",
 	}
 	ApplyConvoyFields(&b, fields)
 
@@ -24,6 +26,9 @@ func TestApplyConvoyFields(t *testing.T) {
 	}
 	if b.Metadata["convoy.merge"] != "direct" {
 		t.Errorf("merge = %q, want %q", b.Metadata["convoy.merge"], "direct")
+	}
+	if b.Metadata["convoy.molecule"] != "mol-1" {
+		t.Errorf("molecule = %q, want %q", b.Metadata["convoy.molecule"], "mol-1")
 	}
 	if b.Metadata["target"] != "main" {
 		t.Errorf("target = %q, want %q", b.Metadata["target"], "main")
@@ -46,10 +51,11 @@ func TestApplyConvoyFieldsSkipsEmpty(t *testing.T) {
 func TestGetConvoyFields(t *testing.T) {
 	b := beads.Bead{
 		Metadata: map[string]string{
-			"convoy.owner":  "mayor",
-			"convoy.notify": "human",
-			"convoy.merge":  "mr",
-			"target":        "develop",
+			"convoy.owner":    "mayor",
+			"convoy.notify":   "human",
+			"convoy.molecule": "mol-1",
+			"convoy.merge":    "mr",
+			"target":          "develop",
 		},
 	}
 	fields := GetConvoyFields(b)
@@ -63,8 +69,18 @@ func TestGetConvoyFields(t *testing.T) {
 	if fields.Merge != "mr" {
 		t.Errorf("Merge = %q, want %q", fields.Merge, "mr")
 	}
+	if fields.Molecule != "mol-1" {
+		t.Errorf("Molecule = %q, want %q", fields.Molecule, "mol-1")
+	}
 	if fields.Target != "develop" {
 		t.Errorf("Target = %q, want %q", fields.Target, "develop")
+	}
+}
+
+func TestGetConvoyFieldsUnknownMetadata(t *testing.T) {
+	fields := GetConvoyFields(beads.Bead{Metadata: map[string]string{"other": "value"}})
+	if fields != (ConvoyFields{}) {
+		t.Fatalf("fields = %#v, want empty fields", fields)
 	}
 }
 
@@ -97,5 +113,12 @@ func TestSetConvoyFields(t *testing.T) {
 	}
 	if got.Metadata["target"] != "main" {
 		t.Errorf("target = %q, want %q", got.Metadata["target"], "main")
+	}
+}
+
+func TestSetConvoyFieldsError(t *testing.T) {
+	store := &convoyStoreStub{Store: beads.NewMemStore(), metadataErr: errors.New("metadata failed")}
+	if err := SetConvoyFields(store, "convoy", ConvoyFields{Owner: "owner"}); err == nil {
+		t.Fatal("expected metadata error")
 	}
 }

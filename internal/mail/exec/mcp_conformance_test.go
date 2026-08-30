@@ -325,10 +325,15 @@ export GC_MCP_MAIL_PROJECT="` + projectKey + `"
 // name+program+model, send_message returns deliveries format,
 // acknowledge_message requires agent_name, get_message is removed.
 func mcpMockCurl(stateDir string) string {
-	return `#!/usr/bin/env bash
+	return mcpMockCurlPrefix + stateDir + mcpMockCurlSuffix
+}
+
+const mcpMockCurlPrefix = `#!/usr/bin/env bash
 set -euo pipefail
 
-STATE_DIR="` + stateDir + `"
+STATE_DIR="`
+
+const mcpMockCurlSuffix = `"
 
 next_id() {
   local id
@@ -493,4 +498,3 @@ fi
 echo "mock curl: unhandled: $url" >&2
 exit 1
 `
-}

@@ -30,17 +30,25 @@ func newPoolDesiredStateTestTrace(templates ...string) *sessionReconcilerTraceCy
 		detail[normalizedTraceTemplate(template)] = TraceSourceManual
 	}
 	return &sessionReconcilerTraceCycle{
-		tracer:            &SessionReconcilerTracer{detail: detail},
-		dropReasons:       make(map[string]int),
-		pendingDetail:     make(map[string][]SessionReconcilerTraceRecord),
-		pendingDropped:    make(map[string]int),
-		templatesTouched:  make(map[string]struct{}),
-		detailedTemplates: make(map[string]struct{}),
-		decisionCounts:    make(map[string]int),
-		operationCounts:   make(map[string]int),
-		mutationCounts:    make(map[string]int),
-		reasonCounts:      make(map[string]int),
-		outcomeCounts:     make(map[string]int),
+		sessionReconcilerTraceCycleMeta: sessionReconcilerTraceCycleMeta{
+			tracer: &SessionReconcilerTracer{
+				sessionReconcilerTracerRuntime: sessionReconcilerTracerRuntime{detail: detail},
+			},
+		},
+		sessionReconcilerTraceCycleRecords: sessionReconcilerTraceCycleRecords{
+			dropReasons: make(map[string]int),
+		},
+		sessionReconcilerTraceCycleCounts: sessionReconcilerTraceCycleCounts{
+			pendingDetail:     make(map[string][]SessionReconcilerTraceRecord),
+			pendingDropped:    make(map[string]int),
+			templatesTouched:  make(map[string]struct{}),
+			detailedTemplates: make(map[string]struct{}),
+			decisionCounts:    make(map[string]int),
+			operationCounts:   make(map[string]int),
+			mutationCounts:    make(map[string]int),
+			reasonCounts:      make(map[string]int),
+			outcomeCounts:     make(map[string]int),
+		},
 	}
 }
 
@@ -370,7 +378,7 @@ func TestComputePoolDesiredStates_ResumePriorityOrder(t *testing.T) {
 func TestComputePoolDesiredStates_SuspendedAgentSkipped(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "claude", Suspended: true, MaxActiveSessions: intPtr(-1)},
+			agentFixture(config.Agent{Name: "claude", MaxActiveSessions: intPtr(-1)}, agentFixtureOptions{suspended: true}),
 		},
 	}
 	scaleCheck := map[string]int{"claude": 1}

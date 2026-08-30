@@ -456,10 +456,10 @@ func TestRunnerRunEmitsInputReceiptEvidence(t *testing.T) {
 		t.Fatal("timed out waiting for fake worker to finish")
 	}
 
-	assertInputReceiptEvidence(t, receiptPath, echoPath, statePath, eventPath)
+	assertInputReceiptEvidence(t, inputPath, receiptPath, echoPath, statePath, eventPath)
 }
 
-func assertInputReceiptEvidence(t *testing.T, receiptPath, echoPath, statePath, eventPath string) {
+func assertInputReceiptEvidence(t *testing.T, inputPath, receiptPath, echoPath, statePath, eventPath string) {
 	t.Helper()
 	if data, err := os.ReadFile(receiptPath); err != nil {
 		t.Fatalf("ReadFile(receipt): %v", err)
@@ -485,6 +485,12 @@ func assertInputReceiptEvidence(t *testing.T, receiptPath, echoPath, statePath, 
 	}
 	if events[2].Input == nil {
 		t.Fatal("input_received event missing input payload")
+	}
+	if events[2].Provider != "codex" || events[2].Scenario != "scripted-input" || events[2].Step != "input" || events[2].State != "received" || events[2].Message != "" || events[2].Path != inputPath {
+		t.Fatalf("input_received event identity = %+v", events[2])
+	}
+	if events[2].Input.Path != inputPath || events[2].Input.Expect != "deliver this" || events[2].Input.ReceiptPath != receiptPath || events[2].Input.EchoPath != echoPath {
+		t.Fatalf("input_received paths = %+v", events[2].Input)
 	}
 	if events[2].Input.Observed != "deliver this\n" {
 		t.Fatalf("observed input = %q, want raw input contents", events[2].Input.Observed)

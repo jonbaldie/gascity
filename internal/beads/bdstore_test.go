@@ -857,6 +857,89 @@ func TestBdStoreConfigSetError(t *testing.T) {
 	}
 }
 
+func TestBdStoreConfigGetJSONValue(t *testing.T) {
+	var gotArgs []string
+	runner := func(_, _ string, args ...string) ([]byte, error) {
+		gotArgs = args
+		return []byte(`{"value":"gc"}`), nil
+	}
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.ConfigGet("issue_prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "gc" {
+		t.Fatalf("ConfigGet = %q, want gc", got)
+	}
+	if want := "config get --json issue_prefix"; strings.Join(gotArgs, " ") != want {
+		t.Fatalf("args = %q, want %q", strings.Join(gotArgs, " "), want)
+	}
+}
+
+func TestBdStoreConfigGetPlainValue(t *testing.T) {
+	runner := func(_, _ string, _ ...string) ([]byte, error) {
+		return []byte("gc\n"), nil
+	}
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.ConfigGet("issue_prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "gc" {
+		t.Fatalf("ConfigGet = %q, want gc", got)
+	}
+}
+
+func TestBdStoreConfigGetError(t *testing.T) {
+	wantErr := errors.New("config failed")
+	runner := func(_, _ string, _ ...string) ([]byte, error) {
+		return []byte("config failed"), wantErr
+	}
+	s := beads.NewBdStore("/city", runner)
+	_, err := s.ConfigGet("issue_prefix")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "bd config get issue_prefix") {
+		t.Errorf("error = %q, want to contain command and key", err)
+	}
+	if !errors.Is(err, wantErr) {
+		t.Errorf("error = %v, want to preserve runner error", err)
+	}
+}
+
+func TestBdStoreConfigGetRejectsMalformedStructuredValue(t *testing.T) {
+	runner := func(_, _ string, _ ...string) ([]byte, error) {
+		return []byte(`{"value":`), nil
+	}
+	s := beads.NewBdStore("/city", runner)
+	_, err := s.ConfigGet("issue_prefix")
+	if err == nil {
+		t.Fatal("expected malformed output error")
+	}
+	if !strings.Contains(err.Error(), "bd config get issue_prefix") {
+		t.Errorf("error = %q, want to contain command and key", err)
+	}
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) {
+		t.Errorf("error = %v, want to preserve JSON parse error", err)
+	}
+}
+
+func TestBdStoreConfigGetRejectsEmptyMalformedValue(t *testing.T) {
+	runner := func(_, _ string, _ ...string) ([]byte, error) {
+		return nil, nil
+	}
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.ConfigGet("issue_prefix")
+	if err == nil {
+		t.Fatalf("ConfigGet returned %q, want malformed output error", got)
+	}
+	if !strings.Contains(err.Error(), "bd config get issue_prefix") {
+		t.Errorf("error = %q, want to contain command and key", err)
+	}
+}
+
 // --- Purge ---
 
 func TestBdStorePurge(t *testing.T) {

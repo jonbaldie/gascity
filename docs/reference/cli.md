@@ -478,7 +478,7 @@ gc config explain
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--agent` | string |  | filter to a specific agent name |
-| `-f`, `--file` | stringArray |  | additional config files to layer (can be repeated) |
+| `-f`, `--file` | stringArray | `` | additional config files to layer (can be repeated) |
 | `--json` | bool |  | emit JSON (requires --provider) |
 | `--provider` | string |  | explain a provider's resolved chain instead of agents |
 | `--rig` | string |  | filter to agents in this rig |
@@ -507,7 +507,7 @@ gc config show
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `-f`, `--file` | stringArray |  | additional config files to layer (can be repeated) |
+| `-f`, `--file` | stringArray | `` | additional config files to layer (can be repeated) |
 | `--provenance` | bool |  | show where each config element originated |
 | `--validate` | bool |  | validate config and exit (0 = valid, 1 = errors) |
 

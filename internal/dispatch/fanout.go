@@ -179,7 +179,6 @@ func markFanoutSpawning(store beads.Store, bead beads.Bead) error {
 }
 
 func spawnFanoutFragments(work fanoutWork) (ControlResult, error) {
-
 	var previousSinkIDs []string
 	totalCreated := 0
 	for index, item := range work.items {

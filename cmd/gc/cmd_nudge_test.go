@@ -666,10 +666,11 @@ func TestDeliverSessionNudgeWithProviderWaitIdleLeavesACPDeliveryUnwrapped(t *te
 		t.Fatalf("Start: %v", err)
 	}
 
+	agent := agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{session: "acp"})
 	target := nudgeTarget{
 		cityPath:    dir,
 		transport:   "acp",
-		agent:       config.Agent{Name: "worker", Session: "acp"},
+		agent:       agent,
 		sessionName: "sess-worker",
 	}
 
@@ -1137,10 +1138,11 @@ func TestTryDeliverQueuedNudgesByPollerLeavesACPDeliveryUnwrapped(t *testing.T) 
 	}
 	fake.Activity = map[string]time.Time{"sess-worker": time.Now().Add(-10 * time.Second)}
 
+	agent := agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{session: "acp"})
 	target := nudgeTarget{
 		cityPath:    dir,
 		transport:   "acp",
-		agent:       config.Agent{Name: "worker", Session: "acp"},
+		agent:       agent,
 		resolved:    &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "codex"}},
 		sessionName: "sess-worker",
 	}

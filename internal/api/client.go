@@ -98,12 +98,14 @@ type clientCore struct {
 	initErr  error
 }
 
-type clientLookup struct{ core *clientCore }
-type clientServiceMutations struct{ core *clientCore }
-type clientCityMutations struct{ core *clientCore }
-type clientAgentMutations struct{ core *clientCore }
-type clientRigMutations struct{ core *clientCore }
-type clientSessionMutations struct{ core *clientCore }
+type (
+	clientLookup           struct{ core *clientCore }
+	clientServiceMutations struct{ core *clientCore }
+	clientCityMutations    struct{ core *clientCore }
+	clientAgentMutations   struct{ core *clientCore }
+	clientRigMutations     struct{ core *clientCore }
+	clientSessionMutations struct{ core *clientCore }
+)
 
 const sessionMessageTimeout = 4 * time.Minute
 

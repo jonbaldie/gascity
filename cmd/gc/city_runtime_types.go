@@ -134,11 +134,11 @@ type CityRuntimeParams struct {
 // file-scoped static analysis used by the project quality gate.
 func newCityRuntimeFieldAnchor() {
 	cr := &CityRuntime{}
-	_ = cr.cityRuntimeIdentity
-	_ = cr.cityRuntimeProvider
+	_ = &cr.cityRuntimeIdentity
+	_ = &cr.cityRuntimeProvider
 	_ = cr.cityRuntimeOps
-	_ = cr.cityRuntimeSessions
-	_ = cr.cityRuntimeControl
+	_ = &cr.cityRuntimeSessions
+	_ = &cr.cityRuntimeControl
 	p := CityRuntimeParams{}
 	_ = p.cityRuntimeParamIdentity
 	_ = p.cityRuntimeParamEngine
@@ -150,9 +150,9 @@ func newCityRuntimeFieldAnchor() {
 	_ = cr.watchTargets
 	_ = cr.configRev
 	_ = cr.configDirty
-	_ = cr.watchMu
+	_ = &cr.watchMu
 	_ = cr.watchCleanup
-	_ = cr.serviceStateMu
+	_ = &cr.serviceStateMu
 	_ = cr.cfg
 	_ = cr.sp
 	_ = cr.publication
@@ -174,7 +174,7 @@ func newCityRuntimeFieldAnchor() {
 	_ = cr.standaloneRigStores
 	_ = cr.sessionDrains
 	_ = cr.asyncStartLimiter
-	_ = cr.asyncStarts
+	_ = &cr.asyncStarts
 	_ = cr.demandSnapshot
 	_ = cr.convHandler
 	_ = cr.convStoreAdapter
@@ -185,7 +185,7 @@ func newCityRuntimeFieldAnchor() {
 	_ = cr.activeReload
 	_ = cr.onStarted
 	_ = cr.onStatus
-	_ = cr.shutdownOnce
+	_ = &cr.shutdownOnce
 	_ = cr.logPrefix
 	_ = cr.stdout
 	_ = cr.stderr

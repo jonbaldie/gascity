@@ -210,13 +210,16 @@ func TestFindClosedNamedSessionBead_PrefersNewestClosedCanonical(t *testing.T) {
 	}
 }
 
+func boundAgent(binding, dir string) config.Agent {
+	agent := config.Agent{Name: "mayor", Dir: dir}
+	agent.BindingName = binding
+	return agent
+}
+
 func TestResolveNamedSessionSpecForConfigTarget_BareNameResolvesV2BoundSession(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
-			Name:        "mayor",
-			BindingName: "gastown",
-		}},
+		Agents:    []config.Agent{boundAgent("gastown", "")},
 		NamedSessions: []config.NamedSession{{
 			Template:    "mayor",
 			BindingName: "gastown",
@@ -238,8 +241,8 @@ func TestResolveNamedSessionSpecForConfigTarget_BareNameAmbiguousAcrossBindings(
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "mayor", BindingName: "gastown"},
-			{Name: "mayor", BindingName: "otherpack"},
+			boundAgent("gastown", ""),
+			boundAgent("otherpack", ""),
 		},
 		NamedSessions: []config.NamedSession{
 			{Template: "mayor", BindingName: "gastown"},
@@ -259,8 +262,8 @@ func TestResolveNamedSessionSpecForConfigTarget_BareNameAmbiguousAcrossRigAndCit
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
-			{Name: "mayor", BindingName: "citypack"},
-			{Name: "mayor", BindingName: "rigpack", Dir: "demo"},
+			boundAgent("citypack", ""),
+			boundAgent("rigpack", "demo"),
 		},
 		NamedSessions: []config.NamedSession{
 			{Template: "mayor", BindingName: "citypack"},
@@ -282,7 +285,7 @@ func TestResolveNamedSessionSpecForConfigTarget_BareNameAmbiguousMixesDirectAndB
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
 			{Name: "mayor", Dir: "demo"},
-			{Name: "mayor", BindingName: "citypack"},
+			boundAgent("citypack", ""),
 		},
 		NamedSessions: []config.NamedSession{
 			{Template: "mayor", Dir: "demo"},

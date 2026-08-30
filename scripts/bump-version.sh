@@ -2,7 +2,7 @@
 # Version bump script for Gas City.
 #
 # Gas City does NOT carry a Version constant in Go source — version is injected
-# into main.version at build time via ldflags (see Makefile + .goreleaser.yml).
+# into main.buildVersionOverride at build time via ldflags (see Makefile + .goreleaser.yml).
 # The git tag is the single source of truth.
 #
 # This script exists to move the CHANGELOG [Unreleased] section to a new

@@ -23,8 +23,10 @@ func TestResolveWorkerSessionRuntimePreservesStoredResolvedCommandAndBackfillsCu
 		ReadyDelayMs:      321,
 		ResumeFlag:        "--resume-resolved",
 		ResumeStyle:       "flag",
-		ResumeCommand:     "resolved resume {{.SessionKey}}",
-		SessionIDFlag:     "--session-id-resolved",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+			ResumeCommand: "resolved resume {{.SessionKey}}",
+			SessionIDFlag: "--session-id-resolved",
+		},
 	}
 
 	srv := New(fs)
@@ -85,8 +87,10 @@ func TestResolveWorkerSessionRuntimeUsesResolvedCommandWhenPersistedCommandIsSta
 		ReadyDelayMs:      321,
 		ResumeFlag:        "--resume-resolved",
 		ResumeStyle:       "flag",
-		ResumeCommand:     "resolved resume {{.SessionKey}}",
-		SessionIDFlag:     "--session-id-resolved",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+			ResumeCommand: "resolved resume {{.SessionKey}}",
+			SessionIDFlag: "--session-id-resolved",
+		},
 	}
 
 	srv := New(fs)
@@ -186,15 +190,16 @@ args = ["--stdio"]
 
 func TestResolveWorkerSessionRuntimeUsesStoredAgentNameForResumeMCPMaterialization(t *testing.T) {
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:              "ant",
 		Dir:               "myrig",
 		Provider:          "resolved-worker",
-		Session:           "acp",
 		WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(4),
-	}}
+	}, func(agent *config.Agent) {
+		agent.Session = "acp"
+	})}
 	supportsACP := true
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
 		DisplayName: "Resolved Worker",
@@ -249,15 +254,14 @@ args = ["{{.AgentName}}", "{{.WorkDir}}", "{{.TemplateName}}"]
 
 func TestResolveWorkerSessionRuntimeFallsBackToStoredMCPServersWhenCatalogBreaks(t *testing.T) {
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:              "ant",
 		Dir:               "myrig",
 		Provider:          "resolved-worker",
-		Session:           "acp",
 		WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(4),
-	}}
+	}, func(agent *config.Agent) { agent.Session = "acp" })}
 	supportsACP := true
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
 		DisplayName: "Resolved Worker",
@@ -321,15 +325,14 @@ command = [broken
 
 func TestResolveWorkerSessionRuntimeFallsBackToRuntimeMCPServersSnapshotWhenCatalogBreaks(t *testing.T) {
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:              "ant",
 		Dir:               "myrig",
 		Provider:          "resolved-worker",
-		Session:           "acp",
 		WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(4),
-	}}
+	}, func(agent *config.Agent) { agent.Session = "acp" })}
 	supportsACP := true
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
 		DisplayName: "Resolved Worker",
@@ -403,15 +406,14 @@ command = [broken
 
 func TestResolveWorkerSessionRuntimeFallsBackToSanitizedStoredMCPServersWhenRuntimeSnapshotMissing(t *testing.T) {
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:              "ant",
 		Dir:               "myrig",
 		Provider:          "resolved-worker",
-		Session:           "acp",
 		WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(4),
-	}}
+	}, func(agent *config.Agent) { agent.Session = "acp" })}
 	supportsACP := true
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
 		DisplayName: "Resolved Worker",
@@ -623,13 +625,13 @@ func TestWorkerFactorySessionByIDUsesResolvedTemplateRuntime(t *testing.T) {
 	fs := newSessionFakeState(t)
 	fs.cfg.Agents[0].Provider = "resolved-worker"
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
-		DisplayName:       "Resolved Worker",
-		Command:           "/bin/echo",
-		ReadyPromptPrefix: "resolved-ready>",
-		ReadyDelayMs:      321,
-		ResumeFlag:        "--resume-resolved",
-		ResumeStyle:       "flag",
-		SessionIDFlag:     "--session-id-resolved",
+		DisplayName:          "Resolved Worker",
+		Command:              "/bin/echo",
+		ReadyPromptPrefix:    "resolved-ready>",
+		ReadyDelayMs:         321,
+		ResumeFlag:           "--resume-resolved",
+		ResumeStyle:          "flag",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{SessionIDFlag: "--session-id-resolved"},
 	}
 
 	srv := New(fs)
@@ -679,9 +681,9 @@ func TestWorkerFactorySessionByIDPreservesStoredResolvedCommand(t *testing.T) {
 	fs := newSessionFakeState(t)
 	fs.cfg.Agents[0].Provider = "resolved-worker"
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
-		DisplayName:   "Resolved Worker",
-		Command:       "/bin/echo",
-		SessionIDFlag: "--session-id-resolved",
+		DisplayName:          "Resolved Worker",
+		Command:              "/bin/echo",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{SessionIDFlag: "--session-id-resolved"},
 	}
 
 	srv := New(fs)
@@ -725,11 +727,11 @@ func TestWorkerFactorySessionByIDUsesResolvedCommandAndResumeSettingsOnResume(t 
 	fs := newSessionFakeState(t)
 	fs.cfg.Agents[0].Provider = "resolved-worker"
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
-		DisplayName:   "Resolved Worker",
-		Command:       "/bin/echo",
-		ResumeFlag:    "--resume-resolved",
-		ResumeStyle:   "flag",
-		SessionIDFlag: "--session-id-resolved",
+		DisplayName:          "Resolved Worker",
+		Command:              "/bin/echo",
+		ResumeFlag:           "--resume-resolved",
+		ResumeStyle:          "flag",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{SessionIDFlag: "--session-id-resolved"},
 	}
 
 	srv := New(fs)
@@ -781,13 +783,13 @@ func TestWorkerFactoryHandleForTargetUsesResolvedTemplateRuntimeForSessionMeta(t
 	fs := newSessionFakeState(t)
 	fs.cfg.Agents[0].Provider = "resolved-worker"
 	fs.cfg.Providers["resolved-worker"] = config.ProviderSpec{
-		DisplayName:       "Resolved Worker",
-		Command:           "/bin/echo",
-		ReadyPromptPrefix: "resolved-ready>",
-		ReadyDelayMs:      321,
-		ResumeFlag:        "--resume-resolved",
-		ResumeStyle:       "flag",
-		SessionIDFlag:     "--session-id-resolved",
+		DisplayName:          "Resolved Worker",
+		Command:              "/bin/echo",
+		ReadyPromptPrefix:    "resolved-ready>",
+		ReadyDelayMs:         321,
+		ResumeFlag:           "--resume-resolved",
+		ResumeStyle:          "flag",
+		ProviderSpecAdvanced: config.ProviderSpecAdvanced{SessionIDFlag: "--session-id-resolved"},
 	}
 
 	srv := New(fs)

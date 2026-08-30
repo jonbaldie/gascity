@@ -299,7 +299,7 @@ pool = "dog"
 	if err := os.MkdirAll(filepath.Join(cityDir, "formulas"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "mol-digest.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "mol-digest.formula.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}

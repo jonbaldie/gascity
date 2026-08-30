@@ -26,7 +26,8 @@ func writeAgentSkill(t *testing.T, baseSkillsDir, skillName string) {
 // makeAgentSkillsDir returns <root>/<agentName>/skills after ensuring the
 // directory exists.
 func skillCollisionAgent(name, provider, scope, dir, skillsDir string) config.Agent {
-	a := config.Agent{Name: name, Provider: provider, Scope: scope, Dir: dir}
+	a := config.Agent{Name: name, Provider: provider, Dir: dir}
+	a.Scope = scope
 	a.SkillsDir = skillsDir
 	return a
 }

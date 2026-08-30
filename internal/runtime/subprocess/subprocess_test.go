@@ -338,11 +338,9 @@ func TestStartStagesSingleFileCopyIntoWorkDirRoot(t *testing.T) {
 	}
 
 	p := newTestProvider(t)
-	err := p.Start(context.Background(), "copy-root", runtime.Config{
-		Command:   "sleep 3600",
-		WorkDir:   workDir,
-		CopyFiles: []runtime.CopyEntry{{Src: src}},
-	})
+	cfg := runtime.Config{Command: "sleep 3600", WorkDir: workDir}
+	cfg.CopyFiles = []runtime.CopyEntry{{Src: src}}
+	err := p.Start(context.Background(), "copy-root", cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -370,14 +368,12 @@ func TestStartFailsWhenCopyFileCannotBeStaged(t *testing.T) {
 	}
 
 	p := newTestProvider(t)
-	err := p.Start(context.Background(), "copy-error", runtime.Config{
-		Command: "sleep 3600",
-		WorkDir: workDir,
-		CopyFiles: []runtime.CopyEntry{{
-			Src:    src,
-			RelDst: filepath.Join("blocked", "seed.txt"),
-		}},
-	})
+	cfg := runtime.Config{Command: "sleep 3600", WorkDir: workDir}
+	cfg.CopyFiles = []runtime.CopyEntry{{
+		Src:    src,
+		RelDst: filepath.Join("blocked", "seed.txt"),
+	}}
+	err := p.Start(context.Background(), "copy-error", cfg)
 	if err == nil {
 		t.Fatal("Start should fail when staging a copy file fails")
 	}
@@ -400,11 +396,9 @@ func TestStartFailsWhenOverlayCannotBeStaged(t *testing.T) {
 	}
 
 	p := newTestProvider(t)
-	err := p.Start(context.Background(), "overlay-error", runtime.Config{
-		Command:    "sleep 3600",
-		WorkDir:    workDir,
-		OverlayDir: overlayDir,
-	})
+	cfg := runtime.Config{Command: "sleep 3600", WorkDir: workDir}
+	cfg.OverlayDir = overlayDir
+	err := p.Start(context.Background(), "overlay-error", cfg)
 	if err == nil {
 		t.Fatal("Start should fail when staging an overlay warns")
 	}
@@ -423,14 +417,12 @@ func TestStartFailedStagingDoesNotRetainWorkDirForCopyTo(t *testing.T) {
 	}
 
 	p := newTestProvider(t)
-	err := p.Start(context.Background(), "copy-error", runtime.Config{
-		Command: "sleep 3600",
-		WorkDir: workDir,
-		CopyFiles: []runtime.CopyEntry{{
-			Src:    src,
-			RelDst: filepath.Join("blocked", "seed.txt"),
-		}},
-	})
+	cfg := runtime.Config{Command: "sleep 3600", WorkDir: workDir}
+	cfg.CopyFiles = []runtime.CopyEntry{{
+		Src:    src,
+		RelDst: filepath.Join("blocked", "seed.txt"),
+	}}
+	err := p.Start(context.Background(), "copy-error", cfg)
 	if err == nil {
 		t.Fatal("Start should fail when staging a copy file fails")
 	}

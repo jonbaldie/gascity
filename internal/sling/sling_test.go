@@ -250,10 +250,9 @@ func TestCheckBeadStateCustomBDQueryNoIdempotency(t *testing.T) {
 		t.Fatalf("store.Create(): %v", err)
 	}
 
-	result := CheckBeadState(store, bead.ID, config.Agent{
-		Name:       "mayor",
-		SlingQuery: "bd update {} --set-metadata gc.routed_to=mayor --set-metadata owner=ops",
-	}, SlingDeps{})
+	agent := config.Agent{Name: "mayor"}
+	agent.SlingQuery = "bd update {} --set-metadata gc.routed_to=mayor --set-metadata owner=ops"
+	result := CheckBeadState(store, bead.ID, agent, SlingDeps{})
 
 	if result.Idempotent {
 		t.Fatal("expected Idempotent=false for user-defined bd sling_query")
@@ -278,10 +277,9 @@ func TestCheckBeadStatePinnedDefaultBDQueryRemainsIdempotent(t *testing.T) {
 		t.Fatalf("store.Create(): %v", err)
 	}
 
-	result := CheckBeadState(store, bead.ID, config.Agent{
-		Name:       "mayor",
-		SlingQuery: "bd   update {}   --set-metadata gc.routed_to=mayor",
-	}, SlingDeps{})
+	agent := config.Agent{Name: "mayor"}
+	agent.SlingQuery = "bd   update {}   --set-metadata gc.routed_to=mayor"
+	result := CheckBeadState(store, bead.ID, agent, SlingDeps{})
 
 	if !result.Idempotent {
 		t.Fatalf("expected Idempotent=true for pinned default sling_query, got %+v", result)
@@ -374,7 +372,8 @@ func TestDoSlingSuspendedAgentWarns(t *testing.T) {
 	runner := newFakeRunner()
 	sp := runtime.NewFake()
 	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
-	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), Suspended: true}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+	a.Suspended = true
 
 	deps := testDeps(cfg, sp, runner.run)
 	deps.Store = seededStore("BL-42")
@@ -601,11 +600,8 @@ func TestDoSlingCustomSlingQueryExpandsTemplateContext(t *testing.T) {
 	runner := newFakeRunner()
 	cityPath := filepath.Join(t.TempDir(), "demo-city")
 	rigPath := filepath.Join(cityPath, "frontend")
-	a := config.Agent{
-		Name:       "worker",
-		Dir:        "frontend",
-		SlingQuery: "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
-	}
+	a := config.Agent{Name: "worker", Dir: "frontend"}
+	a.SlingQuery = "custom-dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}"
 	cfg := &config.City{
 		Rigs: []config.Rig{{Name: "frontend", Path: rigPath}},
 	}
@@ -949,7 +945,8 @@ func TestSlingRouteDefaultFormulaForceStillRejectsMissingBead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := config.Agent{Name: "mayor", DefaultSlingFormula: stringPtr("code-review"), MaxActiveSessions: intPtr(1)}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+	a.DefaultSlingFormula = stringPtr("code-review")
 	_, err = s.RouteBead(context.Background(), "BL-404", a, RouteOpts{Force: true})
 	if err == nil {
 		t.Fatal("RouteBead force with default formula error = nil, want missing bead error")
@@ -2503,7 +2500,8 @@ func TestDoSlingSuspendedAgentWarnsEvenOnFailure(t *testing.T) {
 	runner := newFakeRunner()
 	runner.on("bd update", fmt.Errorf("runner failed"))
 	cfg := &config.City{Workspace: config.Workspace{Name: "test"}}
-	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), Suspended: true}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+	a.Suspended = true
 
 	deps := testDeps(cfg, runtime.NewFake(), runner.run)
 	deps.Store = seededStore("BL-1")

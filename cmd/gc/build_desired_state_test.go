@@ -20,6 +20,99 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
+type agentFixtureOptions struct {
+	scaleCheck                   string
+	workQuery                    string
+	installAgentHooks            []string
+	namepool                     string
+	namepoolNames                []string
+	bindingName                  string
+	sourceDir                    string
+	suspended                    bool
+	dependsOn                    []string
+	promptTemplate               string
+	session                      string
+	slingQuery                   string
+	scope                        string
+	wakeMode                     string
+	idleTimeout                  string
+	sleepAfterIdle               string
+	sleepAfterIdleSource         string
+	attach                       *bool
+	injectAssignedSkills         *bool
+	mcpDir                       string
+	skillsDir                    string
+	onBoot                       string
+	onDeath                      string
+	nudge                        string
+	preStart                     []string
+	sessionSetup                 []string
+	sessionSetupScript           string
+	sessionLive                  []string
+	env                          map[string]string
+	defaultSlingFormula          *string
+	inheritedDefaultSlingFormula *string
+}
+
+func agentFixture(base config.Agent, options agentFixtureOptions) config.Agent {
+	base.ScaleCheck = options.scaleCheck
+	base.WorkQuery = options.workQuery
+	base.InstallAgentHooks = options.installAgentHooks
+	base.Namepool = options.namepool
+	base.NamepoolNames = options.namepoolNames
+	base.BindingName = options.bindingName
+	base.SourceDir = options.sourceDir
+	base.Suspended = options.suspended
+	base.DependsOn = options.dependsOn
+	base.PromptTemplate = options.promptTemplate
+	base.Session = options.session
+	base.SlingQuery = options.slingQuery
+	base.Scope = options.scope
+	base.WakeMode = options.wakeMode
+	base.IdleTimeout = options.idleTimeout
+	base.SleepAfterIdle = options.sleepAfterIdle
+	base.SleepAfterIdleSource = options.sleepAfterIdleSource
+	base.Attach = options.attach
+	base.InjectAssignedSkills = options.injectAssignedSkills
+	base.MCPDir = options.mcpDir
+	base.SkillsDir = options.skillsDir
+	base.OnBoot = options.onBoot
+	base.OnDeath = options.onDeath
+	base.Nudge = options.nudge
+	base.PreStart = options.preStart
+	base.SessionSetup = options.sessionSetup
+	base.SessionSetupScript = options.sessionSetupScript
+	base.SessionLive = options.sessionLive
+	base.Env = options.env
+	base.DefaultSlingFormula = options.defaultSlingFormula
+	base.InheritedDefaultSlingFormula = options.inheritedDefaultSlingFormula
+	return base
+}
+
+func agentFixturePtr(base config.Agent, options agentFixtureOptions) *config.Agent {
+	agent := agentFixture(base, options)
+	return &agent
+}
+
+type templateParamsFixtureOptions struct {
+	wakeMode           string
+	manualSession      bool
+	poolSlot           int
+	envIdentityStamped bool
+	isACP              bool
+	hookEnabled        bool
+}
+
+func templateParamsFixture(base TemplateParams, options templateParamsFixtureOptions) TemplateParams {
+	base.WakeMode = options.wakeMode
+	base.ManualSession = options.manualSession
+	base.PoolSlot = options.poolSlot
+	base.EnvIdentityStamped = options.envIdentityStamped
+	base.IsACP = options.isACP
+	base.HookEnabled = options.hookEnabled
+	return base
+}
+
 type listFailStore struct {
 	beads.Store
 }
@@ -259,13 +352,14 @@ func TestBuildDesiredState_UsesAgentHookOverride(t *testing.T) {
 			Name:              "test-city",
 			InstallAgentHooks: []string{"gemini"},
 		},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:              "hookoverride",
 			StartCommand:      "true",
 			MaxActiveSessions: intPtr(1),
-			ScaleCheck:        "printf 1",
-			InstallAgentHooks: []string{"claude"},
-		}},
+		}, agentFixtureOptions{
+			scaleCheck:        "printf 1",
+			installAgentHooks: []string{"claude"},
+		})},
 	}
 
 	dsResult := buildDesiredState("test-city", cityPath, time.Now().UTC(), cfg, runtime.NewFake(), nil, io.Discard)
@@ -288,14 +382,15 @@ func TestBuildDesiredState_InstallsGeminiHooksBeforeFingerprinting(t *testing.T)
 		Providers: map[string]config.ProviderSpec{
 			"test": {Command: "echo", PromptMode: "none"},
 		},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:              "probe",
 			StartCommand:      "true",
 			MaxActiveSessions: intPtr(1),
-			ScaleCheck:        "echo 1",
 			WorkDir:           "worker",
-			InstallAgentHooks: []string{"gemini"},
-		}},
+		}, agentFixtureOptions{
+			scaleCheck:        "echo 1",
+			installAgentHooks: []string{"gemini"},
+		})},
 	}
 
 	first := buildDesiredState("test-city", cityPath, time.Now().UTC(), cfg, runtime.NewFake(), nil, io.Discard)
@@ -708,13 +803,11 @@ func TestBuildDesiredState_SuspendedNamedSession_DoesNotMaterialize(t *testing.T
 	store := beads.NewMemStore()
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:              "mayor",
 			StartCommand:      "true",
 			MaxActiveSessions: intPtr(1),
-			Suspended:         true,
-			WorkQuery:         "printf ''",
-		}},
+		}, agentFixtureOptions{suspended: true, workQuery: "printf ''"})},
 		NamedSessions: []config.NamedSession{{
 			Template: "mayor",
 			Mode:     "always",
@@ -1163,10 +1256,9 @@ func TestBuildDesiredState_SingletonTemplateDoesNotRealizeDependencyPoolFloorWit
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
-				Name:      "api",
-				DependsOn: []string{"db"},
-			},
+			agentFixture(config.Agent{
+				Name: "api",
+			}, agentFixtureOptions{dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -1191,11 +1283,10 @@ func TestBuildDesiredState_DoesNotRealizeDependencyFloorForZeroScaledDependentPo
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
-				DependsOn: []string{"db"},
-			},
+			}, agentFixtureOptions{dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -1216,11 +1307,9 @@ func TestBuildDesiredState_DoesNotRealizeDependencyFloorForSuspendedDependent(t 
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
-				Name:      "api",
-				Suspended: true,
-				DependsOn: []string{"db"},
-			},
+			agentFixture(config.Agent{
+				Name: "api",
+			}, agentFixtureOptions{suspended: true, dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -1241,15 +1330,13 @@ func TestBuildDesiredState_SingletonTemplatesDoNotRealizeTransitiveDependencyPoo
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
-				DependsOn: []string{"db"},
-			},
-			{
-				Name:      "web",
-				DependsOn: []string{"api"},
-			},
+			}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{
+				Name: "web",
+			}, agentFixtureOptions{dependsOn: []string{"api"}}),
 		},
 	}
 
@@ -1294,13 +1381,11 @@ func TestBuildDesiredState_DiscoveredSessionRootGetsDependencyPoolFloor(t *testi
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "helper",
-				Suspended:         true,
 				MaxActiveSessions: intPtr(1),
-				DependsOn:         []string{"db"},
 				StartCommand:      "echo",
-			},
+			}, agentFixtureOptions{suspended: true, dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -1342,12 +1427,11 @@ func TestBuildDesiredState_ManualZeroScaledPoolSessionStaysDesiredAndKeepsDepend
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
-				DependsOn:         []string{"db"},
 				StartCommand:      "echo",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
-			},
+			}, agentFixtureOptions{dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -1472,14 +1556,8 @@ func TestBuildDesiredState_ManualImplicitPoolSessionsStayDesired(t *testing.T) {
 			},
 		},
 		Agents: []config.Agent{
-			{
-				Name:           "mayor",
-				PromptTemplate: "prompts/mayor.md",
-			},
-			{
-				Name:           "helper",
-				PromptTemplate: "prompts/worker.md",
-			},
+			agentFixture(config.Agent{Name: "mayor"}, agentFixtureOptions{promptTemplate: "prompts/mayor.md"}),
+			agentFixture(config.Agent{Name: "helper"}, agentFixtureOptions{promptTemplate: "prompts/worker.md"}),
 		},
 	}
 
@@ -1562,12 +1640,16 @@ func TestBuildDesiredState_LegacyNamepoolPoolSessionWithoutMetadataDoesNotBypass
 		t.Fatal(err)
 	}
 	cfg := &config.City{
-		Agents: []config.Agent{{
-			Name:              "worker",
-			MinActiveSessions: intPtr(0),
-			MaxActiveSessions: intPtr(2),
-			NamepoolNames:     []string{"furiosa", "nux"},
-		}},
+		Agents: []config.Agent{
+			agentFixture(
+				config.Agent{
+					Name:              "worker",
+					MinActiveSessions: intPtr(0),
+					MaxActiveSessions: intPtr(2),
+				},
+				agentFixtureOptions{namepoolNames: []string{"furiosa", "nux"}},
+			),
+		},
 	}
 
 	dsResult := buildDesiredState("test-city", cityPath, time.Now().UTC(), cfg, runtime.NewFake(), store, io.Discard)
@@ -1753,12 +1835,10 @@ func TestBuildDesiredState_DependencyFloorDoesNotReuseRegularPoolWorkerBead(t *t
 				Name:              "worker",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3),
 			},
-			{
+			agentFixture(config.Agent{
 				Name:         "helper",
-				Suspended:    true,
-				DependsOn:    []string{"worker"},
 				StartCommand: "echo",
-			},
+			}, agentFixtureOptions{suspended: true, dependsOn: []string{"worker"}}),
 		},
 	}
 
@@ -1847,14 +1927,12 @@ func TestBuildDesiredState_StoreBackedPoolUsesQualifiedInstanceNameForBindings(t
 		t.Fatalf("create session bead: %v", err)
 	}
 	cfg := &config.City{
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:              "worker",
-			BindingName:       "ops",
 			WorkDir:           ".gc/worktrees/{{.AgentBase}}",
 			MinActiveSessions: intPtr(0),
 			MaxActiveSessions: intPtr(2),
-			ScaleCheck:        "printf 1",
-		}},
+		}, agentFixtureOptions{bindingName: "ops", scaleCheck: "printf 1"})},
 	}
 
 	dsResult := buildDesiredState("test-city", cityPath, time.Now().UTC(), cfg, runtime.NewFake(), store, io.Discard)
@@ -2099,11 +2177,10 @@ func TestBuildDesiredState_ZeroScaledPoolSessionKeepsDependencyFloorWhileDrainin
 				Name:              "db",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
-				DependsOn:         []string{"db"},
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
-			},
+			}, agentFixtureOptions{dependsOn: []string{"db"}}),
 		},
 	}
 
@@ -2344,13 +2421,12 @@ func TestBuildDesiredState_ManualPoolSessionInSuspendedRigStaysStopped(t *testin
 				Dir:               "payments",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
 				Dir:               "payments",
-				DependsOn:         []string{"payments/db"},
 				StartCommand:      "echo",
 				MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), ScaleCheck: "printf 0",
-			},
+			}, agentFixtureOptions{dependsOn: []string{"payments/db"}}),
 		},
 	}
 
@@ -2854,15 +2930,14 @@ func TestEnsureDependencyOnlyTemplate_StoreBackedUsesInstanceIdentity(t *testing
 				MaxActiveSessions: intPtr(3),
 				ScaleCheck:        "printf 0",
 			},
-			{
+			agentFixture(config.Agent{
 				Name:              "api",
 				Dir:               "gascity",
 				StartCommand:      "true",
 				MinActiveSessions: intPtr(0),
 				MaxActiveSessions: intPtr(3),
 				ScaleCheck:        "printf 0",
-				DependsOn:         []string{"gascity/db"},
-			},
+			}, agentFixtureOptions{dependsOn: []string{"gascity/db"}}),
 		},
 	}
 

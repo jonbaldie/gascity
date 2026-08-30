@@ -25,15 +25,14 @@ func setupTraceLifecycleTick(t *testing.T) (cityDir string, cfg *config.City, be
 		cfg.Workspace = config.Workspace{Name: "trace-town"}
 		cfg.Session = config.SessionConfig{Provider: "fake"}
 		cfg.Agents = []config.Agent{
-			{
+			agentFixture(config.Agent{
 				Name:              "polecat",
 				Dir:               "repo",
 				MinActiveSessions: intPtr(1),
 				MaxActiveSessions: intPtr(1),
 				ScaleCheck:        "",
 				WorkQuery:         "",
-				SlingQuery:        "",
-			},
+			}, agentFixtureOptions{slingQuery: ""}),
 		}
 		return cfg
 	}()
@@ -268,6 +267,7 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 }
 
 type traceStartDrainWorld struct {
+	cityDir   string
 	cfg       *config.City
 	store     *beads.MemStore
 	startBead beads.Bead
@@ -356,7 +356,7 @@ func setupTraceStartDrainWorld(t *testing.T) traceStartDrainWorld {
 		}
 	}
 
-	return traceStartDrainWorld{cfg: cfg, store: store, startBead: startBead, drainBead: drainBead, sp: sp, tracer: tracer, armNow: armNow}
+	return traceStartDrainWorld{cityDir: cityDir, cfg: cfg, store: store, startBead: startBead, drainBead: drainBead, sp: sp, tracer: tracer, armNow: armNow}
 }
 
 func runTraceStartDrainOps(t *testing.T, world traceStartDrainWorld) *sessionReconcilerTraceCycle {
@@ -440,11 +440,11 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 	if err := cycle.End(TraceCompletionCompleted, traceRecordPayload{"phase": "start-drain"}); err != nil {
 		t.Fatalf("cycle.End: %v", err)
 	}
-	if err := tracer.Close(); err != nil {
+	if err := world.tracer.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	records, err := ReadTraceRecords(traceCityRuntimeDir(cityDir), TraceFilter{TraceID: cycle.traceID})
+	records, err := ReadTraceRecords(traceCityRuntimeDir(world.cityDir), TraceFilter{TraceID: cycle.traceID})
 	if err != nil {
 		t.Fatalf("ReadTraceRecords: %v", err)
 	}

@@ -50,6 +50,12 @@ func templateSkillsBuildParams(cityPath string, cat materialize.CityCatalog, ses
 	}
 }
 
+func scopedTemplateAgent(name, scope, provider, workDir string) *config.Agent {
+	agent := &config.Agent{Name: name, Provider: provider, WorkDir: workDir}
+	agent.Scope = scope
+	return agent
+}
+
 var templateSkillsIntegrationCases = []struct {
 	name               string
 	sessionProvider    string
@@ -60,19 +66,14 @@ var templateSkillsIntegrationCases = []struct {
 	{
 		name:               "tmux + workdir == scope root",
 		sessionProvider:    "tmux",
-		agent:              &config.Agent{Name: "mayor", Scope: "city", Provider: "claude"},
+		agent:              scopedTemplateAgent("mayor", "city", "claude", ""),
 		wantSkillsKey:      true,
 		wantMaterializeCmd: false,
 	},
 	{
-		name:            "tmux + workdir != scope root",
-		sessionProvider: "tmux",
-		agent: &config.Agent{
-			Name:     "polecat",
-			Scope:    "city",
-			Provider: "claude",
-			WorkDir:  ".gc/worktrees/polecat-1",
-		},
+		name:               "tmux + workdir != scope root",
+		sessionProvider:    "tmux",
+		agent:              scopedTemplateAgent("polecat", "city", "claude", ".gc/worktrees/polecat-1"),
 		wantSkillsKey:      true,
 		wantMaterializeCmd: true,
 	},
@@ -80,7 +81,7 @@ var templateSkillsIntegrationCases = []struct {
 		name:            "acp session ineligible",
 		sessionProvider: "tmux",
 		agent: func() *config.Agent {
-			a := &config.Agent{Name: "witness", Scope: "city", Provider: "claude"}
+			a := scopedTemplateAgent("witness", "city", "claude", "")
 			a.Session = "acp"
 			return a
 		}(),
@@ -90,7 +91,7 @@ var templateSkillsIntegrationCases = []struct {
 	{
 		name:               "k8s city session ineligible",
 		sessionProvider:    "k8s",
-		agent:              &config.Agent{Name: "pod-worker", Scope: "city", Provider: "claude"},
+		agent:              scopedTemplateAgent("pod-worker", "city", "claude", ""),
 		wantSkillsKey:      false,
 		wantMaterializeCmd: false,
 	},
@@ -160,12 +161,7 @@ func TestResolveTemplateSharedCatalogSnapshotFlowsThroughFile(t *testing.T) {
 		rigs:   []config.Rig{},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:     "polecat",
-		Scope:    "city",
-		Provider: "claude",
-		WorkDir:  ".gc/worktrees/polecat-1",
-	}
+	agent := scopedTemplateAgent("polecat", "city", "claude", ".gc/worktrees/polecat-1")
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -239,12 +235,7 @@ func TestResolveTemplateSharedCatalogSnapshotKeepsConfigHashStableAcrossCacheTra
 			stderr: io.Discard,
 		}
 	}
-	agent := &config.Agent{
-		Name:     "polecat",
-		Scope:    "city",
-		Provider: "claude",
-		WorkDir:  ".gc/worktrees/polecat-1",
-	}
+	agent := scopedTemplateAgent("polecat", "city", "claude", ".gc/worktrees/polecat-1")
 
 	tpFresh, err := resolveTemplate(makeParams(false), agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -292,12 +283,7 @@ func TestResolveTemplateSharedCatalogSnapshotEnvIsAbsent(t *testing.T) {
 		rigs:   []config.Rig{},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:     "polecat",
-		Scope:    "city",
-		Provider: "claude",
-		WorkDir:  ".gc/worktrees/polecat-1",
-	}
+	agent := scopedTemplateAgent("polecat", "city", "claude", ".gc/worktrees/polecat-1")
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -352,13 +338,8 @@ func TestResolveTemplateRemovesStaleSharedCatalogSnapshotFileWhenCatalogUnavaila
 			stderr: io.Discard,
 		}
 	}
-	agent := &config.Agent{
-		Name:      "polecat",
-		Scope:     "city",
-		Provider:  "claude",
-		WorkDir:   ".gc/worktrees/polecat-1",
-		SkillsDir: agentSkillsDir,
-	}
+	agent := scopedTemplateAgent("polecat", "city", "claude", ".gc/worktrees/polecat-1")
+	agent.SkillsDir = agentSkillsDir
 
 	tp, err := resolveTemplate(makeParams(&sharedCat), agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -428,7 +409,7 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 	}
 
 	t.Run("default inject", func(t *testing.T) {
-		a := &config.Agent{Name: "mayor", Scope: "city", Provider: "claude"}
+		a := scopedTemplateAgent("mayor", "city", "claude", "")
 		tp, err := resolveTemplate(buildParams(), a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -445,7 +426,7 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 
 	t.Run("opt out", func(t *testing.T) {
 		no := false
-		a := &config.Agent{Name: "quiet", Scope: "city", Provider: "claude"}
+		a := scopedTemplateAgent("quiet", "city", "claude", "")
 		a.InjectAssignedSkills = &no
 		tp, err := resolveTemplate(buildParams(), a, a.QualifiedName(), nil)
 		if err != nil {
@@ -460,7 +441,7 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 		// provider=copilot has no vendor sink → no appendix
 		params := buildParams()
 		params.providers["copilot"] = config.ProviderSpec{Command: "echo", PromptMode: "none"}
-		a := &config.Agent{Name: "sinkless", Scope: "city", Provider: "copilot"}
+		a := scopedTemplateAgent("sinkless", "city", "copilot", "")
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -469,7 +450,6 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 			t.Errorf("sinkless agent got the appendix:\n%s", tp.Prompt)
 		}
 	})
-
 }
 
 func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
@@ -481,7 +461,7 @@ func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
 	t.Run("k8s city session skipped", func(t *testing.T) {
 		params := buildParams()
 		params.sessionProvider = "k8s"
-		a := &config.Agent{Name: "pod-worker", Scope: "city", Provider: "claude"}
+		a := scopedTemplateAgent("pod-worker", "city", "claude", "")
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -497,7 +477,7 @@ func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
 		// reject it.
 		params := buildParams()
 		params.providers["claude"] = config.ProviderSpec{Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)}
-		a := &config.Agent{Name: "witness", Scope: "city", Provider: "claude"}
+		a := scopedTemplateAgent("witness", "city", "claude", "")
 		a.Session = "acp"
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
@@ -516,12 +496,7 @@ func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
 		// agent's workdir sink stays empty. No appendix.
 		params := buildParams()
 		params.sessionProvider = "subprocess"
-		a := &config.Agent{
-			Name:     "sub",
-			Scope:    "city",
-			Provider: "claude",
-			WorkDir:  ".gc/worktrees/sub-1",
-		}
+		a := scopedTemplateAgent("sub", "city", "claude", ".gc/worktrees/sub-1")
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -536,7 +511,7 @@ func TestResolveTemplateSkillsAppendixRuntimeGates(t *testing.T) {
 		// stage 1 delivers directly to the workdir-equivalent sink.
 		params := buildParams()
 		params.sessionProvider = "subprocess"
-		a := &config.Agent{Name: "sub", Scope: "city", Provider: "claude"}
+		a := scopedTemplateAgent("sub", "city", "claude", "")
 		tp, err := resolveTemplate(params, a, a.QualifiedName(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -595,13 +570,8 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 	// Namepool-themed instance: template is "rig/polecat" (PoolName),
 	// concrete instance name is "furiosa", Dir="rig".
 	// WorkDir != scope root so stage-2 PreStart injection fires.
-	instance := &config.Agent{
-		Name:     "furiosa",
-		Dir:      "rig",
-		Scope:    "rig",
-		Provider: "claude",
-		WorkDir:  ".gc/worktrees/rig/polecats/furiosa",
-	}
+	instance := scopedTemplateAgent("furiosa", "rig", "claude", ".gc/worktrees/rig/polecats/furiosa")
+	instance.Dir = "rig"
 	instance.PoolName = "rig/polecat"
 
 	params := &agentBuildParams{
@@ -649,12 +619,7 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 	// Non-pool singleton: cfgAgent.PoolName is empty, so the cmd carries
 	// the agent's own qualified name. Guards against over-correction
 	// where templateNameFor's fallback breaks non-pool cases.
-	singleton := &config.Agent{
-		Name:     "mayor",
-		Scope:    "city",
-		Provider: "claude",
-		WorkDir:  ".gc/agents/mayor",
-	}
+	singleton := scopedTemplateAgent("mayor", "city", "claude", ".gc/agents/mayor")
 	tp2, err := resolveTemplate(params, singleton, singleton.QualifiedName(), nil)
 	if err != nil {
 		t.Fatalf("resolveTemplate singleton: %v", err)

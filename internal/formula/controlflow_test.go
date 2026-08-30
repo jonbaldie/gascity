@@ -114,12 +114,14 @@ func TestApplyLoopsPreservesBodyStepFields(t *testing.T) {
 				Body: []*Step{
 					{
 						ID:    "check",
-						Title: "Check", stepAdvanced: stepAdvanced{DescriptionFile: "docs/check.md",
-							Notes: "operator note",
+						Title: "Check", stepAdvanced: stepAdvanced{
+							DescriptionFile: "docs/check.md",
+							Notes:           "operator note",
 							Metadata: map[string]string{
 								"gc.step_timeout": "10m",
 								"custom":          "value",
-							}},
+							},
+						},
 					},
 				},
 			}},

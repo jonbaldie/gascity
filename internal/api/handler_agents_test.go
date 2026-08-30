@@ -182,12 +182,13 @@ func TestDiscoverUnlimitedPoolFailsClosedOnPartialListResults(t *testing.T) {
 func TestAgentListUnlimitedImportedPoolDiscovery(t *testing.T) {
 	state := newFakeState(t)
 	state.cfg.Agents = []config.Agent{
-		{
+		configuredAgent(config.Agent{
 			Name:              "polecat",
 			Dir:               "myrig",
-			BindingName:       "gs",
 			MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(-1),
-		},
+		}, func(agent *config.Agent) {
+			agent.BindingName = "gs"
+		}),
 	}
 	state.sp.Start(context.Background(), "myrig--gs__polecat-1", runtime.Config{}) //nolint:errcheck
 	state.sp.Start(context.Background(), "myrig--gs__polecat-2", runtime.Config{}) //nolint:errcheck
@@ -693,9 +694,11 @@ func TestAgentStateEnum(t *testing.T) {
 		{
 			name: "suspended",
 			setup: func(s *fakeState) {
-				s.cfg.Agents = []config.Agent{
-					{Name: "worker", Dir: "myrig", Suspended: true, MaxActiveSessions: intPtr(1)},
-				}
+				s.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
+					Name: "worker", Dir: "myrig", MaxActiveSessions: intPtr(1),
+				}, func(agent *config.Agent) {
+					agent.Suspended = true
+				})}
 			},
 			wantState: "suspended",
 		},

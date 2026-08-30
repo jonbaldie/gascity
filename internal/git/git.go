@@ -17,12 +17,14 @@ type Worktree struct {
 	Branch string
 }
 
-type repositoryOps struct{ *Git }
-type branchOps struct{ *Git }
-type worktreeOps struct{ *Git }
-type safetyOps struct{ *Git }
-type remoteOps struct{ *Git }
-type statusOps struct{ *Git }
+type (
+	repositoryOps struct{ *Git }
+	branchOps     struct{ *Git }
+	worktreeOps   struct{ *Git }
+	safetyOps     struct{ *Git }
+	remoteOps     struct{ *Git }
+	statusOps     struct{ *Git }
+)
 
 // Git wraps git operations scoped to a working directory.
 type Git struct {

@@ -36,7 +36,7 @@ func TestIsStage2EligibleSession(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			agent := &config.Agent{Session: c.agentSession}
+			agent := agentFixturePtr(config.Agent{}, agentFixtureOptions{session: c.agentSession})
 			got := isStage2EligibleSession(c.cityProvider, agent)
 			if got != c.wantEligible {
 				t.Fatalf("isStage2EligibleSession(%q, %q) = %v, want %v",
@@ -57,11 +57,11 @@ func TestAgentScopeRoot(t *testing.T) {
 		agent config.Agent
 		want  string
 	}{
-		{"city-scoped returns cityPath", config.Agent{Scope: "city"}, "/city"},
-		{"rig-scoped returns rig path", config.Agent{Scope: "rig", Dir: "fe"}, "/rigs/fe"},
+		{"city-scoped returns cityPath", agentFixture(config.Agent{}, agentFixtureOptions{scope: "city"}), "/city"},
+		{"rig-scoped returns rig path", agentFixture(config.Agent{Dir: "fe"}, agentFixtureOptions{scope: "rig"}), "/rigs/fe"},
 		{"empty scope defaults to rig", config.Agent{Dir: "be"}, "/rigs/be"},
-		{"unknown rig falls back to cityPath", config.Agent{Scope: "rig", Dir: "unknown"}, "/city"},
-		{"empty dir rig-scope falls back", config.Agent{Scope: "rig"}, "/city"},
+		{"unknown rig falls back to cityPath", agentFixture(config.Agent{Dir: "unknown"}, agentFixtureOptions{scope: "rig"}), "/city"},
+		{"empty dir rig-scope falls back", agentFixture(config.Agent{}, agentFixtureOptions{scope: "rig"}), "/city"},
 	}
 	for _, c := range cases {
 		c := c
@@ -88,8 +88,8 @@ func TestAgentRigScopeName(t *testing.T) {
 		want  string
 	}{
 		{name: "nil agent", agent: nil, want: ""},
-		{name: "city-scoped matching dir stays city", agent: &config.Agent{Scope: "city", Dir: "fe"}, want: ""},
-		{name: "rig-scoped matching dir uses rig", agent: &config.Agent{Scope: "rig", Dir: "fe"}, want: "fe"},
+		{name: "city-scoped matching dir stays city", agent: agentFixturePtr(config.Agent{Dir: "fe"}, agentFixtureOptions{scope: "city"}), want: ""},
+		{name: "rig-scoped matching dir uses rig", agent: agentFixturePtr(config.Agent{Dir: "fe"}, agentFixtureOptions{scope: "rig"}), want: "fe"},
 		{name: "empty scope matching dir defaults to rig", agent: &config.Agent{Dir: "be"}, want: "be"},
 		{name: "plain dir not a rig", agent: &config.Agent{Dir: "workdir"}, want: ""},
 	}
@@ -141,7 +141,7 @@ func TestEffectiveSkillsForAgentFourBranches(t *testing.T) {
 		t.Parallel()
 		agentDir := filepath.Join(tmp, "agents", "mayor", "skills")
 		mustCreateSkill(t, filepath.Join(agentDir, "private"))
-		a := &config.Agent{Provider: "codex", SkillsDir: agentDir}
+		a := agentFixturePtr(config.Agent{Provider: "codex"}, agentFixtureOptions{skillsDir: agentDir})
 		desired := effectiveSkillsForAgent(&shared, a, "", nil, nil)
 		names := namesOf(desired)
 		if !reflect.DeepEqual(names, []string{"plan", "private"}) {
@@ -154,7 +154,7 @@ func TestEffectiveSkillsForAgentFourBranches(t *testing.T) {
 		t.Parallel()
 		agentDir := filepath.Join(tmp, "agents", "solo", "skills")
 		mustCreateSkill(t, filepath.Join(agentDir, "only"))
-		a := &config.Agent{Provider: "gemini", SkillsDir: agentDir}
+		a := agentFixturePtr(config.Agent{Provider: "gemini"}, agentFixtureOptions{skillsDir: agentDir})
 		desired := effectiveSkillsForAgent(nil, a, "", nil, nil)
 		if len(desired) != 1 || desired[0].Name != "only" {
 			t.Fatalf("desired = %+v", desired)
@@ -183,7 +183,6 @@ func TestEffectiveSkillsForAgentFourBranches(t *testing.T) {
 			t.Fatalf("desired = %+v (workspace-provider fallback broken)", desired)
 		}
 	})
-
 }
 
 func TestEffectiveSkillsForAgentLogsCatalogLoadError(t *testing.T) {
@@ -203,7 +202,7 @@ func TestEffectiveSkillsForAgentLogsCatalogLoadError(t *testing.T) {
 	if _, err := os.ReadDir(unreadable); err == nil {
 		t.Skip("environment ignores chmod 000 (likely running as root)")
 	}
-	a := &config.Agent{Name: "mayor", Provider: "claude", SkillsDir: unreadable}
+	a := agentFixturePtr(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{skillsDir: unreadable})
 	var buf strings.Builder
 	_ = effectiveSkillsForAgent(&shared, a, "", nil, &buf)
 	if !strings.Contains(buf.String(), "LoadAgentCatalog") {
@@ -245,7 +244,7 @@ func TestSharedSkillCatalogForAgentDoesNotFallBackWhenRigCatalogFails(t *testing
 	if params.skillCatalog == nil {
 		t.Fatal("city skill catalog should still load")
 	}
-	if got := params.sharedSkillCatalogSnapshotForAgent(&config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}); got != nil {
+	if got := params.sharedSkillCatalogSnapshotForAgent(agentFixturePtr(config.Agent{Name: "rig-agent", Dir: "fe"}, agentFixtureOptions{scope: "rig"})); got != nil {
 		t.Fatalf("sharedSkillCatalogSnapshotForAgent() = %+v, want nil when rig catalog load fails", got)
 	}
 	if !strings.Contains(stderr.String(), `LoadCityCatalog rig "fe"`) {
@@ -276,7 +275,7 @@ func TestSharedSkillCatalogForAgentUsesCachedRigCatalogAfterFailure(t *testing.T
 		}
 		return cfg
 	}()
-	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
+	agent := agentFixturePtr(config.Agent{Name: "rig-agent", Dir: "fe"}, agentFixtureOptions{scope: "rig"})
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
 	if got := params.sharedSkillCatalogSnapshotForAgent(agent); got == nil || len(got.Entries) == 0 {
@@ -313,7 +312,7 @@ func TestNewAgentBuildParams_EmptyRigCatalogClearsLastGoodCatalog(t *testing.T) 
 		}
 		return cfg
 	}()
-	agent := &config.Agent{Name: "rig-agent", Scope: "rig", Dir: "fe"}
+	agent := agentFixturePtr(config.Agent{Name: "rig-agent", Dir: "fe"}, agentFixtureOptions{scope: "rig"})
 
 	params := newAgentBuildParams("test-city", cityPath, cfg, nil, time.Now(), nil, nil)
 	if got := params.sharedSkillCatalogSnapshotForAgent(agent); got == nil || len(got.Entries) == 0 {
@@ -406,7 +405,7 @@ func TestEffectiveInjectAssignedSkills(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			agent := &config.Agent{InjectAssignedSkills: c.ptr}
+			agent := agentFixturePtr(config.Agent{}, agentFixtureOptions{injectAssignedSkills: c.ptr})
 			if got := effectiveInjectAssignedSkills(agent); got != c.want {
 				t.Fatalf("got %v, want %v", got, c.want)
 			}
@@ -433,7 +432,7 @@ func TestBuildAssignedSkillsPromptFragmentPartitions(t *testing.T) {
 			{Name: "planning", Source: "/b", Origin: "agent", Description: "Mayor's planning override"},
 		},
 	}
-	a := &config.Agent{Name: "mayor", Scope: "city"}
+	a := agentFixturePtr(config.Agent{Name: "mayor"}, agentFixtureOptions{scope: "city"})
 	got := buildAssignedSkillsPromptFragment(a, city, agentCat)
 
 	mustContain := []string{

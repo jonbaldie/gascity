@@ -238,7 +238,6 @@ func unboundRigNames(rigs []config.Rig, boundBySite map[string]struct{}) []strin
 }
 
 func rigPathMigrationResult(legacy, orphan, unbound []string) *doctor.CheckResult {
-
 	var messages []string
 	var hints []string
 	var details []string

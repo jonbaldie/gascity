@@ -59,9 +59,9 @@ func controllerStateFieldAnchor(cs *controllerState) {
 	if cs == nil {
 		return
 	}
-	_ = cs.controllerStateCore
-	_ = cs.controllerStateControl
-	_ = cs.mu
+	_ = &cs.controllerStateCore
+	_ = &cs.controllerStateControl
+	_ = &cs.mu
 	_ = cs.cfg
 	_ = cs.sp
 	_ = cs.cacheCtx
@@ -80,6 +80,6 @@ func controllerStateFieldAnchor(cs *controllerState) {
 	_ = cs.services
 	_ = cs.extmsgSvc
 	_ = cs.adapterReg
-	_ = cs.updateMu
-	_ = cs.configMutationPending
+	_ = &cs.updateMu
+	_ = &cs.configMutationPending
 }

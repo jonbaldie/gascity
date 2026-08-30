@@ -692,20 +692,14 @@ schema = 2
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rigAgent := config.Agent{
-		Dir:            "myrig",
-		Name:           "worker",
-		PromptTemplate: filepath.Join(dir, "agents", "worker", "prompt.template.md"),
-	}
+	rigAgent := config.Agent{Dir: "myrig", Name: "worker"}
+	rigAgent.PromptTemplate = filepath.Join(dir, "agents", "worker", "prompt.template.md")
 	if configedit.LocalDiscoveredAgent(fsys.OSFS{}, dir, rigAgent) {
 		t.Fatal("rig-scoped agent must not be classified as local-discovered even when prompt_template points at the city's agents/<name>/ tree")
 	}
 
-	cityAgent := config.Agent{
-		Dir:            "",
-		Name:           "worker",
-		PromptTemplate: filepath.Join(dir, "agents", "worker", "prompt.template.md"),
-	}
+	cityAgent := config.Agent{Name: "worker"}
+	cityAgent.PromptTemplate = filepath.Join(dir, "agents", "worker", "prompt.template.md")
 	if !configedit.LocalDiscoveredAgent(fsys.OSFS{}, dir, cityAgent) {
 		t.Fatal("city-scoped scaffolded agent should be classified as local-discovered")
 	}
@@ -1127,7 +1121,7 @@ func TestCreateProvider_BaseOnlyNoCommand(t *testing.T) {
 	ed := configedit.NewEditor(fsys.OSFS{}, path)
 
 	base := "builtin:codex"
-	spec := config.ProviderSpec{Base: &base}
+	spec := config.ProviderSpec{ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &base}}
 	if err := ed.CreateProvider("codex-max", spec); err != nil {
 		t.Fatalf("CreateProvider with base and no command: %v", err)
 	}

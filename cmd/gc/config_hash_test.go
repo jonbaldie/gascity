@@ -38,8 +38,8 @@ func TestConfigHash_Behavioral(t *testing.T) {
 		WorkDir:      "/work",
 		SessionName:  "s1",
 		TemplateName: "worker",
-		RigName:      "my-rig",
 	}
+	base.RigName = "my-rig"
 	baseHash := canonicalConfigHash(base, nil)
 
 	// Changing non-behavioral fields should NOT change hash.

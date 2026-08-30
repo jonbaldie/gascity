@@ -473,11 +473,10 @@ func TestResolveSessionIDMaterializingNamed_BareNameResolvesV2BoundNamedSession(
 	cityPath := t.TempDir()
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:         "mayor",
-			BindingName:  "gastown",
 			StartCommand: "true",
-		}},
+		}, agentFixtureOptions{bindingName: "gastown"})},
 		NamedSessions: []config.NamedSession{{
 			Template:    "mayor",
 			BindingName: "gastown",
@@ -523,11 +522,10 @@ func TestResolveSessionIDMaterializingNamed_FullyQualifiedStillResolvesV2BoundNa
 	cityPath := t.TempDir()
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Agents: []config.Agent{{
+		Agents: []config.Agent{agentFixture(config.Agent{
 			Name:         "mayor",
-			BindingName:  "gastown",
 			StartCommand: "true",
-		}},
+		}, agentFixtureOptions{bindingName: "gastown"})},
 		NamedSessions: []config.NamedSession{{
 			Template:    "mayor",
 			BindingName: "gastown",

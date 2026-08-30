@@ -752,7 +752,6 @@ func newSessionBeadSyncState(req sessionBeadSyncRequest, existing []beads.Bead) 
 }
 
 func repairEmptySessionBeadTypes(state *sessionBeadSyncState) {
-
 	// Repair session beads with empty types. The gc:session label (used by
 	// ListByLabel) is authoritative — if a bead has the label, it's a
 	// session bead. Empty types can occur after bd schema migrations or
@@ -1339,6 +1338,7 @@ func syncDesiredSessionBeads(state *sessionBeadSyncState) {
 		syncDesiredSessionBead(state, sessionName, params)
 	}
 }
+
 func closeUndesiredSessionBeads(state *sessionBeadSyncState) {
 	if state.skipClose {
 		return

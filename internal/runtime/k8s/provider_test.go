@@ -15,6 +15,11 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
+func configuredRuntime(base runtime.Config, configure func(*runtime.Config)) runtime.Config {
+	configure(&base)
+	return base
+}
+
 func TestProviderImplementsInterface(_ *testing.T) {
 	// Compile-time check is in provider.go, but verify at test time too.
 	var _ runtime.Provider = (*Provider)(nil)
@@ -1103,12 +1108,16 @@ func TestNeedsStaging(t *testing.T) {
 		},
 		{
 			name: "overlay dir",
-			cfg:  runtime.Config{OverlayDir: "/some/overlay"},
+			cfg: configuredRuntime(runtime.Config{}, func(cfg *runtime.Config) {
+				cfg.OverlayDir = "/some/overlay"
+			}),
 			want: true,
 		},
 		{
 			name: "copy files",
-			cfg:  runtime.Config{CopyFiles: []runtime.CopyEntry{{Src: "/a"}}},
+			cfg: configuredRuntime(runtime.Config{}, func(cfg *runtime.Config) {
+				cfg.CopyFiles = []runtime.CopyEntry{{Src: "/a"}}
+			}),
 			want: true,
 		},
 		{
@@ -1145,8 +1154,8 @@ func TestBuildPodPrebaked(t *testing.T) {
 			"GC_AGENT": "demo-rig/polecat",
 			"GC_CITY":  "/city",
 		},
-		OverlayDir: "/some/overlay", // would normally trigger staging
 	}
+	cfg.OverlayDir = "/some/overlay" // would normally trigger staging
 
 	pod, err := buildPod("gc-bright-demo-rig-polecat", cfg, p)
 	if err != nil {
@@ -1478,8 +1487,8 @@ func TestStartSkipsStagingWhenPrebaked(t *testing.T) {
 			"GC_AGENT": "rig/polecat",
 			"GC_CITY":  "/city",
 		},
-		OverlayDir: "/some/overlay",
 	}
+	cfg.OverlayDir = "/some/overlay"
 	err := p.Start(context.Background(), "gc-test-agent", cfg)
 	if err != nil {
 		t.Fatalf("Start prebaked: %v", err)
@@ -1609,8 +1618,8 @@ func TestStartSendsNudge(t *testing.T) {
 			"GC_AGENT": "deacon",
 			"GC_CITY":  "/workspace",
 		},
-		Nudge: "Run 'gc prime' to check patrol status.",
 	}
+	cfg.Nudge = "Run 'gc prime' to check patrol status."
 	err := p.Start(context.Background(), "gc-test-agent", cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)

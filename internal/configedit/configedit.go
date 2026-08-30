@@ -66,13 +66,15 @@ const (
 	OriginNotFound
 )
 
-type editorEditOps struct{ *Editor }
-type editorLifecycleOps struct{ *Editor }
-type editorAgentOps struct{ *Editor }
-type editorRigOps struct{ *Editor }
-type editorProviderOps struct{ *Editor }
-type editorPatchOps struct{ *Editor }
-type editorOrderOps struct{ *Editor }
+type (
+	editorEditOps      struct{ *Editor }
+	editorLifecycleOps struct{ *Editor }
+	editorAgentOps     struct{ *Editor }
+	editorRigOps       struct{ *Editor }
+	editorProviderOps  struct{ *Editor }
+	editorPatchOps     struct{ *Editor }
+	editorOrderOps     struct{ *Editor }
+)
 
 // Editor provides serialized, atomic mutations of a city.toml file.
 // It is safe for concurrent use from multiple goroutines.

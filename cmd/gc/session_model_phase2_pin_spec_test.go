@@ -13,6 +13,8 @@ import (
 	"github.com/gastownhall/gascity/internal/session"
 )
 
+var phase2PinNow = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
 // Phase 2 spec coverage from engdocs/design/session-model-unification.md:
 // - explicit pin/unpin command surface
 // - pin_awake as a durable wake reason
@@ -265,9 +267,9 @@ func TestPhase2ComputeAwakeSet_PinnedSessionWakesAndSuppressesIdleSleep(t *testi
 			Template:    "worker",
 			State:       "active",
 			Pinned:      true,
-			IdleSince:   now.Add(-10 * time.Minute),
+			IdleSince:   phase2PinNow.Add(-10 * time.Minute),
 		}},
-		Now: now,
+		Now: phase2PinNow,
 	})
 
 	assertAwake(t, result, "test-city--worker")
@@ -322,7 +324,7 @@ func TestPhase2ComputeAwakeSet_PinRespectsHardBlockers(t *testing.T) {
 			agents: []AwakeAgent{{QualifiedName: "worker"}},
 			bead: AwakeSessionBead{
 				State:     "asleep",
-				HeldUntil: now.Add(time.Hour),
+				HeldUntil: phase2PinNow.Add(time.Hour),
 			},
 		},
 		{
@@ -330,7 +332,7 @@ func TestPhase2ComputeAwakeSet_PinRespectsHardBlockers(t *testing.T) {
 			agents: []AwakeAgent{{QualifiedName: "worker"}},
 			bead: AwakeSessionBead{
 				State:            "asleep",
-				QuarantinedUntil: now.Add(time.Hour),
+				QuarantinedUntil: phase2PinNow.Add(time.Hour),
 			},
 		},
 		{
@@ -354,7 +356,7 @@ func TestPhase2ComputeAwakeSet_PinRespectsHardBlockers(t *testing.T) {
 			result := ComputeAwakeSet(AwakeInput{
 				Agents:       tt.agents,
 				SessionBeads: []AwakeSessionBead{bead},
-				Now:          now,
+				Now:          phase2PinNow,
 			})
 
 			assertAsleep(t, result, "test-city--worker")

@@ -186,7 +186,7 @@ func TestCitySuspendedEnvOverride(t *testing.T) {
 func TestAgentEffectivelySuspendedDirect(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test"},
-		Agents:    []config.Agent{{Name: "worker", Suspended: true}},
+		Agents:    []config.Agent{agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{suspended: true})},
 	}
 	if !isAgentEffectivelySuspended(cfg, &cfg.Agents[0]) {
 		t.Error("agent with Suspended=true should be effectively suspended")
@@ -230,9 +230,9 @@ func TestSuspendInheritance(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test", Suspended: true},
 		Agents: []config.Agent{
-			{Name: "mayor", MaxActiveSessions: intPtr(1)}, // city-scoped
-			{Name: "polecat", Dir: "myrig"},               // rig-scoped
-			{Name: "builder", Suspended: true},            // individually suspended too
+			{Name: "mayor", MaxActiveSessions: intPtr(1)},                                     // city-scoped
+			{Name: "polecat", Dir: "myrig"},                                                   // rig-scoped
+			agentFixture(config.Agent{Name: "builder"}, agentFixtureOptions{suspended: true}), // individually suspended too
 		},
 		Rigs: []config.Rig{
 			{Name: "myrig", Path: "/tmp/myrig"},

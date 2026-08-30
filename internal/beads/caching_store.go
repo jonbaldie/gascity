@@ -52,13 +52,15 @@ type CachingStore struct {
 	cacheHookState
 }
 
-var _ = (*CachingStore).noteMutationLocked
-var _ = func(c *CachingStore) bool { return c.reconciling.Load() }
-var _ = func(c *CachingStore) {
-	_ = c.cacheIndexState
-	_ = c.cacheHealthState
-	_ = c.cacheHookState
-}
+var (
+	_ = (*CachingStore).noteMutationLocked
+	_ = func(c *CachingStore) bool { return c.reconciling.Load() }
+	_ = func(c *CachingStore) {
+		_ = c.cacheIndexState
+		_ = &c.cacheHealthState
+		_ = c.cacheHookState
+	}
+)
 
 type cacheState int
 

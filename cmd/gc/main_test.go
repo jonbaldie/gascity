@@ -3755,8 +3755,8 @@ func TestDoStop_UsesDependencyAwareOrdering(t *testing.T) {
 	}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"api"}},
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"api"}}),
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -5544,7 +5544,7 @@ func TestDoAgentResume(t *testing.T) {
 		Workspace: config.Workspace{Name: "bright-lights"},
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
-			{Name: "builder", Suspended: true, MaxActiveSessions: intPtr(1)},
+			agentFixture(config.Agent{Name: "builder", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{suspended: true}),
 		},
 	}
 	data, err := cfg.Marshal()

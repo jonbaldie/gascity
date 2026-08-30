@@ -12,7 +12,7 @@ func TestHandleAgentCreate(t *testing.T) {
 	fs := newFakeMutatorState(t)
 	h := newTestCityHandler(t, fs)
 
-	body := `{"name":"coder","provider":"claude"}`
+	body := `{"name":"coder","provider":"claude","scope":"rig"}`
 	req := newPostRequest(cityURL(fs, "/agents"), strings.NewReader(body))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -25,6 +25,9 @@ func TestHandleAgentCreate(t *testing.T) {
 	found := false
 	for _, a := range fs.cfg.Agents {
 		if a.Name == "coder" && a.Provider == "claude" {
+			if a.Scope != "rig" {
+				t.Errorf("scope = %q, want %q", a.Scope, "rig")
+			}
 			found = true
 		}
 	}

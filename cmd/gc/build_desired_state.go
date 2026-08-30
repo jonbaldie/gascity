@@ -912,7 +912,6 @@ func ensureDependencyOnlyTemplateWithoutStore(bp *agentBuildParams, cfgAgent *co
 }
 
 func ensureDependencyOnlyTemplateWithStore(bp *agentBuildParams, cfgAgent *config.Agent, desired map[string]TemplateParams, stderr io.Writer) {
-
 	// Bead selection keys off the configured base template, not the pool-
 	// instance form, because normalizedSessionTemplate reads the bead's
 	// "template" metadata which is always the base.

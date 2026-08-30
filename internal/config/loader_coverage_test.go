@@ -329,6 +329,16 @@ suspended = true
 // --- Tier B: end-to-end full pipeline characterization ---
 
 func TestLoadWithIncludes_FullPipeline(t *testing.T) {
+	cityDir := writeFullPipelineFixtures(t)
+	cfg, prov, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
+	if err != nil {
+		t.Fatalf("LoadWithIncludes: %v", err)
+	}
+	assertFullPipelineResult(t, cfg, prov)
+}
+
+func writeFullPipelineFixtures(t *testing.T) string {
+	t.Helper()
 	// This test exercises the entire V1 composition pipeline end-to-end:
 	// root → fragment → city packs → patches → rig packs → overrides →
 	// pack globals → implicit agents → defaults → formula layers.
@@ -410,11 +420,11 @@ formula = "demo"
 		t.Fatal(err)
 	}
 
-	cfg, prov, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
-	if err != nil {
-		t.Fatalf("LoadWithIncludes: %v", err)
-	}
+	return cityDir
+}
 
+func assertFullPipelineResult(t *testing.T, cfg *City, prov *Provenance) {
+	t.Helper()
 	// 1. Fragment merged: named session should be present.
 	if len(cfg.NamedSessions) != 1 {
 		t.Fatalf("len(NamedSessions) = %d, want 1", len(cfg.NamedSessions))
@@ -507,7 +517,7 @@ formula = "demo"
 	}
 }
 
-// --- Tier B: install_agent_hooks REPLACES (not appends) ---
+// --- Tier B: install_agent_hooks REPLACES (not appends) ---}
 
 func TestLoadWithIncludes_InstallAgentHooksReplaces(t *testing.T) {
 	// Per codex audit: install_agent_hooks replaces, not appends.

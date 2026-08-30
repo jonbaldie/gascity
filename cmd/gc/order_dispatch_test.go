@@ -138,7 +138,7 @@ func TestOrderDispatchCooldownDue(t *testing.T) {
 		Interval:     "1m",
 		Formula:      "test-formula",
 		Pool:         "worker",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -186,7 +186,7 @@ func TestOrderDispatchResolvesPackBindingForPool(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "dog", BindingName: "maintenance"},
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 		},
 	}
 
@@ -196,7 +196,7 @@ func TestOrderDispatchResolvesPackBindingForPool(t *testing.T) {
 		Interval:     "5m",
 		Formula:      "test-formula",
 		Pool:         "dog",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 
 	m := &memoryOrderDispatcher{
@@ -225,7 +225,7 @@ func TestOrderDispatchPrefersCityShadowForPool(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "dog"},
-			{Name: "dog", BindingName: "maintenance", SourceDir: "/city/packs/maintenance"},
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance", sourceDir: "/city/packs/maintenance"}),
 		},
 	}
 
@@ -235,7 +235,7 @@ func TestOrderDispatchPrefersCityShadowForPool(t *testing.T) {
 		Interval:     "5m",
 		Formula:      "test-formula",
 		Pool:         "dog",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 
 	m := &memoryOrderDispatcher{
@@ -265,8 +265,8 @@ func TestOrderDispatchRejectsAmbiguousPackPool(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "dog", BindingName: "gastown"},
-			{Name: "dog", BindingName: "maintenance"},
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "gastown"}),
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 		},
 	}
 
@@ -276,7 +276,7 @@ func TestOrderDispatchRejectsAmbiguousPackPool(t *testing.T) {
 		Interval:     "5m",
 		Formula:      "test-formula",
 		Pool:         "dog",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 
 	m := &memoryOrderDispatcher{
@@ -351,8 +351,8 @@ func TestOrderDispatchRejectsAmbiguousEventPoolOncePerEvent(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "dog", BindingName: "gastown"},
-			{Name: "dog", BindingName: "maintenance"},
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "gastown"}),
+			agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 		},
 	}
 
@@ -369,7 +369,7 @@ func TestOrderDispatchRejectsAmbiguousEventPoolOncePerEvent(t *testing.T) {
 		On:           events.BeadClosed,
 		Formula:      "test-formula",
 		Pool:         "dog",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 
 	m := &memoryOrderDispatcher{
@@ -847,7 +847,7 @@ func TestOrderDispatchFormulaCookFailureLabelsTrackingBead(t *testing.T) {
 		Trigger:      "cooldown",
 		Interval:     "2m",
 		Formula:      "missing-formula",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -965,7 +965,7 @@ func TestOrderDispatchFormulaLabelFailureLabelsTrackingBead(t *testing.T) {
 		Trigger:      "cooldown",
 		Interval:     "2m",
 		Formula:      "test-formula",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, selectiveUpdateFailStore{Store: store}, nil)
 	if ad == nil {
@@ -1708,7 +1708,7 @@ func TestOrderDispatchSkipsSuspendedRig(t *testing.T) {
 		Interval:     "1m",
 		Formula:      "test-formula",
 		Rig:          "demo",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -1741,7 +1741,7 @@ func TestOrderDispatchSkipsSuspendedRigQualifiedPool(t *testing.T) {
 		Interval:     "1m",
 		Formula:      "test-formula",
 		Pool:         "demo/polecat",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -1771,7 +1771,7 @@ func TestOrderDispatchAllowsNonSuspendedRig(t *testing.T) {
 		Interval:     "1m",
 		Formula:      "test-formula",
 		Rig:          "demo",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -1802,7 +1802,7 @@ func TestOrderDispatchSkipsCitySuspended(t *testing.T) {
 		Interval:     "1m",
 		Formula:      "test-formula",
 		Pool:         "polecat",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -1897,8 +1897,8 @@ func TestOrderRigSuspendedFallsBackToOrderRigOnPoolResolutionError(t *testing.T)
 			{Name: "frozen", Path: "/tmp/frozen", Suspended: true},
 		},
 		Agents: []config.Agent{
-			{Name: "dog", Dir: "frozen", BindingName: "alpha"},
-			{Name: "dog", Dir: "frozen", BindingName: "beta"},
+			agentFixture(config.Agent{Name: "dog", Dir: "frozen"}, agentFixtureOptions{bindingName: "alpha"}),
+			agentFixture(config.Agent{Name: "dog", Dir: "frozen"}, agentFixtureOptions{bindingName: "beta"}),
 		},
 	}
 	m := &memoryOrderDispatcher{cfg: cfg}
@@ -2295,7 +2295,7 @@ func TestOrderDispatchRigScoped(t *testing.T) {
 		Formula:      "mol-db-health",
 		Pool:         "polecat",
 		Rig:          "demo-repo",
-		FormulaLayer: sharedTestFormulaDir,
+		FormulaLayer: sharedTestFormulaDir.v,
 	}}
 	ad := buildOrderDispatcherFromList(aa, store, nil)
 	if ad == nil {
@@ -2394,30 +2394,30 @@ func TestRigExclusiveLayersNoCityPrefix(t *testing.T) {
 
 func TestQualifyPool(t *testing.T) {
 	cityBindingCfg := &config.City{Agents: []config.Agent{
-		{Name: "dog", BindingName: "maintenance"},
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 	}}
 	cityNoBindingCfg := &config.City{Agents: []config.Agent{
 		{Name: "dog"},
 	}}
 	rigBindingCfg := &config.City{Agents: []config.Agent{
-		{Name: "dog", BindingName: "foo", Dir: "api"},
+		agentFixture(config.Agent{Name: "dog", Dir: "api"}, agentFixtureOptions{bindingName: "foo"}),
 	}}
 	ambiguousCfg := &config.City{Agents: []config.Agent{
-		{Name: "dog", BindingName: "gastown"},
-		{Name: "dog", BindingName: "maintenance"},
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "gastown"}),
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 	}}
 	importedOnlyCollisionCfg := &config.City{Agents: []config.Agent{
-		{Name: "dog", BindingName: "maintenance", SourceDir: "/city/packs/maintenance"},
-		{Name: "dog", BindingName: "gastown", SourceDir: "/city/packs/gastown"},
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance", sourceDir: "/city/packs/maintenance"}),
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "gastown", sourceDir: "/city/packs/gastown"}),
 	}}
 	importedShadowCfg := &config.City{Agents: []config.Agent{
 		{Name: "dog"},
-		{Name: "dog", BindingName: "maintenance", SourceDir: "/city/packs/maintenance"},
-		{Name: "dog", BindingName: "gastown", SourceDir: "/city/packs/gastown"},
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance", sourceDir: "/city/packs/maintenance"}),
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "gastown", sourceDir: "/city/packs/gastown"}),
 	}}
 	dirIsolatedCfg := &config.City{Agents: []config.Agent{
 		// City-level binding agent should NOT match a rig-scoped order.
-		{Name: "dog", BindingName: "maintenance"},
+		agentFixture(config.Agent{Name: "dog"}, agentFixtureOptions{bindingName: "maintenance"}),
 	}}
 
 	tests := []struct {
@@ -2501,7 +2501,7 @@ trigger = "cooldown"
 interval = "1m"
 pool = "worker"
 `)
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "test-formula.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "test-formula.formula.toml"))
 	if err != nil {
 		t.Fatalf("ReadFile(test-formula): %v", err)
 	}
@@ -2553,7 +2553,7 @@ trigger = "cooldown"
 interval = "1m"
 pool = "worker"
 `)
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "test-formula.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "test-formula.formula.toml"))
 	if err != nil {
 		t.Fatalf("ReadFile(test-formula): %v", err)
 	}
@@ -2632,7 +2632,7 @@ trigger = "cooldown"
 interval = "24h"
 pool = "worker"
 `)
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "test-formula.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "test-formula.formula.toml"))
 	if err != nil {
 		t.Fatalf("ReadFile(test-formula): %v", err)
 	}
@@ -2705,7 +2705,7 @@ func TestOrderDispatchSkipsRigOrderWhenLegacyCityFallbackUnavailable(t *testing.
 			Interval:     "1m",
 			Formula:      "test-formula",
 			Pool:         "worker",
-			FormulaLayer: sharedTestFormulaDir,
+			FormulaLayer: sharedTestFormulaDir.v,
 		}},
 		storeFn: func(target execStoreTarget) (beads.Store, error) {
 			if target.ScopeKind == "city" {
@@ -2886,7 +2886,7 @@ func TestOrderDispatchSkipsRigCooldownWhenLegacyLastRunReadFails(t *testing.T) {
 			Interval:     "1m",
 			Formula:      "test-formula",
 			Pool:         "worker",
-			FormulaLayer: sharedTestFormulaDir,
+			FormulaLayer: sharedTestFormulaDir.v,
 		}},
 		storeFn: func(target execStoreTarget) (beads.Store, error) {
 			if target.ScopeKind == "city" {
@@ -2933,7 +2933,7 @@ trigger = "cooldown"
 interval = "1m"
 pool = "worker"
 `)
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "test-formula.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "test-formula.formula.toml"))
 	if err != nil {
 		t.Fatalf("ReadFile(test-formula): %v", err)
 	}
@@ -3184,7 +3184,7 @@ scope = "city"
 	}
 	writeFile(t, filepath.Join(cityDir, "city.toml"), cityToml)
 
-	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir, "test-formula.formula.toml"))
+	formulaText, err := os.ReadFile(filepath.Join(sharedTestFormulaDir.v, "test-formula.formula.toml"))
 	if err != nil {
 		t.Fatalf("ReadFile(test-formula): %v", err)
 	}

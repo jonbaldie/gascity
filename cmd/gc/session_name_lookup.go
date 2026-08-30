@@ -210,7 +210,7 @@ func sessionNameCandidate(store beads.Store, bead beads.Bead, agentNameMatch boo
 		return "", false, false
 	}
 	canonical := strings.TrimSpace(bead.Metadata["configured_named_identity"]) != ""
-	return sessionName, true, canonical
+	return sessionName, canonical, true
 }
 
 // lookupSessionName resolves a qualified agent name to its bead-derived

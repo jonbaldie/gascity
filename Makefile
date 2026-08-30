@@ -1,5 +1,7 @@
 GOLANGCI_LINT_VERSION := 2.9.0
 BUILDX_VERSION := 0.21.2
+MESSGO_VERSION := 0.2.2
+MUTAGO_VERSION := 2.9.1
 
 # Detect OS and arch for binary download.
 GOOS   := $(shell go env GOOS)
@@ -21,7 +23,7 @@ LDFLAGS := -X main.buildVersionOverride=$(VERSION) \
            -X main.buildCommitOverride=$(COMMIT) \
            -X main.buildDateOverride=$(BUILD_TIME)
 
-.PHONY: build check check-all check-bd check-docker check-docs check-dolt check-version-tag lint fmt-check fmt vet messgo test test-fast-parallel test-fsys-darwin-compile test-cmd-gc-process test-cmd-gc-process-shard test-cmd-gc-process-parallel test-worker-core test-worker-core-phase2 test-worker-core-phase2-real-transport setup-worker-inference test-worker-inference test-worker-inference-phase3 test-acceptance test-acceptance-b test-acceptance-c test-acceptance-all test-tutorial-goldens test-tutorial-regression test-tutorial test-integration test-integration-shards test-integration-shards-parallel test-integration-shards-cover test-integration-packages test-integration-packages-cover test-integration-review-formulas test-integration-review-formulas-cover test-integration-review-formulas-basic test-integration-review-formulas-basic-cover test-integration-review-formulas-retries test-integration-review-formulas-retries-cover test-integration-review-formulas-recovery test-integration-review-formulas-recovery-cover test-integration-bdstore test-integration-bdstore-cover test-integration-rest test-integration-rest-cover test-integration-rest-smoke test-integration-rest-smoke-cover test-integration-rest-full test-integration-rest-full-cover test-local-full-parallel test-mcp-mail test-docker test-k8s test-cover cover install install-tools install-buildx setup clean generate check-schema docker-base docker-agent docker-controller docs-dev dashboard-smoke
+.PHONY: build check check-all check-bd check-docker check-docs check-dolt check-version-tag lint fmt-check fmt vet messgo install-messgo install-mutago install-quality-tools test test-fast-parallel test-fsys-darwin-compile test-cmd-gc-process test-cmd-gc-process-shard test-cmd-gc-process-parallel test-worker-core test-worker-core-phase2 test-worker-core-phase2-real-transport setup-worker-inference test-worker-inference test-worker-inference-phase3 test-acceptance test-acceptance-b test-acceptance-c test-acceptance-all test-tutorial-goldens test-tutorial-regression test-tutorial test-integration test-integration-shards test-integration-shards-parallel test-integration-shards-cover test-integration-packages test-integration-packages-cover test-integration-review-formulas test-integration-review-formulas-cover test-integration-review-formulas-basic test-integration-review-formulas-basic-cover test-integration-review-formulas-retries test-integration-review-formulas-retries-cover test-integration-review-formulas-recovery test-integration-review-formulas-recovery-cover test-integration-bdstore test-integration-bdstore-cover test-integration-rest test-integration-rest-cover test-integration-rest-smoke test-integration-rest-smoke-cover test-integration-rest-full test-integration-rest-full-cover test-local-full-parallel test-mcp-mail test-docker test-k8s test-cover cover install install-tools install-buildx setup clean generate check-schema docker-base docker-agent docker-controller docs-dev dashboard-smoke
 
 ## build: compile gc binary with version metadata
 build:
@@ -127,6 +129,17 @@ vet:
 ## messgo: report unusedcode, design, and codesize findings on production Go
 messgo:
 	messgo cmd,internal json unusedcode,design,codesize --ignore-tests
+
+## install-messgo: install the pinned production-code quality checker
+install-messgo:
+	GOBIN=$(BIN_DIR) go install github.com/quality-gates/messgo/cmd/messgo@v$(MESSGO_VERSION)
+
+## install-mutago: install the pinned mutation testing tool
+install-mutago:
+	GOBIN=$(BIN_DIR) go install github.com/quality-gates/mutago/v2/cmd/mutago@v$(MUTAGO_VERSION)
+
+## install-quality-tools: install Messgo and Mutago for quality workflows
+install-quality-tools: install-messgo install-mutago
 
 ## TEST_ENV: env -i wrapper for `go test` invocations. Strips host env so
 ## agent-session vars (GC_CITY, GC_HOME, GC_SESSION_ID, ...) cannot leak into

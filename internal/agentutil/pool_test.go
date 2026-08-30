@@ -8,6 +8,11 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
+func configuredAgent(base config.Agent, configure func(*config.Agent)) config.Agent {
+	configure(&base)
+	return base
+}
+
 type partialSessionLister struct {
 	running []string
 	err     error
@@ -60,10 +65,9 @@ func TestExpandAgentsBoundedPool(t *testing.T) {
 
 func TestExpandAgentsNamepool(t *testing.T) {
 	agents := []config.Agent{
-		{
-			Name: "polecat", Dir: "myrig", MaxActiveSessions: intPtr(2),
-			NamepoolNames: []string{"alpha", "beta"},
-		},
+		configuredAgent(config.Agent{Name: "polecat", Dir: "myrig", MaxActiveSessions: intPtr(2)}, func(agent *config.Agent) {
+			agent.NamepoolNames = []string{"alpha", "beta"}
+		}),
 	}
 	result := ExpandAgents(agents, "city", "", nil)
 	if len(result) != 2 {
@@ -90,7 +94,7 @@ func TestExpandAgentsMixed(t *testing.T) {
 
 func TestExpandAgentsSuspended(t *testing.T) {
 	agents := []config.Agent{
-		{Name: "mayor", MaxActiveSessions: intPtr(1), Suspended: true},
+		configuredAgent(config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, func(agent *config.Agent) { agent.Suspended = true }),
 	}
 	result := ExpandAgents(agents, "city", "", nil)
 	if len(result) != 1 || !result[0].Suspended {
@@ -124,10 +128,9 @@ func TestPoolInstanceName(t *testing.T) {
 		t.Errorf("single instance: got %q, want polecat", got)
 	}
 
-	a3 := config.Agent{
-		Name: "polecat", MaxActiveSessions: intPtr(2),
-		NamepoolNames: []string{"alpha", "beta"},
-	}
+	a3 := configuredAgent(config.Agent{Name: "polecat", MaxActiveSessions: intPtr(2)}, func(agent *config.Agent) {
+		agent.NamepoolNames = []string{"alpha", "beta"}
+	})
 	if got := PoolInstanceName("polecat", 1, a3); got != "alpha" {
 		t.Errorf("namepool: got %q, want alpha", got)
 	}

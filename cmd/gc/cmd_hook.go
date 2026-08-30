@@ -127,7 +127,6 @@ func resolveHookAgent(cfg *config.City, agentName string) (config.Agent, error) 
 }
 
 func runHookQuery(cityPath string, cfg *config.City, a config.Agent, sessionTemplateContext bool, inject bool, hookFormat string, stdout, stderr io.Writer) int {
-
 	cityName := loadedCityName(cfg, cityPath)
 	workQuery := a.EffectiveWorkQuery()
 	// Expand {{.Rig}}/{{.AgentBase}} in user-supplied work_query so agent-side

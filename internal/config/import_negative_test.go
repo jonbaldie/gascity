@@ -872,6 +872,16 @@ source = ""
 }
 
 func TestImport_FullV2KitchenSink(t *testing.T) {
+	cityDir := writeKitchenSinkImportFixtures(t)
+	cfg, prov, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
+	if err != nil {
+		t.Fatalf("LoadWithIncludes: %v", err)
+	}
+	assertKitchenSinkImport(t, cfg, prov)
+}
+
+func writeKitchenSinkImportFixtures(t *testing.T) string {
+	t.Helper()
 	// Exercises all V2 features simultaneously:
 	// - pack.toml as definition layer
 	// - city.toml as deployment layer
@@ -981,11 +991,11 @@ name = "secret"
 scope = "city"
 `)
 
-	cfg, prov, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
-	if err != nil {
-		t.Fatalf("LoadWithIncludes: %v", err)
-	}
+	return cityDir
+}
 
+func assertKitchenSinkImport(t *testing.T, cfg *City, prov *Provenance) {
+	t.Helper()
 	explicit := explicitAgents(cfg.Agents)
 	qnames := map[string]bool{}
 	for _, a := range explicit {

@@ -237,11 +237,9 @@ func TestReplaceStep(t *testing.T) {
 	}
 }
 
-func TestApplyExpansions(t *testing.T) {
-	// Create a temporary directory with an expansion formula
+func ruleOfFiveParser(t *testing.T) *Parser {
+	t.Helper()
 	tmpDir := t.TempDir()
-
-	// Create rule-of-five expansion formula
 	ruleOfFive := `{
 		"formula": "rule-of-five",
 		"type": "expansion",
@@ -251,166 +249,171 @@ func TestApplyExpansions(t *testing.T) {
 			{"id": "{target}.refine", "title": "Refine", "needs": ["{target}.draft"]}
 		]
 	}`
-	err := os.WriteFile(filepath.Join(tmpDir, "rule-of-five.formula.json"), []byte(ruleOfFive), 0o644)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "rule-of-five.formula.json"), []byte(ruleOfFive), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return NewParser(tmpDir)
+}
 
-	// Create parser with temp dir as search path
-	parser := NewParser(tmpDir)
+func TestApplyExpansions(t *testing.T) {
+	t.Run("expand single step", testApplyExpansionsExpandSingleStep)
+	t.Run("map over pattern", testApplyExpansionsMapOverPattern)
+	t.Run("map over nested children", testApplyExpansionsMapOverNestedChildren)
+	t.Run("missing expansion formula", testApplyExpansionsMissingExpansionFormula)
+	t.Run("missing target step", testApplyExpansionsMissingTargetStep)
+}
 
-	// Test expand operator
-	t.Run("expand single step", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "design", Title: "Design"},
-			{ID: "implement", Title: "Implement the feature"},
-			{ID: "test", Title: "Test"},
+func testApplyExpansionsExpandSingleStep(t *testing.T) {
+	parser := ruleOfFiveParser(t)
+	steps := []*Step{
+		{ID: "design", Title: "Design"},
+		{ID: "implement", Title: "Implement the feature"},
+		{ID: "test", Title: "Test"},
+	}
+
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "implement", With: "rule-of-five"},
+		},
+	}
+
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+
+	if len(result) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(result))
+	}
+
+	expected := []string{"design", "implement.draft", "implement.refine", "test"}
+	for i, exp := range expected {
+		if result[i].ID != exp {
+			t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
 		}
+	}
+}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "implement", With: "rule-of-five"},
+func testApplyExpansionsMapOverPattern(t *testing.T) {
+	parser := ruleOfFiveParser(t)
+	steps := []*Step{
+		{ID: "design", Title: "Design"},
+		{ID: "impl.auth", Title: "Implement auth"},
+		{ID: "impl.api", Title: "Implement API"},
+		{ID: "test", Title: "Test"},
+	}
+
+	compose := &ComposeRules{
+		Map: []*MapRule{
+			{Select: "impl.*", With: "rule-of-five"},
+		},
+	}
+
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+
+	// design + (impl.auth -> 2 steps) + (impl.api -> 2 steps) + test = 6
+	if len(result) != 6 {
+		t.Fatalf("expected 6 steps, got %d", len(result))
+	}
+
+	// Verify the expanded IDs
+	expectedIDs := []string{
+		"design",
+		"impl.auth.draft", "impl.auth.refine",
+		"impl.api.draft", "impl.api.refine",
+		"test",
+	}
+	for i, exp := range expectedIDs {
+		if result[i].ID != exp {
+			t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
+		}
+	}
+}
+
+func testApplyExpansionsMapOverNestedChildren(t *testing.T) {
+	parser := ruleOfFiveParser(t)
+	steps := []*Step{
+		{ID: "design", Title: "Design"},
+		{
+			ID:    "phase",
+			Title: "Implementation Phase",
+			Children: []*Step{
+				{ID: "implement.auth", Title: "Implement auth"},
+				{ID: "implement.api", Title: "Implement API"},
 			},
-		}
+		},
+		{ID: "test", Title: "Test"},
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+	compose := &ComposeRules{
+		Map: []*MapRule{
+			{Select: "*.auth", With: "rule-of-five"},
+		},
+	}
 
-		if len(result) != 4 {
-			t.Fatalf("expected 4 steps, got %d", len(result))
-		}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
 
-		expected := []string{"design", "implement.draft", "implement.refine", "test"}
-		for i, exp := range expected {
-			if result[i].ID != exp {
-				t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
-			}
-		}
-	})
+	// The nested implement.auth should be expanded
+	// Result should have: design, phase (with expanded children), test
+	if len(result) != 3 {
+		t.Fatalf("expected 3 top-level steps, got %d", len(result))
+	}
 
-	// Test map operator
-	t.Run("map over pattern", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "design", Title: "Design"},
-			{ID: "impl.auth", Title: "Implement auth"},
-			{ID: "impl.api", Title: "Implement API"},
-			{ID: "test", Title: "Test"},
-		}
+	// Check that phase has expanded children
+	phase := result[1]
+	if phase.ID != "phase" {
+		t.Fatalf("expected phase step, got %q", phase.ID)
+	}
 
-		compose := &ComposeRules{
-			Map: []*MapRule{
-				{Select: "impl.*", With: "rule-of-five"},
-			},
-		}
+	// implement.auth expanded to 2 steps + implement.api unchanged = 3 children
+	if len(phase.Children) != 3 {
+		t.Fatalf("expected 3 children in phase, got %d: %v", len(phase.Children), getChildIDs(phase.Children))
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
+	// Verify expanded IDs
+	childIDs := getChildIDs(phase.Children)
+	expectedChildren := []string{"implement.auth.draft", "implement.auth.refine", "implement.api"}
+	for i, exp := range expectedChildren {
+		if childIDs[i] != exp {
+			t.Errorf("phase.Children[%d].ID = %q, want %q", i, childIDs[i], exp)
 		}
+	}
+}
 
-		// design + (impl.auth -> 2 steps) + (impl.api -> 2 steps) + test = 6
-		if len(result) != 6 {
-			t.Fatalf("expected 6 steps, got %d", len(result))
-		}
+func testApplyExpansionsMissingExpansionFormula(t *testing.T) {
+	parser := ruleOfFiveParser(t)
+	steps := []*Step{{ID: "test", Title: "Test"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "test", With: "nonexistent"},
+		},
+	}
 
-		// Verify the expanded IDs
-		expectedIDs := []string{
-			"design",
-			"impl.auth.draft", "impl.auth.refine",
-			"impl.api.draft", "impl.api.refine",
-			"test",
-		}
-		for i, exp := range expectedIDs {
-			if result[i].ID != exp {
-				t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
-			}
-		}
-	})
+	_, err := ApplyExpansions(steps, compose, parser)
+	if err == nil {
+		t.Error("expected error for missing formula")
+	}
+}
 
-	// Test map over nested children (gt-8tmz.33)
-	t.Run("map over nested children", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "design", Title: "Design"},
-			{
-				ID:    "phase",
-				Title: "Implementation Phase",
-				Children: []*Step{
-					{ID: "implement.auth", Title: "Implement auth"},
-					{ID: "implement.api", Title: "Implement API"},
-				},
-			},
-			{ID: "test", Title: "Test"},
-		}
+func testApplyExpansionsMissingTargetStep(t *testing.T) {
+	parser := ruleOfFiveParser(t)
+	steps := []*Step{{ID: "test", Title: "Test"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "nonexistent", With: "rule-of-five"},
+		},
+	}
 
-		compose := &ComposeRules{
-			Map: []*MapRule{
-				{Select: "*.auth", With: "rule-of-five"},
-			},
-		}
-
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
-
-		// The nested implement.auth should be expanded
-		// Result should have: design, phase (with expanded children), test
-		if len(result) != 3 {
-			t.Fatalf("expected 3 top-level steps, got %d", len(result))
-		}
-
-		// Check that phase has expanded children
-		phase := result[1]
-		if phase.ID != "phase" {
-			t.Fatalf("expected phase step, got %q", phase.ID)
-		}
-
-		// implement.auth expanded to 2 steps + implement.api unchanged = 3 children
-		if len(phase.Children) != 3 {
-			t.Fatalf("expected 3 children in phase, got %d: %v", len(phase.Children), getChildIDs(phase.Children))
-		}
-
-		// Verify expanded IDs
-		childIDs := getChildIDs(phase.Children)
-		expectedChildren := []string{"implement.auth.draft", "implement.auth.refine", "implement.api"}
-		for i, exp := range expectedChildren {
-			if childIDs[i] != exp {
-				t.Errorf("phase.Children[%d].ID = %q, want %q", i, childIDs[i], exp)
-			}
-		}
-	})
-
-	// Test missing formula
-	t.Run("missing expansion formula", func(t *testing.T) {
-		steps := []*Step{{ID: "test", Title: "Test"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "test", With: "nonexistent"},
-			},
-		}
-
-		_, err := ApplyExpansions(steps, compose, parser)
-		if err == nil {
-			t.Error("expected error for missing formula")
-		}
-	})
-
-	// Test missing target step
-	t.Run("missing target step", func(t *testing.T) {
-		steps := []*Step{{ID: "test", Title: "Test"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "nonexistent", With: "rule-of-five"},
-			},
-		}
-
-		_, err := ApplyExpansions(steps, compose, parser)
-		if err == nil {
-			t.Error("expected error for missing target step")
-		}
-	})
+	_, err := ApplyExpansions(steps, compose, parser)
+	if err == nil {
+		t.Error("expected error for missing target step")
+	}
 }
 
 func TestBuildStepMap(t *testing.T) {
@@ -961,13 +964,9 @@ func TestApplyExpansionsDuplicateIDs(t *testing.T) {
 	})
 }
 
-func TestApplyExpansionsCrossExpansionDeps(t *testing.T) {
-	// Regression test: when two steps have a dependency chain and both are expanded,
-	// the first substep of the second expansion must inherit the resolved dependency
-	// on the last substep of the first expansion.
+func twoStepExpansionParser(t *testing.T) *Parser {
+	t.Helper()
 	tmpDir := t.TempDir()
-
-	// Expansion template: target → target.sub-a, target.sub-b (chained)
 	expansion := `{
 		"formula": "two-step-expansion",
 		"type": "expansion",
@@ -977,150 +976,159 @@ func TestApplyExpansionsCrossExpansionDeps(t *testing.T) {
 			{"id": "{target}.sub-b", "title": "Sub B of {target.title}", "needs": ["{target}.sub-a"]}
 		]
 	}`
-	err := os.WriteFile(filepath.Join(tmpDir, "two-step-expansion.formula.json"), []byte(expansion), 0o644)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "two-step-expansion.formula.json"), []byte(expansion), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return NewParser(tmpDir)
+}
 
-	parser := NewParser(tmpDir)
+func TestApplyExpansionsCrossExpansionDeps(t *testing.T) {
+	t.Run("expand two chained steps preserves cross-expansion deps", testApplyExpansionsCrossExpandTwoChainedStepsPreservesCrossExpansionDeps)
+	t.Run("expand three chained steps preserves full dependency chain", testApplyExpansionsCrossExpandThreeChainedStepsPreservesFullDependencyChain)
+	t.Run("expand with depends_on preserves cross-expansion deps", testApplyExpansionsCrossExpandWithDependsOnPreservesCrossExpansionDeps)
+	t.Run("non-expanded step after expanded step gets deps rewritten", testApplyExpansionsCrossNonExpandedStepAfterExpandedStepGetsDepsRewritten)
+}
 
-	t.Run("expand two chained steps preserves cross-expansion deps", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "step-1", Title: "Step 1"},
-			{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
+func testApplyExpansionsCrossExpandTwoChainedStepsPreservesCrossExpansionDeps(t *testing.T) {
+	parser := twoStepExpansionParser(t)
+	steps := []*Step{
+		{ID: "step-1", Title: "Step 1"},
+		{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
+	}
+
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "step-1", With: "two-step-expansion"},
+			{Target: "step-2", With: "two-step-expansion"},
+		},
+	}
+
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+
+	if len(result) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(result))
+	}
+
+	// Verify step IDs
+	expectedIDs := []string{"step-1.sub-a", "step-1.sub-b", "step-2.sub-a", "step-2.sub-b"}
+	for i, exp := range expectedIDs {
+		if result[i].ID != exp {
+			t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
 		}
+	}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "step-1", With: "two-step-expansion"},
-				{Target: "step-2", With: "two-step-expansion"},
-			},
-		}
+	// KEY ASSERTION: step-2.sub-a must need step-1.sub-b (the last step of step-1's expansion)
+	// Before the fix, this was [] (empty).
+	step2SubA := result[2]
+	if len(step2SubA.Needs) != 1 || step2SubA.Needs[0] != "step-1.sub-b" {
+		t.Errorf("step-2.sub-a.Needs = %v, want [step-1.sub-b]", step2SubA.Needs)
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+	// step-2.sub-b should need step-2.sub-a (internal template dep)
+	step2SubB := result[3]
+	if len(step2SubB.Needs) != 1 || step2SubB.Needs[0] != "step-2.sub-a" {
+		t.Errorf("step-2.sub-b.Needs = %v, want [step-2.sub-a]", step2SubB.Needs)
+	}
 
-		if len(result) != 4 {
-			t.Fatalf("expected 4 steps, got %d", len(result))
-		}
+	// step-1.sub-a should have no deps (root of entire chain)
+	if len(result[0].Needs) != 0 {
+		t.Errorf("step-1.sub-a.Needs = %v, want []", result[0].Needs)
+	}
+}
 
-		// Verify step IDs
-		expectedIDs := []string{"step-1.sub-a", "step-1.sub-b", "step-2.sub-a", "step-2.sub-b"}
-		for i, exp := range expectedIDs {
-			if result[i].ID != exp {
-				t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
-			}
-		}
+func testApplyExpansionsCrossExpandThreeChainedStepsPreservesFullDependencyChain(t *testing.T) {
+	parser := twoStepExpansionParser(t)
+	steps := []*Step{
+		{ID: "step-1", Title: "Step 1"},
+		{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
+		{ID: "step-3", Title: "Step 3", Needs: []string{"step-2"}},
+	}
 
-		// KEY ASSERTION: step-2.sub-a must need step-1.sub-b (the last step of step-1's expansion)
-		// Before the fix, this was [] (empty).
-		step2SubA := result[2]
-		if len(step2SubA.Needs) != 1 || step2SubA.Needs[0] != "step-1.sub-b" {
-			t.Errorf("step-2.sub-a.Needs = %v, want [step-1.sub-b]", step2SubA.Needs)
-		}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "step-1", With: "two-step-expansion"},
+			{Target: "step-2", With: "two-step-expansion"},
+			{Target: "step-3", With: "two-step-expansion"},
+		},
+	}
 
-		// step-2.sub-b should need step-2.sub-a (internal template dep)
-		step2SubB := result[3]
-		if len(step2SubB.Needs) != 1 || step2SubB.Needs[0] != "step-2.sub-a" {
-			t.Errorf("step-2.sub-b.Needs = %v, want [step-2.sub-a]", step2SubB.Needs)
-		}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
 
-		// step-1.sub-a should have no deps (root of entire chain)
-		if len(result[0].Needs) != 0 {
-			t.Errorf("step-1.sub-a.Needs = %v, want []", result[0].Needs)
-		}
-	})
+	if len(result) != 6 {
+		t.Fatalf("expected 6 steps, got %d", len(result))
+	}
 
-	t.Run("expand three chained steps preserves full dependency chain", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "step-1", Title: "Step 1"},
-			{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
-			{ID: "step-3", Title: "Step 3", Needs: []string{"step-2"}},
-		}
+	// step-2.sub-a needs step-1.sub-b
+	if len(result[2].Needs) != 1 || result[2].Needs[0] != "step-1.sub-b" {
+		t.Errorf("step-2.sub-a.Needs = %v, want [step-1.sub-b]", result[2].Needs)
+	}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "step-1", With: "two-step-expansion"},
-				{Target: "step-2", With: "two-step-expansion"},
-				{Target: "step-3", With: "two-step-expansion"},
-			},
-		}
+	// step-3.sub-a needs step-2.sub-b
+	if len(result[4].Needs) != 1 || result[4].Needs[0] != "step-2.sub-b" {
+		t.Errorf("step-3.sub-a.Needs = %v, want [step-2.sub-b]", result[4].Needs)
+	}
+}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+func testApplyExpansionsCrossExpandWithDependsOnPreservesCrossExpansionDeps(t *testing.T) {
+	parser := twoStepExpansionParser(t)
+	steps := []*Step{
+		{ID: "step-1", Title: "Step 1"},
+		{ID: "step-2", Title: "Step 2", DependsOn: []string{"step-1"}},
+	}
 
-		if len(result) != 6 {
-			t.Fatalf("expected 6 steps, got %d", len(result))
-		}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "step-1", With: "two-step-expansion"},
+			{Target: "step-2", With: "two-step-expansion"},
+		},
+	}
 
-		// step-2.sub-a needs step-1.sub-b
-		if len(result[2].Needs) != 1 || result[2].Needs[0] != "step-1.sub-b" {
-			t.Errorf("step-2.sub-a.Needs = %v, want [step-1.sub-b]", result[2].Needs)
-		}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
 
-		// step-3.sub-a needs step-2.sub-b
-		if len(result[4].Needs) != 1 || result[4].Needs[0] != "step-2.sub-b" {
-			t.Errorf("step-3.sub-a.Needs = %v, want [step-2.sub-b]", result[4].Needs)
-		}
-	})
+	// step-2.sub-a must depend on step-1.sub-b via DependsOn
+	step2SubA := result[2]
+	if len(step2SubA.DependsOn) != 1 || step2SubA.DependsOn[0] != "step-1.sub-b" {
+		t.Errorf("step-2.sub-a.DependsOn = %v, want [step-1.sub-b]", step2SubA.DependsOn)
+	}
+}
 
-	t.Run("expand with depends_on preserves cross-expansion deps", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "step-1", Title: "Step 1"},
-			{ID: "step-2", Title: "Step 2", DependsOn: []string{"step-1"}},
-		}
+func testApplyExpansionsCrossNonExpandedStepAfterExpandedStepGetsDepsRewritten(t *testing.T) {
+	parser := twoStepExpansionParser(t)
+	// Verify that non-expanded steps still get their refs rewritten (existing behavior)
+	steps := []*Step{
+		{ID: "step-1", Title: "Step 1"},
+		{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
+	}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "step-1", With: "two-step-expansion"},
-				{Target: "step-2", With: "two-step-expansion"},
-			},
-		}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "step-1", With: "two-step-expansion"},
+			// step-2 is NOT expanded
+		},
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
 
-		// step-2.sub-a must depend on step-1.sub-b via DependsOn
-		step2SubA := result[2]
-		if len(step2SubA.DependsOn) != 1 || step2SubA.DependsOn[0] != "step-1.sub-b" {
-			t.Errorf("step-2.sub-a.DependsOn = %v, want [step-1.sub-b]", step2SubA.DependsOn)
-		}
-	})
+	if len(result) != 3 {
+		t.Fatalf("expected 3 steps, got %d", len(result))
+	}
 
-	t.Run("non-expanded step after expanded step gets deps rewritten", func(t *testing.T) {
-		// Verify that non-expanded steps still get their refs rewritten (existing behavior)
-		steps := []*Step{
-			{ID: "step-1", Title: "Step 1"},
-			{ID: "step-2", Title: "Step 2", Needs: []string{"step-1"}},
-		}
-
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "step-1", With: "two-step-expansion"},
-				// step-2 is NOT expanded
-			},
-		}
-
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
-
-		if len(result) != 3 {
-			t.Fatalf("expected 3 steps, got %d", len(result))
-		}
-
-		// step-2 (non-expanded) should now need step-1.sub-b
-		if len(result[2].Needs) != 1 || result[2].Needs[0] != "step-1.sub-b" {
-			t.Errorf("step-2.Needs = %v, want [step-1.sub-b]", result[2].Needs)
-		}
-	})
+	// step-2 (non-expanded) should now need step-1.sub-b
+	if len(result[2].Needs) != 1 || result[2].Needs[0] != "step-1.sub-b" {
+		t.Errorf("step-2.Needs = %v, want [step-1.sub-b]", result[2].Needs)
+	}
 }
 
 func TestApplyInlineExpansionsCrossExpansionDeps(t *testing.T) {

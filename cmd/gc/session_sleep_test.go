@@ -50,12 +50,11 @@ func TestResolveSessionSleepPolicyPrecedence(t *testing.T) {
 				InteractiveResume: "5m",
 			},
 		}}
-		cfg.Agents = []config.Agent{{
-			Name:                 "worker",
-			Dir:                  "rig-a",
-			SleepAfterIdle:       "10s",
-			SleepAfterIdleSource: "agent",
-		}}
+		agentValue := agentFixture(config.Agent{
+			Name: "worker",
+			Dir:  "rig-a",
+		}, agentFixtureOptions{sleepAfterIdle: "10s", sleepAfterIdleSource: "agent"})
+		cfg.Agents = []config.Agent{agentValue}
 		return cfg
 	}()
 
@@ -112,10 +111,7 @@ func TestWakeReasonsNonInteractiveImmediateUsesHardWakeReasons(t *testing.T) {
 		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
 		}
-		cfg.Agents = []config.Agent{{
-			Name:   "worker",
-			Attach: boolPtr(false),
-		}}
+		cfg.Agents = []config.Agent{agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{attach: boolPtr(false)})}
 		return cfg
 	}()
 	session := makeBead("b1", map[string]string{
@@ -146,8 +142,8 @@ func TestWakeReasonsNonInteractiveImmediateUsesHardWakeReasons(t *testing.T) {
 func TestWakeReasons_DependencyOnlyFloorDoesNotGetWakeConfig(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "db", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), Attach: boolPtr(false)},
-			{Name: "api", Attach: boolPtr(false), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "db", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3)}, agentFixtureOptions{attach: boolPtr(false)}),
+			agentFixture(config.Agent{Name: "api"}, agentFixtureOptions{attach: boolPtr(false), dependsOn: []string{"db"}}),
 		},
 	}
 	session := makeBead("b1", map[string]string{
@@ -482,12 +478,9 @@ func TestReconcileSessionBeads_ConfigChangeCancelsPendingIdleDrain(t *testing.T)
 func TestReconcileSessionBeads_IdleTimeoutLeavesImmediateSleepPolicyAsleep(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
-		Agents: []config.Agent{{
-			Name:           "worker",
-			Attach:         boolPtr(false),
-			IdleTimeout:    "5m",
-			SleepAfterIdle: "0s",
-		}},
+		Agents: []config.Agent{agentFixture(config.Agent{
+			Name: "worker",
+		}, agentFixtureOptions{attach: boolPtr(false), idleTimeout: "5m", sleepAfterIdle: "0s"})},
 	}
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
@@ -524,12 +517,9 @@ func TestReconcileSessionBeads_IdleTimeoutLeavesImmediateSleepPolicyAsleep(t *te
 func TestReconcileSessionBeads_IdleTimeoutDoesNotRetryWithoutExplicitWakeReason(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
-		Agents: []config.Agent{{
-			Name:           "worker",
-			Attach:         boolPtr(false),
-			IdleTimeout:    "5m",
-			SleepAfterIdle: "0s",
-		}},
+		Agents: []config.Agent{agentFixture(config.Agent{
+			Name: "worker",
+		}, agentFixtureOptions{attach: boolPtr(false), idleTimeout: "5m", sleepAfterIdle: "0s"})},
 	}
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
@@ -671,10 +661,7 @@ func TestReconcileSessionBeads_DoesNotRecoverPendingIdleSleepWhileZombieStillRun
 		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
 		}
-		cfg.Agents = []config.Agent{{
-			Name:   "worker",
-			Attach: boolPtr(false),
-		}}
+		cfg.Agents = []config.Agent{agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{attach: boolPtr(false)})}
 		return cfg
 	}()
 	env.addDesired("worker", "worker", true)
@@ -716,10 +703,7 @@ func TestReconcileSessionBeads_IdleStopPendingRestartsDrainAsIdle(t *testing.T) 
 		cfg.SessionSleep = config.SessionSleepConfig{
 			NonInteractive: "0s",
 		}
-		cfg.Agents = []config.Agent{{
-			Name:   "worker",
-			Attach: boolPtr(false),
-		}}
+		cfg.Agents = []config.Agent{agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{attach: boolPtr(false)})}
 		return cfg
 	}()
 	env.addDesired("worker", "worker", true)
@@ -772,8 +756,8 @@ func TestReconcileSessionBeads_AsleepSingletonsDoNotWakeViaScaleCheck(t *testing
 			NonInteractive: "0s",
 		}
 		cfg.Agents = []config.Agent{
-			{Name: "db", Attach: boolPtr(false)},
-			{Name: "api", Attach: boolPtr(false), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "db"}, agentFixtureOptions{attach: boolPtr(false)}),
+			agentFixture(config.Agent{Name: "api"}, agentFixtureOptions{attach: boolPtr(false), dependsOn: []string{"db"}}),
 		}
 		return cfg
 	}()
@@ -801,7 +785,7 @@ func TestComputeWakeEvaluations_KeepWarmDoesNotPropagateDependencies(t *testing.
 		}
 		cfg.Agents = []config.Agent{
 			{Name: "db"},
-			{Name: "api", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "api"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 		}
 		return cfg
 	}()

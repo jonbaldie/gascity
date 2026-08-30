@@ -129,18 +129,17 @@ func TestResolveAgentNotFound(t *testing.T) {
 }
 
 func TestDeepCopyAgentDoesNotShareMutableFields(t *testing.T) {
-	src := &config.Agent{
-		Name:           "source",
-		Dir:            "rig-a",
-		PreStart:       []string{"prepare"},
-		Args:           []string{"--verbose"},
-		ProcessNames:   []string{"agent"},
-		Env:            map[string]string{"MODE": "source"},
-		OptionDefaults: map[string]string{"model": "source"},
-		SessionSetup:   []string{"setup"},
-		SessionLive:    []string{"live"},
-		NamepoolNames:  []string{"first"},
-	}
+	srcValue := configuredAgent(config.Agent{Name: "source", Dir: "rig-a"}, func(agent *config.Agent) {
+		agent.PreStart = []string{"prepare"}
+		agent.Args = []string{"--verbose"}
+		agent.ProcessNames = []string{"agent"}
+		agent.Env = map[string]string{"MODE": "source"}
+		agent.OptionDefaults = map[string]string{"model": "source"}
+		agent.SessionSetup = []string{"setup"}
+		agent.SessionLive = []string{"live"}
+		agent.NamepoolNames = []string{"first"}
+	})
+	src := &srcValue
 
 	got := DeepCopyAgent(src, "copy", "rig-b")
 	got.PreStart[0] = "changed"

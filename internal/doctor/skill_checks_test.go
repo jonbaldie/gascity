@@ -38,9 +38,10 @@ func TestSkillCollisionCheck_NoCollisions(t *testing.T) {
 	writeSkillMD(t, aSkills, "plan")
 
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{Name: "mayor", Provider: "claude", Scope: "city", SkillsDir: aSkills},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor", Provider: "claude"}, func(agent *config.Agent) {
+			agent.Scope = "city"
+			agent.SkillsDir = aSkills
+		})},
 	}
 
 	chk := NewSkillCollisionCheck(cfg, tmp)
@@ -59,8 +60,14 @@ func TestSkillCollisionCheck_CityCollisionMessage(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "mayor", Provider: "claude", Scope: "city", SkillsDir: mayorSkills},
-			{Name: "supervisor", Provider: "claude", Scope: "city", SkillsDir: supervisorSkills},
+			doctorAgent(config.Agent{Name: "mayor", Provider: "claude"}, func(agent *config.Agent) {
+				agent.Scope = "city"
+				agent.SkillsDir = mayorSkills
+			}),
+			doctorAgent(config.Agent{Name: "supervisor", Provider: "claude"}, func(agent *config.Agent) {
+				agent.Scope = "city"
+				agent.SkillsDir = supervisorSkills
+			}),
 		},
 	}
 
@@ -102,8 +109,14 @@ func TestSkillCollisionCheck_RigCollisionUsesRigPath(t *testing.T) {
 	cfg := &config.City{
 		Rigs: []config.Rig{{Name: "pit", Path: "/path/to/rig"}},
 		Agents: []config.Agent{
-			{Name: "a", Provider: "claude", Scope: "rig", Dir: "pit", SkillsDir: aSkills},
-			{Name: "b", Provider: "claude", Scope: "rig", Dir: "pit", SkillsDir: bSkills},
+			doctorAgent(config.Agent{Name: "a", Provider: "claude", Dir: "pit"}, func(agent *config.Agent) {
+				agent.Scope = "rig"
+				agent.SkillsDir = aSkills
+			}),
+			doctorAgent(config.Agent{Name: "b", Provider: "claude", Dir: "pit"}, func(agent *config.Agent) {
+				agent.Scope = "rig"
+				agent.SkillsDir = bSkills
+			}),
 		},
 	}
 

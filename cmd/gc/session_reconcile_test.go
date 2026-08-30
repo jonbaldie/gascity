@@ -1484,147 +1484,7 @@ func TestHealStatePatchNilClockKeepsCreatingFresh(t *testing.T) {
 }
 
 func TestHealState_ClearsStaleResumeMetadata(t *testing.T) {
-	tests := []struct {
-		name                   string
-		prevState              string
-		sleepReason            string
-		wakeMode               string
-		sessionKey             string
-		startedConfigHash      string
-		wantKeyCleared         bool
-		wantStartedHashCleared bool
-	}{
-		{
-			name:                   "active with no drain reason — resume metadata cleared",
-			prevState:              "active",
-			sleepReason:            "",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         true,
-			wantStartedHashCleared: true,
-		},
-		{
-			name:                   "awake with no drain reason — resume metadata cleared",
-			prevState:              "awake",
-			sleepReason:            "",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         true,
-			wantStartedHashCleared: true,
-		},
-		{
-			name:                   "creating with no drain reason — resume metadata cleared",
-			prevState:              "creating",
-			sleepReason:            "",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         true,
-			wantStartedHashCleared: true,
-		},
-		{
-			name:                   "idle drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "idle",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "idle-timeout drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "idle-timeout",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "no-wake-reason drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "no-wake-reason",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "config-drift drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "config-drift",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "user-hold drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "user-hold",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "wait-hold drain — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "wait-hold",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "drained — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            "drained",
-			wakeMode:               "resume",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "city stop — resume metadata preserved",
-			prevState:              "active",
-			sleepReason:            sleepReasonCityStop,
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "drained with wake_mode=fresh — resume metadata preserved (identity cleared at drain-ack/completeDrain)",
-			prevState:              "active",
-			sleepReason:            "drained",
-			wakeMode:               "fresh",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "asleep prev state — resume metadata preserved (not in active set)",
-			prevState:              "asleep",
-			sleepReason:            "",
-			sessionKey:             "abc-123",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: false,
-		},
-		{
-			name:                   "no session key — clear stale started hash",
-			prevState:              "active",
-			sleepReason:            "",
-			sessionKey:             "",
-			startedConfigHash:      "hash-before",
-			wantKeyCleared:         false,
-			wantStartedHashCleared: true,
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range healStateClearsStaleResumeMetadataCases {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newTestStore()
 			clk := &clock.Fake{Time: time.Date(2026, 4, 3, 12, 0, 0, 0, time.UTC)}
@@ -1657,6 +1517,148 @@ func TestHealState_ClearsStaleResumeMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+type healStateClearsStaleResumeMetadataCase struct {
+	name                   string
+	prevState              string
+	sleepReason            string
+	wakeMode               string
+	sessionKey             string
+	startedConfigHash      string
+	wantKeyCleared         bool
+	wantStartedHashCleared bool
+}
+
+var healStateClearsStaleResumeMetadataCases = []healStateClearsStaleResumeMetadataCase{
+	{
+		name:                   "active with no drain reason — resume metadata cleared",
+		prevState:              "active",
+		sleepReason:            "",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         true,
+		wantStartedHashCleared: true,
+	},
+	{
+		name:                   "awake with no drain reason — resume metadata cleared",
+		prevState:              "awake",
+		sleepReason:            "",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         true,
+		wantStartedHashCleared: true,
+	},
+	{
+		name:                   "creating with no drain reason — resume metadata cleared",
+		prevState:              "creating",
+		sleepReason:            "",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         true,
+		wantStartedHashCleared: true,
+	},
+	{
+		name:                   "idle drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "idle",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "idle-timeout drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "idle-timeout",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "no-wake-reason drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "no-wake-reason",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "config-drift drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "config-drift",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "user-hold drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "user-hold",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "wait-hold drain — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "wait-hold",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "drained — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            "drained",
+		wakeMode:               "resume",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "city stop — resume metadata preserved",
+		prevState:              "active",
+		sleepReason:            sleepReasonCityStop,
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "drained with wake_mode=fresh — resume metadata preserved (identity cleared at drain-ack/completeDrain)",
+		prevState:              "active",
+		sleepReason:            "drained",
+		wakeMode:               "fresh",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "asleep prev state — resume metadata preserved (not in active set)",
+		prevState:              "asleep",
+		sleepReason:            "",
+		sessionKey:             "abc-123",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: false,
+	},
+	{
+		name:                   "no session key — clear stale started hash",
+		prevState:              "active",
+		sleepReason:            "",
+		sessionKey:             "",
+		startedConfigHash:      "hash-before",
+		wantKeyCleared:         false,
+		wantStartedHashCleared: true,
+	},
 }
 
 func TestCheckStability_RapidExitAfterHealStateKeepsStartedConfigHashCleared(t *testing.T) {

@@ -21,13 +21,14 @@ import (
 
 // sessionResponse is the JSON representation of a chat session.
 type sessionResponse struct {
-	sessionResponseIdentity
-	sessionResponseClassification
-	sessionResponseRuntime
-	sessionResponseMetadata
+	SessionResponseIdentity
+	SessionResponseClassification
+	SessionResponseRuntime
+	SessionResponseMetadata
 }
 
-type sessionResponseIdentity struct {
+// SessionResponseIdentity contains the stable identity fields for a session.
+type SessionResponseIdentity struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind,omitempty"`
 	Template    string `json:"template"`
@@ -45,13 +46,13 @@ type sessionResponseIdentity struct {
 
 // sessionResponseClassification contains fields derived from config for
 // dashboard grouping.
-type sessionResponseClassification struct {
+type SessionResponseClassification struct {
 	Rig  string `json:"rig,omitempty"`
 	Pool string `json:"pool,omitempty"`
 }
 
 // sessionResponseRuntime contains fields discovered from the live worker.
-type sessionResponseRuntime struct {
+type SessionResponseRuntime struct {
 	Running       bool   `json:"running"`
 	ActiveBead    string `json:"active_bead,omitempty"`
 	LastOutput    string `json:"last_output,omitempty"`
@@ -65,7 +66,7 @@ type sessionResponseRuntime struct {
 
 // sessionResponseMetadata contains capability and bead metadata exposed by
 // the API.
-type sessionResponseMetadata struct {
+type SessionResponseMetadata struct {
 	// SubmissionCapabilities describes which semantic submit intents the
 	// session runtime can honor.
 	SubmissionCapabilities session.SubmissionCapabilities `json:"submission_capabilities,omitempty"`
@@ -101,7 +102,7 @@ func sessionToResponse(info session.Info, cfg *config.City) sessionResponse {
 	}
 	rig, _ := config.ParseQualifiedName(info.Template)
 	r := sessionResponse{
-		sessionResponseIdentity: sessionResponseIdentity{
+		SessionResponseIdentity: SessionResponseIdentity{
 			ID:          info.ID,
 			Template:    info.Template,
 			State:       string(info.State),
@@ -113,9 +114,7 @@ func sessionToResponse(info session.Info, cfg *config.City) sessionResponse {
 			CreatedAt:   info.CreatedAt.Format(time.RFC3339),
 			Attached:    info.Attached,
 		},
-		sessionResponseClassification: sessionResponseClassification{Rig: rig},
-		sessionResponseRuntime:        sessionResponseRuntime{},
-		sessionResponseMetadata:       sessionResponseMetadata{},
+		SessionResponseClassification: SessionResponseClassification{Rig: rig},
 	}
 	// Populate pool from config lookup. The pool field is the agent's
 	// base name (e.g., "polecat"), useful for dashboard type classification.

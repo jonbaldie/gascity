@@ -20,7 +20,9 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,117 +34,188 @@ const (
 	importFile = "testenv_import_test.go"
 )
 
+type dirInfo struct {
+	packages      map[string]bool
+	testFiles     []string
+	canonicalFile string
+}
+
+type syncStats struct {
+	written   int
+	removed   int
+	scrubbed  int
+	unchanged int
+}
+
 func main() {
-	root, err := repoRoot()
-	check(err)
-
-	type dirInfo struct {
-		packages      map[string]bool
-		testFiles     []string
-		canonicalFile string
+	log.SetFlags(0)
+	if err := run(os.Stdout); err != nil {
+		log.Fatal(err)
 	}
+}
+
+func run(output io.Writer) error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	dirInfos, err := collectDirectories(root)
+	if err != nil {
+		return err
+	}
+	stats, err := syncDirectories(root, dirInfos, output)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output,
+		"\n%d file(s) written, %d stale file(s) removed, %d legacy import(s) scrubbed, %d directory already up-to-date.\n",
+		stats.written, stats.removed, stats.scrubbed, stats.unchanged,
+	)
+	return nil
+}
+
+func collectDirectories(root string) (map[string]*dirInfo, error) {
 	dirInfos := map[string]*dirInfo{}
-
-	skipDirs := map[string]bool{"vendor": true, "node_modules": true, ".git": true}
-
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, filepath.Dir(path))
-		if rel == "internal/testenv" {
-			return nil
-		}
-		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		info := dirInfos[rel]
-		if info == nil {
-			info = &dirInfo{packages: map[string]bool{}}
-			dirInfos[rel] = info
-		}
-		if filepath.Base(path) == importFile {
-			info.canonicalFile = path
-			return nil
-		}
-		info.packages[f.Name.Name] = true
-		info.testFiles = append(info.testFiles, path)
-		return nil
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		return collectTestFile(root, path, entry, walkErr, dirInfos)
 	})
-	check(err)
+	return dirInfos, err
+}
 
+func collectTestFile(root, path string, entry fs.DirEntry, walkErr error, dirInfos map[string]*dirInfo) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if entry.IsDir() {
+		return skipDirectory(entry.Name())
+	}
+	if !strings.HasSuffix(path, "_test.go") {
+		return nil
+	}
+	rel, err := filepath.Rel(root, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if rel == "internal/testenv" {
+		return nil
+	}
+	return recordTestFile(rel, path, dirInfos)
+}
+
+func skipDirectory(name string) error {
+	if name == "vendor" || name == "node_modules" || name == ".git" {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+func recordTestFile(rel, path string, dirInfos map[string]*dirInfo) error {
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	info := dirInfos[rel]
+	if info == nil {
+		info = &dirInfo{packages: map[string]bool{}}
+		dirInfos[rel] = info
+	}
+	if filepath.Base(path) == importFile {
+		info.canonicalFile = path
+		return nil
+	}
+	info.packages[f.Name.Name] = true
+	info.testFiles = append(info.testFiles, path)
+	return nil
+}
+
+func syncDirectories(root string, dirInfos map[string]*dirInfo, output io.Writer) (syncStats, error) {
+	dirs := sortedDirectories(dirInfos)
+	var total syncStats
+	for _, dir := range dirs {
+		stats, err := syncDirectory(root, dir, dirInfos[dir], output)
+		if err != nil {
+			return total, err
+		}
+		total.written += stats.written
+		total.removed += stats.removed
+		total.scrubbed += stats.scrubbed
+		total.unchanged += stats.unchanged
+	}
+	return total, nil
+}
+
+func sortedDirectories(dirInfos map[string]*dirInfo) []string {
 	dirs := make([]string, 0, len(dirInfos))
-	for d := range dirInfos {
-		dirs = append(dirs, d)
+	for dir := range dirInfos {
+		dirs = append(dirs, dir)
 	}
 	sort.Strings(dirs)
+	return dirs
+}
 
-	written := 0
-	removed := 0
-	scrubbed := 0
+func syncDirectory(root, dir string, info *dirInfo, output io.Writer) (syncStats, error) {
+	if len(info.testFiles) == 0 {
+		return removeStaleFile(info.canonicalFile, output)
+	}
+	target := filepath.Join(root, dir, importFile)
+	content, err := renderImportFile(preferredPackage(info.packages))
+	if err != nil {
+		return syncStats{}, err
+	}
+	written, current, err := syncImportFile(target, content, output)
+	if err != nil {
+		return syncStats{}, err
+	}
+	scrubbed, err := scrubTestFiles(info.testFiles, output)
+	if err != nil {
+		return syncStats{}, err
+	}
 	unchanged := 0
-	for _, dir := range dirs {
-		info := dirInfos[dir]
-		if len(info.testFiles) == 0 {
-			if info.canonicalFile != "" {
-				check(os.Remove(info.canonicalFile))
-				fmt.Printf("removed stale: %s\n", info.canonicalFile)
-				removed++
-			}
-			continue
-		}
-		target := filepath.Join(root, dir, importFile)
-		content, err := renderImportFile(preferredPackage(info.packages))
-		check(err)
+	if current && scrubbed == 0 {
+		unchanged = 1
+	}
+	return syncStats{written: written, scrubbed: scrubbed, unchanged: unchanged}, nil
+}
 
-		existing, err := os.ReadFile(target)
-		switch {
-		case err == nil:
-			if !bytes.Equal(existing, content) {
-				check(os.WriteFile(target, content, 0o644))
-				fmt.Printf("wrote: %s\n", target)
-				written++
-			}
-		case os.IsNotExist(err):
-			check(os.WriteFile(target, content, 0o644))
-			fmt.Printf("wrote: %s\n", target)
-			written++
-		default:
-			check(err)
-		}
+func removeStaleFile(path string, output io.Writer) (syncStats, error) {
+	if path == "" {
+		return syncStats{}, nil
+	}
+	if err := os.Remove(path); err != nil {
+		return syncStats{}, err
+	}
+	fmt.Fprintf(output, "removed stale: %s\n", path)
+	return syncStats{removed: 1}, nil
+}
 
-		dirChanged := false
-		for _, path := range info.testFiles {
-			changed, err := scrubLegacyImport(path)
-			check(err)
-			if changed {
-				fmt.Printf("scrubbed legacy import: %s\n", path)
-				scrubbed++
-				dirChanged = true
-			}
+func syncImportFile(path string, content []byte, output io.Writer) (int, bool, error) {
+	existing, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(existing, content) {
+		return 0, true, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return 0, false, err
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return 0, false, err
+	}
+	fmt.Fprintf(output, "wrote: %s\n", path)
+	return 1, false, nil
+}
+
+func scrubTestFiles(paths []string, output io.Writer) (int, error) {
+	scrubbed := 0
+	for _, path := range paths {
+		changed, err := scrubLegacyImport(path)
+		if err != nil {
+			return scrubbed, err
 		}
-		if !dirChanged && err == nil && bytes.Equal(existing, content) {
-			unchanged++
+		if changed {
+			fmt.Fprintf(output, "scrubbed legacy import: %s\n", path)
+			scrubbed++
 		}
 	}
-	fmt.Printf(
-		"\n%d file(s) written, %d stale file(s) removed, %d legacy import(s) scrubbed, %d directory already up-to-date.\n",
-		written,
-		removed,
-		scrubbed,
-		unchanged,
-	)
+	return scrubbed, nil
 }
 
 func preferredPackage(packages map[string]bool) string {
@@ -180,38 +253,10 @@ func scrubLegacyImport(path string) (bool, error) {
 		return false, err
 	}
 
-	changed := false
-	decls := make([]ast.Decl, 0, len(file.Decls))
-	imports := make([]*ast.ImportSpec, 0, len(file.Imports))
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.IMPORT {
-			decls = append(decls, decl)
-			continue
-		}
-		specs := make([]ast.Spec, 0, len(gen.Specs))
-		for _, spec := range gen.Specs {
-			imp := spec.(*ast.ImportSpec)
-			if strings.Trim(imp.Path.Value, `"`) == importPath {
-				changed = true
-				continue
-			}
-			specs = append(specs, spec)
-			imports = append(imports, imp)
-		}
-		if len(specs) == 0 {
-			continue
-		}
-		if len(specs) != len(gen.Specs) {
-			gen.Specs = specs
-		}
-		decls = append(decls, gen)
-	}
+	changed := removeLegacyImports(file)
 	if !changed {
 		return false, nil
 	}
-	file.Decls = decls
-	file.Imports = imports
 
 	out, err := formatNode(fset, file)
 	if err != nil {
@@ -224,6 +269,49 @@ func scrubLegacyImport(path string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func removeLegacyImports(file *ast.File) bool {
+	changed := false
+	decls := make([]ast.Decl, 0, len(file.Decls))
+	imports := make([]*ast.ImportSpec, 0, len(file.Imports))
+	for _, decl := range file.Decls {
+		keptDecl, keptImports, removed := scrubImportDeclaration(decl)
+		changed = changed || removed
+		imports = append(imports, keptImports...)
+		if keptDecl != nil {
+			decls = append(decls, keptDecl)
+		}
+	}
+	if changed {
+		file.Decls = decls
+		file.Imports = imports
+	}
+	return changed
+}
+
+func scrubImportDeclaration(decl ast.Decl) (ast.Decl, []*ast.ImportSpec, bool) {
+	gen, ok := decl.(*ast.GenDecl)
+	if !ok || gen.Tok != token.IMPORT {
+		return decl, nil, false
+	}
+	specs := make([]ast.Spec, 0, len(gen.Specs))
+	imports := make([]*ast.ImportSpec, 0, len(gen.Specs))
+	removed := false
+	for _, spec := range gen.Specs {
+		imp := spec.(*ast.ImportSpec)
+		if strings.Trim(imp.Path.Value, `"`) == importPath {
+			removed = true
+			continue
+		}
+		specs = append(specs, spec)
+		imports = append(imports, imp)
+	}
+	if len(specs) == 0 {
+		return nil, imports, removed
+	}
+	gen.Specs = specs
+	return gen, imports, removed
 }
 
 func formatNode(fset *token.FileSet, file *ast.File) ([]byte, error) {
@@ -248,12 +336,5 @@ func repoRoot() (string, error) {
 			return "", fmt.Errorf("go.mod not found from cwd")
 		}
 		dir = parent
-	}
-}
-
-func check(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
 	}
 }

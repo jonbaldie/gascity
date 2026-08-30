@@ -1694,15 +1694,16 @@ func TestHandleSessionCreateAsync_PoolTemplateWithoutAliasUsesGeneratedWorkDirId
 func TestResolveAgentCreateContextUsesConcreteIdentityForMCPMaterialization(t *testing.T) {
 	supportsACP := true
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:              "ant",
 		Dir:               "myrig",
 		Provider:          "opencode",
-		Session:           "acp",
 		WorkDir:           ".gc/worktrees/{{.Rig}}/ants/{{.AgentBase}}",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(4),
-	}}
+	}, func(agent *config.Agent) {
+		agent.Session = "acp"
+	})}
 	fs.cfg.NamedSessions = nil
 	fs.cfg.Providers["opencode"] = config.ProviderSpec{
 		DisplayName: "OpenCode",
@@ -1854,7 +1855,7 @@ func TestMaterializeNamedSessionStampsProviderFamilyMetadata(t *testing.T) {
 		MaxActiveSessions: intPtr(1),
 	}}
 	fs.cfg.Providers = map[string]config.ProviderSpec{
-		"claude-max": {Base: &base},
+		"claude-max": {ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &base}},
 	}
 	srv := New(fs)
 
@@ -2508,28 +2509,30 @@ func newSessionFakeStateWithOptions(t *testing.T) *fakeState {
 		"test-agent": {
 			DisplayName: "Test Agent",
 			Command:     "echo",
-			OptionDefaults: map[string]string{
-				"permission_mode": "unrestricted",
-				"effort":          "max",
-			},
-			OptionsSchema: []config.ProviderOption{
-				{
-					Key: "permission_mode", Label: "Permission Mode", Type: "select",
-					Default: "auto-edit",
-					Choices: []config.OptionChoice{
-						{Value: "auto-edit", Label: "Auto edit", FlagArgs: []string{"--permission-mode", "auto-edit"}},
-						{Value: "unrestricted", Label: "Unrestricted", FlagArgs: []string{"--skip-permissions"}},
-						{Value: "plan", Label: "Plan", FlagArgs: []string{"--permission-mode", "plan"}},
-					},
+			ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+				OptionDefaults: map[string]string{
+					"permission_mode": "unrestricted",
+					"effort":          "max",
 				},
-				{
-					Key: "effort", Label: "Effort", Type: "select",
-					Default: "",
-					Choices: []config.OptionChoice{
-						{Value: "", Label: "Default", FlagArgs: nil},
-						{Value: "low", Label: "Low", FlagArgs: []string{"--effort", "low"}},
-						{Value: "max", Label: "Max", FlagArgs: []string{"--effort", "max"}},
-						{Value: "high", Label: "High", FlagArgs: []string{"--effort", "high"}},
+				OptionsSchema: []config.ProviderOption{
+					{
+						Key: "permission_mode", Label: "Permission Mode", Type: "select",
+						Default: "auto-edit",
+						Choices: []config.OptionChoice{
+							{Value: "auto-edit", Label: "Auto edit", FlagArgs: []string{"--permission-mode", "auto-edit"}},
+							{Value: "unrestricted", Label: "Unrestricted", FlagArgs: []string{"--skip-permissions"}},
+							{Value: "plan", Label: "Plan", FlagArgs: []string{"--permission-mode", "plan"}},
+						},
+					},
+					{
+						Key: "effort", Label: "Effort", Type: "select",
+						Default: "",
+						Choices: []config.OptionChoice{
+							{Value: "", Label: "Default", FlagArgs: nil},
+							{Value: "low", Label: "Low", FlagArgs: []string{"--effort", "low"}},
+							{Value: "max", Label: "Max", FlagArgs: []string{"--effort", "max"}},
+							{Value: "high", Label: "High", FlagArgs: []string{"--effort", "high"}},
+						},
 					},
 				},
 			},
@@ -2824,12 +2827,13 @@ func TestHandleSessionMessageMaterializesNamedSessionUsingProviderDefaultNudge(t
 
 func TestHandleSessionMessageMaterializesBoundNamedSessionUsingQualifiedIdentity(t *testing.T) {
 	fs := newSessionFakeState(t)
-	fs.cfg.Agents = []config.Agent{{
+	fs.cfg.Agents = []config.Agent{configuredAgent(config.Agent{
 		Name:         "alex",
-		BindingName:  "employees",
 		Provider:     "test-agent",
 		StartCommand: "true",
-	}}
+	}, func(agent *config.Agent) {
+		agent.BindingName = "employees"
+	})}
 	fs.cfg.NamedSessions = []config.NamedSession{{
 		Name:        "corp--alex",
 		Template:    "alex",
@@ -4577,7 +4581,7 @@ func TestSessionToResponse_BaseOnlyDescendant_InheritsDisplayName(t *testing.T) 
 		cfg := &config.City{}
 		cfg.Workspace = config.Workspace{Name: "test-city"}
 		cfg.Providers = map[string]config.ProviderSpec{
-			"codex-max": {Base: &baseCodex}, // no DisplayName, no Command
+			"codex-max": {ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &baseCodex}}, // no DisplayName, no Command
 		}
 		cfg.ResolvedProviders = map[string]config.ResolvedProvider{
 			"codex-max": {

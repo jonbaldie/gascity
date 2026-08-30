@@ -459,14 +459,15 @@
           "WorkDir",
           "Scope",
           "Suspended",
-          "Pool",
           "Env",
-          "EnvRemove",
-          "PreStart",
-          "PromptTemplate",
-          "Session",
           "Provider",
           "StartCommand",
+          "PromptTemplate",
+          "MaxActiveSessions",
+          "Pool",
+          "EnvRemove",
+          "PreStart",
+          "Session",
           "Nudge",
           "IdleTimeout",
           "SleepAfterIdle",
@@ -493,7 +494,6 @@
           "SessionLiveAppend",
           "InstallAgentHooksAppend",
           "InjectFragmentsAppend",
-          "MaxActiveSessions",
           "MinActiveSessions",
           "ScaleCheck",
           "OptionDefaults"
@@ -11016,13 +11016,13 @@
           "scope_kind",
           "scope_ref",
           "watch_generation",
+          "bead",
+          "changed_fields",
+          "logical_node_id",
           "event_seq",
           "workflow_seq",
           "event_ts",
-          "event_type",
-          "bead",
-          "changed_fields",
-          "logical_node_id"
+          "event_type"
         ],
         "type": "object"
       },
@@ -14738,7 +14738,7 @@
     },
     "/v0/city/{cityName}/events/stream": {
       "get": {
-        "description": "Server-Sent Events stream of city events with optional workflow projections. Supports reconnection via Last-Event-ID header or after_seq query param.",
+        "description": "Server-Sent Events stream of city events with optional workflow projections. Supports reconnection via Last-Event-ID header or after_seq query parameter.",
         "operationId": "stream-events",
         "parameters": [
           {

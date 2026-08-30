@@ -14,6 +14,11 @@ import (
 	"github.com/gastownhall/gascity/internal/session"
 )
 
+func formulaStepWithMetadata(step formula.Step, metadata map[string]string) *formula.Step {
+	step.Metadata = metadata
+	return &step
+}
+
 // ---------------------------------------------------------------------------
 // Integration tests: full retry/ralph lifecycle through processRetryControl
 // and processRalphControl, including molecule.Attach for spawning attempts.
@@ -430,27 +435,26 @@ func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
 func TestBuildAttemptRecipeEnrichesNestedRalphChildren(t *testing.T) {
 	t.Parallel()
 
-	step := &formula.Step{
-		ID:    "converge",
-		Title: "Converge",
+	inner := &formula.Step{
+		ID:    "inner-converge",
+		Title: "Inner Converge",
 		Type:  "task",
-		Ralph: &formula.RalphSpec{MaxAttempts: 5},
-		Children: []*formula.Step{
-			{
-				ID:      "inner-converge",
-				Title:   "Inner Converge",
-				Type:    "task",
-				Timeout: "2m",
-				Ralph: &formula.RalphSpec{
-					MaxAttempts: 3,
-					Check: &formula.RalphCheckSpec{
-						Mode:    "script",
-						Path:    "/tmp/check.sh",
-						Timeout: "30s",
-					},
-				},
+		Ralph: &formula.RalphSpec{
+			MaxAttempts: 3,
+			Check: &formula.RalphCheckSpec{
+				Mode:    "script",
+				Path:    "/tmp/check.sh",
+				Timeout: "30s",
 			},
 		},
+	}
+	inner.Timeout = "2m"
+	step := &formula.Step{
+		ID:       "converge",
+		Title:    "Converge",
+		Type:     "task",
+		Ralph:    &formula.RalphSpec{MaxAttempts: 5},
+		Children: []*formula.Step{inner},
 	}
 
 	control := beads.Bead{
@@ -575,8 +579,15 @@ func TestSpawnNextAttemptPropagatesRoutingMetadata(t *testing.T) {
 	}
 }
 
-func TestSpawnNextAttemptPreservesExplicitChildPoolRoutes(t *testing.T) {
-	t.Parallel()
+type childPoolRouteAttemptWorld struct {
+	cityPath string
+	store    *beads.MemStore
+	root     beads.Bead
+	control  beads.Bead
+}
+
+func setupChildPoolRouteAttempt(t *testing.T) childPoolRouteAttemptWorld {
+	t.Helper()
 
 	cityPath := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(`
@@ -615,24 +626,18 @@ max_active_sessions = 1
 		Type:  "task",
 		Ralph: &formula.RalphSpec{MaxAttempts: 3},
 		Children: []*formula.Step{
-			{
+			formulaStepWithMetadata(formula.Step{
 				ID:    "review-claude",
 				Title: "Code review: Claude",
 				Type:  "task",
-				Metadata: map[string]string{
-					"gc.run_target": "gascity/claude",
-				},
 				Retry: &formula.RetrySpec{MaxAttempts: 3},
-			},
-			{
+			}, map[string]string{"gc.run_target": "gascity/claude"}),
+			formulaStepWithMetadata(formula.Step{
 				ID:    "review-codex",
 				Title: "Code review: Codex",
 				Type:  "task",
-				Metadata: map[string]string{
-					"gc.run_target": "gascity/codex",
-				},
 				Retry: &formula.RetrySpec{MaxAttempts: 3},
-			},
+			}, map[string]string{"gc.run_target": "gascity/codex"}),
 			{
 				ID:    "synthesize",
 				Title: "Synthesize findings",
@@ -663,6 +668,16 @@ max_active_sessions = 1
 		},
 	})
 
+	return childPoolRouteAttemptWorld{cityPath: cityPath, store: store, root: root, control: control}
+}
+
+func TestSpawnNextAttemptPreservesExplicitChildPoolRoutes(t *testing.T) {
+	t.Parallel()
+	world := setupChildPoolRouteAttempt(t)
+	store := world.store
+	cityPath := world.cityPath
+	root := world.root
+	control := world.control
 	if err := spawnNextAttempt(t.Context(), store, control, 2, ProcessOptions{CityPath: cityPath}); err != nil {
 		t.Fatalf("spawnNextAttempt: %v", err)
 	}
@@ -1047,15 +1062,12 @@ max_active_sessions = 1
 		Type:  "task",
 		Ralph: &formula.RalphSpec{MaxAttempts: 3},
 		Children: []*formula.Step{
-			{
+			formulaStepWithMetadata(formula.Step{
 				ID:    "review",
 				Title: "Review",
 				Type:  "task",
-				Metadata: map[string]string{
-					"gc.run_target": "reviewer",
-				},
 				Retry: &formula.RetrySpec{MaxAttempts: 2},
-			},
+			}, map[string]string{"gc.run_target": "reviewer"}),
 		},
 	}
 	specJSON, err := json.Marshal(spec)

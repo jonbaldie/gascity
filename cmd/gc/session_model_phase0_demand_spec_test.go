@@ -2,10 +2,13 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 )
+
+var phase0DemandNow = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 
 // Phase 0 spec coverage from engdocs/design/session-model-unification.md:
 // - scale_check as the only controller-side generic demand signal
@@ -18,7 +21,7 @@ func TestPhase0NamedOnDemand_DoesNotWakeFromTemplateWorkSet(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkSet:       map[string]bool{"hello-world/refinery": true},
-		Now:           now,
+		Now:           phase0DemandNow,
 	})
 
 	assertAsleep(t, result, "hello-world--refinery")
@@ -30,7 +33,7 @@ func TestPhase0NamedOnDemand_WakesFromAssignedBeadID(t *testing.T) {
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "mc-1", Status: "open"}},
-		Now:           now,
+		Now:           phase0DemandNow,
 	})
 
 	assertAwake(t, result, "hello-world--refinery")
@@ -42,7 +45,7 @@ func TestPhase0NamedOnDemand_WakesFromExactConfiguredNamedIdentityAssignee(t *te
 		NamedSessions: []AwakeNamedSession{{Identity: "hello-world/refinery", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "hello-world--refinery", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "hello-world/refinery"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
-		Now:           now,
+		Now:           phase0DemandNow,
 	})
 
 	assertAwake(t, result, "hello-world--refinery")
@@ -54,7 +57,7 @@ func TestPhase0NamedOnDemand_DoesNotWakeFromBackingTemplateAssigneeToken(t *test
 		NamedSessions: []AwakeNamedSession{{Identity: "triage", Template: "hello-world/refinery", Mode: "on_demand"}},
 		SessionBeads:  []AwakeSessionBead{{ID: "mc-1", SessionName: "test-city--triage", Template: "hello-world/refinery", State: "asleep", NamedIdentity: "triage"}},
 		WorkBeads:     []AwakeWorkBead{{ID: "hw-1", Assignee: "hello-world/refinery", Status: "open"}},
-		Now:           now,
+		Now:           phase0DemandNow,
 	})
 
 	assertAsleep(t, result, "test-city--triage")

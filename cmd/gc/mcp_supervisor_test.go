@@ -38,7 +38,7 @@ args = ["notes-mcp"]
 		cfg.PackMCPDir = filepath.Join(cityPath, "mcp")
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "gemini"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "gemini"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -88,7 +88,7 @@ func TestRunStage1MCPProjectionRemovesStaleManagedTarget(t *testing.T) {
 		cfg := &config.City{}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -113,8 +113,8 @@ command = "uvx"
 		cfg := &config.City{}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "claude", MCPDir: filepath.Dir(agentLocal)},
-			{Name: "deputy", Scope: "city", Provider: "claude"},
+			agentFixture(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(agentLocal)}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "claude"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()
@@ -232,8 +232,8 @@ args = ["beta-notes"]
 		}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "alpha", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(alphaMCP)},
-			{Name: "beta", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(betaMCP)},
+			agentFixture(config.Agent{Name: "alpha", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(alphaMCP)}),
+			agentFixture(config.Agent{Name: "beta", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(betaMCP)}),
 		}
 		return cfg
 	}()
@@ -282,8 +282,8 @@ args = ["deputy-notes"]
 		}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(geminiMCP)},
-			{Name: "deputy", Scope: "city", Provider: "claude", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(claudeMCP)},
+			agentFixture(config.Agent{Name: "mayor", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(geminiMCP)}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "claude", WorkDir: shared, MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(claudeMCP)}),
 		}
 		return cfg
 	}()
@@ -327,8 +327,8 @@ args = ["beta-notes"]
 		}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "alpha", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(alphaMCP)},
-			{Name: "beta", Scope: "city", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(betaMCP)},
+			agentFixture(config.Agent{Name: "alpha", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(alphaMCP)}),
+			agentFixture(config.Agent{Name: "beta", Provider: "gemini", WorkDir: shared, MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(betaMCP)}),
 		}
 		return cfg
 	}()
@@ -368,8 +368,8 @@ url = "https://example.com/deputy"
 		}
 		cfg.Session = config.SessionConfig{Provider: "tmux"}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(mayorMCP)},
-			{Name: "deputy", Scope: "city", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2), MCPDir: filepath.Dir(deputyMCP)},
+			agentFixture(config.Agent{Name: "mayor", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(mayorMCP)}),
+			agentFixture(config.Agent{Name: "deputy", Provider: "gemini", WorkDir: ".gc/worktrees/{{.Agent}}", MaxActiveSessions: intPtr(2)}, agentFixtureOptions{scope: "city", mcpDir: filepath.Dir(deputyMCP)}),
 		}
 		return cfg
 	}()

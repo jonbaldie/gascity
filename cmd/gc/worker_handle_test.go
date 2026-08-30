@@ -638,9 +638,9 @@ func TestResolvedWorkerRuntimeWithConfigReplaysTemplateOverridesOnResume(t *test
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"custom": {
-				Command: "/bin/echo",
+				Command:   "/bin/echo",
+				PathCheck: "true",
 				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck: "true",
 					OptionsSchema: []config.ProviderOption{{
 						Key:  "effort",
 						Type: "select",
@@ -683,10 +683,8 @@ func TestResolvedWorkerRuntimeWithConfigFallsBackToStoredCommandWhenTemplateOver
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"custom": {
-				Command: "/bin/echo",
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck: "true",
-				},
+				Command:   "/bin/echo",
+				PathCheck: "true",
 			},
 		},
 	}
@@ -1552,10 +1550,8 @@ func TestWorkerSessionRuntimeResolverWithConfigFallsBackToPersistedRuntimeOnInco
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"stub": {
-				ReadyDelayMs: 321,
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					ReadyPromptPrefix: "resolved-ready>",
-				},
+				ReadyDelayMs:      321,
+				ReadyPromptPrefix: "resolved-ready>",
 			},
 		},
 	}
@@ -1620,9 +1616,7 @@ func TestWorkerSessionRuntimeResolverWithConfigFallsBackToPersistedProviderWhenC
 		}},
 		Providers: map[string]config.ProviderSpec{
 			"resolved-provider": {
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					ReadyPromptPrefix: "resolved-ready>",
-				},
+				ReadyPromptPrefix: "resolved-ready>",
 			},
 		},
 	}

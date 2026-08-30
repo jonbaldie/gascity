@@ -685,25 +685,10 @@ func verifyRuntimeIssuePrefix(dir, want string) error {
 }
 
 func readRuntimeIssuePrefix(dir string) (string, error) {
-	cmd := exec.Command("bd", "config", "get", "--json", "issue_prefix")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "BEADS_DIR="+filepath.Join(dir, ".beads"))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("bd config get issue_prefix: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	var parsed struct {
-		Value string `json:"value"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		// Some bd builds still print a bare string for --json on this key.
-		got := strings.TrimSpace(string(out))
-		if got != "" && !strings.Contains(got, "{") {
-			return got, nil
-		}
-		return "", fmt.Errorf("parsing bd config get issue_prefix: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(parsed.Value), nil
+	runner := beads.ExecCommandRunnerWithEnv(map[string]string{
+		"BEADS_DIR": filepath.Join(dir, ".beads"),
+	})
+	return beads.NewBdStore(dir, runner).ConfigGet("issue_prefix")
 }
 
 //nolint:unparam // error slot preserves the resolver-shaped contract

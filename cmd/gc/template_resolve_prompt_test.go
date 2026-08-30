@@ -139,20 +139,19 @@ func TestTemplateParamsToConfigNoneModeUsesNudge(t *testing.T) {
 }
 
 func TestTemplateParamsToConfigNoneModeWithHooksStillUsesStartupNudge(t *testing.T) {
-	tp := TemplateParams{
+	tp := templateParamsFixture(TemplateParams{
 		Command: "opencode",
 		Prompt:  "You are an agent. Do work.",
 		Hints: agent.StartupHints{
 			Nudge: "existing nudge",
 		},
-		HookEnabled: true,
 		ResolvedProvider: &config.ResolvedProvider{
 			Command:                   "opencode",
 			PromptMode:                "none",
 			ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "opencode"},
 			ResolvedProviderState:     config.ResolvedProviderState{SupportsHooks: true},
 		},
-	}
+	}, templateParamsFixtureOptions{hookEnabled: true})
 
 	cfg := templateParamsToConfig(tp)
 
@@ -177,13 +176,12 @@ func TestTemplateParamsToConfigHookEnabledProviderStillUsesLaunchPrompt(t *testi
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tp := TemplateParams{
+			tp := templateParamsFixture(TemplateParams{
 				Command: "claude",
 				Prompt:  "startup prompt",
 				Hints: agent.StartupHints{
 					Nudge: "existing nudge",
 				},
-				HookEnabled: true,
 				ResolvedProvider: &config.ResolvedProvider{
 					Command:                   "claude",
 					PromptMode:                tt.promptMode,
@@ -191,7 +189,7 @@ func TestTemplateParamsToConfigHookEnabledProviderStillUsesLaunchPrompt(t *testi
 					ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"},
 					ResolvedProviderState:     config.ResolvedProviderState{SupportsHooks: true},
 				},
-			}
+			}, templateParamsFixtureOptions{hookEnabled: true})
 
 			cfg := templateParamsToConfig(tp)
 
@@ -329,11 +327,9 @@ func TestResolveTemplateNoneModeRetainsPromptForDeferredDelivery(t *testing.T) {
 		},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:           "opencode",
-		PromptTemplate: "prompts/pool-worker.md",
-		Provider:       "opencode",
-	}
+	agent := agentFixturePtr(config.Agent{Name: "opencode", Provider: "opencode"}, agentFixtureOptions{
+		promptTemplate: "prompts/pool-worker.md",
+	})
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -369,11 +365,9 @@ func TestResolveTemplateHookEnabledOpencodeOmitsPrimeInstruction(t *testing.T) {
 		},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:           "mayor",
-		PromptTemplate: "prompts/mayor.md",
-		Provider:       "opencode",
-	}
+	agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "opencode"}, agentFixtureOptions{
+		promptTemplate: "prompts/mayor.md",
+	})
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -410,14 +404,15 @@ func TestResolveTemplateExpandsPromptCommandTemplates(t *testing.T) {
 		rigs:   []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:           "worker",
-		Dir:            "demo",
-		PromptTemplate: "prompts/worker.template.md",
-		Provider:       "opencode",
-		WorkQuery:      "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
-		SlingQuery:     "dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
-	}
+	agent := agentFixturePtr(config.Agent{
+		Name:     "worker",
+		Dir:      "demo",
+		Provider: "opencode",
+	}, agentFixtureOptions{
+		promptTemplate: "prompts/worker.template.md",
+		workQuery:      "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
+		slingQuery:     "dispatch {} --route={{.Rig}}/{{.AgentBase}} --city={{.CityName}}",
+	})
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -460,11 +455,9 @@ func TestResolveTemplateClaudeProjectsCityDotClaudeSettingsIntoRuntimeFile(t *te
 		},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:           "mayor",
-		PromptTemplate: "prompts/mayor.md",
-		Provider:       "claude",
-	}
+	agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "claude"}, agentFixtureOptions{
+		promptTemplate: "prompts/mayor.md",
+	})
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {
@@ -497,7 +490,7 @@ func TestResolveTemplateWrappedClaudeProjectsSettings(t *testing.T) {
 	}
 	base := "builtin:claude"
 	providers := config.BuiltinProviders()
-	providers["claude-max"] = config.ProviderSpec{Base: &base}
+	providers["claude-max"] = config.ProviderSpec{ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &base}}
 	params := &agentBuildParams{
 		fs:        fsys.OSFS{},
 		cityName:  "bright-lights",
@@ -512,11 +505,9 @@ func TestResolveTemplateWrappedClaudeProjectsSettings(t *testing.T) {
 		},
 		stderr: io.Discard,
 	}
-	agent := &config.Agent{
-		Name:           "mayor",
-		PromptTemplate: "prompts/mayor.md",
-		Provider:       "claude-max",
-	}
+	agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "claude-max"}, agentFixtureOptions{
+		promptTemplate: "prompts/mayor.md",
+	})
 
 	tp, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 	if err != nil {

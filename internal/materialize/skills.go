@@ -533,6 +533,7 @@ func createRemaining(absSink string, desiredByName map[string]SkillEntry, result
 	}
 	return nil
 }
+
 func createRemainingSkill(absSink, name string, desired SkillEntry, result *Result) error {
 	path := filepath.Join(absSink, name)
 	desiredAbs, err := filepath.Abs(desired.Source)

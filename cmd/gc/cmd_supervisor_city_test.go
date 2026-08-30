@@ -1761,17 +1761,12 @@ func TestStartupSessionComputationsDoNotQueryBeadStore(t *testing.T) {
 
 	cfg := config.DefaultCity("bright-lights")
 	cfg.Agents = []config.Agent{
-		{
+		agentFixture(config.Agent{
 			Name:              "worker",
 			Dir:               "gascity",
-			Suspended:         true,
-			IdleTimeout:       "5m",
 			MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2),
-		},
-		{
-			Name:        "solo",
-			IdleTimeout: "5m",
-		},
+		}, agentFixtureOptions{suspended: true, idleTimeout: "5m"}),
+		agentFixture(config.Agent{Name: "solo"}, agentFixtureOptions{idleTimeout: "5m"}),
 	}
 
 	sp := runtime.NewFake()

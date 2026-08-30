@@ -154,10 +154,17 @@ func (c *City) dumpDiagnostics(name string) {
 	c.t.Logf("=== DIAGNOSTICS for %q in %s ===", name, c.Dir)
 
 	const diagTimeout = 10 * time.Second
+	c.dumpGCFiles(diagTimeout)
+	c.dumpGCStatus(diagTimeout)
+	c.dumpSupervisorLog(diagTimeout)
+	c.dumpCityLogs(diagTimeout)
+}
 
+func (c *City) dumpGCFiles(timeout time.Duration) {
 	// List .gc dir contents. Direct exec (no shell), so paths with spaces
 	// or glob metacharacters in TMPDIR don't break the diagnostic itself.
-	ctx, cancel := context.WithTimeout(context.Background(), diagTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	if out, err := exec.CommandContext(ctx, "find", filepath.Join(c.Dir, ".gc"), "-maxdepth", "4", "-type", "f").CombinedOutput(); err == nil {
 		lines := strings.SplitN(string(out), "\n", 41)
 		if len(lines) > 40 {
@@ -165,8 +172,9 @@ func (c *City) dumpDiagnostics(name string) {
 		}
 		c.t.Logf(".gc files:\n%s", strings.Join(lines, "\n"))
 	}
-	cancel()
+}
 
+func (c *City) dumpGCStatus(timeout time.Duration) {
 	// gc status. RunGC takes no context, so bound it via a goroutine timer.
 	statusCh := make(chan string, 1)
 	go func() {
@@ -182,19 +190,23 @@ func (c *City) dumpDiagnostics(name string) {
 		if out != "" {
 			c.t.Logf("gc status:\n%s", out)
 		}
-	case <-time.After(diagTimeout):
-		c.t.Logf("gc status: timed out after %s", diagTimeout)
+	case <-time.After(timeout):
+		c.t.Logf("gc status: timed out after %s", timeout)
 	}
+}
 
+func (c *City) dumpSupervisorLog(timeout time.Duration) {
 	// Supervisor log tail.
 	if gcHome := c.Env.vars["GC_HOME"]; gcHome != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), diagTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
 		if out, err := exec.CommandContext(ctx, "tail", "-n", "200", filepath.Join(gcHome, "supervisor.log")).CombinedOutput(); err == nil {
 			c.t.Logf("supervisor.log tail:\n%s", out)
 		}
-		cancel()
 	}
+}
 
+func (c *City) dumpCityLogs(timeout time.Duration) {
 	// City logs: glob in Go + direct exec, to avoid shell interpolation
 	// and so each tail is individually time-bounded.
 	var logs []string
@@ -206,7 +218,7 @@ func (c *City) dumpDiagnostics(name string) {
 		logs = append(logs, matches...)
 	}
 	for _, f := range logs {
-		ctx, cancel := context.WithTimeout(context.Background(), diagTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		if out, err := exec.CommandContext(ctx, "tail", "-n", "100", f).CombinedOutput(); err == nil {
 			c.t.Logf("--- %s ---\n%s", f, out)
 		}
@@ -236,31 +248,7 @@ func (c *City) WriteE2EConfig(agents []E2EAgent) {
 	b.WriteString("\n[beads]\nprovider = \"file\"\n")
 
 	for _, a := range agents {
-		fmt.Fprintf(&b, "\n[[agent]]\nname = %q\n", a.Name)
-		if a.StartCommand != "" {
-			fmt.Fprintf(&b, "start_command = %q\n", a.StartCommand)
-		}
-		if a.Dir != "" {
-			fmt.Fprintf(&b, "dir = %q\n", a.Dir)
-		}
-		if a.WorkDir != "" {
-			fmt.Fprintf(&b, "work_dir = %q\n", a.WorkDir)
-		}
-		if a.WorkQuery != "" {
-			fmt.Fprintf(&b, "work_query = %q\n", a.WorkQuery)
-		}
-		if a.Suspended {
-			b.WriteString("suspended = true\n")
-		}
-		if a.Pool == nil {
-			fmt.Fprintf(&b, "max_active_sessions = 1\n")
-		}
-		if a.Pool != nil {
-			fmt.Fprintf(&b, "\n[agent.pool]\nmin = %d\nmax = %d\n", a.Pool.Min, a.Pool.Max)
-			if a.Pool.ScaleCheck != "" {
-				fmt.Fprintf(&b, "check = %q\n", a.Pool.ScaleCheck)
-			}
-		}
+		writeE2EAgent(&b, a)
 		// Reserve a canonical named session so the lifecycle reconciler
 		// materializes and starts the agent. Without this, post-PR-666 the
 		// template is just config and never runs until work arrives. Drain-ack
@@ -268,15 +256,41 @@ func (c *City) WriteE2EConfig(agents []E2EAgent) {
 		// mode=always does not prevent the drain-ack tests from observing a
 		// stopped session. Mirror a.Dir so rig-scoped agents resolve to the
 		// correct TemplateQualifiedName.
-		if !a.Suspended && a.Pool == nil {
-			fmt.Fprintf(&b, "\n[[named_session]]\ntemplate = %q\nmode = \"always\"\n", a.Name)
-			if a.Dir != "" {
-				fmt.Fprintf(&b, "dir = %q\n", a.Dir)
-			}
-		}
+		writeE2ENamedSession(&b, a)
 	}
 
 	c.WriteConfig(b.String())
+}
+
+func writeE2EAgent(b *strings.Builder, agent E2EAgent) {
+	fmt.Fprintf(b, "\n[[agent]]\nname = %q\n", agent.Name)
+	writeOptionalConfigValue(b, "start_command", agent.StartCommand)
+	writeOptionalConfigValue(b, "dir", agent.Dir)
+	writeOptionalConfigValue(b, "work_dir", agent.WorkDir)
+	writeOptionalConfigValue(b, "work_query", agent.WorkQuery)
+	if agent.Suspended {
+		b.WriteString("suspended = true\n")
+	}
+	if agent.Pool == nil {
+		b.WriteString("max_active_sessions = 1\n")
+		return
+	}
+	fmt.Fprintf(b, "\n[agent.pool]\nmin = %d\nmax = %d\n", agent.Pool.Min, agent.Pool.Max)
+	writeOptionalConfigValue(b, "check", agent.Pool.ScaleCheck)
+}
+
+func writeE2ENamedSession(b *strings.Builder, agent E2EAgent) {
+	if agent.Suspended || agent.Pool != nil {
+		return
+	}
+	fmt.Fprintf(b, "\n[[named_session]]\ntemplate = %q\nmode = \"always\"\n", agent.Name)
+	writeOptionalConfigValue(b, "dir", agent.Dir)
+}
+
+func writeOptionalConfigValue(b *strings.Builder, key, value string) {
+	if value != "" {
+		fmt.Fprintf(b, "%s = %q\n", key, value)
+	}
 }
 
 // E2EAgent describes an agent for lifecycle tests.

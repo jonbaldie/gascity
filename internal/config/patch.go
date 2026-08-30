@@ -14,7 +14,8 @@ type Patches struct {
 	Providers []ProviderPatch `toml:"providers,omitempty"`
 }
 
-type agentPatchPrompt struct {
+// AgentPatchPrompt contains command and prompt overrides for an agent patch.
+type AgentPatchPrompt struct {
 	Pool *PoolOverride `toml:"pool,omitempty"`
 	// Env adds or overrides environment variables.
 	EnvRemove []string `toml:"env_remove,omitempty"`
@@ -55,7 +56,8 @@ type agentPatchPrompt struct {
 	// engdocs/proposals/skill-materialization.md
 }
 
-type agentPatchHooks struct {
+// AgentPatchHooks contains hook and lifecycle overrides for an agent patch.
+type AgentPatchHooks struct {
 	MCPAppend []string `toml:"mcp_append,omitempty"`
 	// HooksInstalled overrides automatic hook detection.
 	HooksInstalled *bool `toml:"hooks_installed,omitempty"`
@@ -85,7 +87,8 @@ type agentPatchHooks struct {
 	// DependsOn overrides the agent's dependency list.
 }
 
-type agentPatchMeta struct {
+// AgentPatchMeta contains composition and scaling overrides for an agent patch.
+type AgentPatchMeta struct {
 	DependsOn []string `toml:"depends_on,omitempty"`
 	// ResumeCommand overrides the agent's resume_command template.
 	ResumeCommand *string `toml:"resume_command,omitempty"`
@@ -140,18 +143,18 @@ type AgentPatch struct {
 	// Session overrides the session transport ("acp").
 	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
 	// MinActiveSessions overrides the minimum number of sessions to keep alive.
-	agentPatchPrompt
-	agentPatchHooks
-	agentPatchMeta
+	AgentPatchPrompt
+	AgentPatchHooks
+	AgentPatchMeta
 }
 
 func agentPatchFieldAnchor(p *AgentPatch) {
 	if p == nil {
 		return
 	}
-	_ = p.agentPatchPrompt
-	_ = p.agentPatchHooks
-	_ = p.agentPatchMeta
+	_ = p.AgentPatchPrompt
+	_ = p.AgentPatchHooks
+	_ = p.AgentPatchMeta
 }
 
 // PoolOverride modifies legacy [pool] fields that map to session scaling. Nil fields are not changed.

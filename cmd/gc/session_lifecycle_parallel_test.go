@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -484,7 +483,7 @@ func containsAll(got []string, want ...string) bool {
 func TestReconcileSessionBeads_StartsIndependentWaveInParallelBeforeDependentWave(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"db", "cache"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db", "cache"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 			{Name: "cache"},
 		},
@@ -563,7 +562,7 @@ func TestReconcileSessionBeads_FailedDependencyBlocksDependentButNotSibling(t *t
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 			{Name: "cache"},
 		},
@@ -816,7 +815,7 @@ func TestReconcileSessionBeads_BlockedCandidatesDoNotConsumeWakeBudget(t *testin
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "blocked", MaxActiveSessions: intPtr(1), DependsOn: []string{"missing-dep"}},
+			agentFixture(config.Agent{Name: "blocked", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"missing-dep"}}),
 			{Name: "missing-dep"},
 			{Name: "ready-1"},
 			{Name: "ready-2"},
@@ -987,10 +986,10 @@ func TestExecutePlannedStarts_RevalidatesDependenciesBetweenWaveBatches(t *testi
 	}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "app-1", DependsOn: []string{"db"}},
-			{Name: "app-2", DependsOn: []string{"db"}},
-			{Name: "app-3", DependsOn: []string{"db"}},
-			{Name: "app-4", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "app-1"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-2"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-3"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-4"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -1498,7 +1497,7 @@ func TestAllDependenciesAliveForTemplate_TreatsPendingCreateDependencyAsNotAlive
 	}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -2496,11 +2495,11 @@ func TestRefreshConfiguredNamedStartCandidateAddsCurrentSkillFingerprint(t *test
 		cfg.Providers = map[string]config.ProviderSpec{
 			"claude": {Command: "true", PromptMode: "none", SupportsACP: boolPtr(true)},
 		}
-		cfg.Agents = []config.Agent{{
+		agentValue := agentFixture(config.Agent{
 			Name:     "mayor",
-			Scope:    "city",
 			Provider: "claude",
-		}}
+		}, agentFixtureOptions{scope: "city"})
+		cfg.Agents = []config.Agent{agentValue}
 		cfg.NamedSessions = []config.NamedSession{{
 			Template: "mayor",
 			Mode:     "always",
@@ -2732,10 +2731,10 @@ func TestExecutePlannedStarts_UsesLogicalTemplateForDependencyRechecks(t *testin
 	}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "app-1", DependsOn: []string{"db"}},
-			{Name: "app-2", DependsOn: []string{"db"}},
-			{Name: "app-3", DependsOn: []string{"db"}},
-			{Name: "app-4", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "app-1"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-2"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-3"}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "app-4"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -2798,9 +2797,9 @@ func TestStopSessionsBounded_StopsDependentsBeforeDependencies(t *testing.T) {
 	}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"api"}},
-			{Name: "audit", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"api"}}),
+			agentFixture(config.Agent{Name: "audit", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -2847,7 +2846,7 @@ func TestStopSessionsBounded_UsesSessionBeadTemplateForCustomSessionNames(t *tes
 	cfg := &config.City{
 		Workspace: config.Workspace{SessionTemplate: "{{.City}}-{{.Agent}}"},
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -2916,7 +2915,7 @@ func TestStopSessionsBounded_UsesLegacyAgentLabelTemplateForOrdering(t *testing.
 	cfg := &config.City{
 		Workspace: config.Workspace{SessionTemplate: "{{.Agent}}"},
 		Agents: []config.Agent{
-			{Name: "worker", Dir: "frontend", DependsOn: []string{"frontend/db"}, MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)},
+			agentFixture(config.Agent{Name: "worker", Dir: "frontend", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)}, agentFixtureOptions{dependsOn: []string{"frontend/db"}}),
 			{Name: "db", Dir: "frontend", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -2984,9 +2983,9 @@ func TestInterruptSessionsBounded_BroadcastsAllTargets(t *testing.T) {
 	sp := newGatedStopProvider()
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"api"}},
-			{Name: "audit", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"api"}}),
+			agentFixture(config.Agent{Name: "audit", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -3138,7 +3137,7 @@ func TestGracefulStopAll_UsesListRunningToStopLingeringSessions(t *testing.T) {
 func TestStopWaveOrder_HandlesUnknownTemplateWithoutSerialFallback(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -3161,7 +3160,7 @@ func TestStopTargetsBounded_FallsBackToSerialWhenTemplateUnresolved(t *testing.T
 	sp := newGatedStopProvider()
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -3538,8 +3537,8 @@ func TestLogLifecycleOutcome_SanitizesMultilineErrors(t *testing.T) {
 func TestStopWaveOrder_PreservesTransitiveSubsetOrdering(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"cache"}},
-			{Name: "cache", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"cache"}}),
+			agentFixture(config.Agent{Name: "cache", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -3560,8 +3559,8 @@ func TestStopWaveOrder_PreservesTransitiveSubsetOrdering(t *testing.T) {
 func TestStopWaveOrder_FallsBackToSerialOnCycle(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
-			{Name: "db", MaxActiveSessions: intPtr(1), DependsOn: []string{"api"}},
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "db", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"api"}}),
 		},
 	}
 	targets := []stopTarget{
@@ -3581,8 +3580,8 @@ func TestStopWaveOrder_FallsBackToSerialOnCycle(t *testing.T) {
 func TestCandidateWaveOrder_FallsBackToSerialOnCycle(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "api", MaxActiveSessions: intPtr(1), DependsOn: []string{"db"}},
-			{Name: "db", MaxActiveSessions: intPtr(1), DependsOn: []string{"api"}},
+			agentFixture(config.Agent{Name: "api", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"db"}}),
+			agentFixture(config.Agent{Name: "db", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{dependsOn: []string{"api"}}),
 		},
 	}
 	candidates := []startCandidate{
@@ -3637,7 +3636,7 @@ func TestCandidateWaveOrder_UsesLegacyAgentLabelTemplate(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{SessionTemplate: "{{.Agent}}"},
 		Agents: []config.Agent{
-			{Name: "worker", Dir: "frontend", DependsOn: []string{"frontend/db"}, MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)},
+			agentFixture(config.Agent{Name: "worker", Dir: "frontend", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)}, agentFixtureOptions{dependsOn: []string{"frontend/db"}}),
 			{Name: "db", Dir: "frontend", MaxActiveSessions: intPtr(1)},
 		},
 	}
@@ -3995,7 +3994,7 @@ func TestPrepareStartCandidate_EmptyBeadAliasPreservesTemplateGCAlias(t *testing
 		t.Fatalf("store.Create: %v", err)
 	}
 
-	tp := TemplateParams{
+	tp := templateParamsFixture(TemplateParams{
 		Command: "claude",
 		// Shape matches setTemplateEnvIdentity output (GC_ALIAS+GC_AGENT+BEADS_ACTOR stamped)
 		// plus an unrelated template key to verify the merge preserves it.
@@ -4005,14 +4004,12 @@ func TestPrepareStartCandidate_EmptyBeadAliasPreservesTemplateGCAlias(t *testing
 			"BEADS_ACTOR":  "ants-ant-1",
 			"TEMPLATE_KEY": "keep",
 		},
-		WorkDir:            t.TempDir(),
-		SessionName:        "ants-ant-1",
-		InstanceName:       "ants-ant-1",
-		PoolSlot:           1,
-		EnvIdentityStamped: true,
-		ResolvedProvider:   &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
-		TemplateName:       "ants",
-	}
+		WorkDir:          t.TempDir(),
+		SessionName:      "ants-ant-1",
+		InstanceName:     "ants-ant-1",
+		ResolvedProvider: &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
+		TemplateName:     "ants",
+	}, templateParamsFixtureOptions{poolSlot: 1, envIdentityStamped: true})
 
 	prepared, err := prepareStartCandidate(
 		startCandidate{session: &bead, tp: tp},
@@ -4061,7 +4058,7 @@ func TestPrepareStartCandidate_PreservesStampedIdentityWhenItDiffersFromSessionN
 		t.Fatalf("store.Create: %v", err)
 	}
 
-	tp := TemplateParams{
+	tp := templateParamsFixture(TemplateParams{
 		Command: "claude",
 		Env: map[string]string{
 			"GC_SESSION_NAME": sessionName,
@@ -4069,14 +4066,12 @@ func TestPrepareStartCandidate_PreservesStampedIdentityWhenItDiffersFromSessionN
 			"GC_AGENT":        runtimeIdentity,
 			"BEADS_ACTOR":     runtimeIdentity,
 		},
-		WorkDir:            t.TempDir(),
-		SessionName:        sessionName,
-		InstanceName:       runtimeIdentity,
-		PoolSlot:           1,
-		EnvIdentityStamped: true,
-		ResolvedProvider:   &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
-		TemplateName:       "bd.dog",
-	}
+		WorkDir:          t.TempDir(),
+		SessionName:      sessionName,
+		InstanceName:     runtimeIdentity,
+		ResolvedProvider: &config.ResolvedProvider{ResolvedProviderTransport: config.ResolvedProviderTransport{Name: "claude"}, PromptMode: "none"},
+		TemplateName:     "bd.dog",
+	}, templateParamsFixtureOptions{poolSlot: 1, envIdentityStamped: true})
 
 	prepared, err := prepareStartCandidate(
 		startCandidate{session: &bead, tp: tp},
@@ -4296,11 +4291,10 @@ func TestCommitStartResult_PersistsMCPIdentityForACPStart(t *testing.T) {
 	}
 	candidate := startCandidate{
 		session: &session,
-		tp: TemplateParams{
+		tp: templateParamsFixture(TemplateParams{
 			TemplateName: "worker",
 			InstanceName: "worker-1",
-			IsACP:        true,
-		},
+		}, templateParamsFixtureOptions{isACP: true}),
 	}
 	result := startResult{
 		prepared: preparedStart{

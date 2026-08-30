@@ -1,19 +1,26 @@
 package config
 
-type agentPrompt struct {
+// AgentPrompt contains command and prompt settings for an agent.
+type AgentPrompt struct {
+	// Description is a human-readable description shown in the session creation UI.
 	Description string `toml:"description,omitempty"`
-	// Dir is the identity prefix for rig-scoped agents and the default
-	// working directory when WorkDir is not set.
-	PreStart []string `toml:"pre_start,omitempty"`
 	// PromptTemplate is the path to this agent's prompt template file.
 	// Relative paths resolve against the city directory.
+	PromptTemplate string `toml:"prompt_template,omitempty"`
+	// PreStart is a list of shell commands run before session creation.
+	// Commands run on the target filesystem: locally for tmux, inside the
+	// pod/container for exec providers. Template variables are the same as
+	// session_setup.
+	PreStart []string `toml:"pre_start,omitempty"`
+	// Nudge is text typed into the agent's tmux session after startup.
+	// It is used for CLI agents that do not accept command-line prompts.
 	Nudge string `toml:"nudge,omitempty"`
 	// Session overrides the session transport for this agent.
 	// "" (default) uses the city-level session provider (typically tmux).
 	// "acp" uses the Agent Client Protocol (JSON-RPC over stdio).
 	// The agent's resolved provider must have supports_acp = true.
 	Session string `toml:"session,omitempty" jsonschema:"enum=acp"`
-	// Provider names the provider preset to use for this agent.
+	// Args overrides the provider's default arguments.
 	Args []string `toml:"args,omitempty"`
 	// PromptMode controls how prompts are delivered: "arg", "flag", or "none".
 	PromptMode string `toml:"prompt_mode,omitempty" jsonschema:"enum=arg,enum=flag,enum=none,default=arg"`
@@ -39,8 +46,8 @@ type agentPrompt struct {
 	// Replaces pool.max.
 }
 
-type agentScale struct {
-	ScaleCheck string `toml:"scale_check,omitempty"`
+// AgentScale contains scaling and lifecycle settings for an agent.
+type AgentScale struct {
 	// DrainTimeout is the maximum time to wait for a session to finish its
 	// current work before force-killing it during scale-down. Duration string
 	// (e.g., "5m", "30m", "1h"). Defaults to "5m".
@@ -62,19 +69,6 @@ type agentScale struct {
 	// NamepoolNames holds names loaded from the Namepool file at config load
 	// time. Not serialized to TOML.
 	NamepoolNames []string `toml:"-"`
-	// WorkQuery is the shell command template to find available work for this
-	// agent. If it contains Go template placeholders, gc expands them using
-	// the same PathContext fields as work_dir and session_setup (Agent,
-	// AgentBase, Rig, RigRoot, CityRoot, CityName) before probe, hook, and
-	// prompt-context execution. Used by gc hook and available in prompt
-	// templates as {{.WorkQuery}}.
-	// If unset, Gas City uses a three-tier default query:
-	//   1. in_progress work assigned to this session/alias (crash recovery)
-	//   2. ready work assigned to this session/alias (pre-assigned work)
-	//   3. ready unassigned work with gc.routed_to=<qualified-name>
-	// When the controller probes for demand without session context, only the
-	// routed_to tier applies. Override to integrate with external task systems.
-	WorkQuery string `toml:"work_query,omitempty"`
 	// SlingQuery is the command template to route a bead to this session config.
 	// If it contains Go template placeholders, gc expands them using the same
 	// PathContext fields as work_dir and session_setup (Agent, AgentBase,
@@ -112,7 +106,8 @@ type agentScale struct {
 	// Runtime-only — not persisted to TOML or JSON.
 }
 
-type agentHooks struct {
+// AgentHooks contains startup hooks and compatibility attachment fields.
+type AgentHooks struct {
 	InstallAgentHooks []string `toml:"install_agent_hooks,omitempty"`
 	// Skills is a tombstone field retained for v0.15.1 backwards
 	// compatibility. Accepted during parse for migration visibility, but
@@ -177,8 +172,13 @@ type agentHooks struct {
 	// Runtime-only — not persisted to TOML or JSON.
 }
 
-type agentMeta struct {
+// AgentMeta contains composition and runtime metadata for an agent.
+type AgentMeta struct {
 	Implicit bool `toml:"-" json:"-"`
+	// Suspended prevents the reconciler from spawning this agent.
+	Suspended bool `toml:"suspended,omitempty"`
+	// Scope defines whether an agent is created once per city or once per rig.
+	Scope string `toml:"scope,omitempty" jsonschema:"enum=city,enum=rig"`
 	// DefaultSlingFormula is the formula name automatically applied via --on
 	// when beads are slung to this agent, unless --no-formula is set.
 	// Example: "mol-polecat-work"
@@ -239,28 +239,19 @@ type agentMeta struct {
 type Agent struct {
 	// Name is the unique identifier for this agent.
 	Name string `toml:"name" jsonschema:"required"`
-	// Description is a human-readable description shown in MC's session creation UI.
+	// Dir is the identity prefix for rig-scoped agents and the default
+	// working directory when WorkDir is not set.
 	Dir string `toml:"dir,omitempty"`
 	// WorkDir overrides the session working directory without changing the
 	// agent's qualified identity. Relative paths resolve against city root
 	// and may use the same template placeholders as session_setup.
 	WorkDir string `toml:"work_dir,omitempty"`
-	// Scope defines where this agent is instantiated: "city" (one per city)
-	// or "rig" (one per rig, the default). Only meaningful for pack-defined
-	// agents; inline agents in city.toml use Dir directly.
-	Scope string `toml:"scope,omitempty" jsonschema:"enum=city,enum=rig"`
-	// Suspended prevents the reconciler from spawning this agent. Toggle with gc agent suspend/resume.
-	Suspended bool `toml:"suspended,omitempty"`
-	// PreStart is a list of shell commands run before session creation.
-	// Commands run on the target filesystem: locally for tmux, inside the
-	// pod/container for exec providers. Template variables same as session_setup.
+	// Provider names the provider preset to use for this agent.
 	Provider string `toml:"provider,omitempty"`
 	// StartCommand overrides the provider's command for this agent.
 	StartCommand string `toml:"start_command,omitempty"`
-	// Args overrides the provider's default arguments.
-	PromptTemplate string `toml:"prompt_template,omitempty"`
-	// Nudge is text typed into the agent's tmux session after startup.
-	// Used for CLI agents that don't accept command-line prompts.
+	// MaxActiveSessions is the agent-level cap on concurrent sessions.
+	// Nil means inherit from rig, then workspace, then unlimited.
 	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
 	// MinActiveSessions is the minimum number of sessions to keep alive.
 	// Agent-level only. Counts against rig/workspace caps. Replaces pool.min.
@@ -274,18 +265,32 @@ type Agent struct {
 	// expands them using the same PathContext fields as work_dir and
 	// session_setup (Agent, AgentBase, Rig, RigRoot, CityRoot, CityName)
 	// before running the command.
-	agentPrompt
-	agentScale
-	agentHooks
-	agentMeta
+	ScaleCheck string `toml:"scale_check,omitempty"`
+	// WorkQuery is the shell command template to find available work for this
+	// agent. If it contains Go template placeholders, gc expands them using
+	// the same PathContext fields as work_dir and session_setup (Agent,
+	// AgentBase, Rig, RigRoot, CityRoot, CityName) before probe, hook, and
+	// prompt-context execution. Used by gc hook and available in prompt
+	// templates as {{.WorkQuery}}.
+	// If unset, Gas City uses a three-tier default query:
+	//   1. in_progress work assigned to this session/alias (crash recovery)
+	//   2. ready work assigned to this session/alias (pre-assigned work)
+	//   3. ready unassigned work with gc.routed_to=<qualified-name>
+	// When the controller probes for demand without session context, only the
+	// routed_to tier applies. Override to integrate with external task systems.
+	WorkQuery string `toml:"work_query,omitempty"`
+	AgentPrompt
+	AgentScale
+	AgentHooks
+	AgentMeta
 }
 
 func agentFieldAnchor(a *Agent) {
 	if a == nil {
 		return
 	}
-	_ = a.agentPrompt
-	_ = a.agentScale
-	_ = a.agentHooks
-	_ = a.agentMeta
+	_ = a.AgentPrompt
+	_ = a.AgentScale
+	_ = a.AgentHooks
+	_ = a.AgentMeta
 }

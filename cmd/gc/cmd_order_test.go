@@ -698,7 +698,7 @@ func TestOrderCheckWithStoresResolverFailsWhenLegacyLastRunReadFails(t *testing.
 
 func TestOrderRun(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir},
+		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir.v},
 	}
 
 	store := beads.NewMemStore()
@@ -723,7 +723,7 @@ func TestOrderRun(t *testing.T) {
 
 func TestOrderRunResolvesPackBindingForPool(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir},
+		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir.v},
 	}
 	cityDir := t.TempDir()
 	writeOrderRunImportFixture(t, cityDir, "maintenance")
@@ -800,7 +800,7 @@ func TestOrderRunResolvesImportedPackPoolAgainstSiblingImportCollision(t *testin
 
 func TestOrderRunPrefersCityShadowForPool(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir},
+		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir.v},
 	}
 	cityDir := t.TempDir()
 	writeOrderRunImportFixture(t, cityDir, "maintenance")
@@ -836,7 +836,7 @@ name = "dog"
 
 func TestOrderRunRejectsAmbiguousPackPool(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir},
+		{Name: "digest", Formula: "mol-digest", Trigger: "cooldown", Interval: "24h", Pool: "dog", FormulaLayer: sharedTestFormulaDir.v},
 	}
 	cityDir := t.TempDir()
 	writeOrderRunImportFixture(t, cityDir, "gastown", "maintenance")
@@ -902,7 +902,7 @@ source = "./packs/` + binding + `"
 
 func TestOrderRunNoPool(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "cleanup", Formula: "mol-cleanup", Trigger: "cron", Schedule: "0 3 * * *", FormulaLayer: sharedTestFormulaDir},
+		{Name: "cleanup", Formula: "mol-cleanup", Trigger: "cron", Schedule: "0 3 * * *", FormulaLayer: sharedTestFormulaDir.v},
 	}
 
 	store := beads.NewMemStore()
@@ -1848,7 +1848,7 @@ func TestOrderShowWithRig(t *testing.T) {
 
 func TestOrderRunRigQualifiesPool(t *testing.T) {
 	aa := []orders.Order{
-		{Name: "db-health", Formula: "mol-db-health", Trigger: "cooldown", Interval: "5m", Pool: "polecat", Rig: "demo-repo", FormulaLayer: sharedTestFormulaDir},
+		{Name: "db-health", Formula: "mol-db-health", Trigger: "cooldown", Interval: "5m", Pool: "polecat", Rig: "demo-repo", FormulaLayer: sharedTestFormulaDir.v},
 	}
 
 	store := beads.NewMemStore()

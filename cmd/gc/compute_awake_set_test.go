@@ -1457,7 +1457,7 @@ func TestNamedAlways_SuspensionPropagation(t *testing.T) {
 			name: "agent_suspended",
 			cfg: config.City{
 				Workspace: config.Workspace{Name: "test"},
-				Agents:    []config.Agent{{Name: "witness", Suspended: true}},
+				Agents:    []config.Agent{agentFixture(config.Agent{Name: "witness"}, agentFixtureOptions{suspended: true})},
 				NamedSessions: []config.NamedSession{
 					{Template: "witness", Mode: "always"},
 				},

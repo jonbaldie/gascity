@@ -1273,8 +1273,18 @@ func TestProcessRalphCheckExhaustsRetries(t *testing.T) {
 	}
 }
 
-func TestProcessRalphCheckRetriesNestedAttemptScope(t *testing.T) {
-	t.Parallel()
+type ralphNestedAttemptBeads struct {
+	cityPath string
+	store    *beads.MemStore
+	logical  beads.Bead
+	run1     beads.Bead
+	member1  beads.Bead
+	control1 beads.Bead
+	check1   beads.Bead
+}
+
+func setupRalphNestedAttemptBeads(t *testing.T) ralphNestedAttemptBeads {
+	t.Helper()
 
 	cityPath := t.TempDir()
 	checkPath := writeCheckScript(t, cityPath, "nested-check.sh", "#!/bin/bash\nset -euo pipefail\nexit 0\n")
@@ -1363,6 +1373,27 @@ func TestProcessRalphCheckRetriesNestedAttemptScope(t *testing.T) {
 	mustDepAdd(t, store, check1.ID, run1.ID, "blocks")
 	mustDepAdd(t, store, logical.ID, check1.ID, "blocks")
 
+	return ralphNestedAttemptBeads{
+		cityPath: cityPath,
+		store:    store,
+		logical:  logical,
+		run1:     run1,
+		member1:  member1,
+		control1: control1,
+		check1:   check1,
+	}
+}
+
+func TestProcessRalphCheckRetriesNestedAttemptScope(t *testing.T) {
+	t.Parallel()
+	world := setupRalphNestedAttemptBeads(t)
+	store := world.store
+	cityPath := world.cityPath
+	logical := world.logical
+	run1 := world.run1
+	member1 := world.member1
+	control1 := world.control1
+	check1 := world.check1
 	if err := store.SetMetadataBatch(member1.ID, map[string]string{"gc.outcome": "fail"}); err != nil {
 		t.Fatalf("mark member fail: %v", err)
 	}

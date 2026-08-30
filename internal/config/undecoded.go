@@ -222,6 +222,9 @@ func knownTOMLKeys() []string {
 func collectTOMLTags(t reflect.Type, seen map[string]bool) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		if f.Anonymous && f.Type.Kind() == reflect.Struct {
+			collectTOMLTags(f.Type, seen)
+		}
 		tag := f.Tag.Get("toml")
 		if tag == "" || tag == "-" {
 			continue

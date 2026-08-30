@@ -109,7 +109,7 @@ func TestSkillListAgentCityScopedDirMatchingRigDoesNotShowRigSharedSkills(t *tes
 			}},
 		}
 		cfg.Agents = []config.Agent{
-			{Name: "mayor", Scope: "city", Dir: "fe"},
+			agentFixture(config.Agent{Name: "mayor", Dir: "fe"}, agentFixtureOptions{scope: "city"}),
 		}
 		return cfg
 	}()

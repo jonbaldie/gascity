@@ -1235,8 +1235,10 @@ install_agent_hooks = ["claude"]
 }
 
 func TestAdjustAgentPaths_SourceDirSet(t *testing.T) {
+	worker := Agent{Name: "worker"}
+	worker.PromptTemplate = "prompts/worker.md"
 	agents := []Agent{
-		{Name: "worker", PromptTemplate: "prompts/worker.md"},
+		worker,
 		{Name: "boss"},
 	}
 	adjustAgentPaths(agents, "/city/fragments", "/city")

@@ -56,7 +56,7 @@ func TestResolveTemplateMCPIntegration(t *testing.T) {
 	}
 
 	t.Run("scope root uses stage1 hash only", func(t *testing.T) {
-		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "gemini"}
+		agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "gemini"}, agentFixtureOptions{scope: "city"})
 		tp, err := resolveTemplate(buildParams("tmux"), agent, agent.QualifiedName(), nil)
 		if err != nil {
 			t.Fatalf("resolveTemplate: %v", err)
@@ -72,12 +72,11 @@ func TestResolveTemplateMCPIntegration(t *testing.T) {
 	})
 
 	t.Run("non scope root injects project-mcp prestart", func(t *testing.T) {
-		agent := &config.Agent{
+		agent := agentFixturePtr(config.Agent{
 			Name:     "worker",
-			Scope:    "city",
 			Provider: "gemini",
 			WorkDir:  ".gc/worktrees/worker-1",
-		}
+		}, agentFixtureOptions{scope: "city"})
 		tp, err := resolveTemplate(buildParams("tmux"), agent, agent.QualifiedName(), nil)
 		if err != nil {
 			t.Fatalf("resolveTemplate: %v", err)
@@ -100,7 +99,7 @@ func TestResolveTemplateMCPIntegration(t *testing.T) {
 	})
 
 	t.Run("non acp runtime excludes mcp servers", func(t *testing.T) {
-		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "gemini"}
+		agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "gemini"}, agentFixtureOptions{scope: "city"})
 		tp, err := resolveTemplate(buildParams("tmux"), agent, agent.QualifiedName(), nil)
 		if err != nil {
 			t.Fatalf("resolveTemplate: %v", err)
@@ -113,7 +112,6 @@ func TestResolveTemplateMCPIntegration(t *testing.T) {
 			t.Fatalf("runtime.Config.MCPServers len = %d, want 0", len(cfg.MCPServers))
 		}
 	})
-
 }
 
 func TestResolveTemplateMCPIntegrationErrors(t *testing.T) {
@@ -123,12 +121,11 @@ func TestResolveTemplateMCPIntegrationErrors(t *testing.T) {
 	}
 
 	t.Run("undeliverable runtime hard errors", func(t *testing.T) {
-		agent := &config.Agent{
+		agent := agentFixturePtr(config.Agent{
 			Name:     "worker",
-			Scope:    "city",
 			Provider: "gemini",
 			WorkDir:  ".gc/worktrees/worker-1",
-		}
+		}, agentFixtureOptions{scope: "city"})
 		_, err := resolveTemplate(buildParams("subprocess"), agent, agent.QualifiedName(), nil)
 		if err == nil {
 			t.Fatal("expected undeliverable MCP error, got nil")
@@ -139,7 +136,7 @@ func TestResolveTemplateMCPIntegrationErrors(t *testing.T) {
 	})
 
 	t.Run("unsupported provider hard errors when MCP exists", func(t *testing.T) {
-		agent := &config.Agent{Name: "worker", Scope: "city", Provider: "cursor"}
+		agent := agentFixturePtr(config.Agent{Name: "worker", Provider: "cursor"}, agentFixtureOptions{scope: "city"})
 		_, err := resolveTemplate(buildParams("tmux"), agent, agent.QualifiedName(), nil)
 		if err == nil {
 			t.Fatal("expected unsupported provider error, got nil")
@@ -153,7 +150,7 @@ func TestResolveTemplateMCPIntegrationErrors(t *testing.T) {
 		params := buildParams("tmux")
 		params.city = nil
 		params.packDirs = []string{cityPath}
-		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "gemini"}
+		agent := agentFixturePtr(config.Agent{Name: "mayor", Provider: "gemini"}, agentFixtureOptions{scope: "city"})
 		_, err := resolveTemplate(params, agent, agent.QualifiedName(), nil)
 		if err == nil {
 			t.Fatal("expected hard error when synthetic fallback would resolve MCP, got nil")

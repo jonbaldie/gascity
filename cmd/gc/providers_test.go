@@ -224,8 +224,8 @@ func TestConfiguredACPSessionNames_UsesProvidedSnapshot(t *testing.T) {
 	}})
 
 	agents := []config.Agent{
-		{Name: "reviewer", Session: "acp"},
-		{Name: "witness", Session: "acp"},
+		agentFixture(config.Agent{Name: "reviewer"}, agentFixtureOptions{session: "acp"}),
+		agentFixture(config.Agent{Name: "witness"}, agentFixtureOptions{session: "acp"}),
 		{Name: "mayor"},
 	}
 
@@ -266,7 +266,7 @@ func TestConfiguredACPRouteNames_IncludeNamedSessionRuntimeNames(t *testing.T) {
 			Name: "test-city",
 		},
 		Agents: []config.Agent{
-			{Name: "reviewer-template", Session: "acp"},
+			agentFixture(config.Agent{Name: "reviewer-template"}, agentFixtureOptions{session: "acp"}),
 			{Name: "mayor"},
 		},
 		NamedSessions: []config.NamedSession{
@@ -473,11 +473,9 @@ func TestNewSessionProviderWrapsACPProvidersWithoutACPAgents(t *testing.T) {
 			"opencode": {
 				Command:     "/bin/echo",
 				SupportsACP: boolPtr(true),
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck:  "true",
-					ACPCommand: "/bin/echo",
-					ACPArgs:    []string{"acp"},
-				},
+				PathCheck:   "true",
+				ACPCommand:  "/bin/echo",
+				ACPArgs:     []string{"acp"},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -498,11 +496,9 @@ func TestNewSessionProviderWrapsCustomACPProvidersWithExplicitACPConfig(t *testi
 			"custom-acp": {
 				Command:     "/bin/echo",
 				SupportsACP: boolPtr(true),
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck:  "true",
-					ACPCommand: "/bin/echo",
-					ACPArgs:    []string{"acp"},
-				},
+				PathCheck:   "true",
+				ACPCommand:  "/bin/echo",
+				ACPArgs:     []string{"acp"},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -532,11 +528,9 @@ func TestNewSessionProviderIgnoresACPInitFailureForUnusedACPProviders(t *testing
 			"opencode": {
 				Command:     "/bin/echo",
 				SupportsACP: boolPtr(true),
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck:  "true",
-					ACPCommand: "/bin/echo",
-					ACPArgs:    []string{"acp"},
-				},
+				PathCheck:   "true",
+				ACPCommand:  "/bin/echo",
+				ACPArgs:     []string{"acp"},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -565,17 +559,15 @@ func TestNewSessionProviderRequiresACPInitForACPAgents(t *testing.T) {
 			Name: "test-city",
 		},
 		Agents: []config.Agent{
-			{Name: "worker", Provider: "opencode", Session: "acp"},
+			agentFixture(config.Agent{Name: "worker", Provider: "opencode"}, agentFixtureOptions{session: "acp"}),
 		},
 		Providers: map[string]config.ProviderSpec{
 			"opencode": {
 				Command:     "/bin/echo",
 				SupportsACP: boolPtr(true),
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck:  "true",
-					ACPCommand: "/bin/echo",
-					ACPArgs:    []string{"acp"},
-				},
+				PathCheck:   "true",
+				ACPCommand:  "/bin/echo",
+				ACPArgs:     []string{"acp"},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -606,11 +598,9 @@ func TestNewSessionProviderRequiresACPInitForImplicitACPTemplates(t *testing.T) 
 			"custom-acp": {
 				Command:     "/bin/echo",
 				SupportsACP: boolPtr(true),
-				ProviderSpecAdvanced: config.ProviderSpecAdvanced{
-					PathCheck:  "true",
-					ACPCommand: "/bin/echo",
-					ACPArgs:    []string{"acp"},
-				},
+				PathCheck:   "true",
+				ACPCommand:  "/bin/echo",
+				ACPArgs:     []string{"acp"},
 			},
 		},
 	}, t.TempDir(), "fake")
@@ -734,7 +724,7 @@ func TestLoadProviderSessionSnapshotLoadsOpenACPAgents(t *testing.T) {
 		providerName: "tmux",
 		cityPath:     "/tmp/city",
 		agents: []config.Agent{
-			{Name: "reviewer", Session: "acp"},
+			agentFixture(config.Agent{Name: "reviewer"}, agentFixtureOptions{session: "acp"}),
 		},
 	})
 	if calls != 1 {

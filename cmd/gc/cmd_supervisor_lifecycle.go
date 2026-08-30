@@ -88,7 +88,6 @@ func doSupervisorStart(stdout, stderr io.Writer) int {
 }
 
 func startSupervisorProcess(stdout, stderr io.Writer) int {
-
 	gcPath, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc supervisor start: finding executable: %v\n", err) //nolint:errcheck // best-effort stderr

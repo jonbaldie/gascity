@@ -74,13 +74,11 @@ func TestComputePoolSessions_NamepoolMaxOneUsesPoolInstance(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{},
 		Agents: []config.Agent{
-			{
+			agentFixture(config.Agent{
 				Name:              "polecat",
 				Dir:               "repo",
 				MaxActiveSessions: intPtr(1),
-				Namepool:          "namepools/mad-max.txt",
-				NamepoolNames:     []string{"furiosa"},
-			},
+			}, agentFixtureOptions{namepool: "namepools/mad-max.txt", namepoolNames: []string{"furiosa"}}),
 		},
 	}
 
@@ -574,13 +572,12 @@ func TestResolveTemplateFPExtra_StableAcrossBaseAndInstance(t *testing.T) {
 		}
 	}
 
-	baseAgent := &config.Agent{
+	baseAgentValue := agentFixture(config.Agent{
 		Name:              "claude",
-		Scope:             "city",
 		Provider:          "claude",
 		MaxActiveSessions: intPtr(1),
-		WakeMode:          "fresh",
-	}
+	}, agentFixtureOptions{scope: "city", wakeMode: "fresh"})
+	baseAgent := &baseAgentValue
 	instanceAgent := deepCopyAgent(baseAgent, "claude-1", baseAgent.Dir)
 
 	tpBase, err := resolveTemplate(makeParams(), baseAgent, baseAgent.QualifiedName(), buildFingerprintExtra(baseAgent))
@@ -656,13 +653,13 @@ func TestAgentBuildParams_FPExtraStableAcrossCatalogTransients(t *testing.T) {
 		return cfg
 	}()
 
-	agent := &config.Agent{
+	agentValue := agentFixture(config.Agent{
 		Name:              "claude",
 		Dir:               "gascity",
-		Scope:             "rig",
 		Provider:          "claude",
 		MaxActiveSessions: intPtr(6),
-	}
+	}, agentFixtureOptions{scope: "rig"})
+	agent := &agentValue
 
 	// Tick N: catalog loads fully.
 	bpGood := newAgentBuildParams("city", cityPath, cfgGood, nil, time.Unix(0, 0), nil, io.Discard)
@@ -998,11 +995,14 @@ func fpExtraPoolAgentCases(sharedCat *materialize.CityCatalog) []struct {
 	skills          *materialize.CityCatalog
 	agent           *config.Agent
 } {
-	mayorFresh := &config.Agent{Name: "mayor", Scope: "city", Provider: "claude", MaxActiveSessions: intPtr(1)}
+	mayorFreshValue := agentFixture(config.Agent{Name: "mayor", Provider: "claude", MaxActiveSessions: intPtr(1)}, agentFixtureOptions{scope: "city"})
+	mayorFresh := &mayorFreshValue
 	mayorFresh.WakeMode = "fresh"
-	claudeResume := &config.Agent{Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude", MaxActiveSessions: intPtr(6)}
+	claudeResumeValue := agentFixture(config.Agent{Name: "claude", Dir: "gascity", Provider: "claude", MaxActiveSessions: intPtr(6)}, agentFixtureOptions{scope: "rig"})
+	claudeResume := &claudeResumeValue
 	claudeResume.WakeMode = "resume"
-	claudePool := &config.Agent{Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude", MaxActiveSessions: intPtr(6)}
+	claudePoolValue := agentFixture(config.Agent{Name: "claude", Dir: "gascity", Provider: "claude", MaxActiveSessions: intPtr(6)}, agentFixtureOptions{scope: "rig"})
+	claudePool := &claudePoolValue
 	return []struct {
 		name            string
 		sessionProvider string

@@ -133,16 +133,18 @@ type bdStoreState struct {
 	runner CommandRunner // injectable for testing
 }
 
-type bdStoreAdmin struct{ bdStoreState }
-type bdStoreCreate struct{ bdStoreState }
-type bdStoreRead struct{ bdStoreState }
-type bdStoreUpdate struct{ bdStoreState }
-type bdStoreLifecycle struct{ bdStoreState }
-type bdStoreQuery struct{ bdStoreState }
-type bdStoreDeps struct{ bdStoreState }
-type bdStorePurge struct {
-	purgeRunner PurgeRunnerFunc // injectable for testing; nil uses exec default
-}
+type (
+	bdStoreAdmin     struct{ bdStoreState }
+	bdStoreCreate    struct{ bdStoreState }
+	bdStoreRead      struct{ bdStoreState }
+	bdStoreUpdate    struct{ bdStoreState }
+	bdStoreLifecycle struct{ bdStoreState }
+	bdStoreQuery     struct{ bdStoreState }
+	bdStoreDeps      struct{ bdStoreState }
+	bdStorePurge     struct {
+		purgeRunner PurgeRunnerFunc // injectable for testing; nil uses exec default
+	}
+)
 type bdStoreGraph struct{ bdStoreState }
 
 // NewBdStore creates a BdStore rooted at dir using the given runner.
@@ -187,6 +189,29 @@ func (s *bdStoreAdmin) ConfigSet(key, value string) error {
 		return fmt.Errorf("bd config set: %w", err)
 	}
 	return nil
+}
+
+// ConfigGet reads a bd config value. The bd CLI normally returns a JSON
+// object for --json, but older versions can return the value as plain text.
+func (s *bdStoreAdmin) ConfigGet(key string) (string, error) {
+	out, err := s.runner(s.dir, "bd", "config", "get", "--json", key)
+	if err != nil {
+		return "", fmt.Errorf("bd config get %s: %w", key, err)
+	}
+
+	var parsed struct {
+		Value string `json:"value"`
+	}
+	parseErr := json.Unmarshal(out, &parsed)
+	if parseErr == nil {
+		return strings.TrimSpace(parsed.Value), nil
+	}
+	// Some bd builds still print a bare string for --json on this key.
+	got := strings.TrimSpace(string(out))
+	if got != "" && !strings.Contains(got, "{") {
+		return got, nil
+	}
+	return "", fmt.Errorf("bd config get %s: parsing output: %w (%s)", key, parseErr, got)
 }
 
 // SetPurgeRunner overrides the default exec-based purge implementation.

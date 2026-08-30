@@ -44,55 +44,62 @@ func EnsureClaudeProjectState(env *Env, projectPath string) error {
 	if env == nil {
 		return nil
 	}
-	projectPath = strings.TrimSpace(projectPath)
-	if projectPath == "" {
-		return nil
-	}
-	if !filepath.IsAbs(projectPath) {
-		abs, err := filepath.Abs(projectPath)
-		if err != nil {
-			return err
-		}
-		projectPath = abs
+	projectPath, err := absoluteProjectPath(projectPath)
+	if err != nil || projectPath == "" {
+		return err
 	}
 	home := strings.TrimSpace(env.Get("HOME"))
 	if home == "" {
 		return nil
 	}
-	configDir := filepath.Join(home, ".claude")
-	if env != nil {
-		if v := strings.TrimSpace(env.Get("CLAUDE_CONFIG_DIR")); v != "" {
-			configDir = v
-		}
-	}
+	configDir := claudeConfigDir(env, home)
 	if err := EnsureClaudeStateFile(home, configDir); err != nil {
 		return err
 	}
 	for _, statePath := range claudeStatePaths(home, configDir) {
-		root, err := loadClaudeState(statePath)
-		if err != nil {
-			return err
-		}
-		projects, _ := root["projects"].(map[string]any)
-		if projects == nil {
-			projects = map[string]any{}
-			root["projects"] = projects
-		}
-		entry, _ := projects[projectPath].(map[string]any)
-		if entry == nil {
-			entry = map[string]any{}
-		}
-		entry["hasCompletedProjectOnboarding"] = true
-		entry["hasTrustDialogAccepted"] = true
-		if _, ok := entry["projectOnboardingSeenCount"]; !ok {
-			entry["projectOnboardingSeenCount"] = 1
-		}
-		projects[projectPath] = entry
-		if err := saveClaudeState(statePath, root); err != nil {
+		if err := updateClaudeProjectState(statePath, projectPath); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func absoluteProjectPath(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" || filepath.IsAbs(path) {
+		return path, nil
+	}
+	return filepath.Abs(path)
+}
+
+func claudeConfigDir(env *Env, home string) string {
+	if configured := strings.TrimSpace(env.Get("CLAUDE_CONFIG_DIR")); configured != "" {
+		return configured
+	}
+	return filepath.Join(home, ".claude")
+}
+
+func updateClaudeProjectState(statePath, projectPath string) error {
+	root, err := loadClaudeState(statePath)
+	if err != nil {
+		return err
+	}
+	projects, _ := root["projects"].(map[string]any)
+	if projects == nil {
+		projects = map[string]any{}
+		root["projects"] = projects
+	}
+	entry, _ := projects[projectPath].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	entry["hasCompletedProjectOnboarding"] = true
+	entry["hasTrustDialogAccepted"] = true
+	if _, ok := entry["projectOnboardingSeenCount"]; !ok {
+		entry["projectOnboardingSeenCount"] = 1
+	}
+	projects[projectPath] = entry
+	return saveClaudeState(statePath, root)
 }
 
 func claudeStatePaths(home, configDir string) []string {

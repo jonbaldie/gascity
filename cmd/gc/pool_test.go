@@ -247,12 +247,11 @@ func TestFindPreferredBinary_SkipsTestscriptShim(t *testing.T) {
 }
 
 func TestIsMultiSessionCfgAgent_NamepoolMaxOneIsStillPool(t *testing.T) {
-	a := &config.Agent{
+	aValue := agentFixture(config.Agent{
 		Name:              "polecat",
 		MaxActiveSessions: intPtr(1),
-		Namepool:          "namepools/mad-max.txt",
-		NamepoolNames:     []string{"furiosa"},
-	}
+	}, agentFixtureOptions{namepool: "namepools/mad-max.txt", namepoolNames: []string{"furiosa"}})
+	a := &aValue
 
 	if !a.SupportsInstanceExpansion() {
 		t.Fatal("expected namepool-backed max=1 agent to support instance expansion")
@@ -344,12 +343,12 @@ func TestDiscoverPoolInstancesBounded(t *testing.T) {
 
 func TestDiscoverPoolInstancesBoundedWithNamepool(t *testing.T) {
 	sp := runtime.NewFake()
-	a := &config.Agent{
+	aValue := agentFixture(config.Agent{
 		Name:              "worker",
 		Dir:               "myrig",
 		MaxActiveSessions: intPtr(3),
-		NamepoolNames:     []string{"furiosa", "nux", "slit"},
-	}
+	}, agentFixtureOptions{namepoolNames: []string{"furiosa", "nux", "slit"}})
+	a := &aValue
 	pool := scaleParams{Min: 0, Max: 3}
 	instances := discoverPoolInstances("worker", "myrig", pool, a, "city", "", sp)
 	if len(instances) != 3 {
@@ -423,10 +422,8 @@ func TestCountRunningPoolInstancesUsesPartialListResults(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPoolInstanceName_ThemedName(t *testing.T) {
-	a := &config.Agent{
-		Name:          "polecat",
-		NamepoolNames: []string{"furiosa", "nux", "slit"},
-	}
+	aValue := agentFixture(config.Agent{Name: "polecat"}, agentFixtureOptions{namepoolNames: []string{"furiosa", "nux", "slit"}})
+	a := &aValue
 	if got := poolInstanceName("polecat", 1, a); got != "furiosa" {
 		t.Errorf("slot 1: got %q, want %q", got, "furiosa")
 	}
@@ -439,10 +436,8 @@ func TestPoolInstanceName_ThemedName(t *testing.T) {
 }
 
 func TestPoolInstanceName_OverflowFallback(t *testing.T) {
-	a := &config.Agent{
-		Name:          "polecat",
-		NamepoolNames: []string{"furiosa", "nux"},
-	}
+	aValue := agentFixture(config.Agent{Name: "polecat"}, agentFixtureOptions{namepoolNames: []string{"furiosa", "nux"}})
+	a := &aValue
 	if got := poolInstanceName("polecat", 3, a); got != "polecat-3" {
 		t.Errorf("slot 3 (overflow): got %q, want %q", got, "polecat-3")
 	}
@@ -652,18 +647,15 @@ func TestCountRunningPoolInstancesNoneRunning(t *testing.T) {
 func fullDeepCopyAgentSrc() config.Agent {
 	trueVal := true
 	intVal := 42
-	src := config.Agent{
+	src := agentFixture(config.Agent{
 		Name:              "original",
 		Dir:               "original-dir",
 		WorkDir:           ".gc/agents/original",
-		Scope:             "city",
-		Suspended:         true,
 		Provider:          "claude",
 		StartCommand:      "claude --dangerously",
-		PromptTemplate:    "prompts/test.md",
 		MaxActiveSessions: intPtr(5),
 		MinActiveSessions: intPtr(1),
-	}
+	}, agentFixtureOptions{scope: "city", suspended: true, promptTemplate: "prompts/test.md"})
 	src.Description = "test agent description"
 	src.PreStart = []string{"pre-cmd"}
 	src.Nudge = "nudge text"
@@ -833,8 +825,8 @@ func TestRunPoolOnBoot(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
-			{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), OnBoot: "bd update --unclaim"},
-			{Name: "cat", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2), OnBoot: "bd update --unclaim"},
+			agentFixture(config.Agent{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3)}, agentFixtureOptions{onBoot: "bd update --unclaim"}),
+			agentFixture(config.Agent{Name: "cat", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}, agentFixtureOptions{onBoot: "bd update --unclaim"}),
 		},
 	}
 
@@ -859,7 +851,7 @@ func TestRunPoolOnBootError(t *testing.T) {
 
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), OnBoot: "bd update --unclaim"},
+			agentFixture(config.Agent{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3)}, agentFixtureOptions{onBoot: "bd update --unclaim"}),
 		},
 	}
 
@@ -884,7 +876,7 @@ func TestRunPoolOnBootUsesRigRootForRigScopedPools(t *testing.T) {
 	cfg := &config.City{
 		Rigs: []config.Rig{{Name: "demo", Path: rigRoot}},
 		Agents: []config.Agent{
-			{Name: "polecat", Dir: "demo", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), OnBoot: "bd update --unclaim"},
+			agentFixture(config.Agent{Name: "polecat", Dir: "demo", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3)}, agentFixtureOptions{onBoot: "bd update --unclaim"}),
 		},
 	}
 
@@ -946,13 +938,12 @@ func TestRunPoolOnBootExpandsTemplateCommands(t *testing.T) {
 	cfg := &config.City{
 		Rigs: []config.Rig{{Name: "frontend", Path: rigRoot}},
 		Agents: []config.Agent{
-			{
+			agentFixture(config.Agent{
 				Name:              "worker",
 				Dir:               "frontend",
 				MinActiveSessions: intPtr(0),
 				MaxActiveSessions: intPtr(2),
-				OnBoot:            "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
-			},
+			}, agentFixtureOptions{onBoot: "echo {{.CityName}} {{.Rig}} {{.AgentBase}}"}),
 		},
 	}
 
@@ -971,8 +962,8 @@ func TestComputePoolDeathHandlers(t *testing.T) {
 		Workspace: config.Workspace{Name: "test"},
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)}, // not a pool
-			{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3), OnDeath: "echo death"},
-			{Name: "cat", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(1), OnDeath: "echo death"}, // max=1, skipped
+			agentFixture(config.Agent{Name: "dog", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(3)}, agentFixtureOptions{onDeath: "echo death"}),
+			agentFixture(config.Agent{Name: "cat", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(1)}, agentFixtureOptions{onDeath: "echo death"}), // max=1, skipped
 		},
 	}
 
@@ -1004,7 +995,7 @@ func TestComputePoolDeathHandlersUsesRigRootForRigScopedPools(t *testing.T) {
 		Workspace: config.Workspace{Name: "test"},
 		Rigs:      []config.Rig{{Name: "demo", Path: rigRoot}},
 		Agents: []config.Agent{
-			{Name: "polecat", Dir: "demo", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2), OnDeath: "echo death"},
+			agentFixture(config.Agent{Name: "polecat", Dir: "demo", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}, agentFixtureOptions{onDeath: "echo death"}),
 		},
 	}
 
@@ -1028,13 +1019,12 @@ func TestComputePoolDeathHandlersExpandsTemplateCommands(t *testing.T) {
 	cfg := &config.City{
 		Rigs: []config.Rig{{Name: "frontend", Path: rigRoot}},
 		Agents: []config.Agent{
-			{
+			agentFixture(config.Agent{
 				Name:              "worker",
 				Dir:               "frontend",
 				MinActiveSessions: intPtr(0),
 				MaxActiveSessions: intPtr(2),
-				OnDeath:           "echo {{.CityName}} {{.Rig}} {{.AgentBase}}",
-			},
+			}, agentFixtureOptions{onDeath: "echo {{.CityName}} {{.Rig}} {{.AgentBase}}"}),
 		},
 	}
 
@@ -1053,12 +1043,11 @@ func TestComputePoolDeathHandlersLogsTemplateExpansionWarning(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test"},
 		Agents: []config.Agent{
-			{
+			agentFixture(config.Agent{
 				Name:              "worker",
 				MinActiveSessions: intPtr(0),
 				MaxActiveSessions: intPtr(2),
-				OnDeath:           "echo {{.Rig",
-			},
+			}, agentFixtureOptions{onDeath: "echo {{.Rig"}),
 		},
 	}
 

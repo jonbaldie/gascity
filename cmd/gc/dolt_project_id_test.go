@@ -103,11 +103,11 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 		t.Fatalf("report.ProjectID = %q, want gc-local-*", report.ProjectID)
 	}
 
-	metadataData, err = os.ReadFile(metadataPath)
+	metadataData, err := os.ReadFile(metadataPath)
 	if err != nil {
 		t.Fatalf("ReadFile(metadata.json): %v", err)
 	}
-	meta = map[string]any{}
+	meta := map[string]any{}
 	if err := json.Unmarshal(metadataData, &meta); err != nil {
 		t.Fatalf("Unmarshal(metadata.json): %v", err)
 	}

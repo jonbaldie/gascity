@@ -184,12 +184,14 @@ func TestControllerStateRuntimeUpdateAfterMutationPreservesCurrentStores(t *test
 	rigStore := beads.NewMemStore()
 	cityStore := beads.NewMemStore()
 	cs := &controllerState{
-		cfg:           current,
-		sp:            runtime.NewFake(),
-		beadStores:    map[string]beads.Store{"alpha": rigStore},
-		cityBeadStore: cityStore,
-		cityName:      "city1",
-		cityPath:      cityDir,
+		controllerStateCore: controllerStateCore{
+			cfg:           current,
+			sp:            runtime.NewFake(),
+			beadStores:    map[string]beads.Store{"alpha": rigStore},
+			cityBeadStore: cityStore,
+			cityName:      "city1",
+			cityPath:      cityDir,
+		},
 	}
 	cs.configMutationPending.Store(true)
 
@@ -406,8 +408,12 @@ func TestControllerStateAppliesCacheReconcileBeadEventsToStores(t *testing.T) {
 		t.Fatalf("marshal updated bead: %v", err)
 	}
 	cs := &controllerState{
-		beadStores: map[string]beads.Store{"alpha": cached},
-		pokeCh:     make(chan struct{}, 1),
+		controllerStateCore: controllerStateCore{
+			beadStores: map[string]beads.Store{"alpha": cached},
+		},
+		controllerStateControl: controllerStateControl{
+			pokeCh: make(chan struct{}, 1),
+		},
 	}
 
 	cs.applyBeadEventToStores(events.Event{
@@ -702,7 +708,7 @@ func TestControllerStateOpenRigStoreFileOpenErrorDoesNotFallbackToBd(t *testing.
 		t.Fatal(err)
 	}
 
-	cs := &controllerState{cityPath: cityDir}
+	cs := &controllerState{controllerStateCore: controllerStateCore{cityPath: cityDir}}
 	store := cs.openRigStore("file", "rig1", rigDir, "rg", nil)
 	if _, ok := store.(*beads.BdStore); ok {
 		t.Fatalf("openRigStore returned %T, want file-open failure instead of bd fallback", store)
@@ -740,7 +746,7 @@ provider = "file"
 		}},
 	}
 
-	cs := &controllerState{cityPath: cityDir, cfg: cfg}
+	cs := &controllerState{controllerStateCore: controllerStateCore{cityPath: cityDir, cfg: cfg}}
 	stores := cs.buildStores(cfg)
 	store, ok := stores["frontend"]
 	if !ok {
@@ -780,7 +786,7 @@ provider = "file"
 		}},
 	}
 
-	cs := &controllerState{cityPath: cityDir, cfg: cfg}
+	cs := &controllerState{controllerStateCore: controllerStateCore{cityPath: cityDir, cfg: cfg}}
 	stores := cs.buildStores(cfg)
 	rigStore, ok := stores["frontend"]
 	if !ok {
@@ -1014,7 +1020,7 @@ var controllerStateMutationPokeCases = []controllerStateMutationPokeCase{
 	{
 		name: "create rig",
 		mutate: func(cs *controllerState) error {
-			return cs.CreateRig(config.Rig{Name: "rig2", Path: t.TempDir(), Prefix: "r2"})
+			return cs.CreateRig(config.Rig{Name: "rig2", Path: filepath.Join(cs.cityPath, "rig2"), Prefix: "r2"})
 		},
 		verify: func(t *testing.T, cfg *config.City) {
 			t.Helper()
@@ -1029,7 +1035,7 @@ var controllerStateMutationPokeCases = []controllerStateMutationPokeCase{
 	{
 		name: "update rig",
 		mutate: func(cs *controllerState) error {
-			return cs.UpdateRig("rig1", api.RigUpdate{Path: t.TempDir(), Prefix: "rg", Suspended: boolPtr(true)})
+			return cs.UpdateRig("rig1", api.RigUpdate{Path: filepath.Join(cs.cityPath, "updated-rig"), Prefix: "rg", Suspended: boolPtr(true)})
 		},
 		verify: func(t *testing.T, cfg *config.City) {
 			t.Helper()
@@ -1244,7 +1250,7 @@ func TestControllerStateMutationErrorDoesNotPokeController(t *testing.T) {
 
 func TestControllerStateApplyBeadEventPokesController(t *testing.T) {
 	cs := &controllerState{
-		pokeCh: make(chan struct{}, 1),
+		controllerStateControl: controllerStateControl{pokeCh: make(chan struct{}, 1)},
 	}
 
 	cs.applyBeadEventToStores(events.Event{
@@ -1263,7 +1269,7 @@ func TestControllerStateApplyBeadEventPokesController(t *testing.T) {
 
 func TestControllerStateApplyCacheReconcileEventDoesNotPokeController(t *testing.T) {
 	cs := &controllerState{
-		pokeCh: make(chan struct{}, 1),
+		controllerStateControl: controllerStateControl{pokeCh: make(chan struct{}, 1)},
 	}
 
 	cs.applyBeadEventToStores(events.Event{
@@ -1308,9 +1314,13 @@ func newControllerStateMutationHarness(t *testing.T) (*controllerState, string) 
 	}
 
 	return &controllerState{
-		editor:      configedit.NewEditor(fsys.OSFS{}, tomlPath),
-		pokeCh:      make(chan struct{}, 1),
-		configDirty: &atomic.Bool{},
+		controllerStateCore: controllerStateCore{
+			editor: configedit.NewEditor(fsys.OSFS{}, tomlPath),
+		},
+		controllerStateControl: controllerStateControl{
+			pokeCh:      make(chan struct{}, 1),
+			configDirty: &atomic.Bool{},
+		},
 	}, tomlPath
 }
 
@@ -1455,9 +1465,11 @@ func TestBuildStoresBdProviderUsesPassedConfigForRigEnv(t *testing.T) {
 		}},
 	}
 	cs := &controllerState{
-		cfg:      staleCfg,
-		cityName: "test-city",
-		cityPath: cityDir,
+		controllerStateCore: controllerStateCore{
+			cfg:      staleCfg,
+			cityName: "test-city",
+			cityPath: cityDir,
+		},
 	}
 
 	stores := cs.buildStores(nextCfg)

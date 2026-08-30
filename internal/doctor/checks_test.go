@@ -21,6 +21,17 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
+func doctorAgent(base config.Agent, configure func(*config.Agent)) config.Agent {
+	configure(&base)
+	return base
+}
+
+func doctorCity(configure func(*config.City)) *config.City {
+	city := &config.City{}
+	configure(city)
+	return city
+}
+
 type partialListDoctorProvider struct {
 	*runtime.Fake
 	listErr error
@@ -181,15 +192,11 @@ func TestConfigRefsCheck_AllValid(t *testing.T) {
 
 	cfg := &config.City{
 		Providers: map[string]config.ProviderSpec{"claude": {}},
-		Agents: []config.Agent{
-			{
-				Name:               "mayor",
-				PromptTemplate:     "prompts/mayor.md",
-				SessionSetupScript: "setup.sh",
-				OverlayDir:         "overlay",
-				Provider:           "claude",
-			},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor", Provider: "claude"}, func(agent *config.Agent) {
+			agent.PromptTemplate = "prompts/mayor.md"
+			agent.SessionSetupScript = "setup.sh"
+			agent.OverlayDir = "overlay"
+		})},
 	}
 	c := NewConfigRefsCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
@@ -201,9 +208,9 @@ func TestConfigRefsCheck_AllValid(t *testing.T) {
 func TestConfigRefsCheck_MissingPromptTemplate(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{Name: "mayor", PromptTemplate: "prompts/missing.md"},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor"}, func(agent *config.Agent) {
+			agent.PromptTemplate = "prompts/missing.md"
+		})},
 	}
 	c := NewConfigRefsCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
@@ -218,9 +225,9 @@ func TestConfigRefsCheck_MissingPromptTemplate(t *testing.T) {
 func TestConfigRefsCheck_MissingSessionSetupScript(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{Name: "worker", SessionSetupScript: "scripts/nonexistent.sh"},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "worker"}, func(agent *config.Agent) {
+			agent.SessionSetupScript = "scripts/nonexistent.sh"
+		})},
 	}
 	c := NewConfigRefsCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
@@ -236,9 +243,9 @@ func TestConfigRefsCheck_OverlayDirNotDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.City{
-		Agents: []config.Agent{
-			{Name: "worker", OverlayDir: "not-a-dir"},
-		},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "worker"}, func(agent *config.Agent) {
+			agent.OverlayDir = "not-a-dir"
+		})},
 	}
 	c := NewConfigRefsCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
@@ -300,7 +307,7 @@ func TestConfigRefsCheck_MultipleIssues(t *testing.T) {
 	cfg := &config.City{
 		Providers: map[string]config.ProviderSpec{"claude": {}},
 		Agents: []config.Agent{
-			{Name: "a1", PromptTemplate: "missing.md"},
+			doctorAgent(config.Agent{Name: "a1"}, func(agent *config.Agent) { agent.PromptTemplate = "missing.md" }),
 			{Name: "a2", Provider: "bogus"},
 		},
 	}
@@ -359,12 +366,11 @@ func TestConfigRefsCheck_AbsolutePaths(t *testing.T) {
 			}
 
 			cfg := &config.City{
-				Agents: []config.Agent{{
-					Name:               "mayor",
-					PromptTemplate:     absPrompt,
-					SessionSetupScript: absScript,
-					OverlayDir:         absOverlay,
-				}},
+				Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor"}, func(agent *config.Agent) {
+					agent.PromptTemplate = absPrompt
+					agent.SessionSetupScript = absScript
+					agent.OverlayDir = absOverlay
+				})},
 			}
 			c := NewConfigRefsCheck(cfg, cityDir)
 			r := c.Run(&CheckContext{})
@@ -408,7 +414,7 @@ func TestBuiltinPackFamilyCheck_FullOverrideOK(t *testing.T) {
 		}
 	}
 
-	cfg := &config.City{PackDirs: []string{bdDir, doltDir}}
+	cfg := doctorCity(func(city *config.City) { city.PackDirs = []string{bdDir, doltDir} })
 	c := NewBuiltinPackFamilyCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusOK {
@@ -426,7 +432,7 @@ func TestBuiltinPackFamilyCheck_PartialOverrideFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{PackDirs: []string{doltDir}}
+	cfg := doctorCity(func(city *config.City) { city.PackDirs = []string{doltDir} })
 	c := NewBuiltinPackFamilyCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusError {
@@ -451,7 +457,7 @@ schema = 1
 		t.Fatal(err)
 	}
 
-	c := NewBuiltinPackFamilyCheck(&config.City{PackDirs: []string{doltDir}}, dir)
+	c := NewBuiltinPackFamilyCheck(doctorCity(func(city *config.City) { city.PackDirs = []string{doltDir} }), dir)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusOK {
 		t.Fatalf("status = %d, want OK; msg = %s", r.Status, r.Message)
@@ -475,7 +481,10 @@ schema = 1
 		t.Fatal(err)
 	}
 
-	c := NewBuiltinPackFamilyCheck(&config.City{Beads: config.BeadsConfig{Provider: "file"}, PackDirs: []string{doltDir}}, dir)
+	c := NewBuiltinPackFamilyCheck(doctorCity(func(city *config.City) {
+		city.Beads = config.BeadsConfig{Provider: "file"}
+		city.PackDirs = []string{doltDir}
+	}), dir)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusError {
 		t.Fatalf("status = %d, want Error; msg = %s", r.Status, r.Message)
@@ -495,7 +504,7 @@ func TestBuiltinPackFamilyCheck_IgnoresSystemPacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.City{PackDirs: []string{systemDolt}}
+	cfg := doctorCity(func(city *config.City) { city.PackDirs = []string{systemDolt} })
 	c := NewBuiltinPackFamilyCheck(cfg, dir)
 	r := c.Run(&CheckContext{})
 	if r.Status != StatusOK {
@@ -633,7 +642,7 @@ func TestAgentSessionsCheck_SkipsSuspended(t *testing.T) {
 	// Suspended agent has no session — that's fine.
 
 	cfg := &config.City{
-		Agents: []config.Agent{{Name: "worker", Suspended: true}},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "worker"}, func(agent *config.Agent) { agent.Suspended = true })},
 	}
 	c := NewAgentSessionsCheck(cfg, "test", "", sp)
 	r := c.Run(&CheckContext{})
@@ -651,7 +660,7 @@ func TestZombieSessionsCheck_NoZombies(t *testing.T) {
 	}
 
 	cfg := &config.City{
-		Agents: []config.Agent{{Name: "mayor", ProcessNames: []string{"claude"}}},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor"}, func(agent *config.Agent) { agent.ProcessNames = []string{"claude"} })},
 	}
 	c := NewZombieSessionsCheck(cfg, "test", "", sp)
 	r := c.Run(&CheckContext{})
@@ -668,7 +677,7 @@ func TestZombieSessionsCheck_Found(t *testing.T) {
 	sp.Zombies["mayor"] = true
 
 	cfg := &config.City{
-		Agents: []config.Agent{{Name: "mayor", ProcessNames: []string{"claude"}}},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor"}, func(agent *config.Agent) { agent.ProcessNames = []string{"claude"} })},
 	}
 	c := NewZombieSessionsCheck(cfg, "test", "", sp)
 	r := c.Run(&CheckContext{})
@@ -685,7 +694,7 @@ func TestZombieSessionsCheck_Fix(t *testing.T) {
 	sp.Zombies["mayor"] = true
 
 	cfg := &config.City{
-		Agents: []config.Agent{{Name: "mayor", ProcessNames: []string{"claude"}}},
+		Agents: []config.Agent{doctorAgent(config.Agent{Name: "mayor"}, func(agent *config.Agent) { agent.ProcessNames = []string{"claude"} })},
 	}
 	c := NewZombieSessionsCheck(cfg, "test", "", sp)
 	if err := c.Fix(&CheckContext{}); err != nil {

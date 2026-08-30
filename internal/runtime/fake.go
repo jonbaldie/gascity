@@ -57,11 +57,13 @@ type fakeData struct {
 
 var _ = func(data *fakeData) { _ = data.fakeOutputState }
 
-type fakeLifecycleOps struct{ *Fake }
-type fakeInteractionOps struct{ *Fake }
-type fakeMetadataOps struct{ *Fake }
-type fakeSetupOps struct{ *Fake }
-type fakeInspectionOps struct{ *Fake }
+type (
+	fakeLifecycleOps   struct{ *Fake }
+	fakeInteractionOps struct{ *Fake }
+	fakeMetadataOps    struct{ *Fake }
+	fakeSetupOps       struct{ *Fake }
+	fakeInspectionOps  struct{ *Fake }
+)
 
 // Fake is an in-memory [Provider] for testing. It records all calls
 // (spy) and simulates session state (fake). Safe for concurrent use.

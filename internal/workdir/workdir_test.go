@@ -1,10 +1,13 @@
 package workdir
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
+	"text/template"
 
 	"github.com/gastownhall/gascity/internal/config"
 )
@@ -92,16 +95,19 @@ func TestSessionQualifiedNamePreservesRigQualifiedBindingIdentity(t *testing.T) 
 	agent := config.Agent{
 		Name:              "worker",
 		Dir:               "demo",
-		BindingName:       "ops",
 		MinActiveSessions: intPtr(0),
 		MaxActiveSessions: intPtr(2),
 	}
+	agent.BindingName = "ops"
 
 	if got := SessionQualifiedName(cityPath, agent, rigs, "ops.worker-1", ""); got != "demo/ops.worker-1" {
 		t.Fatalf("SessionQualifiedName(bare binding) = %q, want %q", got, "demo/ops.worker-1")
 	}
 	if got := SessionQualifiedName(cityPath, agent, rigs, "demo/ops.worker-1", ""); got != "demo/ops.worker-1" {
 		t.Fatalf("SessionQualifiedName(rig-qualified binding) = %q, want %q", got, "demo/ops.worker-1")
+	}
+	if got := SessionQualifiedName(cityPath, agent, rigs, "other/worker-2", ""); got != "demo/ops.worker-2" {
+		t.Fatalf("SessionQualifiedName(alias with other dir) = %q, want %q", got, "demo/ops.worker-2")
 	}
 }
 
@@ -122,6 +128,51 @@ func TestResolveWorkDirPathStrictRejectsInvalidTemplate(t *testing.T) {
 	}, []config.Rig{{Name: "demo", Path: filepath.Join(cityPath, "repos", "demo")}})
 	if err == nil {
 		t.Fatal("ResolveWorkDirPathStrict() error = nil, want invalid template error")
+	}
+	var execErr template.ExecError
+	if !errors.As(err, &execErr) {
+		t.Fatalf("ResolveWorkDirPathStrict() error = %T %v, want wrapped template execution error", err, err)
+	}
+
+	_, err = ResolveWorkDirPathStrict(cityPath, "gastown", "demo/refinery", config.Agent{
+		Name:    "refinery",
+		Dir:     "demo",
+		WorkDir: ".gc/worktrees/{{",
+	}, nil)
+	if err == nil {
+		t.Fatal("ResolveWorkDirPathStrict() malformed template error = nil")
+	}
+}
+
+func TestConfiguredRigNameAndPathContextExposeAllFields(t *testing.T) {
+	cityPath := t.TempDir()
+	rigRoot := filepath.Join(cityPath, "repos", "demo")
+	rigs := []config.Rig{{Name: "demo", Path: rigRoot}}
+	if got := ConfiguredRigName(cityPath, config.Agent{}, rigs); got != "" {
+		t.Fatalf("ConfiguredRigName(empty dir) = %q, want empty", got)
+	}
+	ctx := PathContextForQualifiedName(cityPath, "city", "demo/worker-2", config.Agent{
+		Name: "worker",
+		Dir:  "demo",
+	}, rigs)
+	want := PathContext{
+		Agent:     "demo/worker-2",
+		AgentBase: "worker-2",
+		Rig:       "demo",
+		RigRoot:   rigRoot,
+		CityRoot:  cityPath,
+		CityName:  "city",
+	}
+	if !reflect.DeepEqual(ctx, want) {
+		t.Fatalf("PathContextForQualifiedName() = %#v, want %#v", ctx, want)
+	}
+}
+
+func TestSessionQualifiedNameReturnsQualifiedIdentityWithoutRig(t *testing.T) {
+	cityPath := t.TempDir()
+	agent := config.Agent{Name: "worker", MinActiveSessions: intPtr(0), MaxActiveSessions: intPtr(2)}
+	if got := SessionQualifiedName(cityPath, agent, nil, "worker-2", ""); got != "worker-2" {
+		t.Fatalf("SessionQualifiedName(no rig) = %q, want %q", got, "worker-2")
 	}
 }
 

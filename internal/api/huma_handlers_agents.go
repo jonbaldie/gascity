@@ -260,8 +260,8 @@ func (s *Server) humaHandleAgentCreate(_ context.Context, input *AgentCreateInpu
 		Name:     input.Body.Name,
 		Dir:      input.Body.Dir,
 		Provider: input.Body.Provider,
-		Scope:    input.Body.Scope,
 	}
+	a.Scope = input.Body.Scope
 
 	if err := sm.CreateAgent(a); err != nil {
 		return nil, mutationError(err)

@@ -2,6 +2,7 @@ package buildimage
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,6 +58,12 @@ name = "test-city"
 	if m.BaseImage != "gc-agent:v1" {
 		t.Errorf("manifest base_image = %q, want gc-agent:v1", m.BaseImage)
 	}
+	if m.CityName != filepath.Base(cityDir) {
+		t.Errorf("manifest city_name = %q, want %q", m.CityName, filepath.Base(cityDir))
+	}
+	if m.Built.IsZero() {
+		t.Error("manifest built timestamp is zero")
+	}
 }
 
 func TestAssembleContextExcludes(t *testing.T) {
@@ -99,6 +106,17 @@ name = "test-city"
 	// Verify included files ARE present.
 	assertFileExists(t, outputDir, "workspace/formulas/test.toml")
 	assertFileExists(t, outputDir, "workspace/city.toml")
+	manifestData, err := os.ReadFile(filepath.Join(outputDir, "workspace/.gc-prebaked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.BaseImage != "gc-agent:latest" {
+		t.Errorf("default base image = %q, want gc-agent:latest", manifest.BaseImage)
+	}
 }
 
 func TestAssembleContextExcludesAllGCSubdirs(t *testing.T) {
@@ -193,15 +211,65 @@ prompt_template = "prompts/mayor.md"
 
 func TestAssembleContextRequiresCityPath(t *testing.T) {
 	err := AssembleContext(Options{OutputDir: t.TempDir()})
-	if err == nil {
-		t.Error("expected error for empty city path")
+	if err == nil || err.Error() != "city path is required" {
+		t.Errorf("error = %v, want city path is required", err)
 	}
 }
 
 func TestAssembleContextRequiresOutputDir(t *testing.T) {
 	err := AssembleContext(Options{CityPath: t.TempDir()})
-	if err == nil {
-		t.Error("expected error for empty output dir")
+	if err == nil || err.Error() != "output dir is required" {
+		t.Errorf("error = %v, want output dir is required", err)
+	}
+}
+
+func TestAssembleContextReportsCopyAndWriteErrors(t *testing.T) {
+	outputDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outputDir, "workspace"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AssembleContext(Options{CityPath: t.TempDir(), OutputDir: outputDir}); err == nil {
+		t.Fatal("expected workspace creation error")
+	} else {
+		assertPathError(t, err)
+	}
+
+	if err := AssembleContext(Options{CityPath: filepath.Join(t.TempDir(), "missing"), OutputDir: t.TempDir()}); err == nil {
+		t.Fatal("expected city copy error")
+	} else {
+		assertPathError(t, err)
+	}
+
+	cityDir := t.TempDir()
+	writeFile(t, cityDir, "city.toml", "[workspace]\nname = \"city\"\n")
+	if err := AssembleContext(Options{
+		CityPath:  cityDir,
+		OutputDir: t.TempDir(),
+		RigPaths:  map[string]string{"rig": filepath.Join(t.TempDir(), "missing")},
+	}); err == nil {
+		t.Fatal("expected rig copy error")
+	} else {
+		assertPathError(t, err)
+	}
+
+	manifestOutput := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(manifestOutput, "workspace", ".gc-prebaked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AssembleContext(Options{CityPath: cityDir, OutputDir: manifestOutput}); err == nil {
+		t.Fatal("expected manifest write error")
+	} else {
+		assertPathError(t, err)
+	}
+
+	dockerOutput := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dockerOutput, "Dockerfile"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AssembleContext(Options{CityPath: cityDir, OutputDir: dockerOutput}); err == nil {
+		t.Fatal("expected Dockerfile write error")
+	} else {
+		assertPathError(t, err)
 	}
 }
 
@@ -221,9 +289,15 @@ func TestExcludedPath(t *testing.T) {
 		{".gc/formulas/test.toml", true},
 		{".gc/scripts/setup.sh", true},
 		{".gc/settings.json", true},
+		{".gc", false},
 		{".env", true},
 		{"credentials.json", true},
+		{"credentials.yaml", true},
+		{"credentials.yml", true},
 		{"path/to/secret.key", true},
+		{"path/to/secret.pem", true},
+		{"path/to/secret.secret", true},
+		{"path/to/readme.txt", false},
 		{"city.toml", false},
 		{"formulas/test.toml", false},
 		{"prompts/mayor.md", false},
@@ -235,6 +309,44 @@ func TestExcludedPath(t *testing.T) {
 				t.Errorf("excludedPath(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCopyFileErrors(t *testing.T) {
+	t.Run("missing source", func(t *testing.T) {
+		err := copyFile(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "out"), 0o644)
+		if err == nil {
+			t.Fatal("expected source open error")
+		}
+	})
+
+	t.Run("destination parent is file", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "source")
+		writeFile(t, dir, "source", "content")
+		writeFile(t, dir, "parent", "not a directory")
+		if err := copyFile(src, filepath.Join(dir, "parent", "out"), 0o644); err == nil {
+			t.Fatal("expected destination parent error")
+		}
+	})
+
+	t.Run("destination is directory", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, dir, "source", "content")
+		if err := os.Mkdir(filepath.Join(dir, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyFile(filepath.Join(dir, "source"), filepath.Join(dir, "out"), 0o644); err == nil {
+			t.Fatal("expected destination open error")
+		}
+	})
+}
+
+func assertPathError(t *testing.T, err error) {
+	t.Helper()
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("error = %v, want wrapped path error", err)
 	}
 }
 

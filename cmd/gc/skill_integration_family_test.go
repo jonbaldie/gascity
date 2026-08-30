@@ -19,9 +19,11 @@ func TestEffectiveAgentProviderFamily_WrappedCodexResolvesToFamily(t *testing.T)
 		// We model a shell-wrapper alias: Command = "wrapper", resume via
 		// the ancestor's binary.
 		"codex-mini": {
-			Base:          &base,
-			Command:       "wrapper",
-			ResumeCommand: "codex resume {{.SessionKey}}",
+			Command: "wrapper",
+			ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+				Base:          &base,
+				ResumeCommand: "codex resume {{.SessionKey}}",
+			},
 		},
 	}
 	agent := &config.Agent{Provider: "codex-mini"}
@@ -36,7 +38,7 @@ func TestEffectiveAgentProviderFamily_WrappedCodexResolvesToFamily(t *testing.T)
 func TestEffectiveAgentProviderFamily_WrappedGeminiResolvesToFamily(t *testing.T) {
 	base := "builtin:gemini"
 	cityProviders := map[string]config.ProviderSpec{
-		"gemini-fast": {Base: &base, Command: "gemini-fast"},
+		"gemini-fast": {Command: "gemini-fast", ProviderSpecAdvanced: config.ProviderSpecAdvanced{Base: &base}},
 	}
 	agent := &config.Agent{Provider: "gemini-fast"}
 	got := effectiveAgentProviderFamily(agent, "", cityProviders)
@@ -61,9 +63,11 @@ func TestEffectiveAgentProviderFamily_WorkspaceFallback(t *testing.T) {
 	base := "builtin:codex"
 	cityProviders := map[string]config.ProviderSpec{
 		"codex-mini": {
-			Base:          &base,
-			Command:       "wrapper",
-			ResumeCommand: "codex resume {{.SessionKey}}",
+			Command: "wrapper",
+			ProviderSpecAdvanced: config.ProviderSpecAdvanced{
+				Base:          &base,
+				ResumeCommand: "codex resume {{.SessionKey}}",
+			},
 		},
 	}
 	agent := &config.Agent{} // no explicit provider

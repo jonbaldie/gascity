@@ -218,11 +218,8 @@ func TestRuntimeMCPServersPreservesTransport(t *testing.T) {
 func TestMCPTemplateDataUsesBackingTemplateName(t *testing.T) {
 	t.Parallel()
 
-	agent := &config.Agent{
-		Name: "worker",
-		Dir:  "rig-a",
-		Env:  map[string]string{"TOKEN": "abc"},
-	}
+	agent := &config.Agent{Name: "worker", Dir: "rig-a"}
+	agent.Env = map[string]string{"TOKEN": "abc"}
 	got := MCPTemplateData(&config.City{}, "/tmp/city", agent, "rig-a/worker-7", "/tmp/work")
 	if got["AgentName"] != "rig-a/worker-7" {
 		t.Fatalf("AgentName = %q, want %q", got["AgentName"], "rig-a/worker-7")
@@ -238,10 +235,8 @@ func TestMCPTemplateDataUsesBackingTemplateName(t *testing.T) {
 func TestMCPTemplateDataUsesPoolNameForPoolInstances(t *testing.T) {
 	t.Parallel()
 
-	agent := &config.Agent{
-		Name:     "worker-3",
-		PoolName: "worker",
-	}
+	agent := &config.Agent{Name: "worker-3"}
+	agent.PoolName = "worker"
 	got := MCPTemplateData(&config.City{}, "/tmp/city", agent, "worker-3", "/tmp/work")
 	if got["TemplateName"] != "worker" {
 		t.Fatalf("TemplateName = %q, want %q", got["TemplateName"], "worker")
@@ -279,10 +274,8 @@ func TestMCPPackSourcesForAgentOrdersAndDedupes(t *testing.T) {
 		}
 		return cfg
 	}()
-	agent := &config.Agent{
-		Dir:    "rig",
-		MCPDir: "/packs/agent/mcp",
-	}
+	agent := &config.Agent{Dir: "rig"}
+	agent.MCPDir = "/packs/agent/mcp"
 
 	got := MCPPackSourcesForAgent(cfg, agent)
 	want := []MCPDirSource{
@@ -405,10 +398,9 @@ command = "uvx"
 		cfg.BootstrapImportMCPBindings = map[string]string{
 			coreCacheDir: "core",
 		}
-		cfg.Agents = []config.Agent{{
-			Name:  "mayor",
-			Scope: "city",
-		}}
+		agent := config.Agent{Name: "mayor"}
+		agent.Scope = "city"
+		cfg.Agents = []config.Agent{agent}
 		return cfg
 	}()
 

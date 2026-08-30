@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -1404,4 +1405,92 @@ INNERPY
     ;;
 esac
 `
+}
+
+func setupEnsureReadyTransientProbeCity(t *testing.T) (cityPath, script, binDir, countFile, port string) {
+	t.Helper()
+	cityPath = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := MaterializeBuiltinPacks(cityPath); err != nil {
+		t.Fatalf("MaterializeBuiltinPacks: %v", err)
+	}
+	script = gcBeadsBdScriptPath(cityPath)
+	binDir = filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	countFile = filepath.Join(t.TempDir(), "dolt-start-count")
+	writeCountingDoltSQLServer(t, binDir, countFile)
+	port = freeLoopbackPort(t)
+	return cityPath, script, binDir, countFile, port
+}
+
+func armEnsureReadyPoisonEnv(t *testing.T, cityPath, binDir, port string) (poisonStateFile string, baseEnv []string) {
+	t.Helper()
+	poisonRuntimeDir := filepath.Join(t.TempDir(), "poison-runtime")
+	poisonPackStateDir := filepath.Join(poisonRuntimeDir, "packs", "dolt")
+	poisonStateFile = filepath.Join(poisonPackStateDir, "dolt-provider-state.json")
+	t.Setenv("GC_CITY_RUNTIME_DIR", poisonRuntimeDir)
+	t.Setenv("GC_PACK_STATE_DIR", poisonPackStateDir)
+	t.Setenv("GC_DOLT_STATE_FILE", poisonStateFile)
+	baseEnv = sanitizedBaseEnv(
+		"GC_CITY_PATH="+cityPath,
+		"GC_BIN=",
+		"GC_DOLT_PORT="+port,
+		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)
+	return poisonStateFile, baseEnv
+}
+
+func writeOnceFailNCShim(t *testing.T) string {
+	t.Helper()
+	realNC, err := exec.LookPath("nc")
+	if err != nil {
+		t.Skip("nc not installed")
+	}
+	shimDir := filepath.Join(t.TempDir(), "shim")
+	if err := os.MkdirAll(shimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probeFile := filepath.Join(shimDir, "nc-once")
+	shimPath := filepath.Join(shimDir, "nc")
+	shim := fmt.Sprintf(`#!/bin/sh
+set -eu
+probe_file=%q
+real_nc=%q
+if [ ! -f "$probe_file" ]; then
+  : > "$probe_file"
+  exit 1
+fi
+exec "$real_nc" "$@"
+`, probeFile, realNC)
+	if err := os.WriteFile(shimPath, []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return shimDir
+}
+
+func runGcBeadsBdScript(t *testing.T, script string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(script, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gc-beads-bd %s failed: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func readGcBeadsDoltPID(t *testing.T, cityPath string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "dolt.pid"))
+	if err != nil {
+		t.Fatalf("read pid file: %v", err)
+	}
+	pid := strings.TrimSpace(string(data))
+	if pid == "" {
+		t.Fatal("pid file is empty")
+	}
+	return pid
 }

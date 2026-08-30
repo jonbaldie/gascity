@@ -1,6 +1,7 @@
 package config
 
-type agentOverridePrompt struct {
+// AgentOverridePrompt contains command and prompt overrides for a rig agent.
+type AgentOverridePrompt struct {
 	Pool *PoolOverride `toml:"pool,omitempty"`
 	// Env adds or overrides environment variables.
 	EnvRemove []string `toml:"env_remove,omitempty"`
@@ -32,7 +33,8 @@ type agentOverridePrompt struct {
 	// (see that field for semantics).
 }
 
-type agentOverrideHooks struct {
+// AgentOverrideHooks contains hook and lifecycle overrides for a rig agent.
+type AgentOverrideHooks struct {
 	InjectAssignedSkills *bool `toml:"inject_assigned_skills,omitempty"`
 	// SessionSetup overrides the agent's session_setup commands.
 	SessionSetup []string `toml:"session_setup,omitempty"`
@@ -63,7 +65,8 @@ type agentOverrideHooks struct {
 	// InstallAgentHooksAppend appends to the agent's install_agent_hooks list.
 }
 
-type agentOverrideMeta struct {
+// AgentOverrideMeta contains composition and scaling overrides for a rig agent.
+type AgentOverrideMeta struct {
 	InstallAgentHooksAppend []string `toml:"install_agent_hooks_append,omitempty"`
 	// SkillsAppend is a tombstone field retained for v0.15.1 backwards
 	// compatibility. Parsed for migration visibility, but attachment-list
@@ -120,16 +123,16 @@ type AgentOverride struct {
 	// Session overrides the session transport ("acp").
 	MaxActiveSessions *int `toml:"max_active_sessions,omitempty"`
 	// MinActiveSessions overrides the minimum number of sessions to keep alive.
-	agentOverridePrompt
-	agentOverrideHooks
-	agentOverrideMeta
+	AgentOverridePrompt
+	AgentOverrideHooks
+	AgentOverrideMeta
 }
 
 func agentOverrideFieldAnchor(o *AgentOverride) {
 	if o == nil {
 		return
 	}
-	_ = o.agentOverridePrompt
-	_ = o.agentOverrideHooks
-	_ = o.agentOverrideMeta
+	_ = o.AgentOverridePrompt
+	_ = o.AgentOverrideHooks
+	_ = o.AgentOverrideMeta
 }

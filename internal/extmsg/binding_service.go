@@ -38,10 +38,12 @@ type bindingMembershipEnsurer interface {
 	removeMembershipLocked(_ RemoveMembershipInput) error
 }
 
-type bindingBindOps struct{ *bindingService }
-type bindingLookupOps struct{ *bindingService }
-type bindingTouchOps struct{ *bindingService }
-type bindingUnbindOps struct{ *bindingService }
+type (
+	bindingBindOps   struct{ *bindingService }
+	bindingLookupOps struct{ *bindingService }
+	bindingTouchOps  struct{ *bindingService }
+	bindingUnbindOps struct{ *bindingService }
+)
 
 type bindingService struct {
 	store         beads.Store

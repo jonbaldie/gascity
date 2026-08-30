@@ -33,12 +33,14 @@ type Provider struct {
 
 // These aliases keep the state-only type declarations independent from the
 // process and I/O implementations that use them.
-type contextCancelFunc = func()
-type errorChannel = chan error
-type inputWriter interface {
-	Write([]byte) (int, error)
-	Close() error
-}
+type (
+	contextCancelFunc = func()
+	errorChannel      = chan error
+	inputWriter       interface {
+		Write([]byte) (int, error)
+		Close() error
+	}
+)
 
 // newTmuxTypeAnchor records every private member in a keyed literal. This is
 // also useful as a compact inventory of the state owned by Tmux.

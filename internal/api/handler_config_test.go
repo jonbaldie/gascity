@@ -364,9 +364,13 @@ func TestHandleConfigGet_V2BindingNameIncludedInAgentName(t *testing.T) {
 	fs := newFakeState(t)
 	fs.cfg.Agents = []config.Agent{
 		// City-scoped V2 agent: Dir="", BindingName set.
-		{Name: "mayor", BindingName: "gastown", Provider: "claude"},
+		configuredAgent(config.Agent{Name: "mayor", Provider: "claude"}, func(agent *config.Agent) {
+			agent.BindingName = "gastown"
+		}),
 		// Rig-scoped V2 agent: Dir="myrig", BindingName set.
-		{Name: "polecat", Dir: "myrig", BindingName: "gastown", Provider: "claude"},
+		configuredAgent(config.Agent{Name: "polecat", Dir: "myrig", Provider: "claude"}, func(agent *config.Agent) {
+			agent.BindingName = "gastown"
+		}),
 		// V1 agent (no binding): Name must pass through unchanged.
 		{Name: "worker", Dir: "myrig", Provider: "claude"},
 	}
@@ -417,9 +421,10 @@ func TestHandleConfigGet_V2BindingNameIncludedInAgentName(t *testing.T) {
 
 func TestHandleConfigExplain_V2BindingNameIncludedInAgentName(t *testing.T) {
 	fs := newFakeState(t)
-	fs.cfg.Agents = []config.Agent{
-		{Name: "mayor", BindingName: "gastown", Provider: "claude"},
-	}
+	fs.cfg.Agents = []config.Agent{configuredAgent(
+		config.Agent{Name: "mayor", Provider: "claude"},
+		func(agent *config.Agent) { agent.BindingName = "gastown" },
+	)}
 	srv := New(fs)
 	h := newTestCityHandlerWith(t, fs, srv)
 

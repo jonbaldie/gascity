@@ -676,9 +676,9 @@ func TestSyncCityEndpointCompatConfigUsesAtomicWrite(t *testing.T) {
 	cityDir := "/city"
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
-		Dolt:      config.DoltConfig{Host: "old-city.example.com", Port: 3306},
 		Rigs:      []config.Rig{{Name: "frontend", Path: "/city/frontend", Prefix: "fe", DoltHost: "old-frontend.example.com", DoltPort: "3306"}},
 	}
+	cfg.Dolt = config.DoltConfig{Host: "old-city.example.com", Port: 3306}
 	if err := syncCityEndpointCompatConfig(fs, cityDir, filepath.Join(cityDir, "city.toml"), cfg, contract.ConfigState{IssuePrefix: "gc", EndpointOrigin: contract.EndpointOriginManagedCity, EndpointStatus: contract.EndpointStatusVerified}, nil); err != nil {
 		t.Fatalf("syncCityEndpointCompatConfig: %v", err)
 	}

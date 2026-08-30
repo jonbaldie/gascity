@@ -575,7 +575,7 @@ export interface paths {
         };
         /**
          * Stream city events in real time
-         * @description Server-Sent Events stream of city events with optional workflow projections. Supports reconnection via Last-Event-ID header or after_seq query param.
+         * @description Server-Sent Events stream of city events with optional workflow projections. Supports reconnection via Last-Event-ID header or after_seq query parameter.
          */
         get: operations["stream-events"];
         put?: never;

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -154,6 +155,32 @@ func TestKnownTOMLKeysNotEmpty(t *testing.T) {
 		if !keySet[want] {
 			t.Errorf("expected %q in known keys", want)
 		}
+	}
+}
+
+func TestCollectTOMLTagsIncludesAnonymousStructFields(t *testing.T) {
+	type nested struct {
+		Nested string `toml:"nested_key,omitempty"`
+	}
+	type named struct {
+		Named string `toml:"named_key"`
+	}
+	type outer struct {
+		nested
+		NamedStruct named
+		Direct      string `toml:"direct_key"`
+	}
+
+	seen := make(map[string]bool)
+	collectTOMLTags(reflect.TypeOf(outer{}), seen)
+	if !seen["nested_key"] {
+		t.Fatal("collectTOMLTags did not include the tag from an anonymous struct")
+	}
+	if !seen["direct_key"] {
+		t.Fatal("collectTOMLTags did not include the direct field tag")
+	}
+	if seen["named_key"] {
+		t.Fatal("collectTOMLTags recursed into a named struct field")
 	}
 }
 

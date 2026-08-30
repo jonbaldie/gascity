@@ -476,7 +476,7 @@ func TestControllerStatusLine(t *testing.T) {
 	}
 }
 
-func startFakeControllerSocket(t *testing.T, cityPath, response string) <-chan struct{} {
+func startFakeCityStatusControllerSocket(t *testing.T, cityPath, response string) <-chan struct{} {
 	t.Helper()
 	sockPath := controllerSocketPath(cityPath)
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
@@ -526,7 +526,7 @@ func TestControllerStatusForCityPrefersRegisteredSupervisorState(t *testing.T) {
 		t.Fatalf("register city: %v", err)
 	}
 
-	accepted := startFakeControllerSocket(t, cityPath, "1234\n")
+	accepted := startFakeCityStatusControllerSocket(t, cityPath, "1234\n")
 
 	oldAlive := supervisorAliveHook.v
 	oldRunning := supervisorCityRunningHook.v
@@ -560,7 +560,7 @@ func TestControllerStatusForCityFallsBackToStandaloneWhenRegisteredSupervisorDow
 		t.Fatalf("register city: %v", err)
 	}
 
-	startFakeControllerSocket(t, cityPath, "2468\n")
+	startFakeCityStatusControllerSocket(t, cityPath, "2468\n")
 
 	oldAlive := supervisorAliveHook.v
 	oldRunning := supervisorCityRunningHook.v
@@ -631,7 +631,7 @@ func TestControllerStatusForCityReturnsSupervisorModeWhenProbeSucceedsAfterUnkno
 		t.Fatalf("register city: %v", err)
 	}
 
-	startFakeControllerSocket(t, cityPath, "2468\n")
+	startFakeCityStatusControllerSocket(t, cityPath, "2468\n")
 
 	oldAlive := supervisorAliveHook.v
 	oldRunning := supervisorCityRunningHook.v

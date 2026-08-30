@@ -153,9 +153,9 @@ func TestValidateSemanticsIncludesSource(t *testing.T) {
 }
 
 func TestValidateAgentsScopeBadEnum(t *testing.T) {
-	agents := []Agent{
-		{Name: "bad", Scope: "global"},
-	}
+	agent := Agent{Name: "bad"}
+	agent.Scope = "global"
+	agents := []Agent{agent}
 	err := ValidateAgents(agents)
 	if err == nil {
 		t.Fatal("expected error for bad scope")
@@ -167,9 +167,9 @@ func TestValidateAgentsScopeBadEnum(t *testing.T) {
 
 func TestValidateAgentsScopeValidValues(t *testing.T) {
 	for _, scope := range []string{"", "city", "rig"} {
-		agents := []Agent{
-			{Name: "ok", Scope: scope},
-		}
+		agent := Agent{Name: "ok"}
+		agent.Scope = scope
+		agents := []Agent{agent}
 		if err := ValidateAgents(agents); err != nil {
 			t.Errorf("scope %q should be valid, got: %v", scope, err)
 		}

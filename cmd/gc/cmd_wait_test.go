@@ -98,7 +98,7 @@ func waitTestRealBDPath(t *testing.T) string {
 		waitTestRealBDErr.set(errors.New("bd with init not installed"))
 	})
 	if waitTestRealBDErr.v != nil {
-		t.Skip(waitTestRealBDErr.Error())
+		t.Skip(waitTestRealBDErr.v.Error())
 	}
 	return waitTestRealBDCached.v
 }

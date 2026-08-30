@@ -161,7 +161,9 @@ func (e *reconcilerTestEnv) addDesiredLive(name, template string, running bool, 
 	}
 	e.desiredState[name] = tp
 	if running {
-		_ = e.sp.Start(context.Background(), name, runtime.Config{Command: "test-cmd", SessionLive: live})
+		cfg := runtime.Config{Command: "test-cmd"}
+		cfg.SessionLive = live
+		_ = e.sp.Start(context.Background(), name, cfg)
 	}
 }
 
@@ -1011,7 +1013,7 @@ func TestBuildDepsMap_NoDeps(t *testing.T) {
 func TestBuildDepsMap_WithDeps(t *testing.T) {
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -1041,7 +1043,7 @@ func TestAllDependenciesAlive_DepAlive(t *testing.T) {
 	session := beads.Bead{Metadata: map[string]string{"template": "worker"}}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -1059,7 +1061,7 @@ func TestAllDependenciesAlive_DepDead(t *testing.T) {
 	session := beads.Bead{Metadata: map[string]string{"template": "worker"}}
 	cfg := &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -1098,7 +1100,7 @@ func TestAllDependenciesAlive_UsesLegacyAgentLabelTemplate(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{SessionTemplate: "{{.Agent}}"},
 		Agents: []config.Agent{
-			{Name: "worker", Dir: "frontend", DependsOn: []string{"frontend/db"}, MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)},
+			agentFixture(config.Agent{Name: "worker", Dir: "frontend", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(2)}, agentFixtureOptions{dependsOn: []string{"frontend/db"}}),
 			{Name: "db", Dir: "frontend"},
 		},
 	}
@@ -1469,7 +1471,7 @@ func TestReconcileSessionBeads_DependencyOrdering_DepDeadBlocksWake(t *testing.T
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -1494,7 +1496,7 @@ func TestReconcileSessionBeads_DependencyOrdering_TopoOrder(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -1520,7 +1522,7 @@ func TestReconcileSessionBeads_PoolDependencyBlocksWake(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MinActiveSessions: intPtr(2), MaxActiveSessions: intPtr(2)},
 		},
 	}
@@ -1539,7 +1541,7 @@ func TestReconcileSessionBeads_PoolDependencyUnblocksWake(t *testing.T) {
 	env := newReconcilerTestEnv()
 	env.cfg = &config.City{
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db", MinActiveSessions: intPtr(2), MaxActiveSessions: intPtr(2)},
 		},
 	}
@@ -2676,7 +2678,7 @@ func TestAllDependenciesAlive_WithSessionTemplate(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{SessionTemplate: "{{.City}}-{{.Agent}}"},
 		Agents: []config.Agent{
-			{Name: "worker", DependsOn: []string{"db"}},
+			agentFixture(config.Agent{Name: "worker"}, agentFixtureOptions{dependsOn: []string{"db"}}),
 			{Name: "db"},
 		},
 	}
@@ -3068,7 +3070,7 @@ func TestReconcileSessionBeads_ClosedOnDemandBeadReopensWhenInDesiredState(t *te
 // Regression test for #742 follow-up: after the stale-bead reaper closes a
 // dead canonical bead, rediscovery must not also revive a leaked plain open
 // bead for the same backing template alongside the rebuilt named session.
-func setupLeakedDuplicateNamedSessionStore(t *testing.T) (cityPath string, store beads.Store, clk *clock.Fake, sp *runtime.Fake, cfg *config.City, sessionName string, leaked beads.Bead) {
+func setupLeakedDuplicateNamedSessionStore(t *testing.T) (cityPath string, store *beads.FileStore, clk *clock.Fake, sp *runtime.Fake, cfg *config.City, sessionName string, leaked beads.Bead) {
 	t.Helper()
 	cityPath = t.TempDir()
 	beadsPath := filepath.Join(cityPath, ".gc", "beads.json")
@@ -3401,12 +3403,11 @@ func TestReconcileSessionBeads_PoolRecoveryAfterClosedBead(t *testing.T) {
 
 	// Build desired state with the pool slot present (demand exists).
 	ds := map[string]TemplateParams{
-		sessionName: {
+		sessionName: templateParamsFixture(TemplateParams{
 			TemplateName: "worker",
 			InstanceName: sessionName,
 			Command:      "true",
-			PoolSlot:     1,
-		},
+		}, templateParamsFixtureOptions{poolSlot: 1}),
 	}
 
 	// Run syncSessionBeads — should create a FRESH bead (not reopen the closed one).
@@ -3565,7 +3566,7 @@ func TestResolvePoolSlot_NamepoolThemedName(t *testing.T) {
 
 	// PR #208 fix: TemplateParams.PoolSlot bypasses resolvePoolSlot.
 	// Verify that syncSessionBeads prefers tp.PoolSlot over resolvePoolSlot.
-	tp := TemplateParams{InstanceName: "fenrir", TemplateName: "worker", PoolSlot: 3}
+	tp := templateParamsFixture(TemplateParams{InstanceName: "fenrir", TemplateName: "worker"}, templateParamsFixtureOptions{poolSlot: 3})
 	if tp.PoolSlot == 0 {
 		t.Fatal("TemplateParams.PoolSlot should carry the slot from buildDesiredState")
 	}

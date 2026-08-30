@@ -919,13 +919,12 @@ func TestSyncSessionBeads_BackfillsLegacyConcretePoolIdentity(t *testing.T) {
 	}
 
 	ds := map[string]TemplateParams{
-		"s-gc-legacy": {
-			TemplateName:  "demo/ant",
-			InstanceName:  "demo/s-gc-legacy",
-			Command:       "true",
-			WorkDir:       "/tmp/fixed",
-			ManualSession: true,
-		},
+		"s-gc-legacy": templateParamsFixture(TemplateParams{
+			TemplateName: "demo/ant",
+			InstanceName: "demo/s-gc-legacy",
+			Command:      "true",
+			WorkDir:      "/tmp/fixed",
+		}, templateParamsFixtureOptions{manualSession: true}),
 	}
 
 	var stderr bytes.Buffer
@@ -974,13 +973,12 @@ func TestSyncSessionBeads_ActiveLegacyConcretePoolIdentityKeepsCurrentWorkDir(t 
 	}
 
 	ds := map[string]TemplateParams{
-		"s-gc-legacy": {
-			TemplateName:  "demo/ant",
-			InstanceName:  "demo/s-gc-legacy",
-			Command:       "true",
-			WorkDir:       "/tmp/fixed",
-			ManualSession: true,
-		},
+		"s-gc-legacy": templateParamsFixture(TemplateParams{
+			TemplateName: "demo/ant",
+			InstanceName: "demo/s-gc-legacy",
+			Command:      "true",
+			WorkDir:      "/tmp/fixed",
+		}, templateParamsFixtureOptions{manualSession: true}),
 	}
 
 	var stderr bytes.Buffer
@@ -1691,7 +1689,7 @@ func TestSyncSessionBeads_SyncsWakeMode(t *testing.T) {
 	sp := runtime.NewFake()
 
 	ds := map[string]TemplateParams{
-		"mayor": {TemplateName: "mayor", Command: "claude", WakeMode: "fresh"},
+		"mayor": templateParamsFixture(TemplateParams{TemplateName: "mayor", Command: "claude"}, templateParamsFixtureOptions{wakeMode: "fresh"}),
 	}
 
 	var stderr bytes.Buffer
@@ -1737,12 +1735,11 @@ func TestSyncSessionBeads_BatchesExistingMetadataBackfill(t *testing.T) {
 	}
 
 	ds := map[string]TemplateParams{
-		"worker": {
+		"worker": templateParamsFixture(TemplateParams{
 			TemplateName: "worker",
 			Command:      "true",
 			WorkDir:      "/tmp/worktree",
-			WakeMode:     "fresh",
-		},
+		}, templateParamsFixtureOptions{wakeMode: "fresh"}),
 	}
 
 	var stderr bytes.Buffer
@@ -1810,11 +1807,10 @@ func TestSyncSessionBeads_DoesNotRewriteReconcilerOwnedState(t *testing.T) {
 	}
 
 	ds := map[string]TemplateParams{
-		"worker": {
+		"worker": templateParamsFixture(TemplateParams{
 			TemplateName: "worker",
 			Command:      "true",
-			WakeMode:     "resume",
-		},
+		}, templateParamsFixtureOptions{wakeMode: "resume"}),
 	}
 
 	var stderr bytes.Buffer

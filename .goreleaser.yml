@@ -6,7 +6,7 @@ builds:
     env:
       - CGO_ENABLED=0
     ldflags:
-      - -s -w -X main.version={{ .Tag }} -X main.commit={{ .Commit }} -X main.date={{ .Date }}
+      - -s -w -X main.buildVersionOverride={{ .Tag }} -X main.buildCommitOverride={{ .Commit }} -X main.buildDateOverride={{ .Date }}
     goos:
       - linux
       - darwin
