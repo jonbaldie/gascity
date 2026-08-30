@@ -135,401 +135,418 @@ func assertNoGlobalRigEntries(t *testing.T, gcHome string) {
 // 1. resolveContext priority chain
 // ===========================================================================
 
+func testResolveContextCityAndRigFlags(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+	cityPath := setupCity(t, "alpha")
+
+	_ = cityFlag.Set(cityPath)
+	_ = rigFlag.Set("myrig")
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "myrig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "myrig")
+	}
+}
+
+func testResolveContextCityFlagOnlyRigFromCwd(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "beta")
+
+	// Add a rig entry in city.toml so rigFromCwd can resolve it.
+	rigDir := filepath.Join(t.TempDir(), "frontend")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[workspace]\nname = \"beta\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"frontend\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
+
+	_ = cityFlag.Set(cityPath)
+	setCwd(t, rigDir)
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "frontend" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "frontend")
+	}
+}
+
+func testResolveContextCityFlagOnlyNoRigMatch(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+	cityPath := setupCity(t, "gamma")
+
+	_ = cityFlag.Set(cityPath)
+	// cwd is not inside any rig
+	setCwd(t, t.TempDir())
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "" {
+		t.Errorf("RigName = %q, want empty", ctx.RigName)
+	}
+}
+
+func testResolveContextRigFlagByName(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "delta")
+	rigDir := filepath.Join(t.TempDir(), "myapp")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	registerRigBindingForResolution(t, gcHome, cityPath, "delta", "myapp", rigDir)
+
+	_ = rigFlag.Set("myapp")
+	setCwd(t, t.TempDir()) // cwd somewhere unrelated
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "myapp" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "myapp")
+	}
+}
+
+func testResolveContextRigFlagByPath(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "epsilon")
+	rigDir := filepath.Join(t.TempDir(), "myapp")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	registerRigBindingForResolution(t, gcHome, cityPath, "epsilon", "myapp", rigDir)
+
+	_ = rigFlag.Set(rigDir) // path, not name
+	setCwd(t, t.TempDir())
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "myapp" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "myapp")
+	}
+}
+
+func testResolveContextGcCityAndGcRigEnv(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+	cityPath := setupCity(t, "zeta")
+
+	t.Setenv("GC_CITY", cityPath)
+	t.Setenv("GC_RIG", "envrig")
+	setCwd(t, t.TempDir())
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "envrig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "envrig")
+	}
+}
+
+func testResolveContextGcRigEnvOnly(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "eta")
+	rigDir := filepath.Join(t.TempDir(), "envapp")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	registerRigBindingForResolution(t, gcHome, cityPath, "eta", "envapp", rigDir)
+
+	t.Setenv("GC_RIG", "envapp")
+	setCwd(t, t.TempDir())
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "envapp" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "envapp")
+	}
+}
+
+func testResolveContextGcRigEnvOnlyFailsClosedOnBindingLoadError(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "env-good")
+	rigDir := filepath.Join(t.TempDir(), "envapp")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, cityPath, "env-good", "envapp", rigDir)
+
+	badCity := setupCity(t, "env-bad")
+	if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, badCity, "env-bad")
+
+	t.Setenv("GC_RIG", "envapp")
+	setCwd(t, t.TempDir())
+
+	_, err := resolveContext()
+	if err == nil {
+		t.Fatal("resolveContext should fail closed for GC_RIG when registered bindings cannot load")
+	}
+	if !strings.Contains(err.Error(), "loading registered city rig bindings") {
+		t.Fatalf("error = %q, want registered binding load error", err)
+	}
+}
+
+func testResolveContextRigIndexCwdLookup(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	cityPath := setupCity(t, "theta")
+	rigDir := filepath.Join(t.TempDir(), "indexed-rig")
+	subDir := filepath.Join(rigDir, "src", "deep")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	registerRigBindingForResolution(t, gcHome, cityPath, "theta", "indexed-rig", rigDir)
+
+	// cwd is deep inside the rig dir; should match via prefix.
+	setCwd(t, subDir)
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "indexed-rig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "indexed-rig")
+	}
+}
+
+func testResolveContextWalkUpFallback(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+
+	cityPath := setupCity(t, "iota")
+	subDir := filepath.Join(cityPath, "sub", "dir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	setCwd(t, subDir)
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+}
+
+func testResolveContextWalkUpFallbackWithRigMatch(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+
+	cityPath := setupCity(t, "kappa")
+	rigDir := filepath.Join(t.TempDir(), "myrig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Register rig in city.toml so rigFromCwdDir can match.
+	toml := "[workspace]\nname = \"kappa\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"myrig\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
+
+	// cwd inside the city tree; walk-up finds city, then rigFromCwdDir matches.
+	subInCity := filepath.Join(cityPath, "rigs", "workspace")
+	if err := os.MkdirAll(subInCity, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setCwd(t, subInCity)
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	// cwd is inside city tree but not inside the rig dir, so rig should be empty.
+	if ctx.RigName != "" {
+		t.Errorf("RigName = %q, want empty (cwd not inside rig)", ctx.RigName)
+	}
+}
+
+func testResolveContextFailureNothingMatches(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+
+	isolated := t.TempDir()
+	setCwd(t, isolated)
+
+	_, err := resolveContext()
+	if err == nil {
+		t.Fatal("resolveContext() should fail when nothing matches")
+	}
+	if !strings.Contains(err.Error(), "not in a city directory") {
+		t.Errorf("error = %q, want 'not in a city directory'", err)
+	}
+}
+
+func testResolveContextAmbiguousRigNoDefault(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	rigDir := filepath.Join(t.TempDir(), "shared-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create two cities that both contain this rig.
+	city1 := filepath.Join(t.TempDir(), "city1")
+	city2 := filepath.Join(t.TempDir(), "city2")
+	for _, cp := range []string{city1, city2} {
+		if err := os.MkdirAll(cp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bindRigForRigResolution(t, cp, filepath.Base(cp), "shared-rig", rigDir)
+	}
+
+	registerCityForRigResolution(t, gcHome, city1, "city1")
+	registerCityForRigResolution(t, gcHome, city2, "city2")
+
+	_ = rigFlag.Set("shared-rig")
+	setCwd(t, t.TempDir())
+
+	_, err := resolveContext()
+	if err == nil {
+		t.Fatal("resolveContext() should fail for ambiguous rig")
+	}
+	if !strings.Contains(err.Error(), "multiple cities") {
+		t.Errorf("error = %q, want message about multiple cities", err)
+	}
+}
+
+func testResolveContextRegisteredRigCwdAmbiguousFallsThrough(t *testing.T) {
+	resetFlags(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	// Create a city for the walk-up fallback.
+	cityPath := setupCity(t, "lambda")
+	rigDir := filepath.Join(cityPath, "rigs", "ambig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	registerRigBindingForResolution(t, gcHome, cityPath, "lambda", "ambig", rigDir)
+	otherCity := setupCity(t, "lambda-other")
+	bindRigForRigResolution(t, otherCity, "lambda-other", "ambig", rigDir)
+	registerCityForRigResolution(t, gcHome, otherCity, "lambda-other")
+
+	setCwd(t, rigDir)
+
+	// Should fall through from ambiguous registered rig bindings to walk-up.
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+}
+
+func testResolveContextFlagsTakePriorityOverEnv(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+
+	flagCity := setupCity(t, "flag-city")
+	envCity := setupCity(t, "env-city")
+
+	_ = cityFlag.Set(flagCity)
+	_ = rigFlag.Set("flagrig")
+	t.Setenv("GC_CITY", envCity)
+	t.Setenv("GC_RIG", "envrig")
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	// Flags (step 1) should beat env vars (step 4).
+	assertSameTestPath(t, ctx.CityPath, flagCity)
+	if ctx.RigName != "flagrig" {
+		t.Errorf("RigName = %q, want %q (flag should beat env)", ctx.RigName, "flagrig")
+	}
+}
+
+func testResolveContextGcCityEnvOnlyRigFromCwd(t *testing.T) {
+	resetFlags(t)
+	t.Setenv("GC_HOME", t.TempDir())
+
+	cityPath := setupCity(t, "mu")
+	rigDir := filepath.Join(t.TempDir(), "envrig-dir")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[workspace]\nname = \"mu\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"envrig-dir\"\npath = \"" + rigDir + "\"\n"
+	writeRigAnywhereCityToml(t, cityPath, toml)
+
+	t.Setenv("GC_CITY", cityPath)
+	setCwd(t, rigDir)
+
+	ctx, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext() error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "envrig-dir" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "envrig-dir")
+	}
+}
+
 func TestRigAnywhere_ResolveContext(t *testing.T) {
-	t.Run("city_and_rig_flags", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-		cityPath := setupCity(t, "alpha")
-
-		_ = cityFlag.Set(cityPath)
-		_ = rigFlag.Set("myrig")
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "myrig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "myrig")
-		}
-	})
-
-	t.Run("city_flag_only_rig_from_cwd", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "beta")
-
-		// Add a rig entry in city.toml so rigFromCwd can resolve it.
-		rigDir := filepath.Join(t.TempDir(), "frontend")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		toml := "[workspace]\nname = \"beta\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"frontend\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
-
-		_ = cityFlag.Set(cityPath)
-		setCwd(t, rigDir)
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "frontend" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "frontend")
-		}
-	})
-
-	t.Run("city_flag_only_no_rig_match", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-		cityPath := setupCity(t, "gamma")
-
-		_ = cityFlag.Set(cityPath)
-		// cwd is not inside any rig
-		setCwd(t, t.TempDir())
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "" {
-			t.Errorf("RigName = %q, want empty", ctx.RigName)
-		}
-	})
-
-	t.Run("rig_flag_by_name", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "delta")
-		rigDir := filepath.Join(t.TempDir(), "myapp")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		registerRigBindingForResolution(t, gcHome, cityPath, "delta", "myapp", rigDir)
-
-		_ = rigFlag.Set("myapp")
-		setCwd(t, t.TempDir()) // cwd somewhere unrelated
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "myapp" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "myapp")
-		}
-	})
-
-	t.Run("rig_flag_by_path", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "epsilon")
-		rigDir := filepath.Join(t.TempDir(), "myapp")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		registerRigBindingForResolution(t, gcHome, cityPath, "epsilon", "myapp", rigDir)
-
-		_ = rigFlag.Set(rigDir) // path, not name
-		setCwd(t, t.TempDir())
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "myapp" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "myapp")
-		}
-	})
-
-	t.Run("gc_city_and_gc_rig_env", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-		cityPath := setupCity(t, "zeta")
-
-		t.Setenv("GC_CITY", cityPath)
-		t.Setenv("GC_RIG", "envrig")
-		setCwd(t, t.TempDir())
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "envrig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "envrig")
-		}
-	})
-
-	t.Run("gc_rig_env_only", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "eta")
-		rigDir := filepath.Join(t.TempDir(), "envapp")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		registerRigBindingForResolution(t, gcHome, cityPath, "eta", "envapp", rigDir)
-
-		t.Setenv("GC_RIG", "envapp")
-		setCwd(t, t.TempDir())
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "envapp" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "envapp")
-		}
-	})
-
-	t.Run("gc_rig_env_only_fails_closed_on_binding_load_error", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "env-good")
-		rigDir := filepath.Join(t.TempDir(), "envapp")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, cityPath, "env-good", "envapp", rigDir)
-
-		badCity := setupCity(t, "env-bad")
-		if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, badCity, "env-bad")
-
-		t.Setenv("GC_RIG", "envapp")
-		setCwd(t, t.TempDir())
-
-		_, err := resolveContext()
-		if err == nil {
-			t.Fatal("resolveContext should fail closed for GC_RIG when registered bindings cannot load")
-		}
-		if !strings.Contains(err.Error(), "loading registered city rig bindings") {
-			t.Fatalf("error = %q, want registered binding load error", err)
-		}
-	})
-
-	t.Run("rig_index_cwd_lookup", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		cityPath := setupCity(t, "theta")
-		rigDir := filepath.Join(t.TempDir(), "indexed-rig")
-		subDir := filepath.Join(rigDir, "src", "deep")
-		if err := os.MkdirAll(subDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		registerRigBindingForResolution(t, gcHome, cityPath, "theta", "indexed-rig", rigDir)
-
-		// cwd is deep inside the rig dir; should match via prefix.
-		setCwd(t, subDir)
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "indexed-rig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "indexed-rig")
-		}
-	})
-
-	t.Run("walk_up_fallback", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-
-		cityPath := setupCity(t, "iota")
-		subDir := filepath.Join(cityPath, "sub", "dir")
-		if err := os.MkdirAll(subDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		setCwd(t, subDir)
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-	})
-
-	t.Run("walk_up_fallback_with_rig_match", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-
-		cityPath := setupCity(t, "kappa")
-		rigDir := filepath.Join(t.TempDir(), "myrig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		// Register rig in city.toml so rigFromCwdDir can match.
-		toml := "[workspace]\nname = \"kappa\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"myrig\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
-
-		// cwd inside the city tree; walk-up finds city, then rigFromCwdDir matches.
-		subInCity := filepath.Join(cityPath, "rigs", "workspace")
-		if err := os.MkdirAll(subInCity, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		setCwd(t, subInCity)
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		// cwd is inside city tree but not inside the rig dir, so rig should be empty.
-		if ctx.RigName != "" {
-			t.Errorf("RigName = %q, want empty (cwd not inside rig)", ctx.RigName)
-		}
-	})
-
-	t.Run("failure_nothing_matches", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-
-		isolated := t.TempDir()
-		setCwd(t, isolated)
-
-		_, err := resolveContext()
-		if err == nil {
-			t.Fatal("resolveContext() should fail when nothing matches")
-		}
-		if !strings.Contains(err.Error(), "not in a city directory") {
-			t.Errorf("error = %q, want 'not in a city directory'", err)
-		}
-	})
-
-	t.Run("ambiguous_rig_no_default", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		rigDir := filepath.Join(t.TempDir(), "shared-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		// Create two cities that both contain this rig.
-		city1 := filepath.Join(t.TempDir(), "city1")
-		city2 := filepath.Join(t.TempDir(), "city2")
-		for _, cp := range []string{city1, city2} {
-			if err := os.MkdirAll(cp, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			bindRigForRigResolution(t, cp, filepath.Base(cp), "shared-rig", rigDir)
-		}
-
-		registerCityForRigResolution(t, gcHome, city1, "city1")
-		registerCityForRigResolution(t, gcHome, city2, "city2")
-
-		_ = rigFlag.Set("shared-rig")
-		setCwd(t, t.TempDir())
-
-		_, err := resolveContext()
-		if err == nil {
-			t.Fatal("resolveContext() should fail for ambiguous rig")
-		}
-		if !strings.Contains(err.Error(), "multiple cities") {
-			t.Errorf("error = %q, want message about multiple cities", err)
-		}
-	})
-
-	t.Run("registered_rig_cwd_ambiguous_falls_through", func(t *testing.T) {
-		resetFlags(t)
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		// Create a city for the walk-up fallback.
-		cityPath := setupCity(t, "lambda")
-		rigDir := filepath.Join(cityPath, "rigs", "ambig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		registerRigBindingForResolution(t, gcHome, cityPath, "lambda", "ambig", rigDir)
-		otherCity := setupCity(t, "lambda-other")
-		bindRigForRigResolution(t, otherCity, "lambda-other", "ambig", rigDir)
-		registerCityForRigResolution(t, gcHome, otherCity, "lambda-other")
-
-		setCwd(t, rigDir)
-
-		// Should fall through from ambiguous registered rig bindings to walk-up.
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-	})
-
-	t.Run("flags_take_priority_over_env", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-
-		flagCity := setupCity(t, "flag-city")
-		envCity := setupCity(t, "env-city")
-
-		_ = cityFlag.Set(flagCity)
-		_ = rigFlag.Set("flagrig")
-		t.Setenv("GC_CITY", envCity)
-		t.Setenv("GC_RIG", "envrig")
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		// Flags (step 1) should beat env vars (step 4).
-		assertSameTestPath(t, ctx.CityPath, flagCity)
-		if ctx.RigName != "flagrig" {
-			t.Errorf("RigName = %q, want %q (flag should beat env)", ctx.RigName, "flagrig")
-		}
-	})
-
-	t.Run("gc_city_env_only_rig_from_cwd", func(t *testing.T) {
-		resetFlags(t)
-		t.Setenv("GC_HOME", t.TempDir())
-
-		cityPath := setupCity(t, "mu")
-		rigDir := filepath.Join(t.TempDir(), "envrig-dir")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		toml := "[workspace]\nname = \"mu\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"envrig-dir\"\npath = \"" + rigDir + "\"\n"
-		writeRigAnywhereCityToml(t, cityPath, toml)
-
-		t.Setenv("GC_CITY", cityPath)
-		setCwd(t, rigDir)
-
-		ctx, err := resolveContext()
-		if err != nil {
-			t.Fatalf("resolveContext() error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "envrig-dir" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "envrig-dir")
-		}
-	})
+	t.Run("city_and_rig_flags", testResolveContextCityAndRigFlags)
+	t.Run("city_flag_only_rig_from_cwd", testResolveContextCityFlagOnlyRigFromCwd)
+	t.Run("city_flag_only_no_rig_match", testResolveContextCityFlagOnlyNoRigMatch)
+	t.Run("rig_flag_by_name", testResolveContextRigFlagByName)
+	t.Run("rig_flag_by_path", testResolveContextRigFlagByPath)
+	t.Run("gc_city_and_gc_rig_env", testResolveContextGcCityAndGcRigEnv)
+	t.Run("gc_rig_env_only", testResolveContextGcRigEnvOnly)
+	t.Run("gc_rig_env_only_fails_closed_on_binding_load_error", testResolveContextGcRigEnvOnlyFailsClosedOnBindingLoadError)
+	t.Run("rig_index_cwd_lookup", testResolveContextRigIndexCwdLookup)
+	t.Run("walk_up_fallback", testResolveContextWalkUpFallback)
+	t.Run("walk_up_fallback_with_rig_match", testResolveContextWalkUpFallbackWithRigMatch)
+	t.Run("failure_nothing_matches", testResolveContextFailureNothingMatches)
+	t.Run("ambiguous_rig_no_default", testResolveContextAmbiguousRigNoDefault)
+	t.Run("registered_rig_cwd_ambiguous_falls_through", testResolveContextRegisteredRigCwdAmbiguousFallsThrough)
+	t.Run("flags_take_priority_over_env", testResolveContextFlagsTakePriorityOverEnv)
+	t.Run("gc_city_env_only_rig_from_cwd", testResolveContextGcCityEnvOnlyRigFromCwd)
 }
 
 // ===========================================================================
@@ -1164,281 +1181,271 @@ func TestRigAnywhere_WriteBeadsEnvGTRoot(t *testing.T) {
 // Additional edge case: resolveRigToContext
 // ===========================================================================
 
-func TestRigAnywhere_ResolveRigToContext(t *testing.T) {
-	t.Run("rig_not_registered_anywhere", func(t *testing.T) {
-		t.Setenv("GC_HOME", t.TempDir())
+func testResolveRigToContextRigNotRegisteredAnywhere(t *testing.T) {
+	t.Setenv("GC_HOME", t.TempDir())
 
-		_, err := resolveRigToContext("nonexistent-rig")
-		if err == nil {
-			t.Fatal("resolveRigToContext should fail for unregistered rig")
-		}
-		if !strings.Contains(err.Error(), "not registered") {
-			t.Errorf("error = %q, want 'not registered'", err)
-		}
-	})
+	_, err := resolveRigToContext("nonexistent-rig")
+	if err == nil {
+		t.Fatal("resolveRigToContext should fail for unregistered rig")
+	}
+	if !strings.Contains(err.Error(), "not registered") {
+		t.Errorf("error = %q, want 'not registered'", err)
+	}
+}
 
-	t.Run("rig_by_name_with_single_binding", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextRigByNameWithSingleBinding(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		cityPath := setupCity(t, "ctx-city")
-		rigDir := filepath.Join(t.TempDir(), "ctx-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	cityPath := setupCity(t, "ctx-city")
+	rigDir := filepath.Join(t.TempDir(), "ctx-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-		registerRigBindingForResolution(t, gcHome, cityPath, "ctx-city", "ctx-rig", rigDir)
+	registerRigBindingForResolution(t, gcHome, cityPath, "ctx-city", "ctx-rig", rigDir)
 
-		ctx, err := resolveRigToContext("ctx-rig")
-		if err != nil {
-			t.Fatalf("resolveRigToContext error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "ctx-rig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "ctx-rig")
-		}
-	})
+	ctx, err := resolveRigToContext("ctx-rig")
+	if err != nil {
+		t.Fatalf("resolveRigToContext error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "ctx-rig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "ctx-rig")
+	}
+}
 
-	t.Run("rig_by_name_fails_closed_when_registered_city_binding_errors", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextRigByNameFailsClosedWhenRegisteredCityBindingErrors(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		goodCity := setupCity(t, "good-city")
-		rigDir := filepath.Join(t.TempDir(), "ctx-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, goodCity, "good-city", "ctx-rig", rigDir)
+	goodCity := setupCity(t, "good-city")
+	rigDir := filepath.Join(t.TempDir(), "ctx-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, goodCity, "good-city", "ctx-rig", rigDir)
 
-		badCity := setupCity(t, "bad-city")
-		if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, badCity, "bad-city")
+	badCity := setupCity(t, "bad-city")
+	if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, badCity, "bad-city")
 
-		_, err := resolveRigToContext("ctx-rig")
-		if err == nil {
-			t.Fatal("resolveRigToContext should fail when any registered city binding cannot load")
-		}
-		if !strings.Contains(err.Error(), "loading registered city rig bindings") {
-			t.Fatalf("error = %q, want registered city binding load error", err)
-		}
-		if !strings.Contains(err.Error(), "bad-city") {
-			t.Fatalf("error = %q, want bad city name", err)
-		}
-	})
+	_, err := resolveRigToContext("ctx-rig")
+	if err == nil {
+		t.Fatal("resolveRigToContext should fail when any registered city binding cannot load")
+	}
+	if !strings.Contains(err.Error(), "loading registered city rig bindings") {
+		t.Fatalf("error = %q, want registered city binding load error", err)
+	}
+	if !strings.Contains(err.Error(), "bad-city") {
+		t.Fatalf("error = %q, want bad city name", err)
+	}
+}
 
-	t.Run("rig_by_path_with_single_binding", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextRigByPathWithSingleBinding(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		cityPath := setupCity(t, "path-city")
-		rigDir := filepath.Join(t.TempDir(), "path-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	cityPath := setupCity(t, "path-city")
+	rigDir := filepath.Join(t.TempDir(), "path-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-		registerRigBindingForResolution(t, gcHome, cityPath, "path-city", "path-rig", rigDir)
+	registerRigBindingForResolution(t, gcHome, cityPath, "path-city", "path-rig", rigDir)
 
-		ctx, err := resolveRigToContext(rigDir)
-		if err != nil {
-			t.Fatalf("resolveRigToContext error: %v", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, cityPath)
-		if ctx.RigName != "path-rig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "path-rig")
-		}
-	})
+	ctx, err := resolveRigToContext(rigDir)
+	if err != nil {
+		t.Fatalf("resolveRigToContext error: %v", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, cityPath)
+	if ctx.RigName != "path-rig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "path-rig")
+	}
+}
 
-	t.Run("legacy_city_toml_path_is_not_registered_binding", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextLegacyCityTomlPathIsNotRegisteredBinding(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		cityPath := setupCity(t, "legacy-city")
-		rigDir := filepath.Join(t.TempDir(), "legacy-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		legacy := fmt.Sprintf("[workspace]\nname = \"legacy-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"legacy-rig\"\npath = %q\n", rigDir)
-		if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(legacy), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(config.SiteBindingPath(cityPath)); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, cityPath, "legacy-city")
+	cityPath := setupCity(t, "legacy-city")
+	rigDir := filepath.Join(t.TempDir(), "legacy-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf("[workspace]\nname = \"legacy-city\"\n\n[[agent]]\nname = \"mayor\"\n\n[[rigs]]\nname = \"legacy-rig\"\npath = %q\n", rigDir)
+	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(config.SiteBindingPath(cityPath)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, cityPath, "legacy-city")
 
-		_, err := resolveRigToContext("legacy-rig")
-		if err == nil {
-			t.Fatal("resolveRigToContext should not treat legacy city.toml paths as registered bindings")
-		}
-		if !strings.Contains(err.Error(), "not registered") {
-			t.Fatalf("error = %q, want not registered", err)
-		}
-	})
+	_, err := resolveRigToContext("legacy-rig")
+	if err == nil {
+		t.Fatal("resolveRigToContext should not treat legacy city.toml paths as registered bindings")
+	}
+	if !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("error = %q, want not registered", err)
+	}
+}
 
-	t.Run("path_argument_fails_closed_on_binding_load_error", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextPathArgumentFailsClosedOnBindingLoadError(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		cityPath := setupCity(t, "path-good")
-		rigDir := filepath.Join(t.TempDir(), "path-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, cityPath, "path-good", "path-rig", rigDir)
+	cityPath := setupCity(t, "path-good")
+	rigDir := filepath.Join(t.TempDir(), "path-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, cityPath, "path-good", "path-rig", rigDir)
 
-		badCity := setupCity(t, "path-bad")
-		if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, badCity, "path-bad")
+	badCity := setupCity(t, "path-bad")
+	if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, badCity, "path-bad")
 
-		_, err := resolveContextFromPath(rigDir)
-		if err == nil {
-			t.Fatal("resolveContextFromPath should fail closed when registered bindings cannot load")
-		}
-		if !strings.Contains(err.Error(), "loading registered city rig bindings") {
-			t.Fatalf("error = %q, want registered binding load error", err)
-		}
-	})
+	_, err := resolveContextFromPath(rigDir)
+	if err == nil {
+		t.Fatal("resolveContextFromPath should fail closed when registered bindings cannot load")
+	}
+	if !strings.Contains(err.Error(), "loading registered city rig bindings") {
+		t.Fatalf("error = %q, want registered binding load error", err)
+	}
+}
 
-	// Regression: gc stop (and other commands that scan registered rig
-	// bindings) must not abort when a sibling city's directory has been
-	// deleted out from under the registry. Resolution still succeeds on
-	// the healthy target and registeredRigBindingsByPath reports the
-	// stale entry as structured data so only explicit-rig-resolution
-	// callers (not opportunistic probes) need to warn about it.
-	t.Run("stale_sibling_directory_is_skipped_with_warning", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextStaleSiblingDirectoryIsSkippedWithWarning(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		goodCity := setupCity(t, "stale-sibling-good")
-		rigDir := filepath.Join(t.TempDir(), "stale-sibling-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, goodCity, "stale-sibling-good", "stale-sibling-rig", rigDir)
+	goodCity := setupCity(t, "stale-sibling-good")
+	rigDir := filepath.Join(t.TempDir(), "stale-sibling-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, goodCity, "stale-sibling-good", "stale-sibling-rig", rigDir)
 
-		// Register a second city, then delete its directory to simulate
-		// "gc stop ~/my-city" after the sibling city was rm -rf'd.
-		staleDir := filepath.Join(t.TempDir(), "vanished-city")
-		if err := os.MkdirAll(filepath.Join(staleDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(staleDir, "city.toml"),
-			[]byte("[workspace]\nname = \"stale-sibling-bad\"\n\n[[agent]]\nname = \"mayor\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, staleDir, "stale-sibling-bad")
-		if err := os.RemoveAll(staleDir); err != nil {
-			t.Fatal(err)
-		}
+	// Register a second city, then delete its directory to simulate
+	// "gc stop ~/my-city" after the sibling city was rm -rf'd.
+	staleDir := filepath.Join(t.TempDir(), "vanished-city")
+	if err := os.MkdirAll(filepath.Join(staleDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "city.toml"),
+		[]byte("[workspace]\nname = \"stale-sibling-bad\"\n\n[[agent]]\nname = \"mayor\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, staleDir, "stale-sibling-bad")
+	if err := os.RemoveAll(staleDir); err != nil {
+		t.Fatal(err)
+	}
 
-		ctx, err := resolveContextFromPath(rigDir)
-		if err != nil {
-			t.Fatalf("resolveContextFromPath error: %v (want success with stale sibling skipped)", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, goodCity)
-		if ctx.RigName != "stale-sibling-rig" {
-			t.Errorf("RigName = %q, want %q", ctx.RigName, "stale-sibling-rig")
-		}
+	ctx, err := resolveContextFromPath(rigDir)
+	if err != nil {
+		t.Fatalf("resolveContextFromPath error: %v (want success with stale sibling skipped)", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, goodCity)
+	if ctx.RigName != "stale-sibling-rig" {
+		t.Errorf("RigName = %q, want %q", ctx.RigName, "stale-sibling-rig")
+	}
 
-		// registeredRigBindingsByPath returns stale entries as structured
-		// data; callers decide whether to emit a user-facing warning. This
-		// asserts the diagnostic is available without coupling the test to
-		// a particular stderr routing scheme.
-		_, stale, err := registeredRigBindingsByPath(rigDir, true)
-		if err != nil {
-			t.Fatalf("registeredRigBindingsByPath error: %v", err)
+	// registeredRigBindingsByPath returns stale entries as structured
+	// data; callers decide whether to emit a user-facing warning. This
+	// asserts the diagnostic is available without coupling the test to
+	// a particular stderr routing scheme.
+	_, stale, err := registeredRigBindingsByPath(rigDir, true)
+	if err != nil {
+		t.Fatalf("registeredRigBindingsByPath error: %v", err)
+	}
+	if len(stale) == 0 {
+		t.Fatal("expected a stale-registered-city entry, got none")
+	}
+	var found bool
+	for _, s := range stale {
+		if strings.Contains(s.Label, "stale-sibling-bad") {
+			found = true
+			break
 		}
-		if len(stale) == 0 {
-			t.Fatal("expected a stale-registered-city entry, got none")
-		}
-		var found bool
-		for _, s := range stale {
-			if strings.Contains(s.Label, "stale-sibling-bad") {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("stale = %+v, want an entry mentioning stale-sibling-bad", stale)
-		}
+	}
+	if !found {
+		t.Errorf("stale = %+v, want an entry mentioning stale-sibling-bad", stale)
+	}
 
-		// The helper renders the structured list to a command's stderr.
-		var warnings bytes.Buffer
-		emitStaleRegisteredCityWarnings(&warnings, stale)
-		warn := warnings.String()
-		if !strings.Contains(warn, "stale-sibling-bad") {
-			t.Errorf("warning = %q, want it to mention the stale city name", warn)
-		}
-		if !strings.Contains(warn, "city.toml missing") {
-			t.Errorf("warning = %q, want it to explain city.toml is missing", warn)
-		}
-		if !strings.Contains(warn, filepath.Join(staleDir, "city.toml")) {
-			t.Errorf("warning = %q, want it to mention the missing city.toml path", warn)
-		}
-	})
+	// The helper renders the structured list to a command's stderr.
+	var warnings bytes.Buffer
+	emitStaleRegisteredCityWarnings(&warnings, stale)
+	warn := warnings.String()
+	if !strings.Contains(warn, "stale-sibling-bad") {
+		t.Errorf("warning = %q, want it to mention the stale city name", warn)
+	}
+	if !strings.Contains(warn, "city.toml missing") {
+		t.Errorf("warning = %q, want it to explain city.toml is missing", warn)
+	}
+	if !strings.Contains(warn, filepath.Join(staleDir, "city.toml")) {
+		t.Errorf("warning = %q, want it to mention the missing city.toml path", warn)
+	}
+}
 
-	// Regression: the stale-entry check handles ENOENT from the config-load
-	// path itself. A registered city whose directory exists but whose city.toml
-	// is missing must still be skipped rather than abort the resolver.
-	t.Run("stale_sibling_city_toml_missing_hits_load_path", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextStaleSiblingCityTomlMissingHitsLoadPath(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		goodCity := setupCity(t, "load-path-good")
-		rigDir := filepath.Join(t.TempDir(), "load-path-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, goodCity, "load-path-good", "load-path-rig", rigDir)
+	goodCity := setupCity(t, "load-path-good")
+	rigDir := filepath.Join(t.TempDir(), "load-path-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, goodCity, "load-path-good", "load-path-rig", rigDir)
 
-		// Register a second city whose directory exists but whose
-		// city.toml was never created. The load path (not a Stat
-		// pre-check) has to handle ENOENT here.
-		emptyDir := filepath.Join(t.TempDir(), "empty-city")
-		if err := os.MkdirAll(filepath.Join(emptyDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, emptyDir, "empty-city")
+	// Register a second city whose directory exists but whose
+	// city.toml was never created. The load path (not a Stat
+	// pre-check) has to handle ENOENT here.
+	emptyDir := filepath.Join(t.TempDir(), "empty-city")
+	if err := os.MkdirAll(filepath.Join(emptyDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, emptyDir, "empty-city")
 
-		ctx, err := resolveContextFromPath(rigDir)
-		if err != nil {
-			t.Fatalf("resolveContextFromPath error: %v (want success with ENOENT on load path)", err)
-		}
-		assertSameTestPath(t, ctx.CityPath, goodCity)
+	ctx, err := resolveContextFromPath(rigDir)
+	if err != nil {
+		t.Fatalf("resolveContextFromPath error: %v (want success with ENOENT on load path)", err)
+	}
+	assertSameTestPath(t, ctx.CityPath, goodCity)
 
-		_, stale, err := registeredRigBindingsByPath(rigDir, true)
-		if err != nil {
-			t.Fatalf("registeredRigBindingsByPath error: %v", err)
+	_, stale, err := registeredRigBindingsByPath(rigDir, true)
+	if err != nil {
+		t.Fatalf("registeredRigBindingsByPath error: %v", err)
+	}
+	var found bool
+	for _, s := range stale {
+		if strings.Contains(s.Label, "empty-city") {
+			found = true
+			break
 		}
-		var found bool
-		for _, s := range stale {
-			if strings.Contains(s.Label, "empty-city") {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("stale = %+v, want an entry mentioning empty-city", stale)
-		}
-	})
+	}
+	if !found {
+		t.Errorf("stale = %+v, want an entry mentioning empty-city", stale)
+	}
+}
 
-	t.Run("registered_city_with_missing_include_fails_closed_not_stale", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+func testResolveRigToContextRegisteredCityWithMissingIncludeFailsClosedNotStale(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
 
-		goodCity := setupCity(t, "missing-include-good")
-		rigDir := filepath.Join(t.TempDir(), "missing-include-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, goodCity, "missing-include-good", "missing-include-rig", rigDir)
+	goodCity := setupCity(t, "missing-include-good")
+	rigDir := filepath.Join(t.TempDir(), "missing-include-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, goodCity, "missing-include-good", "missing-include-rig", rigDir)
 
-		brokenCity := setupCity(t, "missing-include-broken")
-		if err := os.WriteFile(filepath.Join(brokenCity, "city.toml"), []byte(`
+	brokenCity := setupCity(t, "missing-include-broken")
+	if err := os.WriteFile(filepath.Join(brokenCity, "city.toml"), []byte(`
 include = ["missing.toml"]
 
 [workspace]
@@ -1447,127 +1454,137 @@ name = "missing-include-broken"
 [[agent]]
 name = "missing-include-agent"
 `), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, brokenCity, "missing-include-broken")
+
+	_, stale, err := registeredRigBindingsByPath(rigDir, true)
+	if err == nil {
+		t.Fatal("registeredRigBindingsByPath should fail closed on missing include")
+	}
+	if !strings.Contains(err.Error(), "loading registered city rig bindings") {
+		t.Fatalf("error = %q, want registered binding load error", err)
+	}
+	if !strings.Contains(err.Error(), "missing.toml") {
+		t.Fatalf("error = %q, want missing include path", err)
+	}
+	for _, s := range stale {
+		if strings.Contains(s.Label, "missing-include-broken") {
+			t.Fatalf("stale = %+v, missing include must not be reported as stale", stale)
+		}
+	}
+}
+
+func testResolveRigToContextPathLookupErrorPreservesStaleEntries(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	goodCity := setupCity(t, "path-stale-error-good")
+	rigDir := filepath.Join(t.TempDir(), "path-stale-error-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerRigBindingForResolution(t, gcHome, goodCity, "path-stale-error-good", "path-stale-error-rig", rigDir)
+
+	staleDir := filepath.Join(t.TempDir(), "path-stale-error-vanished")
+	if err := os.MkdirAll(filepath.Join(staleDir, ".gc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "city.toml"), []byte("[workspace]\nname = \"path-stale-error-vanished\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, staleDir, "path-stale-error-vanished")
+	if err := os.RemoveAll(staleDir); err != nil {
+		t.Fatal(err)
+	}
+
+	badCity := setupCity(t, "path-stale-error-bad")
+	if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registerCityForRigResolution(t, gcHome, badCity, "path-stale-error-bad")
+
+	_, stale, err := registeredRigBindingsByPath(rigDir, true)
+	if err == nil {
+		t.Fatal("registeredRigBindingsByPath should fail closed on the malformed site binding")
+	}
+	var found bool
+	for _, s := range stale {
+		if strings.Contains(s.Label, "path-stale-error-vanished") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("stale = %+v, want vanished city preserved on error", stale)
+	}
+}
+
+func testResolveRigToContextEmitStaleWarningsDeduplicatesByLabel(t *testing.T) {
+	stale := []staleRegisteredCity{
+		{Label: "city-a", Path: "/tmp/a"},
+		{Label: "city-b", Path: "/tmp/b"},
+		{Label: "city-a", Path: "/tmp/a"}, // duplicate from a second scan
+	}
+	var out bytes.Buffer
+	emitStaleRegisteredCityWarnings(&out, stale)
+	got := out.String()
+	if strings.Count(got, "city-a") != 1 {
+		t.Errorf("city-a should appear once, got %d in %q", strings.Count(got, "city-a"), got)
+	}
+	if strings.Count(got, "city-b") != 1 {
+		t.Errorf("city-b should appear once, got %d in %q", strings.Count(got, "city-b"), got)
+	}
+}
+
+func testResolveRigToContextRigAmbiguousNoDefaultHelpfulError(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	rigDir := filepath.Join(t.TempDir(), "ambig-rig")
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create two cities that both contain this rig so it's truly ambiguous.
+	city1 := filepath.Join(t.TempDir(), "city1")
+	city2 := filepath.Join(t.TempDir(), "city2")
+	for _, cp := range []string{city1, city2} {
+		if err := os.MkdirAll(cp, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		registerCityForRigResolution(t, gcHome, brokenCity, "missing-include-broken")
+		bindRigForRigResolution(t, cp, filepath.Base(cp), "ambig-rig", rigDir)
+	}
 
-		_, stale, err := registeredRigBindingsByPath(rigDir, true)
-		if err == nil {
-			t.Fatal("registeredRigBindingsByPath should fail closed on missing include")
-		}
-		if !strings.Contains(err.Error(), "loading registered city rig bindings") {
-			t.Fatalf("error = %q, want registered binding load error", err)
-		}
-		if !strings.Contains(err.Error(), "missing.toml") {
-			t.Fatalf("error = %q, want missing include path", err)
-		}
-		for _, s := range stale {
-			if strings.Contains(s.Label, "missing-include-broken") {
-				t.Fatalf("stale = %+v, missing include must not be reported as stale", stale)
-			}
-		}
-	})
+	registerCityForRigResolution(t, gcHome, city1, "city1")
+	registerCityForRigResolution(t, gcHome, city2, "city2")
 
-	t.Run("path_lookup_error_preserves_stale_entries", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
+	_, err := resolveRigToContext("ambig-rig")
+	if err == nil {
+		t.Fatal("should fail for ambiguous rig")
+	}
+	errMsg := err.Error()
+	if !strings.Contains(errMsg, "multiple cities") {
+		t.Errorf("error = %q, want 'multiple cities'", errMsg)
+	}
+	if !strings.Contains(errMsg, "--city") {
+		t.Errorf("error = %q, want '--city' hint", errMsg)
+	}
+}
 
-		goodCity := setupCity(t, "path-stale-error-good")
-		rigDir := filepath.Join(t.TempDir(), "path-stale-error-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registerRigBindingForResolution(t, gcHome, goodCity, "path-stale-error-good", "path-stale-error-rig", rigDir)
-
-		staleDir := filepath.Join(t.TempDir(), "path-stale-error-vanished")
-		if err := os.MkdirAll(filepath.Join(staleDir, ".gc"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(staleDir, "city.toml"), []byte("[workspace]\nname = \"path-stale-error-vanished\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, staleDir, "path-stale-error-vanished")
-		if err := os.RemoveAll(staleDir); err != nil {
-			t.Fatal(err)
-		}
-
-		badCity := setupCity(t, "path-stale-error-bad")
-		if err := os.WriteFile(config.SiteBindingPath(badCity), []byte("[[rig]\nname = \"broken\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		registerCityForRigResolution(t, gcHome, badCity, "path-stale-error-bad")
-
-		_, stale, err := registeredRigBindingsByPath(rigDir, true)
-		if err == nil {
-			t.Fatal("registeredRigBindingsByPath should fail closed on the malformed site binding")
-		}
-		var found bool
-		for _, s := range stale {
-			if strings.Contains(s.Label, "path-stale-error-vanished") {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("stale = %+v, want vanished city preserved on error", stale)
-		}
-	})
-
-	// Regression: emitStaleRegisteredCityWarnings dedupes by Label so a
-	// command that invokes registeredRigBindings twice (e.g.
-	// resolveRigToContext tries both name and path lookups) emits each
-	// stale entry at most once.
-	t.Run("emit_stale_warnings_deduplicates_by_label", func(t *testing.T) {
-		stale := []staleRegisteredCity{
-			{Label: "city-a", Path: "/tmp/a"},
-			{Label: "city-b", Path: "/tmp/b"},
-			{Label: "city-a", Path: "/tmp/a"}, // duplicate from a second scan
-		}
-		var out bytes.Buffer
-		emitStaleRegisteredCityWarnings(&out, stale)
-		got := out.String()
-		if strings.Count(got, "city-a") != 1 {
-			t.Errorf("city-a should appear once, got %d in %q", strings.Count(got, "city-a"), got)
-		}
-		if strings.Count(got, "city-b") != 1 {
-			t.Errorf("city-b should appear once, got %d in %q", strings.Count(got, "city-b"), got)
-		}
-	})
-
-	t.Run("rig_ambiguous_no_default_helpful_error", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-
-		rigDir := filepath.Join(t.TempDir(), "ambig-rig")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		// Create two cities that both contain this rig so it's truly ambiguous.
-		city1 := filepath.Join(t.TempDir(), "city1")
-		city2 := filepath.Join(t.TempDir(), "city2")
-		for _, cp := range []string{city1, city2} {
-			if err := os.MkdirAll(cp, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			bindRigForRigResolution(t, cp, filepath.Base(cp), "ambig-rig", rigDir)
-		}
-
-		registerCityForRigResolution(t, gcHome, city1, "city1")
-		registerCityForRigResolution(t, gcHome, city2, "city2")
-
-		_, err := resolveRigToContext("ambig-rig")
-		if err == nil {
-			t.Fatal("should fail for ambiguous rig")
-		}
-		errMsg := err.Error()
-		if !strings.Contains(errMsg, "multiple cities") {
-			t.Errorf("error = %q, want 'multiple cities'", errMsg)
-		}
-		if !strings.Contains(errMsg, "--city") {
-			t.Errorf("error = %q, want '--city' hint", errMsg)
-		}
-	})
+func TestRigAnywhere_ResolveRigToContext(t *testing.T) {
+	t.Run("rig_not_registered_anywhere", testResolveRigToContextRigNotRegisteredAnywhere)
+	t.Run("rig_by_name_with_single_binding", testResolveRigToContextRigByNameWithSingleBinding)
+	t.Run("rig_by_name_fails_closed_when_registered_city_binding_errors", testResolveRigToContextRigByNameFailsClosedWhenRegisteredCityBindingErrors)
+	t.Run("rig_by_path_with_single_binding", testResolveRigToContextRigByPathWithSingleBinding)
+	t.Run("legacy_city_toml_path_is_not_registered_binding", testResolveRigToContextLegacyCityTomlPathIsNotRegisteredBinding)
+	t.Run("path_argument_fails_closed_on_binding_load_error", testResolveRigToContextPathArgumentFailsClosedOnBindingLoadError)
+	t.Run("stale_sibling_directory_is_skipped_with_warning", testResolveRigToContextStaleSiblingDirectoryIsSkippedWithWarning)
+	t.Run("stale_sibling_city_toml_missing_hits_load_path", testResolveRigToContextStaleSiblingCityTomlMissingHitsLoadPath)
+	t.Run("registered_city_with_missing_include_fails_closed_not_stale", testResolveRigToContextRegisteredCityWithMissingIncludeFailsClosedNotStale)
+	t.Run("path_lookup_error_preserves_stale_entries", testResolveRigToContextPathLookupErrorPreservesStaleEntries)
+	t.Run("emit_stale_warnings_deduplicates_by_label", testResolveRigToContextEmitStaleWarningsDeduplicatesByLabel)
+	t.Run("rig_ambiguous_no_default_helpful_error", testResolveRigToContextRigAmbiguousNoDefaultHelpfulError)
 }
 
 // ===========================================================================

@@ -856,338 +856,340 @@ interval = "24h"
 	}
 }
 
-func TestControllerStateMutationsPokeController(t *testing.T) {
-	cases := []struct {
-		name    string
-		initial func(*config.City)
-		mutate  func(*controllerState) error
-		verify  func(*testing.T, *config.City)
-	}{
-		{
-			name: "suspend agent",
-			mutate: func(cs *controllerState) error {
-				return cs.SuspendAgent("rig1/worker")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if !cfg.Agents[0].Suspended {
-					t.Fatal("agent should be suspended after SuspendAgent")
-				}
-			},
-		},
-		{
-			name: "resume agent",
-			initial: func(cfg *config.City) {
-				cfg.Agents[0].Suspended = true
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.ResumeAgent("rig1/worker")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if cfg.Agents[0].Suspended {
-					t.Fatal("agent should not be suspended after ResumeAgent")
-				}
-			},
-		},
-		{
-			name: "suspend rig",
-			mutate: func(cs *controllerState) error {
-				return cs.SuspendRig("rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if !cfg.Rigs[0].Suspended {
-					t.Fatal("rig should be suspended after SuspendRig")
-				}
-			},
-		},
-		{
-			name: "resume rig",
-			initial: func(cfg *config.City) {
-				cfg.Rigs[0].Suspended = true
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.ResumeRig("rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if cfg.Rigs[0].Suspended {
-					t.Fatal("rig should not be suspended after ResumeRig")
-				}
-			},
-		},
-		{
-			name: "suspend city",
-			mutate: func(cs *controllerState) error {
-				return cs.SuspendCity()
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if !cfg.Workspace.Suspended {
-					t.Fatal("city should be suspended after SuspendCity")
-				}
-			},
-		},
-		{
-			name: "resume city",
-			initial: func(cfg *config.City) {
-				cfg.Workspace.Suspended = true
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.ResumeCity()
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if cfg.Workspace.Suspended {
-					t.Fatal("city should not be suspended after ResumeCity")
-				}
-			},
-		},
-		{
-			name: "enable order",
-			mutate: func(cs *controllerState) error {
-				return cs.EnableOrder("nightly", "rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Orders.Overrides) != 1 || cfg.Orders.Overrides[0].Name != "nightly" || cfg.Orders.Overrides[0].Rig != "rig1" {
-					t.Fatalf("order overrides = %+v, want nightly/rig1", cfg.Orders.Overrides)
-				}
-				if cfg.Orders.Overrides[0].Enabled == nil || !*cfg.Orders.Overrides[0].Enabled {
-					t.Fatalf("order override enabled = %v, want true", cfg.Orders.Overrides[0].Enabled)
-				}
-			},
-		},
-		{
-			name: "disable order",
-			mutate: func(cs *controllerState) error {
-				return cs.DisableOrder("nightly", "rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Orders.Overrides) != 1 || cfg.Orders.Overrides[0].Enabled == nil || *cfg.Orders.Overrides[0].Enabled {
-					t.Fatalf("order overrides = %+v, want disabled nightly override", cfg.Orders.Overrides)
-				}
-			},
-		},
-		{
-			name: "create agent",
-			mutate: func(cs *controllerState) error {
-				return cs.CreateAgent(config.Agent{Name: "helper", Dir: "rig1", Provider: "codex"})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Agents) != 2 {
-					t.Fatalf("agents = %+v, want two", cfg.Agents)
-				}
-				if cfg.Agents[1].QualifiedName() != "rig1/helper" || cfg.Agents[1].Provider != "codex" {
-					t.Fatalf("created agent = %+v, want rig1/helper with codex provider", cfg.Agents[1])
-				}
-			},
-		},
-		{
-			name: "update agent",
-			mutate: func(cs *controllerState) error {
-				return cs.UpdateAgent("rig1/worker", api.AgentUpdate{Provider: "codex", Scope: "rig", Suspended: boolPtr(true)})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if cfg.Agents[0].Provider != "codex" || cfg.Agents[0].Scope != "rig" || !cfg.Agents[0].Suspended {
-					t.Fatalf("updated agent = %+v, want provider/scope/suspended", cfg.Agents[0])
-				}
-			},
-		},
-		{
-			name: "delete agent",
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteAgent("rig1/worker")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Agents) != 0 {
-					t.Fatalf("agents = %+v, want none", cfg.Agents)
-				}
-			},
-		},
-		{
-			name: "create rig",
-			mutate: func(cs *controllerState) error {
-				return cs.CreateRig(config.Rig{Name: "rig2", Path: t.TempDir(), Prefix: "r2"})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Rigs) != 2 {
-					t.Fatalf("rigs = %+v, want two", cfg.Rigs)
-				}
-				if cfg.Rigs[1].Name != "rig2" || cfg.Rigs[1].Prefix != "r2" {
-					t.Fatalf("created rig = %+v, want rig2/r2", cfg.Rigs[1])
-				}
-			},
-		},
-		{
-			name: "update rig",
-			mutate: func(cs *controllerState) error {
-				return cs.UpdateRig("rig1", api.RigUpdate{Path: t.TempDir(), Prefix: "rg", Suspended: boolPtr(true)})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if cfg.Rigs[0].Prefix != "rg" || !cfg.Rigs[0].Suspended {
-					t.Fatalf("updated rig = %+v, want prefix/suspended", cfg.Rigs[0])
-				}
-			},
-		},
-		{
-			name: "delete rig",
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteRig("rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Rigs) != 0 || len(cfg.Agents) != 0 {
-					t.Fatalf("config after DeleteRig: rigs=%+v agents=%+v, want none", cfg.Rigs, cfg.Agents)
-				}
-			},
-		},
-		{
-			name: "create provider",
-			mutate: func(cs *controllerState) error {
-				return cs.CreateProvider("codex-local", config.ProviderSpec{Command: "codex", PromptMode: "arg"})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				spec, ok := cfg.Providers["codex-local"]
-				if !ok || spec.Command != "codex" || spec.PromptMode != "arg" {
-					t.Fatalf("providers = %+v, want codex-local provider", cfg.Providers)
-				}
-			},
-		},
-		{
-			name: "update provider",
-			initial: func(cfg *config.City) {
-				cfg.Providers = map[string]config.ProviderSpec{"codex-local": {Command: "codex"}}
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.UpdateProvider("codex-local", api.ProviderUpdate{
-					DisplayName:  stringPtr("Codex Local"),
-					Command:      stringPtr("codex-wrapper"),
-					Args:         []string{"--quiet"},
-					PromptMode:   stringPtr("flag"),
-					PromptFlag:   stringPtr("--prompt"),
-					ReadyDelayMs: intPtr(25),
-					Env:          map[string]string{"GC_TEST": "1"},
-				})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				spec := cfg.Providers["codex-local"]
-				if spec.DisplayName != "Codex Local" || spec.Command != "codex-wrapper" || spec.PromptMode != "flag" || spec.PromptFlag != "--prompt" || spec.ReadyDelayMs != 25 {
-					t.Fatalf("updated provider = %+v, want scalar updates", spec)
-				}
-				if len(spec.Args) != 1 || spec.Args[0] != "--quiet" || spec.Env["GC_TEST"] != "1" {
-					t.Fatalf("updated provider args/env = args:%+v env:%+v, want replacement args and merged env", spec.Args, spec.Env)
-				}
-			},
-		},
-		{
-			name: "delete provider",
-			initial: func(cfg *config.City) {
-				cfg.Providers = map[string]config.ProviderSpec{"codex-local": {Command: "codex"}}
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteProvider("codex-local")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Providers) != 0 {
-					t.Fatalf("providers = %+v, want none", cfg.Providers)
-				}
-			},
-		},
-		{
-			name: "set agent patch",
-			mutate: func(cs *controllerState) error {
-				return cs.SetAgentPatch(config.AgentPatch{Dir: "rig1", Name: "worker", Suspended: boolPtr(true)})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Agents) != 1 || cfg.Patches.Agents[0].Suspended == nil || !*cfg.Patches.Agents[0].Suspended {
-					t.Fatalf("agent patches = %+v, want suspended patch", cfg.Patches.Agents)
-				}
-			},
-		},
-		{
-			name: "delete agent patch",
-			initial: func(cfg *config.City) {
-				cfg.Patches.Agents = []config.AgentPatch{{Dir: "rig1", Name: "worker", Suspended: boolPtr(true)}}
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteAgentPatch("rig1/worker")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Agents) != 0 {
-					t.Fatalf("agent patches = %+v, want none", cfg.Patches.Agents)
-				}
-			},
-		},
-		{
-			name: "set rig patch",
-			mutate: func(cs *controllerState) error {
-				return cs.SetRigPatch(config.RigPatch{Name: "rig1", Prefix: stringPtr("rp")})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Rigs) != 1 || cfg.Patches.Rigs[0].Prefix == nil || *cfg.Patches.Rigs[0].Prefix != "rp" {
-					t.Fatalf("rig patches = %+v, want prefix patch", cfg.Patches.Rigs)
-				}
-			},
-		},
-		{
-			name: "delete rig patch",
-			initial: func(cfg *config.City) {
-				cfg.Patches.Rigs = []config.RigPatch{{Name: "rig1", Prefix: stringPtr("rp")}}
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteRigPatch("rig1")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Rigs) != 0 {
-					t.Fatalf("rig patches = %+v, want none", cfg.Patches.Rigs)
-				}
-			},
-		},
-		{
-			name: "set provider patch",
-			mutate: func(cs *controllerState) error {
-				return cs.SetProviderPatch(config.ProviderPatch{Name: "codex-local", Command: stringPtr("codex-wrapper")})
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Providers) != 1 || cfg.Patches.Providers[0].Command == nil || *cfg.Patches.Providers[0].Command != "codex-wrapper" {
-					t.Fatalf("provider patches = %+v, want command patch", cfg.Patches.Providers)
-				}
-			},
-		},
-		{
-			name: "delete provider patch",
-			initial: func(cfg *config.City) {
-				cfg.Patches.Providers = []config.ProviderPatch{{Name: "codex-local", Command: stringPtr("codex-wrapper")}}
-			},
-			mutate: func(cs *controllerState) error {
-				return cs.DeleteProviderPatch("codex-local")
-			},
-			verify: func(t *testing.T, cfg *config.City) {
-				t.Helper()
-				if len(cfg.Patches.Providers) != 0 {
-					t.Fatalf("provider patches = %+v, want none", cfg.Patches.Providers)
-				}
-			},
-		},
-	}
+type controllerStateMutationPokeCase struct {
+	name    string
+	initial func(*config.City)
+	mutate  func(*controllerState) error
+	verify  func(*testing.T, *config.City)
+}
 
-	for _, tc := range cases {
+var controllerStateMutationPokeCases = []controllerStateMutationPokeCase{
+	{
+		name: "suspend agent",
+		mutate: func(cs *controllerState) error {
+			return cs.SuspendAgent("rig1/worker")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if !cfg.Agents[0].Suspended {
+				t.Fatal("agent should be suspended after SuspendAgent")
+			}
+		},
+	},
+	{
+		name: "resume agent",
+		initial: func(cfg *config.City) {
+			cfg.Agents[0].Suspended = true
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.ResumeAgent("rig1/worker")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if cfg.Agents[0].Suspended {
+				t.Fatal("agent should not be suspended after ResumeAgent")
+			}
+		},
+	},
+	{
+		name: "suspend rig",
+		mutate: func(cs *controllerState) error {
+			return cs.SuspendRig("rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if !cfg.Rigs[0].Suspended {
+				t.Fatal("rig should be suspended after SuspendRig")
+			}
+		},
+	},
+	{
+		name: "resume rig",
+		initial: func(cfg *config.City) {
+			cfg.Rigs[0].Suspended = true
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.ResumeRig("rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if cfg.Rigs[0].Suspended {
+				t.Fatal("rig should not be suspended after ResumeRig")
+			}
+		},
+	},
+	{
+		name: "suspend city",
+		mutate: func(cs *controllerState) error {
+			return cs.SuspendCity()
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if !cfg.Workspace.Suspended {
+				t.Fatal("city should be suspended after SuspendCity")
+			}
+		},
+	},
+	{
+		name: "resume city",
+		initial: func(cfg *config.City) {
+			cfg.Workspace.Suspended = true
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.ResumeCity()
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if cfg.Workspace.Suspended {
+				t.Fatal("city should not be suspended after ResumeCity")
+			}
+		},
+	},
+	{
+		name: "enable order",
+		mutate: func(cs *controllerState) error {
+			return cs.EnableOrder("nightly", "rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Orders.Overrides) != 1 || cfg.Orders.Overrides[0].Name != "nightly" || cfg.Orders.Overrides[0].Rig != "rig1" {
+				t.Fatalf("order overrides = %+v, want nightly/rig1", cfg.Orders.Overrides)
+			}
+			if cfg.Orders.Overrides[0].Enabled == nil || !*cfg.Orders.Overrides[0].Enabled {
+				t.Fatalf("order override enabled = %v, want true", cfg.Orders.Overrides[0].Enabled)
+			}
+		},
+	},
+	{
+		name: "disable order",
+		mutate: func(cs *controllerState) error {
+			return cs.DisableOrder("nightly", "rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Orders.Overrides) != 1 || cfg.Orders.Overrides[0].Enabled == nil || *cfg.Orders.Overrides[0].Enabled {
+				t.Fatalf("order overrides = %+v, want disabled nightly override", cfg.Orders.Overrides)
+			}
+		},
+	},
+	{
+		name: "create agent",
+		mutate: func(cs *controllerState) error {
+			return cs.CreateAgent(config.Agent{Name: "helper", Dir: "rig1", Provider: "codex"})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Agents) != 2 {
+				t.Fatalf("agents = %+v, want two", cfg.Agents)
+			}
+			if cfg.Agents[1].QualifiedName() != "rig1/helper" || cfg.Agents[1].Provider != "codex" {
+				t.Fatalf("created agent = %+v, want rig1/helper with codex provider", cfg.Agents[1])
+			}
+		},
+	},
+	{
+		name: "update agent",
+		mutate: func(cs *controllerState) error {
+			return cs.UpdateAgent("rig1/worker", api.AgentUpdate{Provider: "codex", Scope: "rig", Suspended: boolPtr(true)})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if cfg.Agents[0].Provider != "codex" || cfg.Agents[0].Scope != "rig" || !cfg.Agents[0].Suspended {
+				t.Fatalf("updated agent = %+v, want provider/scope/suspended", cfg.Agents[0])
+			}
+		},
+	},
+	{
+		name: "delete agent",
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteAgent("rig1/worker")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Agents) != 0 {
+				t.Fatalf("agents = %+v, want none", cfg.Agents)
+			}
+		},
+	},
+	{
+		name: "create rig",
+		mutate: func(cs *controllerState) error {
+			return cs.CreateRig(config.Rig{Name: "rig2", Path: t.TempDir(), Prefix: "r2"})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Rigs) != 2 {
+				t.Fatalf("rigs = %+v, want two", cfg.Rigs)
+			}
+			if cfg.Rigs[1].Name != "rig2" || cfg.Rigs[1].Prefix != "r2" {
+				t.Fatalf("created rig = %+v, want rig2/r2", cfg.Rigs[1])
+			}
+		},
+	},
+	{
+		name: "update rig",
+		mutate: func(cs *controllerState) error {
+			return cs.UpdateRig("rig1", api.RigUpdate{Path: t.TempDir(), Prefix: "rg", Suspended: boolPtr(true)})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if cfg.Rigs[0].Prefix != "rg" || !cfg.Rigs[0].Suspended {
+				t.Fatalf("updated rig = %+v, want prefix/suspended", cfg.Rigs[0])
+			}
+		},
+	},
+	{
+		name: "delete rig",
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteRig("rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Rigs) != 0 || len(cfg.Agents) != 0 {
+				t.Fatalf("config after DeleteRig: rigs=%+v agents=%+v, want none", cfg.Rigs, cfg.Agents)
+			}
+		},
+	},
+	{
+		name: "create provider",
+		mutate: func(cs *controllerState) error {
+			return cs.CreateProvider("codex-local", config.ProviderSpec{Command: "codex", PromptMode: "arg"})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			spec, ok := cfg.Providers["codex-local"]
+			if !ok || spec.Command != "codex" || spec.PromptMode != "arg" {
+				t.Fatalf("providers = %+v, want codex-local provider", cfg.Providers)
+			}
+		},
+	},
+	{
+		name: "update provider",
+		initial: func(cfg *config.City) {
+			cfg.Providers = map[string]config.ProviderSpec{"codex-local": {Command: "codex"}}
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.UpdateProvider("codex-local", api.ProviderUpdate{
+				DisplayName:  stringPtr("Codex Local"),
+				Command:      stringPtr("codex-wrapper"),
+				Args:         []string{"--quiet"},
+				PromptMode:   stringPtr("flag"),
+				PromptFlag:   stringPtr("--prompt"),
+				ReadyDelayMs: intPtr(25),
+				Env:          map[string]string{"GC_TEST": "1"},
+			})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			spec := cfg.Providers["codex-local"]
+			if spec.DisplayName != "Codex Local" || spec.Command != "codex-wrapper" || spec.PromptMode != "flag" || spec.PromptFlag != "--prompt" || spec.ReadyDelayMs != 25 {
+				t.Fatalf("updated provider = %+v, want scalar updates", spec)
+			}
+			if len(spec.Args) != 1 || spec.Args[0] != "--quiet" || spec.Env["GC_TEST"] != "1" {
+				t.Fatalf("updated provider args/env = args:%+v env:%+v, want replacement args and merged env", spec.Args, spec.Env)
+			}
+		},
+	},
+	{
+		name: "delete provider",
+		initial: func(cfg *config.City) {
+			cfg.Providers = map[string]config.ProviderSpec{"codex-local": {Command: "codex"}}
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteProvider("codex-local")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Providers) != 0 {
+				t.Fatalf("providers = %+v, want none", cfg.Providers)
+			}
+		},
+	},
+	{
+		name: "set agent patch",
+		mutate: func(cs *controllerState) error {
+			return cs.SetAgentPatch(config.AgentPatch{Dir: "rig1", Name: "worker", Suspended: boolPtr(true)})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Agents) != 1 || cfg.Patches.Agents[0].Suspended == nil || !*cfg.Patches.Agents[0].Suspended {
+				t.Fatalf("agent patches = %+v, want suspended patch", cfg.Patches.Agents)
+			}
+		},
+	},
+	{
+		name: "delete agent patch",
+		initial: func(cfg *config.City) {
+			cfg.Patches.Agents = []config.AgentPatch{{Dir: "rig1", Name: "worker", Suspended: boolPtr(true)}}
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteAgentPatch("rig1/worker")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Agents) != 0 {
+				t.Fatalf("agent patches = %+v, want none", cfg.Patches.Agents)
+			}
+		},
+	},
+	{
+		name: "set rig patch",
+		mutate: func(cs *controllerState) error {
+			return cs.SetRigPatch(config.RigPatch{Name: "rig1", Prefix: stringPtr("rp")})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Rigs) != 1 || cfg.Patches.Rigs[0].Prefix == nil || *cfg.Patches.Rigs[0].Prefix != "rp" {
+				t.Fatalf("rig patches = %+v, want prefix patch", cfg.Patches.Rigs)
+			}
+		},
+	},
+	{
+		name: "delete rig patch",
+		initial: func(cfg *config.City) {
+			cfg.Patches.Rigs = []config.RigPatch{{Name: "rig1", Prefix: stringPtr("rp")}}
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteRigPatch("rig1")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Rigs) != 0 {
+				t.Fatalf("rig patches = %+v, want none", cfg.Patches.Rigs)
+			}
+		},
+	},
+	{
+		name: "set provider patch",
+		mutate: func(cs *controllerState) error {
+			return cs.SetProviderPatch(config.ProviderPatch{Name: "codex-local", Command: stringPtr("codex-wrapper")})
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Providers) != 1 || cfg.Patches.Providers[0].Command == nil || *cfg.Patches.Providers[0].Command != "codex-wrapper" {
+				t.Fatalf("provider patches = %+v, want command patch", cfg.Patches.Providers)
+			}
+		},
+	},
+	{
+		name: "delete provider patch",
+		initial: func(cfg *config.City) {
+			cfg.Patches.Providers = []config.ProviderPatch{{Name: "codex-local", Command: stringPtr("codex-wrapper")}}
+		},
+		mutate: func(cs *controllerState) error {
+			return cs.DeleteProviderPatch("codex-local")
+		},
+		verify: func(t *testing.T, cfg *config.City) {
+			t.Helper()
+			if len(cfg.Patches.Providers) != 0 {
+				t.Fatalf("provider patches = %+v, want none", cfg.Patches.Providers)
+			}
+		},
+	},
+}
+
+func TestControllerStateMutationsPokeController(t *testing.T) {
+	for _, tc := range controllerStateMutationPokeCases {
 		t.Run(tc.name, func(t *testing.T) {
 			cs, tomlPath := newControllerStateMutationHarness(t)
 
