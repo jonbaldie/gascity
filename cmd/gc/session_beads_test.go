@@ -1123,7 +1123,8 @@ func TestSyncSessionBeads_DoesNotReopenConfiguredNamedSessionAcrossLiveConflict(
 	}
 }
 
-func TestRetireDuplicateConfiguredNamedSessionBeads_DoesNotStopWinnerSharingSessionName(t *testing.T) {
+func setupDuplicateNamedSessionShare(t *testing.T) (*beads.MemStore, *runtime.Fake, *config.City, string, beads.Bead, beads.Bead, beads.Bead, beads.Bead, extmsg.ConversationRef, extmsg.Services) {
+	t.Helper()
 	store := beads.NewMemStore()
 	sp := runtime.NewFake()
 	cfg := &config.City{
@@ -1213,6 +1214,11 @@ func TestRetireDuplicateConfiguredNamedSessionBeads_DoesNotStopWinnerSharingSess
 	}); err != nil {
 		t.Fatalf("bind loser session: %v", err)
 	}
+	return store, sp, cfg, sessionName, loser, winner, work, wait, ref, fabric
+}
+
+func TestRetireDuplicateConfiguredNamedSessionBeads_DoesNotStopWinnerSharingSessionName(t *testing.T) {
+	store, sp, cfg, sessionName, loser, winner, work, wait, ref, fabric := setupDuplicateNamedSessionShare(t)
 	openBeads := []beads.Bead{loser, winner}
 	bySessionName := map[string]beads.Bead{sessionName: winner}
 	indexBySessionName := map[string]int{sessionName: 1}

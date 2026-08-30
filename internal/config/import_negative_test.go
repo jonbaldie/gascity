@@ -414,13 +414,13 @@ scope = "city"
 	}
 }
 
-func TestImport_RigImportTransitiveFalseSuppressesNestedDeps(t *testing.T) {
-	dir := t.TempDir()
-	cityDir := filepath.Join(dir, "city")
+func writeRigImportTransitiveFalseFixtures(t *testing.T) (dir, cityDir string) {
+	t.Helper()
+	dir = t.TempDir()
+	cityDir = filepath.Join(dir, "city")
 	for _, name := range []string{"city", "b", "c"} {
 		mustMkdirAll(t, filepath.Join(dir, name), 0o755)
 	}
-
 	writeTestFile(t, cityDir, "city.toml", `
 [workspace]
 name = "test"
@@ -488,7 +488,11 @@ kind = "workflow"
 `)
 	writeTestFile(t, filepath.Join(dir, "c"), "doctor/nested-check/run.sh", "#!/bin/sh\nexit 0\n")
 	writeTestFile(t, filepath.Join(dir, "c"), "formulas/nested.md", "nested")
+	return dir, cityDir
+}
 
+func TestImport_RigImportTransitiveFalseSuppressesNestedDeps(t *testing.T) {
+	dir, cityDir := writeRigImportTransitiveFalseFixtures(t)
 	cfg, _, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(cityDir, "city.toml"))
 	if err != nil {
 		t.Fatalf("LoadWithIncludes: %v", err)

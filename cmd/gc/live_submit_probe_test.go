@@ -16,6 +16,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -140,9 +141,18 @@ func TestLiveClaudeInterruptNow(t *testing.T) {
 	}
 }
 
-func TestLiveGeminiSubmitIntents(t *testing.T) {
-	preferRealBDOnPath(t)
+type liveGeminiProbe struct {
+	mgr       *session.Manager
+	id        string
+	resumeCmd string
+	hints     runtime.Config
+	socket    string
+	target    string
+}
 
+func setupLiveGeminiProbe(t *testing.T) liveGeminiProbe {
+	t.Helper()
+	preferRealBDOnPath(t)
 	cityPath := os.Getenv("GC_LIVE_CITY")
 	if cityPath == "" {
 		cityPath = "/tmp/gc-gemini-it"
@@ -152,7 +162,6 @@ func TestLiveGeminiSubmitIntents(t *testing.T) {
 		target = "mayor"
 	}
 	sessionID := os.Getenv("GC_LIVE_SESSION_ID")
-
 	cfg, err := loadCityConfig(cityPath)
 	if err != nil {
 		t.Fatalf("loadCityConfig(%q): %v", cityPath, err)
@@ -179,105 +188,103 @@ func TestLiveGeminiSubmitIntents(t *testing.T) {
 	if socket == "" {
 		socket = cfg.Workspace.Name
 	}
-
-	isGeminiPrompt := func(text string) bool {
-		return strings.Contains(text, "Type your message or @path/to/file")
-	}
-	isGeminiToken := func(token string) func(string) bool {
-		return func(text string) bool {
-			return paneHasTrimmedLine(text, "✦ "+token)
-		}
-	}
-
 	_ = tmuxSendKeys(socket, target, "Escape")
-	_ = waitForPane(socket, target, 10*time.Second, isGeminiPrompt)
+	_ = waitForPane(socket, target, 10*time.Second, func(text string) bool {
+		return strings.Contains(text, "Type your message or @path/to/file")
+	})
+	return liveGeminiProbe{mgr: mgr, id: id, resumeCmd: resumeCmd, hints: hints, socket: socket, target: target}
+}
 
+func geminiReplyPrompt(token string) string {
+	return fmt.Sprintf("Reply with %s and nothing else.", token)
+}
+
+func geminiTokenMatcher(token string) func(string) bool {
+	return func(text string) bool {
+		return paneHasTrimmedLine(text, "✦ "+token)
+	}
+}
+
+func submitLiveGemini(t *testing.T, p liveGeminiProbe, prompt string, intent session.SubmitIntent) session.SubmitOutcome {
+	t.Helper()
+	outcome, err := p.mgr.Submit(context.Background(), p.id, prompt, p.resumeCmd, p.hints, intent)
+	if err != nil {
+		t.Fatalf("Submit(%v): %v", intent, err)
+	}
+	return outcome
+}
+
+func waitLiveGeminiToken(t *testing.T, p liveGeminiProbe, timeout time.Duration, token string) {
+	t.Helper()
+	if err := waitForPane(p.socket, p.target, timeout, geminiTokenMatcher(token)); err != nil {
+		t.Fatalf("waiting for token %q: %v", token, err)
+	}
+}
+
+func waitLiveGeminiLine(t *testing.T, p liveGeminiProbe, timeout time.Duration, line string) {
+	t.Helper()
+	if err := waitForPane(p.socket, p.target, timeout, func(text string) bool {
+		return paneHasTrimmedLine(text, line)
+	}); err != nil {
+		t.Fatalf("waiting for %q: %v", line, err)
+	}
+}
+
+func captureLiveGeminiPane(t *testing.T, p liveGeminiProbe, lines int) string {
+	t.Helper()
+	pane, err := capturePane(p.socket, p.target, lines)
+	if err != nil {
+		t.Fatalf("capturePane: %v", err)
+	}
+	return pane
+}
+
+func assertLiveGeminiBusyThenSecond(t *testing.T, pane, done, second, label string) {
+	t.Helper()
+	if !paneHasTrimmedLine(pane, done) || !paneHasTrimmedLine(pane, "✦ "+second) {
+		t.Fatalf("%s path missing tokens:\n%s", label, pane)
+	}
+	if paneTrimmedLineIndex(pane, "✦ "+second) < paneTrimmedLineIndex(pane, done) {
+		t.Fatalf("%s completed out of order:\n%s", label, pane)
+	}
+}
+
+func TestLiveGeminiSubmitIntents(t *testing.T) {
+	p := setupLiveGeminiProbe(t)
 	base := fmt.Sprintf("%d", time.Now().UnixNano())
 
 	idleToken := "GC_LIVE_GEM_IDLE_" + base
-	if _, err := mgr.Submit(context.Background(), id, fmt.Sprintf("Reply with %s and nothing else.", idleToken), resumeCmd, hints, session.SubmitIntentDefault); err != nil {
-		t.Fatalf("idle Submit(default): %v", err)
-	}
-	if err := waitForPane(socket, target, 90*time.Second, isGeminiToken(idleToken)); err != nil {
-		t.Fatalf("waiting for idle token %q: %v", idleToken, err)
-	}
+	submitLiveGemini(t, p, geminiReplyPrompt(idleToken), session.SubmitIntentDefault)
+	waitLiveGeminiToken(t, p, 90*time.Second, idleToken)
 
 	defaultDone := "GC_LIVE_GEM_DEFAULT_DONE_" + base
 	defaultSecond := "GC_LIVE_GEM_DEFAULT_2_" + base
-	if _, err := mgr.Submit(context.Background(), id, geminiBusyTurnPrompt("default", 180, defaultDone), resumeCmd, hints, session.SubmitIntentDefault); err != nil {
-		t.Fatalf("busy Submit(default first): %v", err)
-	}
+	submitLiveGemini(t, p, geminiBusyTurnPrompt("default", 180, defaultDone), session.SubmitIntentDefault)
 	time.Sleep(1 * time.Second)
-	if _, err := mgr.Submit(context.Background(), id, fmt.Sprintf("Reply with %s and nothing else.", defaultSecond), resumeCmd, hints, session.SubmitIntentDefault); err != nil {
-		t.Fatalf("busy Submit(default second): %v", err)
-	}
-	if err := waitForPane(socket, target, 180*time.Second, func(text string) bool {
-		return paneHasTrimmedLine(text, defaultDone)
-	}); err != nil {
-		t.Fatalf("waiting for default completion marker %q: %v", defaultDone, err)
-	}
-	if err := waitForPane(socket, target, 90*time.Second, isGeminiToken(defaultSecond)); err != nil {
-		t.Fatalf("waiting for default second token %q: %v", defaultSecond, err)
-	}
-	pane, err := capturePane(socket, target, 320)
-	if err != nil {
-		t.Fatalf("capturePane(default): %v", err)
-	}
-	if !paneHasTrimmedLine(pane, defaultDone) || !paneHasTrimmedLine(pane, "✦ "+defaultSecond) {
-		t.Fatalf("default path missing tokens:\n%s", pane)
-	}
-	if paneTrimmedLineIndex(pane, "✦ "+defaultSecond) < paneTrimmedLineIndex(pane, defaultDone) {
-		t.Fatalf("default busy submit completed out of order:\n%s", pane)
-	}
+	submitLiveGemini(t, p, geminiReplyPrompt(defaultSecond), session.SubmitIntentDefault)
+	waitLiveGeminiLine(t, p, 180*time.Second, defaultDone)
+	waitLiveGeminiToken(t, p, 90*time.Second, defaultSecond)
+	assertLiveGeminiBusyThenSecond(t, captureLiveGeminiPane(t, p, 320), defaultDone, defaultSecond, "default")
 
 	followUpDone := "GC_LIVE_GEM_FOLLOW_DONE_" + base
 	followUpSecond := "GC_LIVE_GEM_FOLLOW_2_" + base
-	if _, err := mgr.Submit(context.Background(), id, geminiBusyTurnPrompt("follow", 180, followUpDone), resumeCmd, hints, session.SubmitIntentDefault); err != nil {
-		t.Fatalf("follow_up Submit(default first): %v", err)
-	}
+	submitLiveGemini(t, p, geminiBusyTurnPrompt("follow", 180, followUpDone), session.SubmitIntentDefault)
 	time.Sleep(1 * time.Second)
-	outcome, err := mgr.Submit(context.Background(), id, fmt.Sprintf("Reply with %s and nothing else.", followUpSecond), resumeCmd, hints, session.SubmitIntentFollowUp)
-	if err != nil {
-		t.Fatalf("follow_up Submit(follow_up second): %v", err)
-	}
+	outcome := submitLiveGemini(t, p, geminiReplyPrompt(followUpSecond), session.SubmitIntentFollowUp)
 	if !outcome.Queued {
 		t.Fatalf("follow_up outcome = %#v, want queued", outcome)
 	}
-	if err := waitForPane(socket, target, 180*time.Second, func(text string) bool {
-		return paneHasTrimmedLine(text, followUpDone)
-	}); err != nil {
-		t.Fatalf("waiting for follow_up completion marker %q: %v", followUpDone, err)
-	}
-	if err := waitForPane(socket, target, 90*time.Second, isGeminiToken(followUpSecond)); err != nil {
-		t.Fatalf("waiting for follow_up second token %q: %v", followUpSecond, err)
-	}
-	pane, err = capturePane(socket, target, 360)
-	if err != nil {
-		t.Fatalf("capturePane(follow_up): %v", err)
-	}
-	if !paneHasTrimmedLine(pane, followUpDone) || !paneHasTrimmedLine(pane, "✦ "+followUpSecond) {
-		t.Fatalf("follow_up path missing tokens:\n%s", pane)
-	}
-	if paneTrimmedLineIndex(pane, "✦ "+followUpSecond) < paneTrimmedLineIndex(pane, followUpDone) {
-		t.Fatalf("follow_up completed out of order:\n%s", pane)
-	}
+	waitLiveGeminiLine(t, p, 180*time.Second, followUpDone)
+	waitLiveGeminiToken(t, p, 90*time.Second, followUpSecond)
+	assertLiveGeminiBusyThenSecond(t, captureLiveGeminiPane(t, p, 360), followUpDone, followUpSecond, "follow_up")
 
 	interruptDone := "GC_LIVE_GEM_INTERRUPT_DONE_" + base
 	interruptSecond := "GC_LIVE_GEM_INTERRUPT_2_" + base
-	if _, err := mgr.Submit(context.Background(), id, geminiBusyTurnPrompt("interrupt", 180, interruptDone), resumeCmd, hints, session.SubmitIntentDefault); err != nil {
-		t.Fatalf("interrupt_now Submit(default first): %v", err)
-	}
+	submitLiveGemini(t, p, geminiBusyTurnPrompt("interrupt", 180, interruptDone), session.SubmitIntentDefault)
 	time.Sleep(1 * time.Second)
-	if _, err := mgr.Submit(context.Background(), id, fmt.Sprintf("Reply with %s and nothing else.", interruptSecond), resumeCmd, hints, session.SubmitIntentInterruptNow); err != nil {
-		t.Fatalf("interrupt_now Submit(interrupt_now second): %v", err)
-	}
-	if err := waitForPane(socket, target, 90*time.Second, isGeminiToken(interruptSecond)); err != nil {
-		t.Fatalf("waiting for interrupt second token %q: %v", interruptSecond, err)
-	}
-	pane, err = capturePane(socket, target, 420)
-	if err != nil {
-		t.Fatalf("capturePane(interrupt_now): %v", err)
-	}
+	submitLiveGemini(t, p, geminiReplyPrompt(interruptSecond), session.SubmitIntentInterruptNow)
+	waitLiveGeminiToken(t, p, 90*time.Second, interruptSecond)
+	pane := captureLiveGeminiPane(t, p, 420)
 	if paneHasTrimmedLine(pane, interruptDone) {
 		t.Fatalf("saw interrupted first token after interrupt_now:\n%s", pane)
 	}

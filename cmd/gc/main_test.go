@@ -3484,53 +3484,45 @@ func TestInitFromSkip(t *testing.T) {
 	}
 }
 
-func TestInitFromSkipForSource(t *testing.T) {
-	dir := t.TempDir()
-	v1Dir := filepath.Join(dir, "v1")
-	if err := os.MkdirAll(v1Dir, 0o755); err != nil {
+func writeInitFromSkipCity(t *testing.T, dir, workspace, pack string, schema int) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v1Dir, "city.toml"),
-		[]byte("[workspace]\nname = \"legacy\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "city.toml"),
+		[]byte(fmt.Sprintf("[workspace]\nname = %q\n", workspace)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v1Dir, "pack.toml"),
-		[]byte("[pack]\nname = \"legacy\"\nschema = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "pack.toml"),
+		[]byte(fmt.Sprintf("[pack]\nname = %q\nschema = %d\n", pack, schema)), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	v2RealDir := filepath.Join(dir, "v2-real")
+func writeInitFromSkipForSourceDirs(t *testing.T) (v1Dir, v2RealDir, v2ShimDir, v2ForeignDir, v2ManagedDir, v2IncludedPackShimDir string) {
+	t.Helper()
+	dir := t.TempDir()
+	v1Dir = filepath.Join(dir, "v1")
+	writeInitFromSkipCity(t, v1Dir, "legacy", "legacy", 1)
+
+	v2RealDir = filepath.Join(dir, "v2-real")
 	if err := os.MkdirAll(filepath.Join(v2RealDir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v2RealDir, "city.toml"),
-		[]byte("[workspace]\nname = \"modern\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v2RealDir, "pack.toml"),
-		[]byte("[pack]\nname = \"modern\"\nschema = 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeInitFromSkipCity(t, v2RealDir, "modern", "modern", 2)
 	if err := os.WriteFile(filepath.Join(v2RealDir, "scripts", "run.sh"),
 		[]byte("#!/bin/sh\necho hello\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	v2ShimDir := filepath.Join(dir, "v2-shim")
+	v2ShimDir = filepath.Join(dir, "v2-shim")
 	if err := os.MkdirAll(filepath.Join(v2ShimDir, "assets", "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(v2ShimDir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v2ShimDir, "city.toml"),
-		[]byte("[workspace]\nname = \"modern\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v2ShimDir, "pack.toml"),
-		[]byte("[pack]\nname = \"modern\"\nschema = 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeInitFromSkipCity(t, v2ShimDir, "modern", "modern", 2)
 	shimTarget := filepath.Join(v2ShimDir, "assets", "scripts", "run.sh")
 	if err := os.WriteFile(shimTarget, []byte("#!/bin/sh\necho shim\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -3539,18 +3531,11 @@ func TestInitFromSkipForSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v2ForeignDir := filepath.Join(dir, "v2-foreign")
+	v2ForeignDir = filepath.Join(dir, "v2-foreign")
 	if err := os.MkdirAll(filepath.Join(v2ForeignDir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v2ForeignDir, "city.toml"),
-		[]byte("[workspace]\nname = \"modern\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v2ForeignDir, "pack.toml"),
-		[]byte("[pack]\nname = \"modern\"\nschema = 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeInitFromSkipCity(t, v2ForeignDir, "modern", "modern", 2)
 	foreignTarget := filepath.Join(dir, "foreign", "run.sh")
 	if err := os.MkdirAll(filepath.Dir(foreignTarget), 0o755); err != nil {
 		t.Fatal(err)
@@ -3562,21 +3547,14 @@ func TestInitFromSkipForSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v2ManagedDir := filepath.Join(dir, "v2-managed")
+	v2ManagedDir = filepath.Join(dir, "v2-managed")
 	if err := os.MkdirAll(filepath.Join(v2ManagedDir, "assets", "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(v2ManagedDir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v2ManagedDir, "city.toml"),
-		[]byte("[workspace]\nname = \"modern\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(v2ManagedDir, "pack.toml"),
-		[]byte("[pack]\nname = \"modern\"\nschema = 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeInitFromSkipCity(t, v2ManagedDir, "modern", "modern", 2)
 	managedTarget := filepath.Join(v2ManagedDir, "assets", "scripts", "run.sh")
 	if err := os.WriteFile(managedTarget, []byte("#!/bin/sh\necho managed\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -3585,7 +3563,7 @@ func TestInitFromSkipForSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v2IncludedPackShimDir := filepath.Join(dir, "v2-include-shim")
+	v2IncludedPackShimDir = filepath.Join(dir, "v2-include-shim")
 	if err := os.MkdirAll(filepath.Join(v2IncludedPackShimDir, "packs", "base", "assets", "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -3611,7 +3589,11 @@ func TestInitFromSkipForSource(t *testing.T) {
 	if err := os.Symlink(includedShimTarget, filepath.Join(v2IncludedPackShimDir, "scripts", "run.sh")); err != nil {
 		t.Fatal(err)
 	}
+	return v1Dir, v2RealDir, v2ShimDir, v2ForeignDir, v2ManagedDir, v2IncludedPackShimDir
+}
 
+func TestInitFromSkipForSource(t *testing.T) {
+	v1Dir, v2RealDir, v2ShimDir, v2ForeignDir, v2ManagedDir, v2IncludedPackShimDir := writeInitFromSkipForSourceDirs(t)
 	tests := []struct {
 		name    string
 		srcDir  string

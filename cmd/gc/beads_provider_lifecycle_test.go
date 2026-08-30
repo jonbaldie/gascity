@@ -4168,10 +4168,7 @@ func TestGcBeadsBdInitFastPathNormalizesBeforeBdConfigAndProjectIDBackfill(t *te
 	}
 }
 func TestGcBeadsBdInitFastPathPreservesExistingManagedProbeDatabase(t *testing.T) {
-	cityPath := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	cityPath, script, binDir := setupGcBeadsBdInitCity(t, "")
 	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -4183,98 +4180,12 @@ func TestGcBeadsBdInitFastPathPreservesExistingManagedProbeDatabase(t *testing.T
 	}); err != nil {
 		t.Fatalf("EnsureCanonicalMetadata: %v", err)
 	}
-
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	captureDir := t.TempDir()
-	fakeBd := filepath.Join(binDir, "bd")
-	fakeBdScript := fmt.Sprintf(`#!/bin/sh
-set -eu
-capture_dir=%q
-record_db() {
-  python3 -c 'import json, pathlib, sys; meta = json.loads(pathlib.Path(sys.argv[1]).read_text()); log = pathlib.Path(sys.argv[2]); db = meta.get("dolt_database", ""); prefix = log.read_text() if log.exists() else ""; log.write_text(prefix + db + "\n")' "$1" "$2"
-}
-case "${1:-}" in
-  config)
-    record_db "$PWD/.beads/metadata.json" "$capture_dir/config-db.log"
-    exit 0
-    ;;
-  migrate)
-    record_db "$PWD/.beads/metadata.json" "$capture_dir/migrate-db.log"
-    python3 -c 'import json, pathlib, sys; path = pathlib.Path(sys.argv[1]); meta = json.loads(path.read_text()); meta["project_id"] = "backfilled-project-id"; path.write_text(json.dumps(meta, indent=2) + "\n")' "$PWD/.beads/metadata.json"
-    exit 0
-    ;;
-  list)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`, captureDir)
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeFastPathNormalizeBd(t, binDir, captureDir)
+	writeFastPathNormalizeGC(t, binDir)
+	writeNoopDolt(t, binDir)
 
 	fakeGC := filepath.Join(binDir, "gc-helper")
-	fakeGCScript := `#!/bin/sh
-set -eu
-subcmd="$1 $2"
-shift 2
-case "$subcmd" in
-  "dolt-config normalize-scope")
-    dir=""
-    database=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --city)
-          shift 2
-          ;;
-        --dir)
-          dir="$2"
-          shift 2
-          ;;
-        --prefix)
-          shift 2
-          ;;
-        --dolt-database)
-          database="$2"
-          shift 2
-          ;;
-        *)
-          exit 66
-          ;;
-      esac
-    done
-    python3 -c 'import json, pathlib, sys; meta_path = pathlib.Path(sys.argv[1]); database = sys.argv[2]; meta = json.loads(meta_path.read_text()); meta["database"] = "dolt"; meta["backend"] = "dolt"; meta["dolt_mode"] = "server"; meta["dolt_database"] = database; [meta.pop(key, None) for key in ["dolt_host", "dolt_user", "dolt_password", "dolt_server_host", "dolt_server_port", "dolt_server_user", "dolt_port"]]; meta_path.write_text(json.dumps(meta, indent=2) + "\n")' "$dir/.beads/metadata.json" "$database"
-    exit 0
-    ;;
-  "dolt-state ensure-project-id")
-    exit 0
-    ;;
-  *)
-    echo "unexpected gc helper args: $subcmd $*" >&2
-    exit 64
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeGC, []byte(fakeGCScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeDolt := filepath.Join(binDir, "dolt")
-	if err := os.WriteFile(fakeDolt, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	cmd := exec.Command(script, "init", cityPath, "gc", strings.ToUpper(managedDoltProbeDatabase))
 	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
 		"GC_CITY_PATH="+cityPath,
@@ -4711,125 +4622,15 @@ func TestGcBeadsBdInitWaitsForSchemaVisibilityBeforeRuntimeRepair(t *testing.T) 
 }
 
 func TestGcBeadsBdInitRetriesPlainInitWhenSchemaStillMissingAfterSuccess(t *testing.T) {
-	cityPath := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	cityPath, script, binDir := setupGcBeadsBdInitCity(t, "")
 	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := MaterializeBuiltinPacks(cityPath); err != nil {
-		t.Fatalf("MaterializeBuiltinPacks: %v", err)
-	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	initCountFile := filepath.Join(t.TempDir(), "bd-init-count")
 	initArgsFile := filepath.Join(t.TempDir(), "bd-init-args")
-	fakeBd := filepath.Join(binDir, "bd")
-	fakeBdScript := fmt.Sprintf(`#!/bin/sh
-set -eu
-case "${1:-}" in
-  init)
-    count=0
-    if [ -f %q ]; then
-      count=$(cat %q)
-    fi
-    count=$((count + 1))
-    printf '%%s\n' "$count" > %q
-    printf '%%s\n' "$*" >> %q
-    exit 0
-    ;;
-  config|migrate|list)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`, initCountFile, initCountFile, initCountFile, initArgsFile)
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeDolt := filepath.Join(binDir, "dolt")
-	fakeDoltScript := fmt.Sprintf(`#!/bin/sh
-set -eu
-query=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-q" ]; then
-    query="$arg"
-    break
-  fi
-  prev="$arg"
-done
-case "$query" in
-  'USE `+"`hq`"+`')
-    exit 0
-    ;;
-  'CREATE DATABASE IF NOT EXISTS `+"`hq`"+`')
-    exit 0
-    ;;
-  'DROP DATABASE IF EXISTS `+"`beads_gc`"+`')
-    exit 0
-    ;;
-  'USE `+"`hq`"+`; SELECT 1 FROM config LIMIT 1')
-    count=0
-    if [ -f %q ]; then
-      count=$(cat %q)
-    fi
-    if [ "$count" -lt 2 ]; then
-      echo "table not found: config" >&2
-      exit 1
-    fi
-    exit 0
-    ;;
-  'USE `+"`hq`"+`; INSERT INTO config (`+"`key`"+`, value) VALUES ('\''types.custom'\'', '\''molecule,convoy,message,event,gate,merge-request,agent,role,rig,session,spec,convergence'\'') ON DUPLICATE KEY UPDATE value = VALUES(value)')
-    count=0
-    if [ -f %q ]; then
-      count=$(cat %q)
-    fi
-    if [ "$count" -lt 2 ]; then
-      echo "table not found: config" >&2
-      exit 1
-    fi
-    exit 0
-    ;;
-  'USE `+"`hq`"+`; INSERT INTO config (`+"`key`"+`, value) VALUES ('\''issue_prefix'\'', '\''gc'\'') ON DUPLICATE KEY UPDATE value = VALUES(value)')
-    count=0
-    if [ -f %q ]; then
-      count=$(cat %q)
-    fi
-    if [ "$count" -lt 2 ]; then
-      echo "table not found: config" >&2
-      exit 1
-    fi
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`, initCountFile, initCountFile, initCountFile, initCountFile, initCountFile, initCountFile)
-	if err := os.WriteFile(fakeDolt, []byte(fakeDoltScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(script, "init", cityPath, "gc", "hq")
-	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-		"GC_CITY_PATH="+cityPath,
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-	}
+	writeCountingInitBd(t, binDir, initCountFile, initArgsFile)
+	writeHqSchemaMissingUntilSecondInitDoltFailingInserts(t, binDir, initCountFile)
+	runGcBeadsBdInit(t, script, cityPath, binDir, "gc", "hq")
 
 	countData, err := os.ReadFile(initCountFile)
 	if err != nil {
@@ -4838,7 +4639,6 @@ esac
 	if got := strings.TrimSpace(string(countData)); got != "2" {
 		t.Fatalf("bd init count = %q, want 2", got)
 	}
-
 	argsData, err := os.ReadFile(initArgsFile)
 	if err != nil {
 		t.Fatalf("read init args: %v", err)
@@ -7775,10 +7575,11 @@ func TestNormalizeCanonicalBdScopeFilesRepairsCityAndRigScopeFiles(t *testing.T)
 	}
 }
 
-func TestGcBeadsBdInitNormalizesScopeAndRemovesLocalServerArtifacts(t *testing.T) {
+func setupNormalizeScopeInitCity(t *testing.T) (cityPath, rigPath, script, binDir, probeLog string) {
+	t.Helper()
 	skipSlowCmdGCTest(t, "starts the real gc-beads-bd lifecycle script; run make test-cmd-gc-process for full coverage")
-	cityPath := t.TempDir()
-	rigPath := filepath.Join(cityPath, "frontend")
+	cityPath = t.TempDir()
+	rigPath = filepath.Join(cityPath, "frontend")
 	if err := os.MkdirAll(filepath.Join(cityPath, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -7800,79 +7601,22 @@ prefix = "fe"
 	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(cityToml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := MaterializeBuiltinPacks(cityPath); err != nil {
 		t.Fatalf("MaterializeBuiltinPacks: %v", err)
 	}
-	script := gcBeadsBdScriptPath(cityPath)
-
-	binDir := filepath.Join(t.TempDir(), "bin")
+	script = gcBeadsBdScriptPath(cityPath)
+	binDir = filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	probeLog = filepath.Join(t.TempDir(), "dolt-probe.log")
+	writeNormalizeScopeInitBd(t, binDir, probeLog)
+	writeNoopDolt(t, binDir)
+	return cityPath, rigPath, script, binDir, probeLog
+}
 
-	probeLog := filepath.Join(t.TempDir(), "dolt-probe.log")
-	fakeBd := filepath.Join(binDir, "bd")
-	fakeBdScript := `#!/bin/sh
-set -eu
-case "${1:-}" in
-  init)
-    last=""
-    for arg in "$@"; do
-      last="$arg"
-    done
-    mkdir -p "$last/.beads"
-    cat > "$last/.beads/metadata.json" <<'JSON'
-{"database":"legacy","backend":"legacy","dolt_mode":"embedded","dolt_database":"wrong-db","dolt_server_host":"127.0.0.1","dolt_server_port":"3307"}
-JSON
-    cat > "$last/.beads/config.yaml" <<'YAML'
-issue-prefix: stale
-dolt.auto-start: true
-dolt_server_port: 3307
-YAML
-    : > "$last/.beads/dolt-server.pid"
-    : > "$last/.beads/dolt-server.lock"
-    : > "$last/.beads/dolt-server.log"
-    printf '3307\n' > "$last/.beads/dolt-server.port"
-    exit 0
-    ;;
-  list)
-    db=$(python3 -c 'import json, pathlib, sys; meta = json.loads(pathlib.Path(sys.argv[1]).read_text()); print(meta.get("dolt_database", ""), end="")' "$PWD/.beads/metadata.json")
-    printf '%s\t%s\n' "${GC_FAKE_BD_CALLER:-unknown}" "$db" >> "` + probeLog + `"
-    exit 0
-    ;;
-  migrate)
-    python3 -c 'import json, pathlib, sys; path = pathlib.Path(sys.argv[1]); data = json.loads(path.read_text()); data["project_id"] = "normalized-project-id"; path.write_text(json.dumps(data, indent=2) + "\n")' "$PWD/.beads/metadata.json"
-    exit 0
-    ;;
-  config|list)
-    exit 0
-    ;;
-  *)
-    exit 0
-    ;;
-esac
-`
-	if err := os.WriteFile(fakeBd, []byte(fakeBdScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	fakeDolt := filepath.Join(binDir, "dolt")
-	if err := os.WriteFile(fakeDolt, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(script, "init", rigPath, "fe", "fe")
-	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
-		"GC_CITY_PATH="+cityPath,
-		"GC_BIN="+currentGCBinaryForTests(t),
-		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
-	)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
-	}
-
+func assertNormalizedRigBeads(t *testing.T, cityPath, rigPath, binDir, probeLog string) {
+	t.Helper()
 	metaData, err := os.ReadFile(filepath.Join(rigPath, ".beads", "metadata.json"))
 	if err != nil {
 		t.Fatalf("ReadFile(rig metadata): %v", err)
@@ -7888,7 +7632,6 @@ esac
 			t.Fatalf("rig metadata missing %q:\n%s", want, metaText)
 		}
 	}
-
 	rigCfg, err := os.ReadFile(filepath.Join(rigPath, ".beads", "config.yaml"))
 	if err != nil {
 		t.Fatalf("ReadFile(rig config): %v", err)
@@ -7904,23 +7647,20 @@ esac
 			t.Fatalf("rig config still contains %q:\n%s", forbidden, cfgText)
 		}
 	}
-
 	for _, name := range []string{"dolt-server.pid", "dolt-server.lock", "dolt-server.log", "dolt-server.port"} {
 		if _, err := os.Stat(filepath.Join(rigPath, ".beads", name)); !os.IsNotExist(err) {
 			t.Fatalf("rig %s should be removed after init, stat err = %v", name, err)
 		}
 	}
-
+	fakeBd := filepath.Join(binDir, "bd")
 	t.Setenv("GC_FAKE_BD_CALLER", "raw")
 	_ = runRawBDFromDir(t, fakeBd, rigPath, "list")
-
 	t.Setenv("GC_FAKE_BD_CALLER", "gc")
 	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
 	var stdout, stderr bytes.Buffer
 	if code := doBd([]string{"--city", cityPath, "--rig", "frontend", "list"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("gc bd list = %d; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
-
 	probeData, err := os.ReadFile(probeLog)
 	if err != nil {
 		t.Fatalf("read probe log: %v", err)
@@ -7928,6 +7668,21 @@ esac
 	if got := strings.TrimSpace(string(probeData)); got != "raw\tfe\ngc\tfe" {
 		t.Fatalf("probe log = %q, want repaired rig database for both raw bd and gc bd", got)
 	}
+}
+
+func TestGcBeadsBdInitNormalizesScopeAndRemovesLocalServerArtifacts(t *testing.T) {
+	cityPath, rigPath, script, binDir, probeLog := setupNormalizeScopeInitCity(t)
+	cmd := exec.Command(script, "init", rigPath, "fe", "fe")
+	cmd.Env = sanitizedBaseEnv(append(gcBeadsBdTestHomeEnv(t),
+		"GC_CITY_PATH="+cityPath,
+		"GC_BIN="+currentGCBinaryForTests(t),
+		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("gc-beads-bd init failed: %v\n%s", err, out)
+	}
+	assertNormalizedRigBeads(t, cityPath, rigPath, binDir, probeLog)
 }
 
 func TestNormalizeCanonicalBdScopeFilesMaterializesMissingMetadata(t *testing.T) {
