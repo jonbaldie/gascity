@@ -1048,9 +1048,7 @@ func TestBuildAttemptRecipeSimpleRetry(t *testing.T) {
 	}
 }
 
-func TestBuildAttemptRecipeRalphWithChildren(t *testing.T) {
-	t.Parallel()
-
+func ralphConvergeAttemptRecipe() *formula.Recipe {
 	step := &formula.Step{
 		ID:    "converge",
 		Title: "Converge",
@@ -1061,7 +1059,6 @@ func TestBuildAttemptRecipeRalphWithChildren(t *testing.T) {
 			{ID: "verify", Title: "Verify", Type: "task", Needs: []string{"apply"}},
 		},
 	}
-
 	control := beads.Bead{
 		ID: "gc-1",
 		Metadata: map[string]string{
@@ -1069,8 +1066,11 @@ func TestBuildAttemptRecipeRalphWithChildren(t *testing.T) {
 			"gc.step_ref": "mol-test.converge",
 		},
 	}
+	return buildAttemptRecipe(step, control, 3)
+}
 
-	recipe := buildAttemptRecipe(step, control, 3)
+func assertRalphConvergeAttemptRecipe(t *testing.T, recipe *formula.Recipe) {
+	t.Helper()
 
 	// Ralph uses .iteration.N naming.
 	if recipe.Name != "mol-test.converge.iteration.3" {
@@ -1160,6 +1160,11 @@ func TestBuildAttemptRecipeRalphWithChildren(t *testing.T) {
 			t.Errorf("unexpected parent-child dep: %s -> %s (causes deadlock)", dep.StepID, dep.DependsOnID)
 		}
 	}
+}
+
+func TestBuildAttemptRecipeRalphWithChildren(t *testing.T) {
+	t.Parallel()
+	assertRalphConvergeAttemptRecipe(t, ralphConvergeAttemptRecipe())
 }
 
 func TestBuildAttemptRecipeUsesFullyNamespacedStepRef(t *testing.T) {
@@ -1418,12 +1423,7 @@ func TestBuildAttemptRecipeNoParentChildDeps(t *testing.T) {
 	}
 }
 
-func TestBuildAttemptRecipeComposeExpandFanout(t *testing.T) {
-	t.Parallel()
-
-	// Real-world case: compose.expand produces multi-segment child IDs
-	// like "review-pipeline.review-claude". These children also have retry.
-	// Verify: scope blocks on children, no parent-child, inter-child deps correct.
+func composeExpandFanoutAttemptRecipe() (*formula.Recipe, string) {
 	step := &formula.Step{
 		ID:    "review-loop",
 		Title: "Review loop",
@@ -1453,7 +1453,6 @@ func TestBuildAttemptRecipeComposeExpandFanout(t *testing.T) {
 			},
 		},
 	}
-
 	control := beads.Bead{
 		ID: "ctrl-3",
 		Metadata: map[string]string{
@@ -1461,9 +1460,11 @@ func TestBuildAttemptRecipeComposeExpandFanout(t *testing.T) {
 			"gc.step_ref": "mol-adopt-pr-v2.review-loop",
 		},
 	}
+	return buildAttemptRecipe(step, control, 1), "mol-adopt-pr-v2.review-loop.iteration.1"
+}
 
-	recipe := buildAttemptRecipe(step, control, 1)
-	scopeID := "mol-adopt-pr-v2.review-loop.iteration.1"
+func assertComposeExpandFanoutAttemptRecipe(t *testing.T, recipe *formula.Recipe, scopeID string) {
+	t.Helper()
 
 	// No parent-child deps.
 	for _, dep := range recipe.Deps {
@@ -1540,6 +1541,12 @@ func TestBuildAttemptRecipeComposeExpandFanout(t *testing.T) {
 	if !foundSpecBead {
 		t.Error("review-claude missing spec bead for frozen step spec")
 	}
+}
+
+func TestBuildAttemptRecipeComposeExpandFanout(t *testing.T) {
+	t.Parallel()
+	recipe, scopeID := composeExpandFanoutAttemptRecipe()
+	assertComposeExpandFanoutAttemptRecipe(t, recipe, scopeID)
 }
 
 func TestBuildAttemptRecipeScopeMetadataAndStepRef(t *testing.T) {

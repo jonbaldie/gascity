@@ -314,10 +314,9 @@ func TestProcessRetryEvalResolvesLogicalByStepRefFallback(t *testing.T) {
 	}
 }
 
-func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
-	t.Parallel()
-
-	store := newStrictCloseStore()
+func setupTransientRetryEvalBeads(t *testing.T) (store beads.Store, eval1, run1, logical beads.Bead) {
+	t.Helper()
+	store = newStrictCloseStore()
 	root := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -326,7 +325,7 @@ func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
 			"gc.formula_contract": "graph.v2",
 		},
 	})
-	logical := mustCreateWorkflowBead(t, store, beads.Bead{
+	logical = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -337,7 +336,7 @@ func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
 			"gc.on_exhausted": "hard_fail",
 		},
 	})
-	run1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	run1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title:    "review attempt 1",
 		Type:     "task",
 		Status:   "closed",
@@ -356,7 +355,7 @@ func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
 			"gc.failure_reason":  "rate_limited",
 		},
 	})
-	eval1 := mustCreateWorkflowBead(t, store, beads.Bead{
+	eval1 = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review eval 1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -371,6 +370,13 @@ func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
 	})
 	mustDepAdd(t, store, logical.ID, eval1.ID, "blocks")
 	mustDepAdd(t, store, eval1.ID, run1.ID, "blocks")
+	return store, eval1, run1, logical
+}
+
+func TestProcessRetryEvalTransientRetriesAndRecyclesPoolSession(t *testing.T) {
+	t.Parallel()
+
+	store, eval1, run1, logical := setupTransientRetryEvalBeads(t)
 
 	var recycled []string
 	result, err := ProcessControl(store, eval1, ProcessOptions{

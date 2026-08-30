@@ -2093,8 +2093,9 @@ func TestResolveGraphStepBindingRetryEvalUsesDependencyRoute(t *testing.T) {
 	}
 }
 
-func TestRunControlDispatcherRetryEvalRecyclesPooledSession(t *testing.T) {
-	cityPath := t.TempDir()
+func setupControlDispatcherRetryEvalCity(t *testing.T) (cityPath string, eval1 beads.Bead) {
+	t.Helper()
+	cityPath = t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(`[workspace]
 name = "test-city"
 
@@ -2108,12 +2109,10 @@ start_command = "echo hello"
 		t.Fatalf("WriteFile(city.toml): %v", err)
 	}
 	t.Setenv("GC_CITY", cityPath)
-
 	store, err := openStoreAtForCity(cityPath, cityPath)
 	if err != nil {
 		t.Fatalf("openStoreAtForCity: %v", err)
 	}
-
 	root, err := store.Create(beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -2163,7 +2162,7 @@ start_command = "echo hello"
 	if err := store.Close(run1.ID); err != nil {
 		t.Fatalf("Close(run1): %v", err)
 	}
-	eval1, err := store.Create(beads.Bead{
+	eval1, err = store.Create(beads.Bead{
 		Title: "review eval 1",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -2185,6 +2184,11 @@ start_command = "echo hello"
 	if err := store.DepAdd(eval1.ID, run1.ID, "blocks"); err != nil {
 		t.Fatalf("DepAdd(eval1->run1): %v", err)
 	}
+	return cityPath, eval1
+}
+
+func TestRunControlDispatcherRetryEvalRecyclesPooledSession(t *testing.T) {
+	cityPath, eval1 := setupControlDispatcherRetryEvalCity(t)
 
 	fakeProvider := runtime.NewFake()
 	oldProvider := dispatchControlSessionProvider.v
@@ -2240,9 +2244,10 @@ name = "test-city"
 	}
 }
 
-func TestCmdWorkflowDeleteSourceAllowsStoreSelectorForAmbiguousSourceIDs(t *testing.T) {
-	cityDir := t.TempDir()
-	rigDir := filepath.Join(cityDir, "rigs", "alpha")
+func setupCityAlphaRigFileStores(t *testing.T) (cityDir, rigDir string, cityStore, rigStore beads.Store) {
+	t.Helper()
+	cityDir = t.TempDir()
+	rigDir = filepath.Join(cityDir, "rigs", "alpha")
 	if err := os.MkdirAll(rigDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll(rigDir): %v", err)
 	}
@@ -2270,7 +2275,8 @@ prefix = "BL"
 	if err := ensurePersistedScopeLocalFileStore(cityDir); err != nil {
 		t.Fatalf("ensurePersistedScopeLocalFileStore(city): %v", err)
 	}
-	cityStore, err := openStoreAtForCity(cityDir, cityDir)
+	var err error
+	cityStore, err = openStoreAtForCity(cityDir, cityDir)
 	if err != nil {
 		t.Fatalf("openStoreAtForCity(city scoped): %v", err)
 	}
@@ -2280,10 +2286,15 @@ prefix = "BL"
 	if err := ensurePersistedScopeLocalFileStore(rigDir); err != nil {
 		t.Fatalf("ensurePersistedScopeLocalFileStore(rig): %v", err)
 	}
-	rigStore, err := openStoreAtForCity(rigDir, cityDir)
+	rigStore, err = openStoreAtForCity(rigDir, cityDir)
 	if err != nil {
 		t.Fatalf("openStoreAtForCity(rig): %v", err)
 	}
+	return cityDir, rigDir, cityStore, rigStore
+}
+
+func TestCmdWorkflowDeleteSourceAllowsStoreSelectorForAmbiguousSourceIDs(t *testing.T) {
+	cityDir, rigDir, cityStore, rigStore := setupCityAlphaRigFileStores(t)
 	citySource, err := cityStore.Create(beads.Bead{Title: "City source", Type: "task", Status: "open"})
 	if err != nil {
 		t.Fatalf("Create(city source): %v", err)
@@ -2359,47 +2370,7 @@ prefix = "BL"
 }
 
 func TestCmdWorkflowDeleteSourceStoreSelectorIgnoresLegacyRootInDifferentStore(t *testing.T) {
-	cityDir := t.TempDir()
-	rigDir := filepath.Join(cityDir, "rigs", "alpha")
-	if err := os.MkdirAll(rigDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(rigDir): %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`[workspace]
-name = "test-city"
-
-[[rigs]]
-name = "alpha"
-path = "rigs/alpha"
-prefix = "BL"
-`), 0o644); err != nil {
-		t.Fatalf("WriteFile(city.toml): %v", err)
-	}
-	t.Setenv("GC_CITY", cityDir)
-	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag.String()
-	_ = cityFlag.Set("")
-	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
-
-	if err := ensureScopedFileStoreLayout(cityDir); err != nil {
-		t.Fatalf("ensureScopedFileStoreLayout: %v", err)
-	}
-	if err := ensurePersistedScopeLocalFileStore(cityDir); err != nil {
-		t.Fatalf("ensurePersistedScopeLocalFileStore(city): %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(rigDir, ".gc"), 0o755); err != nil {
-		t.Fatalf("MkdirAll(rig .gc): %v", err)
-	}
-	if err := ensurePersistedScopeLocalFileStore(rigDir); err != nil {
-		t.Fatalf("ensurePersistedScopeLocalFileStore(rig): %v", err)
-	}
-	cityStore, err := openStoreAtForCity(cityDir, cityDir)
-	if err != nil {
-		t.Fatalf("openStoreAtForCity(city): %v", err)
-	}
-	rigStore, err := openStoreAtForCity(rigDir, cityDir)
-	if err != nil {
-		t.Fatalf("openStoreAtForCity(rig): %v", err)
-	}
+	cityDir, rigDir, cityStore, rigStore := setupCityAlphaRigFileStores(t)
 
 	citySource, err := cityStore.Create(beads.Bead{Title: "City source", Type: "task", Status: "open"})
 	if err != nil {
@@ -2480,47 +2451,7 @@ prefix = "BL"
 }
 
 func TestCmdWorkflowReopenSourceRejectsLiveRootInDifferentStore(t *testing.T) {
-	cityDir := t.TempDir()
-	rigDir := filepath.Join(cityDir, "rigs", "alpha")
-	if err := os.MkdirAll(rigDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(rigDir): %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(`[workspace]
-name = "test-city"
-
-[[rigs]]
-name = "alpha"
-path = "rigs/alpha"
-prefix = "BL"
-`), 0o644); err != nil {
-		t.Fatalf("WriteFile(city.toml): %v", err)
-	}
-	t.Setenv("GC_CITY", cityDir)
-	t.Setenv("GC_BEADS", "file")
-	prevCityFlag := cityFlag.String()
-	_ = cityFlag.Set("")
-	t.Cleanup(func() { _ = cityFlag.Set(prevCityFlag) })
-
-	if err := ensureScopedFileStoreLayout(cityDir); err != nil {
-		t.Fatalf("ensureScopedFileStoreLayout: %v", err)
-	}
-	if err := ensurePersistedScopeLocalFileStore(cityDir); err != nil {
-		t.Fatalf("ensurePersistedScopeLocalFileStore(city): %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(rigDir, ".gc"), 0o755); err != nil {
-		t.Fatalf("MkdirAll(rig .gc): %v", err)
-	}
-	if err := ensurePersistedScopeLocalFileStore(rigDir); err != nil {
-		t.Fatalf("ensurePersistedScopeLocalFileStore(rig): %v", err)
-	}
-	cityStore, err := openStoreAtForCity(cityDir, cityDir)
-	if err != nil {
-		t.Fatalf("openStoreAtForCity(city): %v", err)
-	}
-	rigStore, err := openStoreAtForCity(rigDir, cityDir)
-	if err != nil {
-		t.Fatalf("openStoreAtForCity(rig): %v", err)
-	}
+	_, _, cityStore, rigStore := setupCityAlphaRigFileStores(t)
 
 	if _, err := rigStore.Create(beads.Bead{Title: "Rig warmup", Type: "task", Status: "closed"}); err != nil {
 		t.Fatalf("Create(rig warmup): %v", err)

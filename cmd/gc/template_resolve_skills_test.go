@@ -29,107 +29,95 @@ import (
 //
 // Without this test, a refactor could drop or invert step 11b and the
 // helper-level tests would still pass.
+func templateSkillsBuildParams(cityPath string, cat materialize.CityCatalog, sessionProvider string) *agentBuildParams {
+	return &agentBuildParams{
+		cityName:  "city",
+		cityPath:  cityPath,
+		workspace: &config.Workspace{Provider: "claude"},
+		providers: map[string]config.ProviderSpec{
+			"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
+		},
+		agentBuildState: agentBuildState{
+			lookPath:        func(string) (string, error) { return "/bin/echo", nil },
+			beaconTime:      time.Unix(0, 0),
+			beadNames:       make(map[string]string),
+			skillCatalog:    &cat,
+			sessionProvider: sessionProvider,
+		},
+		fs:     fsys.OSFS{},
+		rigs:   []config.Rig{},
+		stderr: io.Discard,
+	}
+}
+
+var templateSkillsIntegrationCases = []struct {
+	name               string
+	sessionProvider    string
+	agent              *config.Agent
+	wantSkillsKey      bool
+	wantMaterializeCmd bool
+}{
+	{
+		name:               "tmux + workdir == scope root",
+		sessionProvider:    "tmux",
+		agent:              &config.Agent{Name: "mayor", Scope: "city", Provider: "claude"},
+		wantSkillsKey:      true,
+		wantMaterializeCmd: false,
+	},
+	{
+		name:            "tmux + workdir != scope root",
+		sessionProvider: "tmux",
+		agent: &config.Agent{
+			Name:     "polecat",
+			Scope:    "city",
+			Provider: "claude",
+			WorkDir:  ".gc/worktrees/polecat-1",
+		},
+		wantSkillsKey:      true,
+		wantMaterializeCmd: true,
+	},
+	{
+		name:            "acp session ineligible",
+		sessionProvider: "tmux",
+		agent: func() *config.Agent {
+			a := &config.Agent{Name: "witness", Scope: "city", Provider: "claude"}
+			a.Session = "acp"
+			return a
+		}(),
+		wantSkillsKey:      false,
+		wantMaterializeCmd: false,
+	},
+	{
+		name:               "k8s city session ineligible",
+		sessionProvider:    "k8s",
+		agent:              &config.Agent{Name: "pod-worker", Scope: "city", Provider: "claude"},
+		wantSkillsKey:      false,
+		wantMaterializeCmd: false,
+	},
+}
+
 func TestResolveTemplateSkillsIntegration(t *testing.T) {
 	cityPath, sharedCat := writeTemplateResolveSkillFixtures(t, "skills-test")
 	if len(sharedCat.Entries) != 1 || sharedCat.Entries[0].Name != "plan" {
 		t.Fatalf("unexpected catalog: %+v", sharedCat)
 	}
 
-	makeParams := func(sessionProvider string) *agentBuildParams {
-		return &agentBuildParams{
-			cityName:  "city",
-			cityPath:  cityPath,
-			workspace: &config.Workspace{Provider: "claude"},
-			providers: map[string]config.ProviderSpec{
-				"claude": {Command: "echo", PromptMode: "none", SupportsACP: boolPtr(true)},
-			},
-			agentBuildState: agentBuildState{
-				lookPath:        func(string) (string, error) { return "/bin/echo", nil },
-				beaconTime:      time.Unix(0, 0),
-				beadNames:       make(map[string]string),
-				skillCatalog:    &sharedCat,
-				sessionProvider: sessionProvider,
-			},
-			fs:     fsys.OSFS{},
-			rigs:   []config.Rig{},
-			stderr: io.Discard,
-		}
-	}
-
-	cases := []struct {
-		name               string
-		sessionProvider    string
-		agent              *config.Agent
-		wantSkillsKey      bool // expect FPExtra["skills:plan"] populated
-		wantMaterializeCmd bool // expect PreStart ends with materialize-skills invocation
-	}{
-		{
-			name:               "tmux + workdir == scope root",
-			sessionProvider:    "tmux",
-			agent:              &config.Agent{Name: "mayor", Scope: "city", Provider: "claude"},
-			wantSkillsKey:      true,
-			wantMaterializeCmd: false,
-		},
-		{
-			name:            "tmux + workdir != scope root",
-			sessionProvider: "tmux",
-			agent: &config.Agent{
-				Name:     "polecat",
-				Scope:    "city",
-				Provider: "claude",
-				WorkDir:  ".gc/worktrees/polecat-1",
-			},
-			wantSkillsKey:      true,
-			wantMaterializeCmd: true,
-		},
-		{
-			name:            "acp session ineligible",
-			sessionProvider: "tmux",
-			agent: &config.Agent{
-				Name:     "witness",
-				Scope:    "city",
-				Provider: "claude",
-				Session:  "acp",
-			},
-			wantSkillsKey:      false,
-			wantMaterializeCmd: false,
-		},
-		{
-			name:               "k8s city session ineligible",
-			sessionProvider:    "k8s",
-			agent:              &config.Agent{Name: "pod-worker", Scope: "city", Provider: "claude"},
-			wantSkillsKey:      false,
-			wantMaterializeCmd: false,
-		},
-	}
-
-	for _, c := range cases {
+	for _, c := range templateSkillsIntegrationCases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			params := makeParams(c.sessionProvider)
-			tp, err := resolveTemplate(params, c.agent, c.agent.QualifiedName(), nil)
+			tp, err := resolveTemplate(templateSkillsBuildParams(cityPath, sharedCat, c.sessionProvider), c.agent, c.agent.QualifiedName(), nil)
 			if err != nil {
 				t.Fatalf("resolveTemplate: %v", err)
 			}
-
 			_, haveKey := tp.FPExtra["skills:plan"]
 			if haveKey != c.wantSkillsKey {
 				t.Errorf("FPExtra[skills:plan] present = %v, want %v; FPExtra=%+v",
 					haveKey, c.wantSkillsKey, tp.FPExtra)
 			}
-			if haveKey {
-				if tp.FPExtra["skills:plan"] == "" {
-					t.Errorf("FPExtra[skills:plan] empty; want non-empty hash")
-				}
+			if haveKey && tp.FPExtra["skills:plan"] == "" {
+				t.Errorf("FPExtra[skills:plan] empty; want non-empty hash")
 			}
-
-			foundCmd := false
-			for _, entry := range tp.Hints.PreStart {
-				if strings.Contains(entry, "internal materialize-skills") {
-					foundCmd = true
-					break
-				}
-			}
+			foundCmd := materializeSkillsPreStartCmd(tp.Hints.PreStart) != ""
 			if foundCmd != c.wantMaterializeCmd {
 				t.Errorf("PreStart materialize-skills present = %v, want %v; PreStart=%v",
 					foundCmd, c.wantMaterializeCmd, tp.Hints.PreStart)
