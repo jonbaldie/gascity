@@ -3068,18 +3068,19 @@ func TestReconcileSessionBeads_ClosedOnDemandBeadReopensWhenInDesiredState(t *te
 // Regression test for #742 follow-up: after the stale-bead reaper closes a
 // dead canonical bead, rediscovery must not also revive a leaked plain open
 // bead for the same backing template alongside the rebuilt named session.
-func TestReconcileSessionBeads_FileStoreAlwaysNamedRecoversWithLeakedDuplicateOpenBead(t *testing.T) {
-	cityPath := t.TempDir()
+func setupLeakedDuplicateNamedSessionStore(t *testing.T) (cityPath string, store beads.Store, clk *clock.Fake, sp *runtime.Fake, cfg *config.City, sessionName string, leaked beads.Bead) {
+	t.Helper()
+	cityPath = t.TempDir()
 	beadsPath := filepath.Join(cityPath, ".gc", "beads.json")
-	store, err := beads.OpenFileStore(fsys.OSFS{}, beadsPath)
+	var err error
+	store, err = beads.OpenFileStore(fsys.OSFS{}, beadsPath)
 	if err != nil {
 		t.Fatalf("OpenFileStore: %v", err)
 	}
 	store.SetLocker(beads.NewFileFlock(beadsPath + ".lock"))
-
-	clk := &clock.Fake{Time: time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)}
-	sp := runtime.NewFake()
-	cfg := &config.City{
+	clk = &clock.Fake{Time: time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)}
+	sp = runtime.NewFake()
+	cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
 			{Name: "mayor", StartCommand: "true", MaxActiveSessions: intPtr(0)},
@@ -3088,8 +3089,7 @@ func TestReconcileSessionBeads_FileStoreAlwaysNamedRecoversWithLeakedDuplicateOp
 			{Template: "mayor", Mode: "always"},
 		},
 	}
-	sessionName := config.NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, "mayor")
-
+	sessionName = config.NamedSessionRuntimeName(cfg.EffectiveCityName(), cfg.Workspace, "mayor")
 	_, err = store.Create(beads.Bead{
 		Title:  "mayor",
 		Type:   sessionBeadType,
@@ -3111,7 +3111,7 @@ func TestReconcileSessionBeads_FileStoreAlwaysNamedRecoversWithLeakedDuplicateOp
 	if err != nil {
 		t.Fatalf("Create(canonical): %v", err)
 	}
-	leaked, err := store.Create(beads.Bead{
+	leaked, err = store.Create(beads.Bead{
 		Title:  "mayor",
 		Type:   sessionBeadType,
 		Labels: []string{sessionBeadLabel, "agent:mayor"},
@@ -3128,6 +3128,11 @@ func TestReconcileSessionBeads_FileStoreAlwaysNamedRecoversWithLeakedDuplicateOp
 	if err != nil {
 		t.Fatalf("Create(leaked): %v", err)
 	}
+	return cityPath, store, clk, sp, cfg, sessionName, leaked
+}
+
+func TestReconcileSessionBeads_FileStoreAlwaysNamedRecoversWithLeakedDuplicateOpenBead(t *testing.T) {
+	cityPath, store, clk, sp, cfg, sessionName, leaked := setupLeakedDuplicateNamedSessionStore(t)
 
 	var stdout, stderr bytes.Buffer
 	dsResult := buildDesiredState(cfg.EffectiveCityName(), cityPath, clk.Now().UTC(), cfg, sp, store, &stderr)
@@ -3351,21 +3356,21 @@ func sessionBeadDebug(sessions []beads.Bead) []string {
 // syncSessionBeads should create a fresh bead for that slot, and the
 // reconciler should process the fresh bead without immediately closing it.
 // This is the pool-session counterpart to #139 (named session recovery).
-func TestReconcileSessionBeads_PoolRecoveryAfterClosedBead(t *testing.T) {
-	cityPath := t.TempDir()
-	store := beads.NewMemStore()
-	clk := &clock.Fake{Time: time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)}
-	sp := runtime.NewFake()
-	cfg := &config.City{
+func setupClosedPoolSessionBead(t *testing.T) (cityPath string, store beads.Store, clk *clock.Fake, sp *runtime.Fake, cfg *config.City, sessionName string, closed beads.Bead) {
+	t.Helper()
+	cityPath = t.TempDir()
+	store = beads.NewMemStore()
+	clk = &clock.Fake{Time: time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)}
+	sp = runtime.NewFake()
+	cfg = &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
 		Agents: []config.Agent{
 			{Name: "worker", StartCommand: "true", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(3)},
 		},
 	}
-
-	sessionName := "worker-1"
-	// Create a pool session bead, then close it (simulates crash/drain).
-	closed, err := store.Create(beads.Bead{
+	sessionName = "worker-1"
+	var err error
+	closed, err = store.Create(beads.Bead{
 		Title:  sessionName,
 		Type:   sessionBeadType,
 		Labels: []string{sessionBeadLabel},
@@ -3388,6 +3393,11 @@ func TestReconcileSessionBeads_PoolRecoveryAfterClosedBead(t *testing.T) {
 	if err := store.Close(closed.ID); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	return cityPath, store, clk, sp, cfg, sessionName, closed
+}
+
+func TestReconcileSessionBeads_PoolRecoveryAfterClosedBead(t *testing.T) {
+	cityPath, store, clk, sp, cfg, sessionName, closed := setupClosedPoolSessionBead(t)
 
 	// Build desired state with the pool slot present (demand exists).
 	ds := map[string]TemplateParams{

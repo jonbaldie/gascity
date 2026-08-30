@@ -992,6 +992,31 @@ func replaceWithSelfSymlink(t *testing.T, path string) {
 //   - skill catalog: loaded vs nil (simulates LoadCityCatalog failure)
 //   - WakeMode: "fresh" vs "" vs "resume" (resume is intentionally
 //     excluded from FPExtra; assert that only wake_mode drops, not pool.*)
+func fpExtraPoolAgentCases(sharedCat *materialize.CityCatalog) []struct {
+	name            string
+	sessionProvider string
+	skills          *materialize.CityCatalog
+	agent           *config.Agent
+} {
+	mayorFresh := &config.Agent{Name: "mayor", Scope: "city", Provider: "claude", MaxActiveSessions: intPtr(1)}
+	mayorFresh.WakeMode = "fresh"
+	claudeResume := &config.Agent{Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude", MaxActiveSessions: intPtr(6)}
+	claudeResume.WakeMode = "resume"
+	claudePool := &config.Agent{Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude", MaxActiveSessions: intPtr(6)}
+	return []struct {
+		name            string
+		sessionProvider string
+		skills          *materialize.CityCatalog
+		agent           *config.Agent
+	}{
+		{name: "tmux+skills", sessionProvider: "tmux", skills: sharedCat, agent: mayorFresh},
+		{name: "tmux+nil-catalog", sessionProvider: "tmux", agent: mayorFresh},
+		{name: "subprocess+nil-catalog", sessionProvider: "subprocess", agent: mayorFresh},
+		{name: "subprocess+resume-wake", sessionProvider: "subprocess", agent: claudeResume},
+		{name: "tmux+pool+empty-wake", sessionProvider: "tmux", skills: sharedCat, agent: claudePool},
+	}
+}
+
 func TestResolveTemplateFPExtra_NotEmptyForPoolAgent(t *testing.T) {
 	cityPath := t.TempDir()
 	writeTemplateResolveCityConfig(t, cityPath, "file")
@@ -1033,58 +1058,7 @@ func TestResolveTemplateFPExtra_NotEmptyForPoolAgent(t *testing.T) {
 		}
 	}
 
-	cases := []struct {
-		name            string
-		sessionProvider string
-		skills          *materialize.CityCatalog
-		agent           *config.Agent
-	}{
-		{
-			name:            "tmux+skills",
-			sessionProvider: "tmux",
-			skills:          &sharedCat,
-			agent: &config.Agent{
-				Name: "mayor", Scope: "city", Provider: "claude",
-				MaxActiveSessions: intPtr(1), WakeMode: "fresh",
-			},
-		},
-		{
-			name:            "tmux+nil-catalog",
-			sessionProvider: "tmux",
-			skills:          nil,
-			agent: &config.Agent{
-				Name: "mayor", Scope: "city", Provider: "claude",
-				MaxActiveSessions: intPtr(1), WakeMode: "fresh",
-			},
-		},
-		{
-			name:            "subprocess+nil-catalog",
-			sessionProvider: "subprocess",
-			skills:          nil,
-			agent: &config.Agent{
-				Name: "mayor", Scope: "city", Provider: "claude",
-				MaxActiveSessions: intPtr(1), WakeMode: "fresh",
-			},
-		},
-		{
-			name:            "subprocess+resume-wake",
-			sessionProvider: "subprocess",
-			skills:          nil,
-			agent: &config.Agent{
-				Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude",
-				MaxActiveSessions: intPtr(6), WakeMode: "resume",
-			},
-		},
-		{
-			name:            "tmux+pool+empty-wake",
-			sessionProvider: "tmux",
-			skills:          &sharedCat,
-			agent: &config.Agent{
-				Name: "claude", Dir: "gascity", Scope: "rig", Provider: "claude",
-				MaxActiveSessions: intPtr(6),
-			},
-		},
-	}
+	cases := fpExtraPoolAgentCases(&sharedCat)
 
 	for _, c := range cases {
 		c := c

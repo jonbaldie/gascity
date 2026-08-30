@@ -4,121 +4,121 @@ import (
 	"testing"
 )
 
-func TestEvaluateExpr(t *testing.T) {
-	tests := []struct {
-		name    string
-		expr    string
-		vars    map[string]string
-		want    int
-		wantErr bool
-	}{
-		{
-			name: "simple integer",
-			expr: "10",
-			want: 10,
-		},
-		{
-			name: "addition",
-			expr: "2+3",
-			want: 5,
-		},
-		{
-			name: "subtraction",
-			expr: "10-3",
-			want: 7,
-		},
-		{
-			name: "multiplication",
-			expr: "4*5",
-			want: 20,
-		},
-		{
-			name: "division",
-			expr: "20/4",
-			want: 5,
-		},
-		{
-			name: "power",
-			expr: "2^3",
-			want: 8,
-		},
-		{
-			name: "power of 2",
-			expr: "2^10",
-			want: 1024,
-		},
-		{
-			name: "complex expression",
-			expr: "2+3*4",
-			want: 14, // 2+(3*4) = 14, not (2+3)*4 = 20
-		},
-		{
-			name: "parentheses",
-			expr: "(2+3)*4",
-			want: 20,
-		},
-		{
-			name: "nested parentheses",
-			expr: "((2+3)*(4+1))",
-			want: 25,
-		},
-		{
-			name: "variable substitution",
-			expr: "{n}",
-			vars: map[string]string{"n": "5"},
-			want: 5,
-		},
-		{
-			name: "power with variable",
-			expr: "2^{n}",
-			vars: map[string]string{"n": "4"},
-			want: 16,
-		},
-		{
-			name: "multiple variables",
-			expr: "{a}+{b}",
-			vars: map[string]string{"a": "10", "b": "20"},
-			want: 30,
-		},
-		{
-			name: "towers of hanoi pattern",
-			expr: "2^{disks}-1",
-			vars: map[string]string{"disks": "3"},
-			want: 7, // 2^3-1 = 7
-		},
-		{
-			name: "negative result",
-			expr: "1-10",
-			want: -9,
-		},
-		{
-			name: "unary minus in expression",
-			expr: "3*-2",
-			want: -6,
-		},
-		{
-			name: "parenthesized negative",
-			expr: "(-5)",
-			want: -5,
-		},
-		{
-			name: "unary minus after power",
-			expr: "2^-1",
-			want: 0, // 0.5 truncated to int
-		},
-		{
-			name:    "division by zero",
-			expr:    "10/0",
-			wantErr: true,
-		},
-		{
-			name:    "invalid expression",
-			expr:    "2++3",
-			wantErr: true,
-		},
-	}
+var evaluateExprCases = []struct {
+	name    string
+	expr    string
+	vars    map[string]string
+	want    int
+	wantErr bool
+}{
+	{
+		name: "simple integer",
+		expr: "10",
+		want: 10,
+	},
+	{
+		name: "addition",
+		expr: "2+3",
+		want: 5,
+	},
+	{
+		name: "subtraction",
+		expr: "10-3",
+		want: 7,
+	},
+	{
+		name: "multiplication",
+		expr: "4*5",
+		want: 20,
+	},
+	{
+		name: "division",
+		expr: "20/4",
+		want: 5,
+	},
+	{
+		name: "power",
+		expr: "2^3",
+		want: 8,
+	},
+	{
+		name: "power of 2",
+		expr: "2^10",
+		want: 1024,
+	},
+	{
+		name: "complex expression",
+		expr: "2+3*4",
+		want: 14, // 2+(3*4) = 14, not (2+3)*4 = 20
+	},
+	{
+		name: "parentheses",
+		expr: "(2+3)*4",
+		want: 20,
+	},
+	{
+		name: "nested parentheses",
+		expr: "((2+3)*(4+1))",
+		want: 25,
+	},
+	{
+		name: "variable substitution",
+		expr: "{n}",
+		vars: map[string]string{"n": "5"},
+		want: 5,
+	},
+	{
+		name: "power with variable",
+		expr: "2^{n}",
+		vars: map[string]string{"n": "4"},
+		want: 16,
+	},
+	{
+		name: "multiple variables",
+		expr: "{a}+{b}",
+		vars: map[string]string{"a": "10", "b": "20"},
+		want: 30,
+	},
+	{
+		name: "towers of hanoi pattern",
+		expr: "2^{disks}-1",
+		vars: map[string]string{"disks": "3"},
+		want: 7, // 2^3-1 = 7
+	},
+	{
+		name: "negative result",
+		expr: "1-10",
+		want: -9,
+	},
+	{
+		name: "unary minus in expression",
+		expr: "3*-2",
+		want: -6,
+	},
+	{
+		name: "parenthesized negative",
+		expr: "(-5)",
+		want: -5,
+	},
+	{
+		name: "unary minus after power",
+		expr: "2^-1",
+		want: 0, // 0.5 truncated to int
+	},
+	{
+		name:    "division by zero",
+		expr:    "10/0",
+		wantErr: true,
+	},
+	{
+		name:    "invalid expression",
+		expr:    "2++3",
+		wantErr: true,
+	},
+}
 
-	for _, tt := range tests {
+func TestEvaluateExpr(t *testing.T) {
+	for _, tt := range evaluateExprCases {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := EvaluateExpr(tt.expr, tt.vars)
 			if (err != nil) != tt.wantErr {

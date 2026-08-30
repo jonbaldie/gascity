@@ -138,6 +138,40 @@ func TestExtractBdScopeFlags(t *testing.T) {
 	}
 }
 
+func bdScopeTargetCases(cityDir string) []struct {
+	name      string
+	rigName   string
+	args      []string
+	want      execStoreTarget
+	wantError string
+} {
+	wren := execStoreTarget{
+		ScopeRoot: filepath.Join(cityDir, "rigs", "wren"),
+		ScopeKind: "rig",
+		Prefix:    "projectwrenunity",
+		RigName:   "wren",
+	}
+	city := execStoreTarget{
+		ScopeRoot: cityDir,
+		ScopeKind: "city",
+		Prefix:    "ga",
+	}
+	return []struct {
+		name      string
+		rigName   string
+		args      []string
+		want      execStoreTarget
+		wantError string
+	}{
+		{name: "explicit rig name", rigName: "wren", args: []string{"list"}, want: wren},
+		{name: "explicit rig name case insensitive", rigName: "Wren", args: []string{"list"}, want: wren},
+		{name: "auto-detect from bead prefix", args: []string{"show", "projectwrenunity-0xk"}, want: wren},
+		{name: "no rig falls back to city", args: []string{"list"}, want: city},
+		{name: "unknown explicit rig errors", rigName: "nonexistent", args: []string{"show", "projectwrenunity-abc"}, wantError: `rig "nonexistent" not found`},
+		{name: "skips flags during auto-detect", args: []string{"list", "--status", "open"}, want: city},
+	}
+}
+
 func TestResolveBdScopeTarget(t *testing.T) {
 	origProbe := bdBeadExists.v
 	defer func() { bdBeadExists.set(origProbe) }()
@@ -155,75 +189,7 @@ func TestResolveBdScopeTarget(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name      string
-		rigName   string
-		args      []string
-		want      execStoreTarget
-		wantError string
-	}{
-		{
-			name:    "explicit rig name",
-			rigName: "wren",
-			args:    []string{"list"},
-			want: execStoreTarget{
-				ScopeRoot: filepath.Join(cityDir, "rigs", "wren"),
-				ScopeKind: "rig",
-				Prefix:    "projectwrenunity",
-				RigName:   "wren",
-			},
-		},
-		{
-			name:    "explicit rig name case insensitive",
-			rigName: "Wren",
-			args:    []string{"list"},
-			want: execStoreTarget{
-				ScopeRoot: filepath.Join(cityDir, "rigs", "wren"),
-				ScopeKind: "rig",
-				Prefix:    "projectwrenunity",
-				RigName:   "wren",
-			},
-		},
-		{
-			name:    "auto-detect from bead prefix",
-			rigName: "",
-			args:    []string{"show", "projectwrenunity-0xk"},
-			want: execStoreTarget{
-				ScopeRoot: filepath.Join(cityDir, "rigs", "wren"),
-				ScopeKind: "rig",
-				Prefix:    "projectwrenunity",
-				RigName:   "wren",
-			},
-		},
-		{
-			name:    "no rig falls back to city",
-			rigName: "",
-			args:    []string{"list"},
-			want: execStoreTarget{
-				ScopeRoot: cityDir,
-				ScopeKind: "city",
-				Prefix:    "ga",
-			},
-		},
-		{
-			name:      "unknown explicit rig errors",
-			rigName:   "nonexistent",
-			args:      []string{"show", "projectwrenunity-abc"},
-			wantError: `rig "nonexistent" not found`,
-		},
-		{
-			name:    "skips flags during auto-detect",
-			rigName: "",
-			args:    []string{"list", "--status", "open"},
-			want: execStoreTarget{
-				ScopeRoot: cityDir,
-				ScopeKind: "city",
-				Prefix:    "ga",
-			},
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range bdScopeTargetCases(cityDir) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := resolveBdScopeTarget(cfgForTest(), cityDir, tt.rigName, tt.args)
 			if tt.wantError != "" {
@@ -384,7 +350,27 @@ dolt.auto-start: false
 
 	binDir := t.TempDir()
 	capture := filepath.Join(t.TempDir(), "gc-bd-env.txt")
-	script := filepath.Join(binDir, "bd")
+	writeBdEnvCaptureScript(t, filepath.Join(binDir, "bd"))
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+origPath)
+	t.Setenv("CAPTURE_PATH", capture)
+	t.Setenv("GC_CITY_PATH", cityDir)
+	t.Setenv("GC_DOLT_HOST", "ambient-dolt.example.com")
+	t.Setenv("GC_DOLT_PORT", "9999")
+	t.Setenv("BEADS_DOLT_SERVER_HOST", "ambient-beads.example.com")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "9999")
+	t.Setenv("BEADS_DIR", "/ambient/.beads")
+	t.Setenv("GC_STORE_ROOT", "/ambient/store")
+
+	var stdout, stderr bytes.Buffer
+	if got := doBd([]string{"show", "repo-abc"}, &stdout, &stderr); got != 0 {
+		t.Fatalf("doBd() = %d, want 0; stderr=%q", got, stderr.String())
+	}
+	assertGcBdProjectionEnv(t, capture, rigDir, wantPort)
+}
+
+func writeBdEnvCaptureScript(t *testing.T, script string) {
+	t.Helper()
 	if err := os.WriteFile(script, []byte(`#!/bin/sh
 set -eu
 {
@@ -404,21 +390,10 @@ set -eu
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	origPath := os.Getenv("PATH")
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+origPath)
-	t.Setenv("CAPTURE_PATH", capture)
-	t.Setenv("GC_CITY_PATH", cityDir)
-	t.Setenv("GC_DOLT_HOST", "ambient-dolt.example.com")
-	t.Setenv("GC_DOLT_PORT", "9999")
-	t.Setenv("BEADS_DOLT_SERVER_HOST", "ambient-beads.example.com")
-	t.Setenv("BEADS_DOLT_SERVER_PORT", "9999")
-	t.Setenv("BEADS_DIR", "/ambient/.beads")
-	t.Setenv("GC_STORE_ROOT", "/ambient/store")
+}
 
-	var stdout, stderr bytes.Buffer
-	if got := doBd([]string{"show", "repo-abc"}, &stdout, &stderr); got != 0 {
-		t.Fatalf("doBd() = %d, want 0; stderr=%q", got, stderr.String())
-	}
+func assertGcBdProjectionEnv(t *testing.T, capture, rigDir, wantPort string) {
+	t.Helper()
 	data, err := os.ReadFile(capture)
 	if err != nil {
 		t.Fatal(err)

@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabaseMissing(t *testing.T) {
-	skipSlowCmdGCTest(t, "requires a managed dolt server; run make test-cmd-gc-process for full coverage")
+func setupManagedDoltCityForProjectID(t *testing.T) string {
+	t.Helper()
 	doltPath := os.Getenv("GC_DOLT_REAL_BINARY")
 	var err error
 	if doltPath == "" {
@@ -23,7 +23,6 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 			t.Skip("dolt not installed")
 		}
 	}
-
 	cityDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cityDir, ".gc"), 0o755); err != nil {
 		t.Fatal(err)
@@ -34,7 +33,6 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 	if err := MaterializeBuiltinPacks(cityDir); err != nil {
 		t.Fatalf("MaterializeBuiltinPacks: %v", err)
 	}
-
 	homeDir := filepath.Join(t.TempDir(), "home")
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -49,7 +47,6 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 	t.Setenv("GC_BEADS", "bd")
 	t.Setenv("GC_DOLT", "")
 	t.Setenv("PATH", strings.Join([]string{"/home/ubuntu/.local/bin", filepath.Dir(doltPath), os.Getenv("PATH")}, string(os.PathListSeparator)))
-
 	if err := ensureBeadsProvider(cityDir); err != nil {
 		t.Fatalf("ensureBeadsProvider: %v", err)
 	}
@@ -59,6 +56,12 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 	if err := initAndHookDir(cityDir, cityDir, "gc"); err != nil {
 		t.Fatalf("initAndHookDir(city): %v", err)
 	}
+	return cityDir
+}
+
+func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabaseMissing(t *testing.T) {
+	skipSlowCmdGCTest(t, "requires a managed dolt server; run make test-cmd-gc-process for full coverage")
+	cityDir := setupManagedDoltCityForProjectID(t)
 
 	portData, err := os.ReadFile(filepath.Join(cityDir, ".beads", "dolt-server.port"))
 	if err != nil {
@@ -70,23 +73,7 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 	}
 
 	metadataPath := filepath.Join(cityDir, ".beads", "metadata.json")
-	metadataData, err := os.ReadFile(metadataPath)
-	if err != nil {
-		t.Fatalf("ReadFile(metadata.json): %v", err)
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(metadataData, &meta); err != nil {
-		t.Fatalf("Unmarshal(metadata.json): %v", err)
-	}
-	delete(meta, "project_id")
-	patched, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		t.Fatalf("MarshalIndent(metadata.json): %v", err)
-	}
-	patched = append(patched, '\n')
-	if err := os.WriteFile(metadataPath, patched, 0o644); err != nil {
-		t.Fatalf("WriteFile(metadata.json): %v", err)
-	}
+	stripManagedDoltProjectIDFromMetadata(t, metadataPath)
 
 	db, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%s)/hq", port))
 	if err != nil {
@@ -136,6 +123,27 @@ func TestEnsureManagedDoltProjectIDGeneratesLocalIdentityWhenMetadataAndDatabase
 	}
 	if got := strings.TrimSpace(databaseProjectID); got != report.ProjectID {
 		t.Fatalf("database _project_id = %q, want %q", got, report.ProjectID)
+	}
+}
+
+func stripManagedDoltProjectIDFromMetadata(t *testing.T, metadataPath string) {
+	t.Helper()
+	metadataData, err := os.ReadFile(metadataPath)
+	if err != nil {
+		t.Fatalf("ReadFile(metadata.json): %v", err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(metadataData, &meta); err != nil {
+		t.Fatalf("Unmarshal(metadata.json): %v", err)
+	}
+	delete(meta, "project_id")
+	patched, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent(metadata.json): %v", err)
+	}
+	patched = append(patched, '\n')
+	if err := os.WriteFile(metadataPath, patched, 0o644); err != nil {
+		t.Fatalf("WriteFile(metadata.json): %v", err)
 	}
 }
 

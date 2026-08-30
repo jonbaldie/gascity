@@ -11,10 +11,8 @@ import (
 	"github.com/gastownhall/gascity/internal/fsys"
 )
 
-func TestMigrateCityCommonCase(t *testing.T) {
-	t.Parallel()
-
-	cityDir := t.TempDir()
+func writeLegacyCityCommonCaseFixtures(t *testing.T, cityDir string) {
+	t.Helper()
 	writeFile(t, cityDir, "city.toml", `
 [workspace]
 name = "legacy-city"
@@ -38,6 +36,13 @@ prompt_template = "prompts/worker.md"
 	writeFile(t, cityDir, "prompts/worker.md", "You are a worker.\n")
 	writeFile(t, cityDir, "overlays/mayor/CLAUDE.md", "city overlay\n")
 	writeFile(t, cityDir, "namepools/mayor.txt", "Ada\nGrace\n")
+}
+
+func TestMigrateCityCommonCase(t *testing.T) {
+	t.Parallel()
+
+	cityDir := t.TempDir()
+	writeLegacyCityCommonCaseFixtures(t, cityDir)
 
 	report, err := Apply(cityDir, Options{})
 	if err != nil {
@@ -48,6 +53,11 @@ prompt_template = "prompts/worker.md"
 		t.Fatal("expected fallback warning, got none")
 	}
 
+	assertMigratedCityCommonCase(t, cityDir)
+}
+
+func assertMigratedCityCommonCase(t *testing.T, cityDir string) {
+	t.Helper()
 	packToml := readFile(t, filepath.Join(cityDir, "pack.toml"))
 	if !strings.Contains(packToml, "[pack]") {
 		t.Fatalf("pack.toml missing [pack]:\n%s", packToml)
@@ -74,7 +84,6 @@ prompt_template = "prompts/worker.md"
 	if strings.Index(packToml, "[defaults.rig.imports.z-pack]") > strings.Index(packToml, "[defaults.rig.imports.a-pack]") {
 		t.Fatalf("pack.toml reordered migrated default-rig imports:\n%s", packToml)
 	}
-
 	cityToml := readFile(t, filepath.Join(cityDir, "city.toml"))
 	if strings.Contains(cityToml, "[[agent]]") {
 		t.Fatalf("city.toml still contains [[agent]]:\n%s", cityToml)
@@ -85,7 +94,6 @@ prompt_template = "prompts/worker.md"
 	if strings.Contains(cityToml, "default_rig_includes") {
 		t.Fatalf("city.toml should drop legacy workspace.default_rig_includes:\n%s", cityToml)
 	}
-
 	mayorAgentToml := readFile(t, filepath.Join(cityDir, "agents", "mayor", "agent.toml"))
 	if !strings.Contains(mayorAgentToml, "scope = \"city\"") {
 		t.Fatalf("mayor agent.toml missing scope:\n%s", mayorAgentToml)
@@ -105,7 +113,6 @@ prompt_template = "prompts/worker.md"
 	if strings.Contains(mayorAgentToml, "fallback") {
 		t.Fatalf("mayor agent.toml still contains fallback:\n%s", mayorAgentToml)
 	}
-
 	if got := readFile(t, filepath.Join(cityDir, "agents", "mayor", "prompt.template.md")); !strings.Contains(got, "{{.Agent}}") {
 		t.Fatalf("expected templated mayor prompt to be moved, got:\n%s", got)
 	}
@@ -118,7 +125,6 @@ prompt_template = "prompts/worker.md"
 	if got := readFile(t, filepath.Join(cityDir, "agents", "mayor", "namepool.txt")); !strings.Contains(got, "Ada") {
 		t.Fatalf("expected namepool to move, got:\n%s", got)
 	}
-
 	if _, err := os.Stat(filepath.Join(cityDir, "prompts", "mayor.md")); !os.IsNotExist(err) {
 		t.Fatalf("expected mayor prompt source to be removed, err=%v", err)
 	}
@@ -598,61 +604,65 @@ prompt_template = "prompts/missing.md"
 	}
 }
 
-func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
-	t.Parallel()
-
+func persistedAgentForFieldSync() config.Agent {
 	trueVal := true
 	intVal := 42
 	formula := "mol-work"
 	src := config.Agent{
-		Name:                   "worker",
-		Description:            "test agent description",
-		Dir:                    "demo",
-		WorkDir:                ".gc/agents/worker",
-		Scope:                  "city",
-		Suspended:              true,
-		PreStart:               []string{"pre-cmd"},
-		PromptTemplate:         "prompts/worker.md",
-		Nudge:                  "nudge text",
-		Session:                "acp",
-		Provider:               "claude",
-		StartCommand:           "claude --dangerously",
-		Args:                   []string{"--arg1"},
-		PromptMode:             "flag",
-		PromptFlag:             "--prompt",
-		ReadyDelayMs:           &intVal,
-		ReadyPromptPrefix:      "ready>",
-		ProcessNames:           []string{"claude"},
-		EmitsPermissionWarning: &trueVal,
-		Env:                    map[string]string{"K": "V"},
-		OptionDefaults:         map[string]string{"effort": "max"},
-		MaxActiveSessions:      intPtr(5),
-		MinActiveSessions:      intPtr(1),
-		ScaleCheck:             "echo 3",
-		DrainTimeout:           "10m",
-		OnBoot:                 "echo boot",
-		OnDeath:                "echo death",
-		Namepool:               "names.txt",
-		WorkQuery:              "bd ready",
-		SlingQuery:             "bd update {}",
-		IdleTimeout:            "15m",
-		SleepAfterIdle:         "30s",
-		InstallAgentHooks:      []string{"claude"},
-		HooksInstalled:         &trueVal,
-		InjectAssignedSkills:   &trueVal,
-		SessionSetup:           []string{"setup-cmd"},
-		SessionSetupScript:     "scripts/setup.sh",
-		SessionLive:            []string{"live-cmd"},
-		OverlayDir:             "overlays/test",
-		DefaultSlingFormula:    &formula,
-		InjectFragments:        []string{"frag1"},
-		AppendFragments:        []string{"append1"},
-		Attach:                 &trueVal,
-		Fallback:               true,
-		DependsOn:              []string{"other-agent"},
-		ResumeCommand:          "claude --resume {{.SessionKey}} --dangerously",
-		WakeMode:               "fresh",
+		Name:              "worker",
+		Dir:               "demo",
+		WorkDir:           ".gc/agents/worker",
+		Scope:             "city",
+		Suspended:         true,
+		PromptTemplate:    "prompts/worker.md",
+		Provider:          "claude",
+		StartCommand:      "claude --dangerously",
+		MaxActiveSessions: intPtr(5),
+		MinActiveSessions: intPtr(1),
 	}
+	src.Description = "test agent description"
+	src.PreStart = []string{"pre-cmd"}
+	src.Nudge = "nudge text"
+	src.Session = "acp"
+	src.Args = []string{"--arg1"}
+	src.PromptMode = "flag"
+	src.PromptFlag = "--prompt"
+	src.ReadyDelayMs = &intVal
+	src.ReadyPromptPrefix = "ready>"
+	src.ProcessNames = []string{"claude"}
+	src.EmitsPermissionWarning = &trueVal
+	src.Env = map[string]string{"K": "V"}
+	src.OptionDefaults = map[string]string{"effort": "max"}
+	src.ScaleCheck = "echo 3"
+	src.DrainTimeout = "10m"
+	src.OnBoot = "echo boot"
+	src.OnDeath = "echo death"
+	src.Namepool = "names.txt"
+	src.WorkQuery = "bd ready"
+	src.SlingQuery = "bd update {}"
+	src.IdleTimeout = "15m"
+	src.SleepAfterIdle = "30s"
+	src.InstallAgentHooks = []string{"claude"}
+	src.HooksInstalled = &trueVal
+	src.InjectAssignedSkills = &trueVal
+	src.SessionSetup = []string{"setup-cmd"}
+	src.SessionSetupScript = "scripts/setup.sh"
+	src.SessionLive = []string{"live-cmd"}
+	src.OverlayDir = "overlays/test"
+	src.DefaultSlingFormula = &formula
+	src.InjectFragments = []string{"frag1"}
+	src.AppendFragments = []string{"append1"}
+	src.Attach = &trueVal
+	src.Fallback = true
+	src.DependsOn = []string{"other-agent"}
+	src.ResumeCommand = "claude --resume {{.SessionKey}} --dangerously"
+	src.WakeMode = "fresh"
+	return src
+}
+
+func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
+	t.Parallel()
+	src := persistedAgentForFieldSync()
 
 	omitted := map[string]bool{
 		"Name":                         true,

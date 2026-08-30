@@ -2,11 +2,9 @@ package main
 
 import (
 	"bytes"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/session"
@@ -46,78 +44,13 @@ func TestCmdSessionReset_RequestsFreshRestartWithController(t *testing.T) {
 	}
 
 	sockPath := filepath.Join(cityDir, ".gc", "controller.sock")
-	lis, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("Listen(%q): %v", sockPath, err)
-	}
-	defer lis.Close() //nolint:errcheck
-
-	commands := make(chan string, 3)
-	errCh := make(chan error, 1)
-	go func() {
-		defer close(commands)
-		for i := 0; i < 3; i++ {
-			conn, err := lis.Accept()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			buf := make([]byte, 64)
-			n, err := conn.Read(buf)
-			if err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			cmd := string(buf[:n])
-			commands <- cmd
-			reply := "ok\n"
-			if cmd == "ping\n" {
-				reply = "123\n"
-			}
-			if _, err := conn.Write([]byte(reply)); err != nil {
-				conn.Close() //nolint:errcheck
-				errCh <- err
-				return
-			}
-			conn.Close() //nolint:errcheck
-		}
-	}()
+	commands, errCh := startFakeControllerSocket(t, sockPath, 3)
 
 	var stdout, stderr bytes.Buffer
 	if code := cmdSessionReset([]string{"sky"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("cmdSessionReset(controller) = %d, want 0; stderr=%s", code, stderr.String())
 	}
-
-	gotCommands := make([]string, 0, 3)
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(gotCommands) >= 3 {
-			break
-		}
-		select {
-		case err := <-errCh:
-			if err != nil {
-				t.Fatalf("controller socket: %v", err)
-			}
-		case cmd, ok := <-commands:
-			if !ok {
-				if len(gotCommands) != 3 {
-					t.Fatalf("controller commands = %v, want ping plus 2 pokes", gotCommands)
-				}
-				break
-			}
-			gotCommands = append(gotCommands, cmd)
-		case <-deadline:
-			t.Fatalf("timed out waiting for controller pokes, got %v", gotCommands)
-		}
-	}
-	wantCommands := []string{"ping\n", "poke\n", "poke\n"}
-	for i, want := range wantCommands {
-		if gotCommands[i] != want {
-			t.Fatalf("controller command %d = %q, want %q", i, gotCommands[i], want)
-		}
-	}
+	waitFakeControllerCommands(t, commands, errCh, []string{"ping\n", "poke\n", "poke\n"})
 
 	reloaded, err := openCityStoreAt(cityDir)
 	if err != nil {
