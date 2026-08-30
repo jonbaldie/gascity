@@ -105,103 +105,53 @@ type phase2RealTransportRun struct {
 	StartElapsed      time.Duration
 }
 
-func launchPhase2RealTransportSession(t *testing.T, tc phase2ProviderCase, materialized runtime.Config) phase2RealTransportRun {
+func newPhase2LaunchPaths(t *testing.T) phase2LaunchPaths {
 	t.Helper()
-
-	guard := tmuxtest.NewGuard(t)
 	dir := t.TempDir()
-	startedPath := filepath.Join(dir, "started.txt")
-	providerPath := filepath.Join(dir, "provider.txt")
-	inputPath := filepath.Join(dir, "input.txt")
-	sessionOriginPath := filepath.Join(dir, "session-origin.txt")
-	startupDeliveredPath := filepath.Join(dir, "startup-delivered.txt")
-	startupPromptPath := filepath.Join(dir, "startup-prompt.txt")
-	expectedPromptPath := filepath.Join(dir, "expected-startup-prompt.txt")
-	autonomousPath := filepath.Join(dir, "autonomous.txt")
-	stopPath := filepath.Join(dir, "stop.txt")
-	sessionName := guard.SessionName("phase2-" + tc.family)
-	expectedStartupPrompt, promptErr := singleShellArgValue(materialized.PromptSuffix)
-	if promptErr != nil {
-		return func() phase2RealTransportRun {
-			r := phase2RealTransportRun{}
-			r.Transport = "tmux"
-			r.SocketName = guard.SocketName()
-			r.SessionName = sessionName
-			r.ProviderPath = providerPath
-			r.StartedPath = startedPath
-			r.InputPath = inputPath
-			r.SessionOriginPath = sessionOriginPath
-			r.StartupDeliveredPath = startupDeliveredPath
-			r.StartupPromptPath = startupPromptPath
-			r.AutonomousPath = autonomousPath
-			r.ErrorStage = "prompt_suffix_parse"
-			r.Error = promptErr.Error()
-			r.ExpectedInput = materialized.Nudge
-			r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
-			r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
-			r.ExpectedStartupPrompt = expectedStartupPrompt
-			return r
-		}()
-	}
-	if err := os.WriteFile(expectedPromptPath, []byte(expectedStartupPrompt), 0o644); err != nil {
-		return func() phase2RealTransportRun {
-			r := phase2RealTransportRun{}
-			r.Transport = "tmux"
-			r.SocketName = guard.SocketName()
-			r.SessionName = sessionName
-			r.ProviderPath = providerPath
-			r.StartedPath = startedPath
-			r.InputPath = inputPath
-			r.SessionOriginPath = sessionOriginPath
-			r.StartupDeliveredPath = startupDeliveredPath
-			r.StartupPromptPath = startupPromptPath
-			r.AutonomousPath = autonomousPath
-			r.ErrorStage = "expected_prompt_write"
-			r.Error = err.Error()
-			r.ExpectedInput = materialized.Nudge
-			r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
-			r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
-			r.ExpectedStartupPrompt = expectedStartupPrompt
-			return r
-		}()
-	}
+	p := phase2LaunchPaths{Dir: dir}
+	p.StartedPath = filepath.Join(dir, "started.txt")
+	p.ProviderPath = filepath.Join(dir, "provider.txt")
+	p.InputPath = filepath.Join(dir, "input.txt")
+	p.SessionOriginPath = filepath.Join(dir, "session-origin.txt")
+	p.StartupDeliveredPath = filepath.Join(dir, "startup-delivered.txt")
+	p.StartupPromptPath = filepath.Join(dir, "startup-prompt.txt")
+	p.AutonomousPath = filepath.Join(dir, "autonomous.txt")
+	p.ExpectedPromptPath = filepath.Join(dir, "expected-startup-prompt.txt")
+	p.StopPath = filepath.Join(dir, "stop.txt")
+	return p
+}
 
-	sp, err := newSessionProviderByName("", config.SessionConfig{
-		Socket:             guard.SocketName(),
-		SetupTimeout:       "3s",
-		NudgeReadyTimeout:  "2s",
-		NudgeRetryInterval: "50ms",
-		NudgeLockTimeout:   "2s",
-	}, guard.CityName(), dir)
-	if err != nil {
-		return func() phase2RealTransportRun {
-			r := phase2RealTransportRun{}
-			r.Transport = "tmux"
-			r.SocketName = guard.SocketName()
-			r.SessionName = sessionName
-			r.ProviderPath = providerPath
-			r.StartedPath = startedPath
-			r.InputPath = inputPath
-			r.SessionOriginPath = sessionOriginPath
-			r.StartupDeliveredPath = startupDeliveredPath
-			r.StartupPromptPath = startupPromptPath
-			r.AutonomousPath = autonomousPath
-			r.ErrorStage = "provider"
-			r.Error = err.Error()
-			r.ExpectedInput = materialized.Nudge
-			r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
-			r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
-			r.ExpectedStartupPrompt = expectedStartupPrompt
-			return r
-		}()
-	}
+type phase2LaunchPaths struct {
+	phase2RealTransportPaths
+	Dir                string
+	ExpectedPromptPath string
+	StopPath           string
+}
 
-	t.Cleanup(func() {
-		_ = os.WriteFile(stopPath, []byte("stop\n"), 0o644)
-		_ = sp.Stop(sessionName)
-	})
+func phase2LaunchErrorRun(socketName, sessionName string, paths phase2LaunchPaths, materialized runtime.Config, expectedStartupPrompt, stage, errDetail string, startElapsed time.Duration) phase2RealTransportRun {
+	r := phase2RealTransportRun{}
+	r.Transport = "tmux"
+	r.SocketName = socketName
+	r.SessionName = sessionName
+	r.ProviderPath = paths.ProviderPath
+	r.StartedPath = paths.StartedPath
+	r.InputPath = paths.InputPath
+	r.SessionOriginPath = paths.SessionOriginPath
+	r.StartupDeliveredPath = paths.StartupDeliveredPath
+	r.StartupPromptPath = paths.StartupPromptPath
+	r.AutonomousPath = paths.AutonomousPath
+	r.ErrorStage = stage
+	r.Error = errDetail
+	r.ExpectedInput = materialized.Nudge
+	r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
+	r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
+	r.ExpectedStartupPrompt = expectedStartupPrompt
+	r.StartElapsed = startElapsed
+	return r
+}
 
-	script := strings.Join([]string{
+func phase2LaunchWaitScript() string {
+	return strings.Join([]string{
 		`set -eu`,
 		`printf "%s\n" "$GC_PROVIDER" > "$GC_REAL_TRANSPORT_PROVIDER_PATH"`,
 		`printf "%s" "${GC_SESSION_ORIGIN:-}" > "$GC_REAL_TRANSPORT_SESSION_ORIGIN_PATH"`,
@@ -213,10 +163,11 @@ func launchPhase2RealTransportSession(t *testing.T, tc phase2ProviderCase, mater
 		`printf "%s\n" "$line" > "$GC_REAL_TRANSPORT_INPUT_PATH"`,
 		`while [ ! -f "$GC_REAL_TRANSPORT_STOP_PATH" ]; do sleep 0.05; done`,
 	}, "; ")
+}
 
-	cfg := materialized
-	cfg.WorkDir = dir
-	cfg.Command = "sh -c " + shellquote.Quote(script)
+func applyPhase2LaunchConfig(cfg runtime.Config, tc phase2ProviderCase, paths phase2LaunchPaths) runtime.Config {
+	cfg.WorkDir = paths.Dir
+	cfg.Command = "sh -c " + shellquote.Quote(phase2LaunchWaitScript())
 	cfg.ReadyPromptPrefix = ""
 	cfg.ReadyDelayMs = 100
 	cfg.ProcessNames = nil
@@ -225,56 +176,62 @@ func launchPhase2RealTransportSession(t *testing.T, tc phase2ProviderCase, mater
 	cfg.SessionSetup = nil
 	cfg.SessionSetupScript = ""
 	cfg.SessionLive = nil
-	cfg.Env = copyRuntimeEnv(materialized.Env)
-	cfg.Env["GC_DIR"] = dir
+	cfg.Env = copyRuntimeEnv(cfg.Env)
+	cfg.Env["GC_DIR"] = paths.Dir
 	cfg.Env["GC_PROVIDER"] = tc.family
-	cfg.Env["GC_REAL_TRANSPORT_PROVIDER_PATH"] = providerPath
-	cfg.Env["GC_REAL_TRANSPORT_STARTED_PATH"] = startedPath
-	cfg.Env["GC_REAL_TRANSPORT_INPUT_PATH"] = inputPath
-	cfg.Env["GC_REAL_TRANSPORT_SESSION_ORIGIN_PATH"] = sessionOriginPath
-	cfg.Env["GC_REAL_TRANSPORT_STARTUP_DELIVERED_PATH"] = startupDeliveredPath
-	cfg.Env["GC_REAL_TRANSPORT_STARTUP_PROMPT_PATH"] = startupPromptPath
-	cfg.Env["GC_REAL_TRANSPORT_EXPECTED_PROMPT_PATH"] = expectedPromptPath
-	cfg.Env["GC_REAL_TRANSPORT_AUTONOMOUS_PATH"] = autonomousPath
-	cfg.Env["GC_REAL_TRANSPORT_STOP_PATH"] = stopPath
+	cfg.Env["GC_REAL_TRANSPORT_PROVIDER_PATH"] = paths.ProviderPath
+	cfg.Env["GC_REAL_TRANSPORT_STARTED_PATH"] = paths.StartedPath
+	cfg.Env["GC_REAL_TRANSPORT_INPUT_PATH"] = paths.InputPath
+	cfg.Env["GC_REAL_TRANSPORT_SESSION_ORIGIN_PATH"] = paths.SessionOriginPath
+	cfg.Env["GC_REAL_TRANSPORT_STARTUP_DELIVERED_PATH"] = paths.StartupDeliveredPath
+	cfg.Env["GC_REAL_TRANSPORT_STARTUP_PROMPT_PATH"] = paths.StartupPromptPath
+	cfg.Env["GC_REAL_TRANSPORT_EXPECTED_PROMPT_PATH"] = paths.ExpectedPromptPath
+	cfg.Env["GC_REAL_TRANSPORT_AUTONOMOUS_PATH"] = paths.AutonomousPath
+	cfg.Env["GC_REAL_TRANSPORT_STOP_PATH"] = paths.StopPath
+	return cfg
+}
 
+func launchPhase2RealTransportSession(t *testing.T, tc phase2ProviderCase, materialized runtime.Config) phase2RealTransportRun {
+	t.Helper()
+	guard := tmuxtest.NewGuard(t)
+	paths := newPhase2LaunchPaths(t)
+	sessionName := guard.SessionName("phase2-" + tc.family)
+	expectedStartupPrompt, promptErr := singleShellArgValue(materialized.PromptSuffix)
+	if promptErr != nil {
+		return phase2LaunchErrorRun(guard.SocketName(), sessionName, paths, materialized, expectedStartupPrompt, "prompt_suffix_parse", promptErr.Error(), 0)
+	}
+	if err := os.WriteFile(paths.ExpectedPromptPath, []byte(expectedStartupPrompt), 0o644); err != nil {
+		return phase2LaunchErrorRun(guard.SocketName(), sessionName, paths, materialized, expectedStartupPrompt, "expected_prompt_write", err.Error(), 0)
+	}
+	sp, err := newSessionProviderByName("", config.SessionConfig{
+		Socket:             guard.SocketName(),
+		SetupTimeout:       "3s",
+		NudgeReadyTimeout:  "2s",
+		NudgeRetryInterval: "50ms",
+		NudgeLockTimeout:   "2s",
+	}, guard.CityName(), paths.Dir)
+	if err != nil {
+		return phase2LaunchErrorRun(guard.SocketName(), sessionName, paths, materialized, expectedStartupPrompt, "provider", err.Error(), 0)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(paths.StopPath, []byte("stop\n"), 0o644)
+		_ = sp.Stop(sessionName)
+	})
+	cfg := applyPhase2LaunchConfig(materialized, tc, paths)
 	ctx, cancel := context.WithTimeout(context.Background(), phase2RealTransportBound)
 	defer cancel()
-
 	start := time.Now()
 	if err := sp.Start(ctx, sessionName, cfg); err != nil {
-		return func() phase2RealTransportRun {
-			r := phase2RealTransportRun{}
-			r.Transport = "tmux"
-			r.SocketName = guard.SocketName()
-			r.SessionName = sessionName
-			r.ProviderPath = providerPath
-			r.StartedPath = startedPath
-			r.InputPath = inputPath
-			r.SessionOriginPath = sessionOriginPath
-			r.StartupDeliveredPath = startupDeliveredPath
-			r.StartupPromptPath = startupPromptPath
-			r.AutonomousPath = autonomousPath
-			r.ErrorStage = "start"
-			r.Error = err.Error()
-			r.ExpectedInput = materialized.Nudge
-			r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
-			r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
-			r.ExpectedStartupPrompt = expectedStartupPrompt
-			r.StartElapsed = time.Since(start)
-			return r
-		}()
+		return phase2LaunchErrorRun(guard.SocketName(), sessionName, paths, materialized, expectedStartupPrompt, "start", err.Error(), time.Since(start))
 	}
 	startElapsed := time.Since(start)
-
-	observedStartupPrompt, startupPromptErr := waitForPhase2FileText(startupPromptPath, phase2RealTransportBound)
-	autonomousStarted := waitForPhase2FileExists(autonomousPath, phase2RealTransportMarkerBound)
-	observedInput, inputErr := waitForPhase2FileText(inputPath, phase2RealTransportBound)
-	observedProvider, providerErr := waitForPhase2FileText(providerPath, phase2RealTransportBound)
-	observedSessionOrigin, sessionOriginErr := waitForPhase2FileText(sessionOriginPath, phase2RealTransportBound)
-	observedStartupDelivered, startupDeliveredErr := waitForPhase2FileText(startupDeliveredPath, phase2RealTransportBound)
-	_, startedErr := os.Stat(startedPath)
-
+	observedStartupPrompt, startupPromptErr := waitForPhase2FileText(paths.StartupPromptPath, phase2RealTransportBound)
+	autonomousStarted := waitForPhase2FileExists(paths.AutonomousPath, phase2RealTransportMarkerBound)
+	observedInput, inputErr := waitForPhase2FileText(paths.InputPath, phase2RealTransportBound)
+	observedProvider, providerErr := waitForPhase2FileText(paths.ProviderPath, phase2RealTransportBound)
+	observedSessionOrigin, sessionOriginErr := waitForPhase2FileText(paths.SessionOriginPath, phase2RealTransportBound)
+	observedStartupDelivered, startupDeliveredErr := waitForPhase2FileText(paths.StartupDeliveredPath, phase2RealTransportBound)
+	_, startedErr := os.Stat(paths.StartedPath)
 	errorStage := ""
 	errorDetail := ""
 	switch {
@@ -294,36 +251,16 @@ func launchPhase2RealTransportSession(t *testing.T, tc phase2ProviderCase, mater
 		errorStage = "startup_delivered_wait"
 		errorDetail = startupDeliveredErr.Error()
 	}
-
-	return func() phase2RealTransportRun {
-		r := phase2RealTransportRun{}
-		r.Transport = "tmux"
-		r.SocketName = guard.SocketName()
-		r.SessionName = sessionName
-		r.ProviderPath = providerPath
-		r.StartedPath = startedPath
-		r.InputPath = inputPath
-		r.SessionOriginPath = sessionOriginPath
-		r.StartupDeliveredPath = startupDeliveredPath
-		r.StartupPromptPath = startupPromptPath
-		r.AutonomousPath = autonomousPath
-		r.ErrorStage = errorStage
-		r.Error = errorDetail
-		r.ExpectedInput = materialized.Nudge
-		r.ObservedInput = strings.TrimSpace(observedInput)
-		r.ExpectedSessionOrigin = materialized.Env["GC_SESSION_ORIGIN"]
-		r.ObservedSessionOrigin = strings.TrimSpace(observedSessionOrigin)
-		r.ExpectedStartupDelivered = materialized.Env[startupPromptDeliveredEnv]
-		r.ObservedStartupDelivered = strings.TrimSpace(observedStartupDelivered)
-		r.ExpectedStartupPrompt = expectedStartupPrompt
-		r.ObservedStartupPrompt = observedStartupPrompt
-		r.ObservedProvider = strings.TrimSpace(observedProvider)
-		r.Started = startedErr == nil
-		r.AutonomousStarted = autonomousStarted
-		r.RunningAfterInput = sp.IsRunning(sessionName)
-		r.StartElapsed = startElapsed
-		return r
-	}()
+	r := phase2LaunchErrorRun(guard.SocketName(), sessionName, paths, materialized, expectedStartupPrompt, errorStage, errorDetail, startElapsed)
+	r.ObservedInput = strings.TrimSpace(observedInput)
+	r.ObservedSessionOrigin = strings.TrimSpace(observedSessionOrigin)
+	r.ObservedStartupDelivered = strings.TrimSpace(observedStartupDelivered)
+	r.ObservedStartupPrompt = observedStartupPrompt
+	r.ObservedProvider = strings.TrimSpace(observedProvider)
+	r.Started = startedErr == nil
+	r.AutonomousStarted = autonomousStarted
+	r.RunningAfterInput = sp.IsRunning(sessionName)
+	return r
 }
 
 func phase2RealTransportResult(tc phase2ProviderCase, run phase2RealTransportRun) workertest.Result {

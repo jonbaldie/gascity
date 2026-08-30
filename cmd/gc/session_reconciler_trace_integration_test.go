@@ -14,11 +14,13 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
-func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
-	cityDir := t.TempDir()
+func setupTraceLifecycleTick(t *testing.T) (cityDir string, cfg *config.City, bead beads.Bead, tracer *SessionReconcilerTracer, armNow time.Time, cr *CityRuntime) {
+	t.Helper()
+	var err error
+	cityDir = t.TempDir()
 	writeCityTOML(t, cityDir, "trace-town", "mayor")
 
-	cfg := func() *config.City {
+	cfg = func() *config.City {
 		cfg := &config.City{}
 		cfg.Workspace = config.Workspace{Name: "trace-town"}
 		cfg.Session = config.SessionConfig{Provider: "fake"}
@@ -37,7 +39,7 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 	}()
 
 	store := beads.NewMemStore()
-	bead, err := store.Create(beads.Bead{
+	bead, err = store.Create(beads.Bead{
 		Title: "polecat",
 		Metadata: map[string]string{
 			"session_name":       "polecat-1",
@@ -57,11 +59,11 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 		t.Fatalf("seed provider session: %v", err)
 	}
 
-	tracer := newSessionReconcilerTracer(cityDir, "trace-town", io.Discard)
+	tracer = newSessionReconcilerTracer(cityDir, "trace-town", io.Discard)
 	if !tracer.Enabled() {
 		t.Fatal("tracer should be enabled")
 	}
-	armNow := time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
+	armNow = time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)
 	if _, err := tracer.armStore.upsertArm(TraceArm{
 		ScopeType:      TraceArmScopeTemplate,
 		ScopeValue:     "repo/polecat",
@@ -75,7 +77,7 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 		t.Fatalf("upsert arm: %v", err)
 	}
 
-	cr := func() *CityRuntime {
+	cr = func() *CityRuntime {
 		cr := &CityRuntime{}
 		cr.cityPath = cityDir
 		cr.cityName = "trace-town"
@@ -90,6 +92,143 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 		return cr
 	}()
 
+	return cityDir, cfg, bead, tracer, armNow, cr
+}
+
+type traceLifecycleTickFlags struct {
+	haveCycleStart        bool
+	haveCycleResult       bool
+	haveTraceControlStart bool
+	haveInputSnapshot     bool
+	haveTemplateConfig    bool
+	haveTemplateSummary   bool
+	haveSessionBaseline   bool
+	haveSessionResult     bool
+	cycleResult           SessionReconcilerTraceRecord
+}
+
+func scanTraceLifecycleTickRecords(t *testing.T, records []SessionReconcilerTraceRecord, cycle *sessionReconcilerTraceCycle) traceLifecycleTickFlags {
+	t.Helper()
+	var flags traceLifecycleTickFlags
+	for _, rec := range records {
+		if rec.TraceID != cycle.traceID {
+			t.Fatalf("trace_id = %q, want %q", rec.TraceID, cycle.traceID)
+		}
+		if rec.TickID != cycle.tickID {
+			t.Fatalf("tick_id = %q, want %q", rec.TickID, cycle.tickID)
+		}
+		if rec.TraceSchemaVersion != sessionReconcilerTraceSchemaVersion {
+			t.Fatalf("trace_schema_version = %d, want %d", rec.TraceSchemaVersion, sessionReconcilerTraceSchemaVersion)
+		}
+		switch rec.RecordType {
+		case TraceRecordCycleStart:
+			flags.haveCycleStart = true
+		case TraceRecordTraceControl:
+			if rec.Fields["action"] == "start" && rec.Fields["scope_value"] == "repo/polecat" {
+				flags.haveTraceControlStart = true
+				if rec.TraceMode != TraceModeBaseline {
+					t.Fatalf("trace_control trace_mode = %q, want baseline", rec.TraceMode)
+				}
+				if rec.TraceSource != TraceSourceAlwaysOn {
+					t.Fatalf("trace_control trace_source = %q, want always_on", rec.TraceSource)
+				}
+			}
+		case TraceRecordCycleInputSnapshot:
+			flags.haveInputSnapshot = true
+			if got := traceFieldInt(rec.Fields["desired_session_count"]); got != 1 {
+				t.Fatalf("desired_session_count = %#v, want 1", rec.Fields["desired_session_count"])
+			}
+			if got := traceFieldInt(rec.Fields["open_session_count"]); got != 1 {
+				t.Fatalf("open_session_count = %#v, want 1", rec.Fields["open_session_count"])
+			}
+		case TraceRecordTemplateConfig:
+			if rec.Template == "repo/polecat" {
+				flags.haveTemplateConfig = true
+				if rec.TraceMode != TraceModeDetail {
+					t.Fatalf("template config trace_mode = %q, want detail", rec.TraceMode)
+				}
+				if rec.TraceSource != TraceSourceManual {
+					t.Fatalf("template config trace_source = %q, want manual", rec.TraceSource)
+				}
+			}
+		case TraceRecordTemplateTickSummary:
+			if rec.Template == "repo/polecat" {
+				flags.haveTemplateSummary = true
+				if rec.TraceMode != TraceModeBaseline {
+					t.Fatalf("template summary trace_mode = %q, want baseline", rec.TraceMode)
+				}
+				if rec.TraceSource != TraceSourceAlwaysOn {
+					t.Fatalf("template summary trace_source = %q, want always_on", rec.TraceSource)
+				}
+				if rec.EvaluationStatus != TraceEvaluationEligible {
+					t.Fatalf("template summary evaluation_status = %q, want eligible", rec.EvaluationStatus)
+				}
+			}
+		case TraceRecordSessionBaseline:
+			if rec.Template == "repo/polecat" {
+				flags.haveSessionBaseline = true
+				if rec.TraceMode != TraceModeBaseline {
+					t.Fatalf("session baseline trace_mode = %q, want baseline", rec.TraceMode)
+				}
+				if rec.TraceSource != TraceSourceAlwaysOn {
+					t.Fatalf("session baseline trace_source = %q, want always_on", rec.TraceSource)
+				}
+			}
+		case TraceRecordSessionResult:
+			if rec.Template == "repo/polecat" {
+				flags.haveSessionResult = true
+				if rec.CompletenessStatus != TraceCompletenessComplete {
+					t.Fatalf("session result completeness_status = %q, want complete", rec.CompletenessStatus)
+				}
+			}
+		case TraceRecordCycleResult:
+			flags.haveCycleResult = true
+			flags.cycleResult = rec
+		}
+	}
+
+	return flags
+}
+
+func requireTraceLifecycleTickFlags(t *testing.T, flags traceLifecycleTickFlags, records []SessionReconcilerTraceRecord) {
+	t.Helper()
+	if !flags.haveCycleStart {
+		t.Fatal("missing cycle_start record")
+	}
+	if !flags.haveCycleResult {
+		t.Fatal("missing cycle_result record")
+	}
+	if !flags.haveTraceControlStart {
+		t.Fatal("missing trace_control start record")
+	}
+	if !flags.haveInputSnapshot {
+		t.Fatal("missing cycle_input_snapshot record")
+	}
+	if !flags.haveTemplateConfig {
+		t.Fatal("missing template_config_snapshot record")
+	}
+	if !flags.haveTemplateSummary {
+		t.Fatal("missing template_tick_summary record")
+	}
+	if !flags.haveSessionBaseline {
+		t.Fatal("missing session_baseline record")
+	}
+	if !flags.haveSessionResult {
+		t.Fatal("missing session_result record")
+	}
+	if flags.cycleResult.CompletionStatus != TraceCompletionCompleted {
+		t.Fatalf("cycle_result completion_status = %q, want completed", flags.cycleResult.CompletionStatus)
+	}
+	if got, want := flags.cycleResult.RecordCount, len(records)-1; got != want {
+		t.Fatalf("cycle_result record_count = %d, want %d", got, want)
+	}
+	if got := flags.cycleResult.ConfigRevision; got != "rev-trace-1" {
+		t.Fatalf("cycle_result config_revision = %q, want rev-trace-1", got)
+	}
+}
+
+func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
+	cityDir, cfg, bead, tracer, armNow, cr := setupTraceLifecycleTick(t)
 	sessionBeads := newSessionBeadSnapshot([]beads.Bead{bead})
 	cycle := tracer.BeginCycle(TraceTickTriggerPatrol, "controller_tick", armNow, cfg)
 	if cycle == nil {
@@ -124,130 +263,22 @@ func TestSessionReconcilerTraceLifecycleRecordsTick(t *testing.T) {
 		t.Fatal("expected trace records, got none")
 	}
 
-	var (
-		haveCycleStart        bool
-		haveCycleResult       bool
-		haveTraceControlStart bool
-		haveInputSnapshot     bool
-		haveTemplateConfig    bool
-		haveTemplateSummary   bool
-		haveSessionBaseline   bool
-		haveSessionResult     bool
-		cycleResult           SessionReconcilerTraceRecord
-	)
-	for _, rec := range records {
-		if rec.TraceID != cycle.traceID {
-			t.Fatalf("trace_id = %q, want %q", rec.TraceID, cycle.traceID)
-		}
-		if rec.TickID != cycle.tickID {
-			t.Fatalf("tick_id = %q, want %q", rec.TickID, cycle.tickID)
-		}
-		if rec.TraceSchemaVersion != sessionReconcilerTraceSchemaVersion {
-			t.Fatalf("trace_schema_version = %d, want %d", rec.TraceSchemaVersion, sessionReconcilerTraceSchemaVersion)
-		}
-		switch rec.RecordType {
-		case TraceRecordCycleStart:
-			haveCycleStart = true
-		case TraceRecordTraceControl:
-			if rec.Fields["action"] == "start" && rec.Fields["scope_value"] == "repo/polecat" {
-				haveTraceControlStart = true
-				if rec.TraceMode != TraceModeBaseline {
-					t.Fatalf("trace_control trace_mode = %q, want baseline", rec.TraceMode)
-				}
-				if rec.TraceSource != TraceSourceAlwaysOn {
-					t.Fatalf("trace_control trace_source = %q, want always_on", rec.TraceSource)
-				}
-			}
-		case TraceRecordCycleInputSnapshot:
-			haveInputSnapshot = true
-			if got := traceFieldInt(rec.Fields["desired_session_count"]); got != 1 {
-				t.Fatalf("desired_session_count = %#v, want 1", rec.Fields["desired_session_count"])
-			}
-			if got := traceFieldInt(rec.Fields["open_session_count"]); got != 1 {
-				t.Fatalf("open_session_count = %#v, want 1", rec.Fields["open_session_count"])
-			}
-		case TraceRecordTemplateConfig:
-			if rec.Template == "repo/polecat" {
-				haveTemplateConfig = true
-				if rec.TraceMode != TraceModeDetail {
-					t.Fatalf("template config trace_mode = %q, want detail", rec.TraceMode)
-				}
-				if rec.TraceSource != TraceSourceManual {
-					t.Fatalf("template config trace_source = %q, want manual", rec.TraceSource)
-				}
-			}
-		case TraceRecordTemplateTickSummary:
-			if rec.Template == "repo/polecat" {
-				haveTemplateSummary = true
-				if rec.TraceMode != TraceModeBaseline {
-					t.Fatalf("template summary trace_mode = %q, want baseline", rec.TraceMode)
-				}
-				if rec.TraceSource != TraceSourceAlwaysOn {
-					t.Fatalf("template summary trace_source = %q, want always_on", rec.TraceSource)
-				}
-				if rec.EvaluationStatus != TraceEvaluationEligible {
-					t.Fatalf("template summary evaluation_status = %q, want eligible", rec.EvaluationStatus)
-				}
-			}
-		case TraceRecordSessionBaseline:
-			if rec.Template == "repo/polecat" {
-				haveSessionBaseline = true
-				if rec.TraceMode != TraceModeBaseline {
-					t.Fatalf("session baseline trace_mode = %q, want baseline", rec.TraceMode)
-				}
-				if rec.TraceSource != TraceSourceAlwaysOn {
-					t.Fatalf("session baseline trace_source = %q, want always_on", rec.TraceSource)
-				}
-			}
-		case TraceRecordSessionResult:
-			if rec.Template == "repo/polecat" {
-				haveSessionResult = true
-				if rec.CompletenessStatus != TraceCompletenessComplete {
-					t.Fatalf("session result completeness_status = %q, want complete", rec.CompletenessStatus)
-				}
-			}
-		case TraceRecordCycleResult:
-			haveCycleResult = true
-			cycleResult = rec
-		}
-	}
-
-	if !haveCycleStart {
-		t.Fatal("missing cycle_start record")
-	}
-	if !haveCycleResult {
-		t.Fatal("missing cycle_result record")
-	}
-	if !haveTraceControlStart {
-		t.Fatal("missing trace_control start record")
-	}
-	if !haveInputSnapshot {
-		t.Fatal("missing cycle_input_snapshot record")
-	}
-	if !haveTemplateConfig {
-		t.Fatal("missing template_config_snapshot record")
-	}
-	if !haveTemplateSummary {
-		t.Fatal("missing template_tick_summary record")
-	}
-	if !haveSessionBaseline {
-		t.Fatal("missing session_baseline record")
-	}
-	if !haveSessionResult {
-		t.Fatal("missing session_result record")
-	}
-	if cycleResult.CompletionStatus != TraceCompletionCompleted {
-		t.Fatalf("cycle_result completion_status = %q, want completed", cycleResult.CompletionStatus)
-	}
-	if got, want := cycleResult.RecordCount, len(records)-1; got != want {
-		t.Fatalf("cycle_result record_count = %d, want %d", got, want)
-	}
-	if got := cycleResult.ConfigRevision; got != "rev-trace-1" {
-		t.Fatalf("cycle_result config_revision = %q, want rev-trace-1", got)
-	}
+	flags := scanTraceLifecycleTickRecords(t, records, cycle)
+	requireTraceLifecycleTickFlags(t, flags, records)
 }
 
-func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
+type traceStartDrainWorld struct {
+	cfg       *config.City
+	store     *beads.MemStore
+	startBead beads.Bead
+	drainBead beads.Bead
+	sp        *runtime.Fake
+	tracer    *SessionReconcilerTracer
+	armNow    time.Time
+}
+
+func setupTraceStartDrainWorld(t *testing.T) traceStartDrainWorld {
+	t.Helper()
 	cityDir := t.TempDir()
 	writeCityTOML(t, cityDir, "trace-town", "mayor")
 
@@ -325,6 +356,18 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 		}
 	}
 
+	return traceStartDrainWorld{cfg: cfg, store: store, startBead: startBead, drainBead: drainBead, sp: sp, tracer: tracer, armNow: armNow}
+}
+
+func runTraceStartDrainOps(t *testing.T, world traceStartDrainWorld) *sessionReconcilerTraceCycle {
+	t.Helper()
+	cfg := world.cfg
+	store := world.store
+	startBead := world.startBead
+	drainBead := world.drainBead
+	sp := world.sp
+	tracer := world.tracer
+	armNow := world.armNow
 	cycle := tracer.BeginCycle(TraceTickTriggerPatrol, "controller_tick", armNow, cfg)
 	if cycle == nil {
 		t.Fatal("BeginCycle returned nil")
@@ -388,6 +431,12 @@ func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
 		},
 	)
 
+	return cycle
+}
+
+func TestSessionReconcilerTraceStartAndDrainSubOps(t *testing.T) {
+	world := setupTraceStartDrainWorld(t)
+	cycle := runTraceStartDrainOps(t, world)
 	if err := cycle.End(TraceCompletionCompleted, traceRecordPayload{"phase": "start-drain"}); err != nil {
 		t.Fatalf("cycle.End: %v", err)
 	}
