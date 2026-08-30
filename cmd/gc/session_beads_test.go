@@ -2890,256 +2890,259 @@ func TestFindClosedNamedSessionBead_PrefersNewestClosedCanonical(t *testing.T) {
 	}
 }
 
+type reapStaleSessionClockMode int
+
+const (
+	reapStaleSessionClockPastGrace   reapStaleSessionClockMode = iota // 2 min past bead creation
+	reapStaleSessionClockWithinGrace                                  // 30s past bead creation
+)
+
+type reapStaleSessionCase struct {
+	name       string
+	beads      []beads.Bead
+	running    []string // session names that are alive in the provider
+	draining   []string // bead IDs with active drains
+	clock      reapStaleSessionClockMode
+	wantReaped int
+	wantOpen   int // expected number of open beads after reap
+}
+
+var reapStaleSessionCases = []reapStaleSessionCase{
+	{
+		name: "stuck_creating_reaped",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "creating",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 1,
+		wantOpen:   0,
+	},
+	{
+		name: "pending_create_creating_kept",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name":         "worker-1",
+				"state":                "creating",
+				"pending_create_claim": "true",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "pending_create_active_kept",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name":         "worker-1",
+				"state":                "active",
+				"pending_create_claim": "true",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "active_session_dead_tmux_kept",
+		// Bug 1 fix: a session past creating must NEVER be reaped here,
+		// even when its tmux is dead. It may hold in_progress claims; the
+		// session lifecycle reconciler is responsible for restarting the
+		// same bead so the original assignee resumes the work.
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "active",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "awake_session_dead_tmux_kept",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "awake",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "live_session_kept",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "creating",
+			},
+		}},
+		running:    []string{"worker-1"},
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "creating_within_grace_kept",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "creating",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockWithinGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "no_session_name_skipped",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"state": "creating",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "draining_creating_session_skipped",
+		beads: []beads.Bead{{
+			Title:  "worker",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name": "worker-1",
+				"state":        "creating",
+			},
+		}},
+		running:    nil,
+		draining:   []string{""}, // uses createdIDs[0] as bead ID
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "configured_named_session_skipped",
+		beads: []beads.Bead{{
+			Title:  "gascity/control-dispatcher",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name":              "gascity--control-dispatcher",
+				"template":                  "gascity/control-dispatcher",
+				"state":                     "active",
+				"configured_named_session":  "true",
+				"configured_named_identity": "gascity/control-dispatcher",
+				"configured_named_mode":     "always",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "configured_named_creating_session_skipped",
+		beads: []beads.Bead{{
+			Title:  "gascity/control-dispatcher",
+			Type:   sessionBeadType,
+			Labels: []string{sessionBeadLabel},
+			Metadata: map[string]string{
+				"session_name":              "gascity--control-dispatcher",
+				"template":                  "gascity/control-dispatcher",
+				"state":                     "creating",
+				"configured_named_session":  "true",
+				"configured_named_identity": "gascity/control-dispatcher",
+				"configured_named_mode":     "always",
+			},
+		}},
+		running:    nil,
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 0,
+		wantOpen:   1,
+	},
+	{
+		name: "only_creating_among_dead_reaped",
+		// Mixed pool: alpha is stuck creating, beta is past creating
+		// (active) with dead tmux, gamma is alive. Only alpha is reaped.
+		beads: []beads.Bead{
+			{
+				Title:  "session alpha",
+				Type:   sessionBeadType,
+				Labels: []string{sessionBeadLabel},
+				Metadata: map[string]string{
+					"session_name": "session-alpha",
+					"state":        "creating",
+				},
+			},
+			{
+				Title:  "session beta",
+				Type:   sessionBeadType,
+				Labels: []string{sessionBeadLabel},
+				Metadata: map[string]string{
+					"session_name": "session-beta",
+					"state":        "active",
+				},
+			},
+			{
+				Title:  "session gamma",
+				Type:   sessionBeadType,
+				Labels: []string{sessionBeadLabel},
+				Metadata: map[string]string{
+					"session_name": "session-gamma",
+					"state":        "creating",
+				},
+			},
+		},
+		running:    []string{"session-gamma"}, // gamma's tmux is alive
+		clock:      reapStaleSessionClockPastGrace,
+		wantReaped: 1, // only alpha (creating + dead tmux) is reaped
+		wantOpen:   2, // beta (active dead tmux), gamma (creating live tmux)
+	},
+}
+
 func TestReapStaleSessionBeads(t *testing.T) {
 	// MemStore.Create sets CreatedAt = time.Now(). Each subtest computes
 	// its fake clock relative to the created bead's CreatedAt so the test
 	// is deterministic regardless of wall-clock latency.
-	type clockMode int
-	const (
-		clockPastGrace   clockMode = iota // 2 min past bead creation
-		clockWithinGrace                  // 30s past bead creation
-	)
-
-	tests := []struct {
-		name       string
-		beads      []beads.Bead
-		running    []string // session names that are alive in the provider
-		draining   []string // bead IDs with active drains
-		clock      clockMode
-		wantReaped int
-		wantOpen   int // expected number of open beads after reap
-	}{
-		{
-			name: "stuck_creating_reaped",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "creating",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 1,
-			wantOpen:   0,
-		},
-		{
-			name: "pending_create_creating_kept",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name":         "worker-1",
-					"state":                "creating",
-					"pending_create_claim": "true",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "pending_create_active_kept",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name":         "worker-1",
-					"state":                "active",
-					"pending_create_claim": "true",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "active_session_dead_tmux_kept",
-			// Bug 1 fix: a session past creating must NEVER be reaped here,
-			// even when its tmux is dead. It may hold in_progress claims; the
-			// session lifecycle reconciler is responsible for restarting the
-			// same bead so the original assignee resumes the work.
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "active",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "awake_session_dead_tmux_kept",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "awake",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "live_session_kept",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "creating",
-				},
-			}},
-			running:    []string{"worker-1"},
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "creating_within_grace_kept",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "creating",
-				},
-			}},
-			running:    nil,
-			clock:      clockWithinGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "no_session_name_skipped",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"state": "creating",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "draining_creating_session_skipped",
-			beads: []beads.Bead{{
-				Title:  "worker",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name": "worker-1",
-					"state":        "creating",
-				},
-			}},
-			running:    nil,
-			draining:   []string{""}, // uses createdIDs[0] as bead ID
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "configured_named_session_skipped",
-			beads: []beads.Bead{{
-				Title:  "gascity/control-dispatcher",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name":              "gascity--control-dispatcher",
-					"template":                  "gascity/control-dispatcher",
-					"state":                     "active",
-					"configured_named_session":  "true",
-					"configured_named_identity": "gascity/control-dispatcher",
-					"configured_named_mode":     "always",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "configured_named_creating_session_skipped",
-			beads: []beads.Bead{{
-				Title:  "gascity/control-dispatcher",
-				Type:   sessionBeadType,
-				Labels: []string{sessionBeadLabel},
-				Metadata: map[string]string{
-					"session_name":              "gascity--control-dispatcher",
-					"template":                  "gascity/control-dispatcher",
-					"state":                     "creating",
-					"configured_named_session":  "true",
-					"configured_named_identity": "gascity/control-dispatcher",
-					"configured_named_mode":     "always",
-				},
-			}},
-			running:    nil,
-			clock:      clockPastGrace,
-			wantReaped: 0,
-			wantOpen:   1,
-		},
-		{
-			name: "only_creating_among_dead_reaped",
-			// Mixed pool: alpha is stuck creating, beta is past creating
-			// (active) with dead tmux, gamma is alive. Only alpha is reaped.
-			beads: []beads.Bead{
-				{
-					Title:  "session alpha",
-					Type:   sessionBeadType,
-					Labels: []string{sessionBeadLabel},
-					Metadata: map[string]string{
-						"session_name": "session-alpha",
-						"state":        "creating",
-					},
-				},
-				{
-					Title:  "session beta",
-					Type:   sessionBeadType,
-					Labels: []string{sessionBeadLabel},
-					Metadata: map[string]string{
-						"session_name": "session-beta",
-						"state":        "active",
-					},
-				},
-				{
-					Title:  "session gamma",
-					Type:   sessionBeadType,
-					Labels: []string{sessionBeadLabel},
-					Metadata: map[string]string{
-						"session_name": "session-gamma",
-						"state":        "creating",
-					},
-				},
-			},
-			running:    []string{"session-gamma"}, // gamma's tmux is alive
-			clock:      clockPastGrace,
-			wantReaped: 1, // only alpha (creating + dead tmux) is reaped
-			wantOpen:   2, // beta (active dead tmux), gamma (creating live tmux)
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range reapStaleSessionCases {
 		t.Run(tt.name, func(t *testing.T) {
 			store := beads.NewMemStore()
 			sp := runtime.NewFake()
@@ -3170,9 +3173,9 @@ func TestReapStaleSessionBeads(t *testing.T) {
 
 			// Set the fake clock relative to bead creation time.
 			switch tt.clock {
-			case clockPastGrace:
+			case reapStaleSessionClockPastGrace:
 				clk = &clock.Fake{Time: firstCreatedAt.Add(2 * time.Minute)}
-			case clockWithinGrace:
+			case reapStaleSessionClockWithinGrace:
 				clk = &clock.Fake{Time: firstCreatedAt.Add(30 * time.Second)}
 			}
 

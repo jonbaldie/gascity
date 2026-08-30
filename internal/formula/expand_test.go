@@ -563,7 +563,8 @@ func TestMergeVars(t *testing.T) {
 	})
 }
 
-func TestApplyExpansionsWithVars(t *testing.T) {
+func writeApplyExpansionVarFormulas(t *testing.T) *Parser {
+	t.Helper()
 	// Create a temporary directory with an expansion formula that uses vars
 	tmpDir := t.TempDir()
 
@@ -627,226 +628,248 @@ func TestApplyExpansionsWithVars(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parser := NewParser(tmpDir)
+	return NewParser(tmpDir)
+}
 
-	t.Run("expand with var overrides", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "design", Title: "Design"},
-			{ID: "release", Title: "Release v2"},
-			{ID: "test", Title: "Test"},
+func testApplyExpansionsWithVarsExpandWithVarOverrides(t *testing.T, parser *Parser) {
+	steps := []*Step{
+		{ID: "design", Title: "Design"},
+		{ID: "release", Title: "Release v2"},
+		{ID: "test", Title: "Test"},
+	}
+
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{
+				Target: "release",
+				With:   "env-deploy",
+				Vars:   map[string]string{"environment": "production", "replicas": "3"},
+			},
+		},
+	}
+
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+
+	if len(result) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(result))
+	}
+
+	// Check expanded step IDs include var substitution
+	expectedIDs := []string{"design", "release.prepare-production", "release.deploy-production", "test"}
+	for i, exp := range expectedIDs {
+		if result[i].ID != exp {
+			t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
 		}
+	}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{
-					Target: "release",
-					With:   "env-deploy",
-					Vars:   map[string]string{"environment": "production", "replicas": "3"},
+	// Check title includes both target and var substitution
+	if result[2].Title != "Deploy to production with 3 replicas" {
+		t.Errorf("deploy title = %q, want 'Deploy to production with 3 replicas'", result[2].Title)
+	}
+
+	// Check that needs was also substituted correctly
+	if len(result[2].Needs) != 1 || result[2].Needs[0] != "release.prepare-production" {
+		t.Errorf("deploy needs = %v, want [release.prepare-production]", result[2].Needs)
+	}
+}
+
+func testApplyExpansionsWithVarsExpandWithDefaultVars(t *testing.T, parser *Parser) {
+	steps := []*Step{
+		{ID: "release", Title: "Release"},
+	}
+
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "release", With: "env-deploy"},
+		},
+	}
+
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+
+	// Check that defaults are used
+	if result[0].ID != "release.prepare-staging" {
+		t.Errorf("result[0].ID = %q, want 'release.prepare-staging'", result[0].ID)
+	}
+	if result[1].Title != "Deploy to staging with 1 replicas" {
+		t.Errorf("deploy title = %q, want 'Deploy to staging with 1 replicas'", result[1].Title)
+	}
+}
+
+func testApplyExpansionsWithVarsExpandResolvesOverridePlaceholdersFromParentVars(t *testing.T, parser *Parser) {
+	steps := []*Step{
+		{ID: "release", Title: "Release"},
+	}
+
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{
+				Target: "release",
+				With:   "env-deploy",
+				Vars: map[string]string{
+					"environment": "{deploy_env}",
+					"replicas":    "{deploy_replicas}",
+					"runner":      "{deploy_target}",
 				},
 			},
-		}
+		},
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+	parentVars := map[string]string{
+		"deploy_env":      "production",
+		"deploy_replicas": "5",
+		"deploy_target":   "review-claude",
+	}
+	result, err := ApplyExpansionsWithVars(steps, compose, parser, parentVars)
+	if err != nil {
+		t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
+	}
 
-		if len(result) != 4 {
-			t.Fatalf("expected 4 steps, got %d", len(result))
-		}
+	if got := result[1].ID; got != "release.deploy-production" {
+		t.Fatalf("deploy step ID = %q, want %q", got, "release.deploy-production")
+	}
+	if got := result[1].Title; got != "Deploy to production with 5 replicas" {
+		t.Fatalf("deploy title = %q, want %q", got, "Deploy to production with 5 replicas")
+	}
+	if got := result[1].Assignee; got != "review-claude" {
+		t.Fatalf("deploy assignee = %q, want %q", got, "review-claude")
+	}
+}
 
-		// Check expanded step IDs include var substitution
-		expectedIDs := []string{"design", "release.prepare-production", "release.deploy-production", "test"}
-		for i, exp := range expectedIDs {
-			if result[i].ID != exp {
-				t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
-			}
-		}
+func testApplyExpansionsWithVarsExpandMaterializesConditionExpressionsWithCallerVars(t *testing.T, parser *Parser) {
+	steps := []*Step{{ID: "release", Title: "Release"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "release", With: "conditional-expand"},
+		},
+	}
+	result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"skip": "false"})
+	if err != nil {
+		t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
+	}
+	if got := result[0].Condition; got != "" {
+		t.Fatalf("condition = %q, want empty after vars-aware materialization", got)
+	}
+}
 
-		// Check title includes both target and var substitution
-		if result[2].Title != "Deploy to production with 3 replicas" {
-			t.Errorf("deploy title = %q, want 'Deploy to production with 3 replicas'", result[2].Title)
-		}
+func testApplyExpansionsWithVarsExpandPreservesConditionExpressionsWithoutVarsOrDefaults(t *testing.T, parser *Parser) {
+	steps := []*Step{{ID: "release", Title: "Release"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "release", With: "conditional-expand"},
+		},
+	}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
+	if got := result[0].Condition; got != "!{{skip}}" {
+		t.Fatalf("condition = %q, want !{{skip}} preserved when unresolved", got)
+	}
+}
 
-		// Check that needs was also substituted correctly
-		if len(result[2].Needs) != 1 || result[2].Needs[0] != "release.prepare-production" {
-			t.Errorf("deploy needs = %v, want [release.prepare-production]", result[2].Needs)
-		}
-	})
+func testApplyExpansionsWithVarsExpandPreservesUnresolvedConditionExpressionsForLaterFiltering(t *testing.T, parser *Parser) {
+	steps := []*Step{{ID: "release", Title: "Release"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "release", With: "unresolved-condition-expand"},
+		},
+	}
+	result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"mode": "fast"})
+	if err != nil {
+		t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("len(result) = %d, want 1", len(result))
+	}
+	if got := result[0].Condition; got != "{{flag}}" {
+		t.Fatalf("condition = %q, want unresolved condition preserved", got)
+	}
+}
 
-	t.Run("expand with default vars", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "release", Title: "Release"},
-		}
+func testApplyExpansionsWithVarsExpandAllowsConditionallyExclusiveDuplicateTemplateIDs(t *testing.T, parser *Parser) {
+	steps := []*Step{{ID: "release", Title: "Release"}}
+	compose := &ComposeRules{
+		Expand: []*ExpandRule{
+			{Target: "release", With: "conditional-duplicate-expand"},
+		},
+	}
+	result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"mode": "fast"})
+	if err != nil {
+		t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("len(result) = %d, want 1", len(result))
+	}
+	if got := result[0].ID; got != "release.attempt" {
+		t.Fatalf("result[0].ID = %q, want release.attempt", got)
+	}
+	if got := result[0].Condition; got != "" {
+		t.Fatalf("result[0].Condition = %q, want empty after materialization", got)
+	}
+}
 
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "release", With: "env-deploy"},
+func testApplyExpansionsWithVarsMapWithVarOverrides(t *testing.T, parser *Parser) {
+	steps := []*Step{
+		{ID: "deploy.api", Title: "Deploy API"},
+		{ID: "deploy.web", Title: "Deploy Web"},
+	}
+
+	compose := &ComposeRules{
+		Map: []*MapRule{
+			{
+				Select: "deploy.*",
+				With:   "env-deploy",
+				Vars:   map[string]string{"environment": "prod"},
 			},
-		}
+		},
+	}
 
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
+	result, err := ApplyExpansions(steps, compose, parser)
+	if err != nil {
+		t.Fatalf("ApplyExpansions failed: %v", err)
+	}
 
-		// Check that defaults are used
-		if result[0].ID != "release.prepare-staging" {
-			t.Errorf("result[0].ID = %q, want 'release.prepare-staging'", result[0].ID)
+	// Each deploy.* step should expand with prod environment
+	expectedIDs := []string{
+		"deploy.api.prepare-prod", "deploy.api.deploy-prod",
+		"deploy.web.prepare-prod", "deploy.web.deploy-prod",
+	}
+	if len(result) != len(expectedIDs) {
+		t.Fatalf("expected %d steps, got %d", len(expectedIDs), len(result))
+	}
+	for i, exp := range expectedIDs {
+		if result[i].ID != exp {
+			t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
 		}
-		if result[1].Title != "Deploy to staging with 1 replicas" {
-			t.Errorf("deploy title = %q, want 'Deploy to staging with 1 replicas'", result[1].Title)
-		}
-	})
+	}
+}
 
+func TestApplyExpansionsWithVars(t *testing.T) {
+	parser := writeApplyExpansionVarFormulas(t)
+	t.Run("expand with var overrides", func(t *testing.T) { testApplyExpansionsWithVarsExpandWithVarOverrides(t, parser) })
+	t.Run("expand with default vars", func(t *testing.T) { testApplyExpansionsWithVarsExpandWithDefaultVars(t, parser) })
 	t.Run("expand resolves override placeholders from parent vars", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "release", Title: "Release"},
-		}
-
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{
-					Target: "release",
-					With:   "env-deploy",
-					Vars: map[string]string{
-						"environment": "{deploy_env}",
-						"replicas":    "{deploy_replicas}",
-						"runner":      "{deploy_target}",
-					},
-				},
-			},
-		}
-
-		parentVars := map[string]string{
-			"deploy_env":      "production",
-			"deploy_replicas": "5",
-			"deploy_target":   "review-claude",
-		}
-		result, err := ApplyExpansionsWithVars(steps, compose, parser, parentVars)
-		if err != nil {
-			t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
-		}
-
-		if got := result[1].ID; got != "release.deploy-production" {
-			t.Fatalf("deploy step ID = %q, want %q", got, "release.deploy-production")
-		}
-		if got := result[1].Title; got != "Deploy to production with 5 replicas" {
-			t.Fatalf("deploy title = %q, want %q", got, "Deploy to production with 5 replicas")
-		}
-		if got := result[1].Assignee; got != "review-claude" {
-			t.Fatalf("deploy assignee = %q, want %q", got, "review-claude")
-		}
+		testApplyExpansionsWithVarsExpandResolvesOverridePlaceholdersFromParentVars(t, parser)
 	})
-
 	t.Run("expand materializes condition expressions with caller vars", func(t *testing.T) {
-		steps := []*Step{{ID: "release", Title: "Release"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "release", With: "conditional-expand"},
-			},
-		}
-		result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"skip": "false"})
-		if err != nil {
-			t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
-		}
-		if got := result[0].Condition; got != "" {
-			t.Fatalf("condition = %q, want empty after vars-aware materialization", got)
-		}
+		testApplyExpansionsWithVarsExpandMaterializesConditionExpressionsWithCallerVars(t, parser)
 	})
-
 	t.Run("expand preserves condition expressions without vars or defaults", func(t *testing.T) {
-		steps := []*Step{{ID: "release", Title: "Release"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "release", With: "conditional-expand"},
-			},
-		}
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
-		if got := result[0].Condition; got != "!{{skip}}" {
-			t.Fatalf("condition = %q, want !{{skip}} preserved when unresolved", got)
-		}
+		testApplyExpansionsWithVarsExpandPreservesConditionExpressionsWithoutVarsOrDefaults(t, parser)
 	})
-
 	t.Run("expand preserves unresolved condition expressions for later filtering", func(t *testing.T) {
-		steps := []*Step{{ID: "release", Title: "Release"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "release", With: "unresolved-condition-expand"},
-			},
-		}
-		result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"mode": "fast"})
-		if err != nil {
-			t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
-		}
-		if len(result) != 1 {
-			t.Fatalf("len(result) = %d, want 1", len(result))
-		}
-		if got := result[0].Condition; got != "{{flag}}" {
-			t.Fatalf("condition = %q, want unresolved condition preserved", got)
-		}
+		testApplyExpansionsWithVarsExpandPreservesUnresolvedConditionExpressionsForLaterFiltering(t, parser)
 	})
-
 	t.Run("expand allows conditionally exclusive duplicate template ids", func(t *testing.T) {
-		steps := []*Step{{ID: "release", Title: "Release"}}
-		compose := &ComposeRules{
-			Expand: []*ExpandRule{
-				{Target: "release", With: "conditional-duplicate-expand"},
-			},
-		}
-		result, err := ApplyExpansionsWithVars(steps, compose, parser, map[string]string{"mode": "fast"})
-		if err != nil {
-			t.Fatalf("ApplyExpansionsWithVars failed: %v", err)
-		}
-		if len(result) != 1 {
-			t.Fatalf("len(result) = %d, want 1", len(result))
-		}
-		if got := result[0].ID; got != "release.attempt" {
-			t.Fatalf("result[0].ID = %q, want release.attempt", got)
-		}
-		if got := result[0].Condition; got != "" {
-			t.Fatalf("result[0].Condition = %q, want empty after materialization", got)
-		}
+		testApplyExpansionsWithVarsExpandAllowsConditionallyExclusiveDuplicateTemplateIDs(t, parser)
 	})
-
-	t.Run("map with var overrides", func(t *testing.T) {
-		steps := []*Step{
-			{ID: "deploy.api", Title: "Deploy API"},
-			{ID: "deploy.web", Title: "Deploy Web"},
-		}
-
-		compose := &ComposeRules{
-			Map: []*MapRule{
-				{
-					Select: "deploy.*",
-					With:   "env-deploy",
-					Vars:   map[string]string{"environment": "prod"},
-				},
-			},
-		}
-
-		result, err := ApplyExpansions(steps, compose, parser)
-		if err != nil {
-			t.Fatalf("ApplyExpansions failed: %v", err)
-		}
-
-		// Each deploy.* step should expand with prod environment
-		expectedIDs := []string{
-			"deploy.api.prepare-prod", "deploy.api.deploy-prod",
-			"deploy.web.prepare-prod", "deploy.web.deploy-prod",
-		}
-		if len(result) != len(expectedIDs) {
-			t.Fatalf("expected %d steps, got %d", len(expectedIDs), len(result))
-		}
-		for i, exp := range expectedIDs {
-			if result[i].ID != exp {
-				t.Errorf("result[%d].ID = %q, want %q", i, result[i].ID, exp)
-			}
-		}
-	})
+	t.Run("map with var overrides", func(t *testing.T) { testApplyExpansionsWithVarsMapWithVarOverrides(t, parser) })
 }
 
 func TestApplyExpansionsDuplicateIDs(t *testing.T) {
