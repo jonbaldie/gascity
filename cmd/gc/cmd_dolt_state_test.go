@@ -2568,8 +2568,9 @@ func TestRecoverManagedDoltProcessReturnsWhenConcurrentStarterBecomesReady(t *te
 	}
 }
 
-func TestRecoverManagedDoltProcessReusesHealthyManagedServerOnReboundPort(t *testing.T) {
-	cityPath := t.TempDir()
+func setupReboundHealthyManagedDolt(t *testing.T) (cityPath string, listener *exec.Cmd, oldPort, newPort int, invocationFile string) {
+	t.Helper()
+	cityPath = t.TempDir()
 	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
@@ -2580,18 +2581,16 @@ func TestRecoverManagedDoltProcessReusesHealthyManagedServerOnReboundPort(t *tes
 	if err := os.MkdirAll(layout.DataDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
-
-	oldPort := reserveRandomTCPPort(t)
-	newPort := reserveRandomTCPPort(t)
+	oldPort = reserveRandomTCPPort(t)
+	newPort = reserveRandomTCPPort(t)
 	for newPort == oldPort {
 		newPort = reserveRandomTCPPort(t)
 	}
-	listener := startTCPListenerProcessInDir(t, newPort, layout.DataDir)
-	defer func() {
+	listener = startTCPListenerProcessInDir(t, newPort, layout.DataDir)
+	t.Cleanup(func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
-	}()
-
+	})
 	if err := os.WriteFile(layout.PIDFile, []byte(strconv.Itoa(listener.Process.Pid)+"\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(pid): %v", err)
 	}
@@ -2608,9 +2607,8 @@ func TestRecoverManagedDoltProcessReusesHealthyManagedServerOnReboundPort(t *tes
 	if err := writeDoltRuntimeStateFile(managedDoltStatePath(cityPath), state); err != nil {
 		t.Fatalf("writeDoltRuntimeStateFile(published): %v", err)
 	}
-
 	binDir := t.TempDir()
-	invocationFile := filepath.Join(t.TempDir(), "dolt-invocation")
+	invocationFile = filepath.Join(t.TempDir(), "dolt-invocation")
 	writeFakeDoltSQLBinary(t, binDir, invocationFile, `#!/bin/sh
 set -eu
 case "${1:-}" in
@@ -2625,7 +2623,6 @@ esac
 `)
 	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GC_DOLT_PASSWORD", "test-password")
-
 	oldQueryProbeDirect := managedDoltQueryProbeDirectFn.v
 	oldReadOnlyDirect := managedDoltReadOnlyStateDirectFn.v
 	oldConnectionCountDirect := managedDoltConnectionCountDirectFn.v
@@ -2647,11 +2644,16 @@ esac
 		}
 		return "1", nil
 	})
-	defer func() {
+	t.Cleanup(func() {
 		managedDoltQueryProbeDirectFn.set(oldQueryProbeDirect)
 		managedDoltReadOnlyStateDirectFn.set(oldReadOnlyDirect)
 		managedDoltConnectionCountDirectFn.set(oldConnectionCountDirect)
-	}()
+	})
+	return cityPath, listener, oldPort, newPort, invocationFile
+}
+
+func TestRecoverManagedDoltProcessReusesHealthyManagedServerOnReboundPort(t *testing.T) {
+	cityPath, listener, oldPort, newPort, invocationFile := setupReboundHealthyManagedDolt(t)
 
 	report, err := recoverManagedDoltProcess(cityPath, "127.0.0.1", strconv.Itoa(oldPort), "root", "warning", 2*time.Second)
 	if err != nil {

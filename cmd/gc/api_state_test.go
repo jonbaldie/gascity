@@ -1318,11 +1318,8 @@ func newControllerStateMutationHarness(t *testing.T) (*controllerState, string) 
 // Before the fix (PR #421), all exec stores shared identical env — the
 // last rig's prefix won, causing a create→orphan loop in K8s multi-prefix
 // deployments.
-func TestBuildStores_ExecProviderSetsPerRigEnv(t *testing.T) {
-	cityDir := t.TempDir()
-	envDir := t.TempDir()
-
-	// Script that captures identity env vars to a per-rig file on list calls.
+func writeBeadsEnvCaptureScript(t *testing.T, envDir string) string {
+	t.Helper()
 	scriptContent := "#!/bin/sh\n" +
 		"op=\"$1\"; shift\n" +
 		"case \"$op\" in\n" +
@@ -1337,8 +1334,54 @@ func TestBuildStores_ExecProviderSetsPerRigEnv(t *testing.T) {
 	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0o755); err != nil {
 		t.Fatalf("writing provider script: %v", err)
 	}
+	return scriptPath
+}
 
-	t.Setenv("GC_BEADS", "exec:"+scriptPath)
+func assertPerRigExecEnv(t *testing.T, envDir, rig, prefix, rigPath string) {
+	t.Helper()
+	envFile := filepath.Join(envDir, rig+".env")
+	data, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("env file for rig %q not created — script was not called with GC_RIG=%s: %v",
+			rig, rig, err)
+	}
+	env := string(data)
+	wantPrefix := "GC_BEADS_PREFIX=" + prefix
+	if !strings.Contains(env, wantPrefix) {
+		t.Errorf("rig %q: want %s in env, got:\n%s", rig, wantPrefix, env)
+	}
+	wantRigRoot := "GC_RIG_ROOT=" + rigPath
+	if !strings.Contains(env, wantRigRoot) {
+		t.Errorf("rig %q: want %s in env, got:\n%s", rig, wantRigRoot, env)
+	}
+	wantRig := "GC_RIG=" + rig
+	if !strings.Contains(env, wantRig) {
+		t.Errorf("rig %q: want %s in env, got:\n%s", rig, wantRig, env)
+	}
+	if strings.Contains(env, "BEADS_DIR="+filepath.Join(rigPath, ".beads")) {
+		t.Errorf("rig %q: BEADS_DIR is projecting a rig-specific path; "+
+			"exec contract (PR #790) requires BEADS_DIR to stay empty so scope "+
+			"is routed via GC_RIG_ROOT/GC_STORE_ROOT. env:\n%s", rig, env)
+	}
+}
+
+func execStorePrefixFromEnvFile(envFile string) string {
+	data, err := os.ReadFile(envFile)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "GC_BEADS_PREFIX=") {
+			return strings.TrimPrefix(line, "GC_BEADS_PREFIX=")
+		}
+	}
+	return ""
+}
+
+func TestBuildStores_ExecProviderSetsPerRigEnv(t *testing.T) {
+	cityDir := t.TempDir()
+	envDir := t.TempDir()
+	t.Setenv("GC_BEADS", "exec:"+writeBeadsEnvCaptureScript(t, envDir))
 
 	rig1Path := filepath.Join(t.TempDir(), "rig-alpha")
 	rig2Path := filepath.Join(t.TempDir(), "rig-bravo")
@@ -1357,83 +1400,22 @@ func TestBuildStores_ExecProviderSetsPerRigEnv(t *testing.T) {
 		},
 	}
 
-	cs := &controllerState{cityPath: cityDir}
+	cs := &controllerState{}
+	cs.cityPath = cityDir
 	stores := cs.buildStores(cfg)
 
 	if len(stores) != 2 {
 		t.Fatalf("buildStores returned %d stores, want 2", len(stores))
 	}
-
-	// Trigger each store's script to dump its env.
 	for name, store := range stores {
 		if _, err := store.ListOpen(); err != nil {
 			t.Fatalf("ListOpen(%s): %v", name, err)
 		}
 	}
-
-	// Verify each rig received distinct, correct env vars.
-	type rigExpect struct {
-		rig     string
-		prefix  string
-		rigPath string
-	}
-	for _, tc := range []rigExpect{
-		{"alpha", "al", rig1Path},
-		{"bravo", "br", rig2Path},
-	} {
-		envFile := filepath.Join(envDir, tc.rig+".env")
-		data, err := os.ReadFile(envFile)
-		if err != nil {
-			t.Fatalf("env file for rig %q not created — script was not called with GC_RIG=%s: %v",
-				tc.rig, tc.rig, err)
-		}
-		env := string(data)
-
-		wantPrefix := "GC_BEADS_PREFIX=" + tc.prefix
-		if !strings.Contains(env, wantPrefix) {
-			t.Errorf("rig %q: want %s in env, got:\n%s", tc.rig, wantPrefix, env)
-		}
-
-		wantRigRoot := "GC_RIG_ROOT=" + tc.rigPath
-		if !strings.Contains(env, wantRigRoot) {
-			t.Errorf("rig %q: want %s in env, got:\n%s", tc.rig, wantRigRoot, env)
-		}
-
-		wantRig := "GC_RIG=" + tc.rig
-		if !strings.Contains(env, wantRig) {
-			t.Errorf("rig %q: want %s in env, got:\n%s", tc.rig, wantRig, env)
-		}
-
-		// Post-#790 contract: BEADS_DIR is intentionally empty for exec
-		// stores (store_target_exec.go). Scope is communicated via
-		// GC_RIG_ROOT / GC_STORE_ROOT instead. Assert we did NOT regress
-		// back to a per-rig BEADS_DIR projection.
-		if strings.Contains(env, "BEADS_DIR="+filepath.Join(tc.rigPath, ".beads")) {
-			t.Errorf("rig %q: BEADS_DIR is projecting a rig-specific path; "+
-				"exec contract (PR #790) requires BEADS_DIR to stay empty so scope "+
-				"is routed via GC_RIG_ROOT/GC_STORE_ROOT. env:\n%s", tc.rig, env)
-		}
-	}
-
-	// Cross-rig assertion: the two rigs must have received different prefixes.
-	// This is the exact regression from #391 — before PR #421, both stores
-	// got identical env, so the last rig's prefix silently won.
-	// Compare extracted GC_BEADS_PREFIX values (not raw env output, whose
-	// line order is non-deterministic due to Go map iteration in exec.Store).
-	extractPrefix := func(envFile string) string {
-		data, err := os.ReadFile(envFile)
-		if err != nil {
-			return ""
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "GC_BEADS_PREFIX=") {
-				return strings.TrimPrefix(line, "GC_BEADS_PREFIX=")
-			}
-		}
-		return ""
-	}
-	alphaPrefix := extractPrefix(filepath.Join(envDir, "alpha.env"))
-	bravoPrefix := extractPrefix(filepath.Join(envDir, "bravo.env"))
+	assertPerRigExecEnv(t, envDir, "alpha", "al", rig1Path)
+	assertPerRigExecEnv(t, envDir, "bravo", "br", rig2Path)
+	alphaPrefix := execStorePrefixFromEnvFile(filepath.Join(envDir, "alpha.env"))
+	bravoPrefix := execStorePrefixFromEnvFile(filepath.Join(envDir, "bravo.env"))
 	if alphaPrefix == bravoPrefix {
 		t.Errorf("regression: alpha and bravo exec stores received the same "+
 			"GC_BEADS_PREFIX=%q — store identity is not being propagated per rig",

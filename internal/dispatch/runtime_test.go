@@ -112,11 +112,10 @@ func TestProcessScopeCheckClosesScopeOnSuccess(t *testing.T) {
 	}
 }
 
-func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
-	t.Parallel()
-
-	store := newStrictCloseStore()
-	body := mustCreateWorkflowBead(t, store, beads.Bead{
+func setupScopeAbortBeads(t *testing.T) (store beads.Store, body, control, futureMember, futureControl, cleanup beads.Bead) {
+	t.Helper()
+	store = newStrictCloseStore()
+	body = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "body",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -137,7 +136,7 @@ func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
 			"gc.outcome":      "fail",
 		},
 	})
-	control := mustCreateWorkflowBead(t, store, beads.Bead{
+	control = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Finalize scope for preflight",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -148,7 +147,7 @@ func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
 		},
 	})
 	control = mustGetBead(t, store, control.ID)
-	futureControl := mustCreateWorkflowBead(t, store, beads.Bead{
+	futureControl = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Finalize scope for implement",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -158,7 +157,7 @@ func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
 			"gc.scope_role":   "control",
 		},
 	})
-	futureMember := mustCreateWorkflowBead(t, store, beads.Bead{
+	futureMember = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "implement",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -167,7 +166,7 @@ func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
 			"gc.scope_role":   "member",
 		},
 	})
-	cleanup := mustCreateWorkflowBead(t, store, beads.Bead{
+	cleanup = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "cleanup",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -177,12 +176,18 @@ func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
 			"gc.scope_role":   "teardown",
 		},
 	})
-
 	mustDepAdd(t, store, control.ID, failed.ID, "blocks")
 	mustDepAdd(t, store, body.ID, control.ID, "blocks")
 	mustDepAdd(t, store, cleanup.ID, body.ID, "blocks")
 	mustDepAdd(t, store, futureMember.ID, control.ID, "blocks")
 	mustDepAdd(t, store, futureControl.ID, futureMember.ID, "blocks")
+	return store, body, control, futureMember, futureControl, cleanup
+}
+
+func TestProcessScopeCheckAbortsScopeOnFailure(t *testing.T) {
+	t.Parallel()
+
+	store, body, control, futureMember, futureControl, cleanup := setupScopeAbortBeads(t)
 
 	result, err := ProcessControl(store, control, ProcessOptions{})
 	if err != nil {
@@ -1758,11 +1763,57 @@ needs = ["{target}.review"]
 	}
 }
 
-func TestProcessFanoutResumesExistingFragmentsWithoutDuplicates(t *testing.T) {
-	formulatest.EnableV2ForTest(t)
+func writeExpansionFormula(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name+".toml"), []byte(body), 0o644); err != nil {
+		t.Fatalf("write expansion formula: %v", err)
+	}
+}
 
-	dir := t.TempDir()
-	expansion := `
+func setupFanoutSurveyBeads(t *testing.T, outputJSON string, fanoutMeta map[string]string) (store beads.Store, workflow, source, fanout beads.Bead) {
+	t.Helper()
+	store = beads.NewMemStore()
+	workflow = mustCreateWorkflowBead(t, store, beads.Bead{
+		Title: "workflow",
+		Type:  "task",
+		Metadata: map[string]string{
+			"gc.kind":             "workflow",
+			"gc.formula_contract": "graph.v2",
+		},
+	})
+	source = mustCreateWorkflowBead(t, store, beads.Bead{
+		Title:  "survey",
+		Type:   "task",
+		Status: "closed",
+		Metadata: map[string]string{
+			"gc.root_bead_id": workflow.ID,
+			"gc.step_ref":     "demo.survey",
+			"gc.outcome":      "pass",
+			"gc.output_json":  outputJSON,
+		},
+	})
+	meta := map[string]string{
+		"gc.kind":         "fanout",
+		"gc.root_bead_id": workflow.ID,
+		"gc.control_for":  "demo.survey",
+		"gc.for_each":     "output.items",
+		"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
+	}
+	for key, value := range fanoutMeta {
+		meta[key] = value
+	}
+	fanout = mustCreateWorkflowBead(t, store, beads.Bead{
+		Title:    "Expand fanout for survey",
+		Type:     "task",
+		Metadata: meta,
+	})
+	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
+	return store, workflow, source, fanout
+}
+
+const fanoutSurveyItemsJSON = `{"items":[{"name":"claude"},{"name":"codex"}]}`
+
+const expansionReviewFormula = `
 formula = "expansion-review"
 type = "expansion"
 version = 2
@@ -1777,45 +1828,39 @@ id = "{target}.synth"
 title = "Synthesize {reviewer}"
 needs = ["{target}.review"]
 `
-	if err := os.WriteFile(filepath.Join(dir, "expansion-review.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
 
-	store := beads.NewMemStore()
-	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "workflow",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":             "workflow",
-			"gc.formula_contract": "graph.v2",
-		},
+const expansionSeqFormula = `
+formula = "expansion-seq"
+type = "expansion"
+version = 2
+contract = "graph.v2"
+
+[[template]]
+id = "{target}.review"
+title = "Review {reviewer}"
+`
+
+const expansionSeqConditionalFormula = `
+formula = "expansion-seq-conditional"
+type = "expansion"
+version = 2
+contract = "graph.v2"
+
+[[template]]
+id = "{target}.review"
+title = "Review {reviewer}"
+`
+
+func TestProcessFanoutResumesExistingFragmentsWithoutDuplicates(t *testing.T) {
+	formulatest.EnableV2ForTest(t)
+
+	dir := t.TempDir()
+	writeExpansionFormula(t, dir, "expansion-review", expansionReviewFormula)
+	store, workflow, source, fanout := setupFanoutSurveyBeads(t, fanoutSurveyItemsJSON, map[string]string{
+		"gc.bond":         "expansion-review",
+		"gc.fanout_mode":  "parallel",
+		"gc.fanout_state": "spawning",
 	})
-	source := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title:  "survey",
-		Type:   "task",
-		Status: "closed",
-		Metadata: map[string]string{
-			"gc.root_bead_id": workflow.ID,
-			"gc.step_ref":     "demo.survey",
-			"gc.outcome":      "pass",
-			"gc.output_json":  `{"items":[{"name":"claude"},{"name":"codex"}]}`,
-		},
-	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "Expand fanout for survey",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":         "fanout",
-			"gc.root_bead_id": workflow.ID,
-			"gc.control_for":  "demo.survey",
-			"gc.for_each":     "output.items",
-			"gc.bond":         "expansion-review",
-			"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
-			"gc.fanout_mode":  "parallel",
-			"gc.fanout_state": "spawning",
-		},
-	})
-	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 
 	for i, reviewer := range []string{"claude", "codex"} {
 		targetRef := "demo.survey.item." + strconv.Itoa(i+1)
@@ -1866,54 +1911,11 @@ func TestProcessFanoutSequentialChainsFragments(t *testing.T) {
 	formulatest.EnableV2ForTest(t)
 
 	dir := t.TempDir()
-	expansion := `
-formula = "expansion-seq"
-type = "expansion"
-version = 2
-contract = "graph.v2"
-
-[[template]]
-id = "{target}.review"
-title = "Review {reviewer}"
-`
-	if err := os.WriteFile(filepath.Join(dir, "expansion-seq.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
-
-	store := beads.NewMemStore()
-	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "workflow",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":             "workflow",
-			"gc.formula_contract": "graph.v2",
-		},
+	writeExpansionFormula(t, dir, "expansion-seq", expansionSeqFormula)
+	store, _, _, fanout := setupFanoutSurveyBeads(t, fanoutSurveyItemsJSON, map[string]string{
+		"gc.bond":        "expansion-seq",
+		"gc.fanout_mode": "sequential",
 	})
-	source := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title:  "survey",
-		Type:   "task",
-		Status: "closed",
-		Metadata: map[string]string{
-			"gc.root_bead_id": workflow.ID,
-			"gc.step_ref":     "demo.survey",
-			"gc.outcome":      "pass",
-			"gc.output_json":  `{"items":[{"name":"claude"},{"name":"codex"}]}`,
-		},
-	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "Expand fanout for survey",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":         "fanout",
-			"gc.root_bead_id": workflow.ID,
-			"gc.control_for":  "demo.survey",
-			"gc.for_each":     "output.items",
-			"gc.bond":         "expansion-seq",
-			"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
-			"gc.fanout_mode":  "sequential",
-		},
-	})
-	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 
 	result, err := ProcessControl(store, fanout, ProcessOptions{FormulaSearchPaths: []string{dir}})
 	if err != nil {
@@ -1970,55 +1972,12 @@ func TestProcessFanoutSequentialResumeRestoresExternalDeps(t *testing.T) {
 	formulatest.EnableV2ForTest(t)
 
 	dir := t.TempDir()
-	expansion := `
-formula = "expansion-seq"
-type = "expansion"
-version = 2
-contract = "graph.v2"
-
-[[template]]
-id = "{target}.review"
-title = "Review {reviewer}"
-`
-	if err := os.WriteFile(filepath.Join(dir, "expansion-seq.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
-
-	store := beads.NewMemStore()
-	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "workflow",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":             "workflow",
-			"gc.formula_contract": "graph.v2",
-		},
+	writeExpansionFormula(t, dir, "expansion-seq", expansionSeqFormula)
+	store, workflow, _, fanout := setupFanoutSurveyBeads(t, fanoutSurveyItemsJSON, map[string]string{
+		"gc.bond":         "expansion-seq",
+		"gc.fanout_mode":  "sequential",
+		"gc.fanout_state": "spawning",
 	})
-	source := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title:  "survey",
-		Type:   "task",
-		Status: "closed",
-		Metadata: map[string]string{
-			"gc.root_bead_id": workflow.ID,
-			"gc.step_ref":     "demo.survey",
-			"gc.outcome":      "pass",
-			"gc.output_json":  `{"items":[{"name":"claude"},{"name":"codex"}]}`,
-		},
-	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "Expand fanout for survey",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":         "fanout",
-			"gc.root_bead_id": workflow.ID,
-			"gc.control_for":  "demo.survey",
-			"gc.for_each":     "output.items",
-			"gc.bond":         "expansion-seq",
-			"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
-			"gc.fanout_mode":  "sequential",
-			"gc.fanout_state": "spawning",
-		},
-	})
-	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 
 	first := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Review claude",
@@ -2088,54 +2047,11 @@ func TestProcessFanoutSequentialChainSurvivesEmptyMiddleFragment(t *testing.T) {
 	formulatest.EnableV2ForTest(t)
 
 	dir := t.TempDir()
-	expansion := `
-formula = "expansion-seq-conditional"
-type = "expansion"
-version = 2
-contract = "graph.v2"
-
-[[template]]
-id = "{target}.review"
-title = "Review {reviewer}"
-`
-	if err := os.WriteFile(filepath.Join(dir, "expansion-seq-conditional.toml"), []byte(expansion), 0o644); err != nil {
-		t.Fatalf("write expansion formula: %v", err)
-	}
-
-	store := beads.NewMemStore()
-	workflow := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "workflow",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":             "workflow",
-			"gc.formula_contract": "graph.v2",
-		},
+	writeExpansionFormula(t, dir, "expansion-seq-conditional", expansionSeqConditionalFormula)
+	store, _, _, fanout := setupFanoutSurveyBeads(t, `{"items":[{"name":"claude"},{"name":"skip"},{"name":"gemini"}]}`, map[string]string{
+		"gc.bond":        "expansion-seq-conditional",
+		"gc.fanout_mode": "sequential",
 	})
-	source := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title:  "survey",
-		Type:   "task",
-		Status: "closed",
-		Metadata: map[string]string{
-			"gc.root_bead_id": workflow.ID,
-			"gc.step_ref":     "demo.survey",
-			"gc.outcome":      "pass",
-			"gc.output_json":  `{"items":[{"name":"claude"},{"name":"skip"},{"name":"gemini"}]}`,
-		},
-	})
-	fanout := mustCreateWorkflowBead(t, store, beads.Bead{
-		Title: "Expand fanout for survey",
-		Type:  "task",
-		Metadata: map[string]string{
-			"gc.kind":         "fanout",
-			"gc.root_bead_id": workflow.ID,
-			"gc.control_for":  "demo.survey",
-			"gc.for_each":     "output.items",
-			"gc.bond":         "expansion-seq-conditional",
-			"gc.bond_vars":    `{"reviewer":"{item.name}"}`,
-			"gc.fanout_mode":  "sequential",
-		},
-	})
-	mustDepAdd(t, store, fanout.ID, source.ID, "blocks")
 
 	result, err := ProcessControl(store, fanout, ProcessOptions{
 		FormulaSearchPaths: []string{dir},

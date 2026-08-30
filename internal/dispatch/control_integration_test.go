@@ -312,9 +312,7 @@ func TestRetryLifecycleEpochAdvancesPerAttempt(t *testing.T) {
 // TestBuildAttemptRecipeEnrichesNestedRetryChildren verifies that
 // buildAttemptRecipe propagates gc.kind, gc.source_step_spec,
 // gc.control_epoch, gc.max_attempts for nested retry children.
-func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
-	t.Parallel()
-
+func nestedRetryAttemptRecipe() *formula.Recipe {
 	step := &formula.Step{
 		ID:    "self-review",
 		Title: "Self Review",
@@ -335,7 +333,6 @@ func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
 			},
 		},
 	}
-
 	control := beads.Bead{
 		ID: "gc-1",
 		Metadata: map[string]string{
@@ -343,8 +340,11 @@ func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
 			"gc.step_ref": "mol-demo.self-review",
 		},
 	}
+	return buildAttemptRecipe(step, control, 2)
+}
 
-	recipe := buildAttemptRecipe(step, control, 2)
+func assertNestedRetryAttemptRecipe(t *testing.T, recipe *formula.Recipe) {
+	t.Helper()
 
 	// Should have 6 steps: scope root + 2 children + 1 spec bead + 2 scope-checks.
 	if len(recipe.Steps) != 6 {
@@ -417,6 +417,11 @@ func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
 	if frozenSpec.Retry == nil || frozenSpec.Retry.MaxAttempts != 3 {
 		t.Errorf("frozen spec retry = %+v, want MaxAttempts=3", frozenSpec.Retry)
 	}
+}
+
+func TestBuildAttemptRecipeEnrichesNestedRetryChildren(t *testing.T) {
+	t.Parallel()
+	assertNestedRetryAttemptRecipe(t, nestedRetryAttemptRecipe())
 }
 
 // TestBuildAttemptRecipeEnrichesNestedRalphChildren verifies that

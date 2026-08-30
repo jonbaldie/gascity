@@ -536,124 +536,100 @@ func TestRigAnywhere_ResolveContext(t *testing.T) {
 // 2. gc rig add --name
 // ===========================================================================
 
+func setupRigAddTestEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("GC_HOME", t.TempDir())
+	t.Setenv("GC_DOLT", "skip")
+	t.Setenv("GC_BEADS", "file")
+}
+
+func addNamedTempRig(t *testing.T, cityPath, dirName, nameOverride string) string {
+	t.Helper()
+	rigDir := filepath.Join(t.TempDir(), dirName)
+	if err := os.MkdirAll(rigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := doRigAdd(fsys.OSFS{}, rigAddRequest{
+		cityPath:     cityPath,
+		rigPath:      rigDir,
+		nameOverride: nameOverride,
+		stdout:       &stdout,
+		stderr:       &stderr,
+	})
+	if code != 0 {
+		t.Fatalf("doRigAdd = %d, stderr: %s", code, stderr.String())
+	}
+	return stdout.String()
+}
+
+func loadedCityRigName(t *testing.T, cityPath string) string {
+	t.Helper()
+	cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rigs) != 1 {
+		t.Fatalf("expected 1 rig, got %d", len(cfg.Rigs))
+	}
+	return cfg.Rigs[0].Name
+}
+
 func TestRigAnywhere_RigAddName(t *testing.T) {
-	t.Run("name_flag_overrides_basename", func(t *testing.T) {
-		t.Setenv("GC_HOME", t.TempDir())
-		t.Setenv("GC_DOLT", "skip")
-		t.Setenv("GC_BEADS", "file")
+	t.Run("name_flag_overrides_basename", testRigAddNameFlagOverridesBasename)
+	t.Run("no_name_flag_uses_basename", testRigAddNoNameUsesBasename)
+	t.Run("same_name_allowed_in_different_cities", testRigAddSameNameDifferentCities)
+}
 
-		cityPath := setupCity(t, "test-city")
-		rigDir := filepath.Join(t.TempDir(), "my-project")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+func testRigAddNameFlagOverridesBasename(t *testing.T) {
+	setupRigAddTestEnv(t)
+	cityPath := setupCity(t, "test-city")
+	output := addNamedTempRig(t, cityPath, "my-project", "custom-name")
+	if !strings.Contains(output, "Adding rig 'custom-name'") {
+		t.Errorf("output should use custom name: %s", output)
+	}
+	if got := loadedCityRigName(t, cityPath); got != "custom-name" {
+		t.Errorf("rig name = %q, want %q", got, "custom-name")
+	}
+}
 
-		var stdout, stderr bytes.Buffer
-		code := doRigAdd(fsys.OSFS{}, rigAddRequest{
-			cityPath:     cityPath,
-			rigPath:      rigDir,
-			nameOverride: "custom-name",
-			stdout:       &stdout,
-			stderr:       &stderr,
-		})
-		if code != 0 {
-			t.Fatalf("doRigAdd = %d, stderr: %s", code, stderr.String())
-		}
+func testRigAddNoNameUsesBasename(t *testing.T) {
+	setupRigAddTestEnv(t)
+	cityPath := setupCity(t, "test-city")
+	_ = addNamedTempRig(t, cityPath, "auto-named", "")
+	if got := loadedCityRigName(t, cityPath); got != "auto-named" {
+		t.Errorf("rig name = %q, want %q", got, "auto-named")
+	}
+}
 
-		output := stdout.String()
-		if !strings.Contains(output, "Adding rig 'custom-name'") {
-			t.Errorf("output should use custom name: %s", output)
-		}
-
-		// Verify city.toml has the custom name, not the basename.
-		cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cfg.Rigs) != 1 {
-			t.Fatalf("expected 1 rig, got %d", len(cfg.Rigs))
-		}
-		if cfg.Rigs[0].Name != "custom-name" {
-			t.Errorf("rig name = %q, want %q", cfg.Rigs[0].Name, "custom-name")
-		}
+func testRigAddSameNameDifferentCities(t *testing.T) {
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+	t.Setenv("GC_DOLT", "skip")
+	t.Setenv("GC_BEADS", "file")
+	_ = addNamedTempRig(t, setupCity(t, "city-one"), "rig1", "shared-name")
+	assertNoGlobalRigEntries(t, gcHome)
+	var stderr bytes.Buffer
+	city2 := setupCity(t, "city-two")
+	rigDir2 := filepath.Join(t.TempDir(), "rig2")
+	if err := os.MkdirAll(rigDir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	code := doRigAdd(fsys.OSFS{}, rigAddRequest{
+		cityPath:     city2,
+		rigPath:      rigDir2,
+		nameOverride: "shared-name",
+		stdout:       &stdout,
+		stderr:       &stderr,
 	})
-
-	t.Run("no_name_flag_uses_basename", func(t *testing.T) {
-		t.Setenv("GC_HOME", t.TempDir())
-		t.Setenv("GC_DOLT", "skip")
-		t.Setenv("GC_BEADS", "file")
-
-		cityPath := setupCity(t, "test-city")
-		rigDir := filepath.Join(t.TempDir(), "auto-named")
-		if err := os.MkdirAll(rigDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		var stdout, stderr bytes.Buffer
-		code := doRigAdd(fsys.OSFS{}, rigAddRequest{cityPath: cityPath, rigPath: rigDir, stdout: &stdout, stderr: &stderr})
-		if code != 0 {
-			t.Fatalf("doRigAdd = %d, stderr: %s", code, stderr.String())
-		}
-
-		cfg, err := config.Load(fsys.OSFS{}, filepath.Join(cityPath, "city.toml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cfg.Rigs) != 1 || cfg.Rigs[0].Name != "auto-named" {
-			t.Errorf("rig name = %q, want %q", cfg.Rigs[0].Name, "auto-named")
-		}
-	})
-
-	t.Run("same_name_allowed_in_different_cities", func(t *testing.T) {
-		gcHome := t.TempDir()
-		t.Setenv("GC_HOME", gcHome)
-		t.Setenv("GC_DOLT", "skip")
-		t.Setenv("GC_BEADS", "file")
-
-		city1 := setupCity(t, "city-one")
-		rigDir1 := filepath.Join(t.TempDir(), "rig1")
-		if err := os.MkdirAll(rigDir1, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		// First add succeeds.
-		var stdout1, stderr1 bytes.Buffer
-		code := doRigAdd(fsys.OSFS{}, rigAddRequest{
-			cityPath:     city1,
-			rigPath:      rigDir1,
-			nameOverride: "shared-name",
-			stdout:       &stdout1,
-			stderr:       &stderr1,
-		})
-		if code != 0 {
-			t.Fatalf("first doRigAdd = %d, stderr: %s", code, stderr1.String())
-		}
-
-		assertNoGlobalRigEntries(t, gcHome)
-
-		// Rig names are city-local in Phase A, so a second city can use the
-		// same name without creating a machine-global rig conflict.
-		city2 := setupCity(t, "city-two")
-		rigDir2 := filepath.Join(t.TempDir(), "rig2")
-		if err := os.MkdirAll(rigDir2, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		var stdout2, stderr2 bytes.Buffer
-		code = doRigAdd(fsys.OSFS{}, rigAddRequest{
-			cityPath:     city2,
-			rigPath:      rigDir2,
-			nameOverride: "shared-name",
-			stdout:       &stdout2,
-			stderr:       &stderr2,
-		})
-		if code != 0 {
-			t.Fatalf("second doRigAdd = %d, stderr: %s", code, stderr2.String())
-		}
-		if strings.Contains(stderr2.String(), "global registry") {
-			t.Fatalf("doRigAdd should not warn about machine-wide rig registration: %s", stderr2.String())
-		}
-		assertNoGlobalRigEntries(t, gcHome)
-	})
+	if code != 0 {
+		t.Fatalf("second doRigAdd = %d, stderr: %s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "global registry") {
+		t.Fatalf("doRigAdd should not warn about machine-wide rig registration: %s", stderr.String())
+	}
+	assertNoGlobalRigEntries(t, gcHome)
 }
 
 // ===========================================================================
