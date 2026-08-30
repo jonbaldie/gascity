@@ -2119,58 +2119,18 @@ title = "Do work"
 	}
 }
 
-func TestDoSlingBatchPreflightEmitsPerChildConflictErrors(t *testing.T) {
-	// Regression: iter-3's batch preflight fix collapsed N conflicting
-	// children into a single ConflictError keyed to the first child,
-	// which misattributed every other child's blocking workflow IDs.
-	// The cleanup hint then only addressed the first child; users
-	// running it saw unrelated workflow IDs and failed to clean up the
-	// rest of the batch. The preflight now emits one ConflictError per
-	// conflicted child via errors.Join so each child's blocking IDs
-	// stay correctly attributed.
-	formulaDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(formulaDir, "graph-work.formula.toml"), []byte(`
-formula = "graph-work"
-version = 2
-contract = "graph.v2"
-
-[[steps]]
-id = "step"
-title = "Do work"
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := func() *config.City {
-		cfg := &config.City{}
-		cfg.Workspace = config.Workspace{Name: "test"}
-		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
-		cfg.FormulaLayers = config.FormulaLayers{
-			City: []string{formulaDir},
-		}
-		return cfg
-	}()
-	formulatest.EnableV2ForTest(t)
-	config.InjectImplicitAgents(cfg)
-	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
-	store := deps.Store
-
-	convoy, err := store.Create(beads.Bead{Title: "convoy", Type: "convoy"})
+func setupBatchPreflightConflictChildren(t *testing.T, store beads.Store, convoyID string) (child1, child2, root1, root2 beads.Bead) {
+	t.Helper()
+	var err error
+	child1, err = store.Create(beads.Bead{Title: "work-1", Type: "task", ParentID: convoyID, Status: "open"})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Two children, each with their own live workflow attachment.
-	child1, err := store.Create(beads.Bead{Title: "work-1", Type: "task", ParentID: convoy.ID, Status: "open"})
+	child2, err = store.Create(beads.Bead{Title: "work-2", Type: "task", ParentID: convoyID, Status: "open"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child2, err := store.Create(beads.Bead{Title: "work-2", Type: "task", ParentID: convoy.ID, Status: "open"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	root1, err := store.Create(beads.Bead{
+	root1, err = store.Create(beads.Bead{
 		Title:  "workflow-1",
 		Type:   "task",
 		Status: "in_progress",
@@ -2182,7 +2142,7 @@ title = "Do work"
 	if err != nil {
 		t.Fatal(err)
 	}
-	root2, err := store.Create(beads.Bead{
+	root2, err = store.Create(beads.Bead{
 		Title:  "workflow-2",
 		Type:   "task",
 		Status: "in_progress",
@@ -2200,6 +2160,53 @@ title = "Do work"
 	if err := store.SetMetadata(child2.ID, "workflow_id", root2.ID); err != nil {
 		t.Fatal(err)
 	}
+	return child1, child2, root1, root2
+}
+
+func collectConflictErrors(err error) []*sourceworkflow.ConflictError {
+	var collected []*sourceworkflow.ConflictError
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if c, ok := e.(*sourceworkflow.ConflictError); ok { //nolint:errorlint
+			collected = append(collected, c)
+		}
+		type mu interface{ Unwrap() []error }
+		if m, ok := e.(mu); ok { //nolint:errorlint
+			for _, child := range m.Unwrap() {
+				walk(child)
+			}
+			return
+		}
+		if inner := errors.Unwrap(e); inner != nil {
+			walk(inner)
+		}
+	}
+	walk(err)
+	return collected
+}
+
+func TestDoSlingBatchPreflightEmitsPerChildConflictErrors(t *testing.T) {
+	formulaDir := t.TempDir()
+	writeGraphWorkFormula(t, formulaDir)
+	cfg := &config.City{}
+	cfg.Workspace = config.Workspace{Name: "test"}
+	cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+	cfg.FormulaLayers = config.FormulaLayers{
+		City: []string{formulaDir},
+	}
+	formulatest.EnableV2ForTest(t)
+	config.InjectImplicitAgents(cfg)
+	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
+	store := deps.Store
+
+	convoy, err := store.Create(beads.Bead{Title: "convoy", Type: "convoy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child1, child2, root1, root2 := setupBatchPreflightConflictChildren(t, store, convoy.ID)
 
 	_, err = DoSlingBatch(SlingOpts{
 		Target:        config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)},
@@ -2210,35 +2217,7 @@ title = "Do work"
 		t.Fatal("DoSlingBatch error = nil, want preflight rejection")
 	}
 
-	// Walk the error tree and collect every typed ConflictError. Both
-	// children should appear with their own root IDs — the critical
-	// invariant is that root2.ID is NOT attributed to child1.ID.
-	var collected []*sourceworkflow.ConflictError
-	{
-		var walk func(error)
-		walk = func(e error) {
-			if e == nil {
-				return
-			}
-			// Test walker intentionally uses direct type assertion to
-			// collect every ConflictError in the tree (errors.As collapses
-			// to the first match). See collectConflictErrors in cmd/gc.
-			if c, ok := e.(*sourceworkflow.ConflictError); ok { //nolint:errorlint
-				collected = append(collected, c)
-			}
-			type mu interface{ Unwrap() []error }
-			if m, ok := e.(mu); ok { //nolint:errorlint
-				for _, child := range m.Unwrap() {
-					walk(child)
-				}
-				return
-			}
-			if inner := errors.Unwrap(e); inner != nil {
-				walk(inner)
-			}
-		}
-		walk(err)
-	}
+	collected := collectConflictErrors(err)
 
 	if len(collected) != 2 {
 		t.Fatalf("ConflictError count = %d, want 2 (one per conflicted child)", len(collected))

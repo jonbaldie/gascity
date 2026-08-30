@@ -21,21 +21,15 @@ const (
 	importFile = "testenv_import_test.go"
 )
 
-// TestRequiresDedicatedTestenvImportFile walks every test directory in the repo
-// and fails unless it contains an untagged testenv_import_test.go file with the
-// canonical blank import of internal/testenv. Parking the blank import in an
-// arbitrary existing test file is brittle: build-tagged files can satisfy a
-// directory-level lint while still being excluded from the default test binary.
-func TestRequiresDedicatedTestenvImportFile(t *testing.T) {
-	root := repoRoot(t)
-	type dirInfo struct {
-		packages      map[string]bool
-		hasRealTests  bool
-		canonicalFile string
-	}
-	dirInfos := map[string]*dirInfo{}
-	var strayImports []string
+type testenvImportDirInfo struct {
+	packages      map[string]bool
+	hasRealTests  bool
+	canonicalFile string
+}
 
+func collectTestenvImportDirs(root string) (map[string]*testenvImportDirInfo, []string, error) {
+	dirInfos := map[string]*testenvImportDirInfo{}
+	var strayImports []string
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -49,14 +43,13 @@ func TestRequiresDedicatedTestenvImportFile(t *testing.T) {
 		if !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		// Skip the testenv package itself — it cannot import itself.
 		rel, _ := filepath.Rel(root, filepath.Dir(path))
 		if rel == "internal/testenv" {
 			return nil
 		}
 		info := dirInfos[rel]
 		if info == nil {
-			info = &dirInfo{packages: map[string]bool{}}
+			info = &testenvImportDirInfo{packages: map[string]bool{}}
 			dirInfos[rel] = info
 		}
 		if filepath.Base(path) == importFile {
@@ -78,13 +71,10 @@ func TestRequiresDedicatedTestenvImportFile(t *testing.T) {
 		}
 		return nil
 	})
-	if walkErr != nil {
-		t.Fatalf("walk: %v", walkErr)
-	}
+	return dirInfos, strayImports, walkErr
+}
 
-	var missing []string
-	var malformed []string
-	var orphaned []string
+func classifyTestenvImportDirs(root string, dirInfos map[string]*testenvImportDirInfo) (missing, malformed, orphaned []string) {
 	for dir, info := range dirInfos {
 		if !info.hasRealTests {
 			if info.canonicalFile != "" {
@@ -106,56 +96,69 @@ func TestRequiresDedicatedTestenvImportFile(t *testing.T) {
 	sort.Strings(missing)
 	sort.Strings(malformed)
 	sort.Strings(orphaned)
-	sort.Strings(strayImports)
+	return missing, malformed, orphaned
+}
 
-	if len(missing) > 0 || len(malformed) > 0 || len(orphaned) > 0 || len(strayImports) > 0 {
-		var b strings.Builder
-		if len(missing) > 0 {
-			b.WriteString("test directories missing ")
-			b.WriteString(importFile)
-			b.WriteString(" (")
-			b.WriteString(strconv.Itoa(len(missing)))
-			b.WriteString("):\n  ")
-			b.WriteString(strings.Join(missing, "\n  "))
-			b.WriteString("\n\n")
-		}
-		if len(malformed) > 0 {
-			b.WriteString("malformed ")
-			b.WriteString(importFile)
-			b.WriteString(" files (")
-			b.WriteString(strconv.Itoa(len(malformed)))
-			b.WriteString("):\n  ")
-			b.WriteString(strings.Join(malformed, "\n  "))
-			b.WriteString("\n\n")
-		}
-		if len(orphaned) > 0 {
-			b.WriteString("orphaned ")
-			b.WriteString(importFile)
-			b.WriteString(" files without other tests (")
-			b.WriteString(strconv.Itoa(len(orphaned)))
-			b.WriteString("):\n  ")
-			b.WriteString(strings.Join(orphaned, "\n  "))
-			b.WriteString("\n\n")
-		}
-		if len(strayImports) > 0 {
-			b.WriteString("non-canonical test files importing internal/testenv (")
-			b.WriteString(strconv.Itoa(len(strayImports)))
-			b.WriteString("):\n  ")
-			b.WriteString(strings.Join(strayImports, "\n  "))
-			b.WriteString("\n\n")
-		}
-		b.WriteString("Every real test directory must contain an untagged ")
+func formatTestenvImportProblems(missing, malformed, orphaned, strayImports []string) string {
+	var b strings.Builder
+	if len(missing) > 0 {
+		b.WriteString("test directories missing ")
 		b.WriteString(importFile)
-		b.WriteString(" file with:\n\n")
-		b.WriteString("    import _ ")
-		b.WriteString("\"")
-		b.WriteString(importPath)
-		b.WriteString("\"\n\n")
-		b.WriteString("This guarantees GC_* env vars are scrubbed before tests run,\n")
-		b.WriteString("so a leak from an agent session cannot corrupt a live city.\n")
-		b.WriteString("Run `go run scripts/add-testenv-import.go` to generate the canonical files,\n")
-		b.WriteString("scrub legacy imports, and remove stale stubs.")
-		t.Fatal(b.String())
+		b.WriteString(" (")
+		b.WriteString(strconv.Itoa(len(missing)))
+		b.WriteString("):\n  ")
+		b.WriteString(strings.Join(missing, "\n  "))
+		b.WriteString("\n\n")
+	}
+	if len(malformed) > 0 {
+		b.WriteString("malformed ")
+		b.WriteString(importFile)
+		b.WriteString(" files (")
+		b.WriteString(strconv.Itoa(len(malformed)))
+		b.WriteString("):\n  ")
+		b.WriteString(strings.Join(malformed, "\n  "))
+		b.WriteString("\n\n")
+	}
+	if len(orphaned) > 0 {
+		b.WriteString("orphaned ")
+		b.WriteString(importFile)
+		b.WriteString(" files without other tests (")
+		b.WriteString(strconv.Itoa(len(orphaned)))
+		b.WriteString("):\n  ")
+		b.WriteString(strings.Join(orphaned, "\n  "))
+		b.WriteString("\n\n")
+	}
+	if len(strayImports) > 0 {
+		b.WriteString("non-canonical test files importing internal/testenv (")
+		b.WriteString(strconv.Itoa(len(strayImports)))
+		b.WriteString("):\n  ")
+		b.WriteString(strings.Join(strayImports, "\n  "))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Every real test directory must contain an untagged ")
+	b.WriteString(importFile)
+	b.WriteString(" file with:\n\n")
+	b.WriteString("    import _ ")
+	b.WriteString("\"")
+	b.WriteString(importPath)
+	b.WriteString("\"\n\n")
+	b.WriteString("This guarantees GC_* env vars are scrubbed before tests run,\n")
+	b.WriteString("so a leak from an agent session cannot corrupt a live city.\n")
+	b.WriteString("Run `go run scripts/add-testenv-import.go` to generate the canonical files,\n")
+	b.WriteString("scrub legacy imports, and remove stale stubs.")
+	return b.String()
+}
+
+func TestRequiresDedicatedTestenvImportFile(t *testing.T) {
+	root := repoRoot(t)
+	dirInfos, strayImports, walkErr := collectTestenvImportDirs(root)
+	if walkErr != nil {
+		t.Fatalf("walk: %v", walkErr)
+	}
+	missing, malformed, orphaned := classifyTestenvImportDirs(root, dirInfos)
+	sort.Strings(strayImports)
+	if len(missing) > 0 || len(malformed) > 0 || len(orphaned) > 0 || len(strayImports) > 0 {
+		t.Fatal(formatTestenvImportProblems(missing, malformed, orphaned, strayImports))
 	}
 }
 

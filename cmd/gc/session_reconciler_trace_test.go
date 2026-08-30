@@ -88,41 +88,9 @@ func TestTraceArmStorePersistence(t *testing.T) {
 	}
 }
 
-func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
-	cityDir := t.TempDir()
-	store, err := newSessionReconcilerTraceStore(cityDir, io.Discard)
-	if err != nil {
-		t.Fatalf("new store: %v", err)
-	}
-
-	decision := SessionReconcilerTraceRecord{
-		traceRecordIdentity: traceRecordIdentity{
-			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-			TraceID:            "cycle-a",
-			TickID:             "trace-1",
-			RecordType:         TraceRecordDecision,
-			SiteCode:           TraceSiteReconcilerWakeDecision,
-			TraceMode:          TraceModeDetail,
-			TraceSource:        TraceSourceManual,
-			Ts:                 time.Now().UTC(),
-		},
-		traceRecordSessionContext: traceRecordSessionContext{
-			Template:    "repo/polecat",
-			SessionName: "polecat-1",
-		},
-	}
-	op := decision
-	op.RecordType = TraceRecordOperation
-	op.Seq = 0
-	if err := store.AppendBatch([]SessionReconcilerTraceRecord{decision, op}, TraceDurabilityDurable); err != nil {
-		t.Fatalf("append batch: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
+func listTraceJSONLSegments(t *testing.T, root string) []string {
+	t.Helper()
 	var segments []string
-	root := filepath.Join(cityDir, ".gc", "runtime", sessionReconcilerTraceRootDir)
 	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -134,30 +102,31 @@ func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("walk segments: %v", err)
 	}
-	if len(segments) != 1 {
-		t.Fatalf("segments = %d, want 1", len(segments))
-	}
-	tail := SessionReconcilerTraceRecord{
-		traceRecordIdentity: traceRecordIdentity{
-			TraceSchemaVersion: sessionReconcilerTraceSchemaVersion,
-			TraceID:            "cycle-b",
-			TickID:             "trace-2",
-			RecordType:         TraceRecordDecision,
-			SiteCode:           TraceSiteReconcilerWakeDecision,
-			TraceMode:          TraceModeDetail,
-			TraceSource:        TraceSourceManual,
-			Ts:                 time.Now().UTC().Add(time.Second),
-		},
-		traceRecordSessionContext: traceRecordSessionContext{
-			Template:    "repo/polecat",
-			SessionName: "polecat-2",
-		},
-	}
-	tailData, err := json.Marshal(tail)
+	return segments
+}
+
+func newTraceDecisionRecord(traceID, tickID, sessionName string, ts time.Time) SessionReconcilerTraceRecord {
+	rec := SessionReconcilerTraceRecord{}
+	rec.TraceSchemaVersion = sessionReconcilerTraceSchemaVersion
+	rec.TraceID = traceID
+	rec.TickID = tickID
+	rec.RecordType = TraceRecordDecision
+	rec.SiteCode = TraceSiteReconcilerWakeDecision
+	rec.TraceMode = TraceModeDetail
+	rec.TraceSource = TraceSourceManual
+	rec.Ts = ts
+	rec.Template = "repo/polecat"
+	rec.SessionName = sessionName
+	return rec
+}
+
+func appendTraceTailRecord(t *testing.T, path string, rec SessionReconcilerTraceRecord) {
+	t.Helper()
+	tailData, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatalf("marshal tail: %v", err)
 	}
-	f, err := os.OpenFile(segments[0], os.O_APPEND|os.O_WRONLY, sessionReconcilerTraceOwnerFilePerm)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, sessionReconcilerTraceOwnerFilePerm)
 	if err != nil {
 		t.Fatalf("open segment: %v", err)
 	}
@@ -168,6 +137,32 @@ func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatalf("close segment: %v", err)
 	}
+}
+
+func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
+	cityDir := t.TempDir()
+	store, err := newSessionReconcilerTraceStore(cityDir, io.Discard)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+
+	decision := newTraceDecisionRecord("cycle-a", "trace-1", "polecat-1", time.Now().UTC())
+	op := decision
+	op.RecordType = TraceRecordOperation
+	op.Seq = 0
+	if err := store.AppendBatch([]SessionReconcilerTraceRecord{decision, op}, TraceDurabilityDurable); err != nil {
+		t.Fatalf("append batch: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	root := filepath.Join(cityDir, ".gc", "runtime", sessionReconcilerTraceRootDir)
+	segments := listTraceJSONLSegments(t, root)
+	if len(segments) != 1 {
+		t.Fatalf("segments = %d, want 1", len(segments))
+	}
+	appendTraceTailRecord(t, segments[0], newTraceDecisionRecord("cycle-b", "trace-2", "polecat-2", time.Now().UTC().Add(time.Second)))
 
 	reopened, err := newSessionReconcilerTraceStore(cityDir, io.Discard)
 	if err != nil {
@@ -212,18 +207,7 @@ func TestTraceReaderFiltersAndRecoveryIgnoresTail(t *testing.T) {
 		t.Fatalf("append after reopen: %v", err)
 	}
 
-	segments = segments[:0]
-	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d != nil && !d.IsDir() && filepath.Ext(path) == ".jsonl" {
-			segments = append(segments, path)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("walk segments after reopen append: %v", err)
-	}
+	segments = listTraceJSONLSegments(t, root)
 	if len(segments) != 2 {
 		t.Fatalf("segments after reopen append = %d, want 2", len(segments))
 	}

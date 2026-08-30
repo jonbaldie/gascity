@@ -5,115 +5,116 @@ import (
 	"time"
 )
 
+var parseGateConfigCases = []struct {
+	name    string
+	meta    map[string]string
+	wantCfg GateConfig
+	wantErr bool
+}{
+	{
+		name: "manual mode",
+		meta: map[string]string{
+			FieldGateMode: GateModeManual,
+		},
+		wantCfg: GateConfig{
+			Mode:          GateModeManual,
+			Timeout:       DefaultGateTimeout,
+			TimeoutAction: TimeoutActionIterate,
+		},
+	},
+	{
+		name: "condition mode with all fields",
+		meta: map[string]string{
+			FieldGateMode:          GateModeCondition,
+			FieldGateCondition:     "/path/to/check.sh",
+			FieldGateTimeout:       "30s",
+			FieldGateTimeoutAction: TimeoutActionRetry,
+		},
+		wantCfg: GateConfig{
+			Mode:          GateModeCondition,
+			Condition:     "/path/to/check.sh",
+			Timeout:       30 * time.Second,
+			TimeoutAction: TimeoutActionRetry,
+		},
+	},
+	{
+		name: "hybrid mode",
+		meta: map[string]string{
+			FieldGateMode:      GateModeHybrid,
+			FieldGateCondition: "/path/to/gate.sh",
+		},
+		wantCfg: GateConfig{
+			Mode:          GateModeHybrid,
+			Condition:     "/path/to/gate.sh",
+			Timeout:       DefaultGateTimeout,
+			TimeoutAction: TimeoutActionIterate,
+		},
+	},
+	{
+		name: "defaults when mode is empty",
+		meta: map[string]string{},
+		wantCfg: GateConfig{
+			Mode:          GateModeManual,
+			Timeout:       DefaultGateTimeout,
+			TimeoutAction: TimeoutActionIterate,
+		},
+	},
+	{
+		name: "defaults from nil map",
+		meta: nil,
+		wantCfg: GateConfig{
+			Mode:          GateModeManual,
+			Timeout:       DefaultGateTimeout,
+			TimeoutAction: TimeoutActionIterate,
+		},
+	},
+	{
+		name: "invalid mode",
+		meta: map[string]string{
+			FieldGateMode: "auto",
+		},
+		wantErr: true,
+	},
+	{
+		name: "invalid timeout",
+		meta: map[string]string{
+			FieldGateMode:    GateModeCondition,
+			FieldGateTimeout: "not-a-duration",
+		},
+		wantErr: true,
+	},
+	{
+		name: "negative timeout",
+		meta: map[string]string{
+			FieldGateMode:    GateModeCondition,
+			FieldGateTimeout: "-5s",
+		},
+		wantErr: true,
+	},
+	{
+		name: "invalid timeout action",
+		meta: map[string]string{
+			FieldGateMode:          GateModeCondition,
+			FieldGateTimeoutAction: "explode",
+		},
+		wantErr: true,
+	},
+	{
+		name: "all timeout actions are valid",
+		meta: map[string]string{
+			FieldGateMode:          GateModeCondition,
+			FieldGateTimeoutAction: TimeoutActionTerminate,
+		},
+		wantCfg: GateConfig{
+			Mode:          GateModeCondition,
+			Timeout:       DefaultGateTimeout,
+			TimeoutAction: TimeoutActionTerminate,
+		},
+	},
+}
+
 func TestParseGateConfig(t *testing.T) {
-	tests := []struct {
-		name    string
-		meta    map[string]string
-		wantCfg GateConfig
-		wantErr bool
-	}{
-		{
-			name: "manual mode",
-			meta: map[string]string{
-				FieldGateMode: GateModeManual,
-			},
-			wantCfg: GateConfig{
-				Mode:          GateModeManual,
-				Timeout:       DefaultGateTimeout,
-				TimeoutAction: TimeoutActionIterate,
-			},
-		},
-		{
-			name: "condition mode with all fields",
-			meta: map[string]string{
-				FieldGateMode:          GateModeCondition,
-				FieldGateCondition:     "/path/to/check.sh",
-				FieldGateTimeout:       "30s",
-				FieldGateTimeoutAction: TimeoutActionRetry,
-			},
-			wantCfg: GateConfig{
-				Mode:          GateModeCondition,
-				Condition:     "/path/to/check.sh",
-				Timeout:       30 * time.Second,
-				TimeoutAction: TimeoutActionRetry,
-			},
-		},
-		{
-			name: "hybrid mode",
-			meta: map[string]string{
-				FieldGateMode:      GateModeHybrid,
-				FieldGateCondition: "/path/to/gate.sh",
-			},
-			wantCfg: GateConfig{
-				Mode:          GateModeHybrid,
-				Condition:     "/path/to/gate.sh",
-				Timeout:       DefaultGateTimeout,
-				TimeoutAction: TimeoutActionIterate,
-			},
-		},
-		{
-			name: "defaults when mode is empty",
-			meta: map[string]string{},
-			wantCfg: GateConfig{
-				Mode:          GateModeManual,
-				Timeout:       DefaultGateTimeout,
-				TimeoutAction: TimeoutActionIterate,
-			},
-		},
-		{
-			name: "defaults from nil map",
-			meta: nil,
-			wantCfg: GateConfig{
-				Mode:          GateModeManual,
-				Timeout:       DefaultGateTimeout,
-				TimeoutAction: TimeoutActionIterate,
-			},
-		},
-		{
-			name: "invalid mode",
-			meta: map[string]string{
-				FieldGateMode: "auto",
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid timeout",
-			meta: map[string]string{
-				FieldGateMode:    GateModeCondition,
-				FieldGateTimeout: "not-a-duration",
-			},
-			wantErr: true,
-		},
-		{
-			name: "negative timeout",
-			meta: map[string]string{
-				FieldGateMode:    GateModeCondition,
-				FieldGateTimeout: "-5s",
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid timeout action",
-			meta: map[string]string{
-				FieldGateMode:          GateModeCondition,
-				FieldGateTimeoutAction: "explode",
-			},
-			wantErr: true,
-		},
-		{
-			name: "all timeout actions are valid",
-			meta: map[string]string{
-				FieldGateMode:          GateModeCondition,
-				FieldGateTimeoutAction: TimeoutActionTerminate,
-			},
-			wantCfg: GateConfig{
-				Mode:          GateModeCondition,
-				Timeout:       DefaultGateTimeout,
-				TimeoutAction: TimeoutActionTerminate,
-			},
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range parseGateConfigCases {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := ParseGateConfig(tt.meta)
 			if tt.wantErr {

@@ -711,8 +711,8 @@ func mustBuildPodEnv(t *testing.T, cfgEnv map[string]string, podWorkDir, managed
 	return env
 }
 
-func TestBuildPodEnvRemapsVars(t *testing.T) {
-	cfgEnv := map[string]string{
+func remapPodEnvFixture() map[string]string {
+	return map[string]string{
 		"GC_AGENT":               "mayor",
 		"GC_CITY":                "/host/city",
 		"GC_CITY_PATH":           "/host/city",
@@ -741,13 +741,19 @@ func TestBuildPodEnvRemapsVars(t *testing.T) {
 		"GC_MCP_MAIL_URL":        "http://localhost:8765",
 		"CUSTOM_VAR":             "preserved",
 	}
+}
 
-	env := mustBuildPodEnv(t, cfgEnv, "/workspace/rig", podManagedDoltHost, podManagedDoltPort)
-
+func TestBuildPodEnvRemapsVars(t *testing.T) {
+	env := mustBuildPodEnv(t, remapPodEnvFixture(), "/workspace/rig", podManagedDoltHost, podManagedDoltPort)
 	envMap := map[string]string{}
 	for _, e := range env {
 		envMap[e.Name] = e.Value
 	}
+	assertRemappedPodEnv(t, envMap)
+}
+
+func assertRemappedPodEnv(t *testing.T, envMap map[string]string) {
+	t.Helper()
 
 	// GC_CITY should be remapped to /workspace.
 	if envMap["GC_CITY"] != "/workspace" {
