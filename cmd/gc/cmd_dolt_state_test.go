@@ -2330,10 +2330,12 @@ func TestDoltStateStopManagedCmdDoesNotKillImposterPortHolder(t *testing.T) {
 	}
 }
 
-func TestDoltStateRecoverManagedCmdReportsReadOnlyAndRestarts(t *testing.T) {
+func setupRecoverManagedDoltCity(t *testing.T) (cityPath string, layout managedDoltRuntimeLayout, port int, original *exec.Cmd) {
+	t.Helper()
 	skipSlowCmdGCTest(t, "spawns managed dolt recovery processes; run make test-cmd-gc-process for full coverage")
-	cityPath := t.TempDir()
-	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	cityPath = t.TempDir()
+	var err error
+	layout, err = resolveManagedDoltRuntimeLayout(cityPath)
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
@@ -2343,13 +2345,12 @@ func TestDoltStateRecoverManagedCmdReportsReadOnlyAndRestarts(t *testing.T) {
 	if err := os.MkdirAll(layout.DataDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
-
-	port := reserveRandomTCPPort(t)
-	original := startTCPListenerProcessInDir(t, port, layout.DataDir)
-	defer func() {
+	port = reserveRandomTCPPort(t)
+	original = startTCPListenerProcessInDir(t, port, layout.DataDir)
+	t.Cleanup(func() {
 		_ = original.Process.Kill()
 		_ = original.Wait()
-	}()
+	})
 	if err := os.WriteFile(layout.PIDFile, []byte(strconv.Itoa(original.Process.Pid)+"\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(pid): %v", err)
 	}
@@ -2362,18 +2363,11 @@ func TestDoltStateRecoverManagedCmdReportsReadOnlyAndRestarts(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("writeDoltRuntimeStateFile: %v", err)
 	}
+	return cityPath, layout, port, original
+}
 
-	binDir := t.TempDir()
-	invocationFile := filepath.Join(t.TempDir(), "dolt-invocation.txt")
-	readOnlyOnce := filepath.Join(t.TempDir(), "read-only-once")
-	if err := os.WriteFile(readOnlyOnce, []byte("1\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile(read-only-once): %v", err)
-	}
-	writeFakeDoltSQLBinary(t, binDir, invocationFile, `#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$INVOCATION_FILE"
-case "$*" in
-  "sql-server --config "*)
+func recoverManagedSQLServerCase() string {
+	return `"sql-server --config "*)
     config_file=${*#sql-server --config }
     port=$(awk '/port:/ {print $2; exit}' "$config_file")
     data_dir=$(awk '/data_dir:/ {print $2; exit}' "$config_file" | tr -d '"')
@@ -2400,6 +2394,16 @@ while True:
     time.sleep(1)
 INNERPY
     ;;
+`
+}
+
+func writeReadOnlyOnceRecoverDolt(t *testing.T, binDir, invocationFile string) {
+	t.Helper()
+	writeFakeDoltSQLBinary(t, binDir, invocationFile, `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$INVOCATION_FILE"
+case "$*" in
+  `+recoverManagedSQLServerCase()+`
   *"SELECT COUNT(*) AS cnt FROM information_schema.PROCESSLIST"*)
     printf 'cnt\n1\n'
     ;;
@@ -2420,21 +2424,61 @@ INNERPY
     ;;
 esac
 `)
+}
+
+func writeFailingHealthRecoverDolt(t *testing.T, binDir, invocationFile string) {
+	t.Helper()
+	writeFakeDoltSQLBinary(t, binDir, invocationFile, `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$INVOCATION_FILE"
+case "$*" in
+  `+recoverManagedSQLServerCase()+`
+  *"SELECT COUNT(*) AS cnt FROM information_schema.PROCESSLIST"*)
+    printf 'cnt\n1\n'
+    ;;
+  *"SELECT active_branch()"*)
+    count=0
+    if [ -f "$ACTIVE_BRANCH_COUNT" ]; then
+      count=$(cat "$ACTIVE_BRANCH_COUNT")
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$ACTIVE_BRANCH_COUNT"
+    if [ "$count" -le 4 ]; then
+      exit 0
+    fi
+    echo "final health probe failed" >&2
+    exit 1
+    ;;
+  *"CREATE DATABASE IF NOT EXISTS __gc_probe;"*)
+    exit 0
+    ;;
+  *)
+    echo "unexpected command: $*" >&2
+    exit 2
+    ;;
+esac
+`)
+}
+
+func armRecoverManagedDoltPATH(t *testing.T, layout managedDoltRuntimeLayout, binDir, invocationFile string) {
+	t.Helper()
 	t.Setenv("INVOCATION_FILE", invocationFile)
-	t.Setenv("READ_ONLY_ONCE", readOnlyOnce)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() {
 		if state, err := readDoltRuntimeStateFile(layout.StateFile); err == nil && state.PID > 0 {
 			_ = terminateManagedDoltPID(state.PID)
 		}
 	})
+}
 
+func runRecoverManagedCmd(cityPath string, port int) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"dolt-state", "recover-managed", "--city", cityPath, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--user", "root", "--timeout-ms", "5000"}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("run() = %d, stdout = %s stderr = %s", code, stdout.String(), stderr.String())
-	}
-	got := parseDoltStateOutput(t, stdout.String())
+	return code, stdout.String(), stderr.String()
+}
+
+func assertRecoverManagedRestarted(t *testing.T, cityPath string, layout managedDoltRuntimeLayout, originalPID int, got map[string]string) {
+	t.Helper()
 	if got["diagnosed_read_only"] != "true" {
 		t.Fatalf("diagnosed_read_only = %q, want true", got["diagnosed_read_only"])
 	}
@@ -2461,7 +2505,7 @@ esac
 	if !published.Running {
 		t.Fatalf("published.Running = false, want true")
 	}
-	if state.PID == 0 || state.PID == original.Process.Pid {
+	if state.PID == 0 || state.PID == originalPID {
 		t.Fatalf("state.PID = %d, want a new managed pid", state.PID)
 	}
 	if published.PID != state.PID {
@@ -2470,9 +2514,69 @@ esac
 	if published.Port != state.Port {
 		t.Fatalf("published.Port = %d, want %d", published.Port, state.Port)
 	}
-	if managedStopPIDAlive(original.Process.Pid) {
-		t.Fatalf("original pid %d still alive after recovery", original.Process.Pid)
+	if managedStopPIDAlive(originalPID) {
+		t.Fatalf("original pid %d still alive after recovery", originalPID)
 	}
+}
+
+func assertRecoverManagedHealthFailed(t *testing.T, cityPath string, layout managedDoltRuntimeLayout, got map[string]string, stderr string) {
+	t.Helper()
+	if got["had_pid"] != "true" {
+		t.Fatalf("had_pid = %q, want true", got["had_pid"])
+	}
+	if got["ready"] != "true" {
+		t.Fatalf("ready = %q, want true", got["ready"])
+	}
+	if got["healthy"] != "false" {
+		t.Fatalf("healthy = %q, want false", got["healthy"])
+	}
+	if !strings.Contains(stderr, "recover-managed") {
+		t.Fatalf("stderr = %q, want recover-managed failure", stderr)
+	}
+	failedPID, err := strconv.Atoi(got["pid"])
+	if err != nil {
+		t.Fatalf("parse pid %q: %v", got["pid"], err)
+	}
+	if failedPID <= 0 {
+		t.Fatalf("pid = %q, want replacement pid", got["pid"])
+	}
+	if managedStopPIDAlive(failedPID) {
+		t.Fatalf("replacement pid %d still alive after failed recovery", failedPID)
+	}
+	state, err := readDoltRuntimeStateFile(layout.StateFile)
+	if err != nil {
+		t.Fatalf("readDoltRuntimeStateFile(after failure): %v", err)
+	}
+	if state.Running {
+		t.Fatalf("state.Running = true after failed recovery: %+v", state)
+	}
+	if state.PID != 0 {
+		t.Fatalf("state.PID = %d, want 0 after failed recovery", state.PID)
+	}
+	if _, err := os.Stat(layout.PIDFile); !os.IsNotExist(err) {
+		t.Fatalf("pid file still present after failed recovery: err=%v", err)
+	}
+	if _, err := os.Stat(managedDoltStatePath(cityPath)); !os.IsNotExist(err) {
+		t.Fatalf("published managed state still present after failed recovery: err=%v", err)
+	}
+}
+
+func TestDoltStateRecoverManagedCmdReportsReadOnlyAndRestarts(t *testing.T) {
+	cityPath, layout, port, original := setupRecoverManagedDoltCity(t)
+	binDir := t.TempDir()
+	invocationFile := filepath.Join(t.TempDir(), "dolt-invocation.txt")
+	readOnlyOnce := filepath.Join(t.TempDir(), "read-only-once")
+	if err := os.WriteFile(readOnlyOnce, []byte("1\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(read-only-once): %v", err)
+	}
+	writeReadOnlyOnceRecoverDolt(t, binDir, invocationFile)
+	t.Setenv("READ_ONLY_ONCE", readOnlyOnce)
+	armRecoverManagedDoltPATH(t, layout, binDir, invocationFile)
+	code, stdout, stderr := runRecoverManagedCmd(cityPath, port)
+	if code != 0 {
+		t.Fatalf("run() = %d, stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	assertRecoverManagedRestarted(t, cityPath, layout, original.Process.Pid, parseDoltStateOutput(t, stdout))
 }
 
 func TestRecoverManagedDoltProcessReturnsWhenConcurrentStarterBecomesReady(t *testing.T) {
@@ -2765,150 +2869,18 @@ func TestDoltStateRecoverManagedCmdClearsPublishedStateWhenPreflightCleanupFails
 }
 
 func TestDoltStateRecoverManagedCmdFailsWhenPostStartHealthFails(t *testing.T) {
-	skipSlowCmdGCTest(t, "spawns managed dolt recovery processes; run make test-cmd-gc-process for full coverage")
-	cityPath := t.TempDir()
-	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
-	if err != nil {
-		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(layout.PIDFile), 0o755); err != nil {
-		t.Fatalf("MkdirAll(runtime dir): %v", err)
-	}
-	if err := os.MkdirAll(layout.DataDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(data dir): %v", err)
-	}
-
-	port := reserveRandomTCPPort(t)
-	original := startTCPListenerProcessInDir(t, port, layout.DataDir)
-	defer func() {
-		_ = original.Process.Kill()
-		_ = original.Wait()
-	}()
-	if err := os.WriteFile(layout.PIDFile, []byte(strconv.Itoa(original.Process.Pid)+"\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile(pid): %v", err)
-	}
-	if err := writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
-		Running:   true,
-		PID:       original.Process.Pid,
-		Port:      port,
-		DataDir:   layout.DataDir,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("writeDoltRuntimeStateFile: %v", err)
-	}
-
+	cityPath, layout, port, _ := setupRecoverManagedDoltCity(t)
 	binDir := t.TempDir()
 	invocationFile := filepath.Join(t.TempDir(), "dolt-invocation.txt")
 	activeBranchCount := filepath.Join(t.TempDir(), "active-branch-count")
-	writeFakeDoltSQLBinary(t, binDir, invocationFile, `#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$INVOCATION_FILE"
-case "$*" in
-  "sql-server --config "*)
-    config_file=${*#sql-server --config }
-    port=$(awk '/port:/ {print $2; exit}' "$config_file")
-    data_dir=$(awk '/data_dir:/ {print $2; exit}' "$config_file" | tr -d '"')
-    exec python3 - "$port" "$data_dir" <<'INNERPY'
-import os
-import signal
-import socket
-import sys
-import time
-
-port = int(sys.argv[1])
-data_dir = sys.argv[2]
-if data_dir:
-    os.chdir(data_dir)
-sock = socket.socket()
-sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-sock.bind(("127.0.0.1", port))
-sock.listen(5)
-def _stop(*_args):
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM, _stop)
-signal.signal(signal.SIGINT, _stop)
-while True:
-    time.sleep(1)
-INNERPY
-    ;;
-  *"SELECT COUNT(*) AS cnt FROM information_schema.PROCESSLIST"*)
-    printf 'cnt\n1\n'
-    ;;
-  *"SELECT active_branch()"*)
-    count=0
-    if [ -f "$ACTIVE_BRANCH_COUNT" ]; then
-      count=$(cat "$ACTIVE_BRANCH_COUNT")
-    fi
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$ACTIVE_BRANCH_COUNT"
-    if [ "$count" -le 4 ]; then
-      exit 0
-    fi
-    echo "final health probe failed" >&2
-    exit 1
-    ;;
-  *"CREATE DATABASE IF NOT EXISTS __gc_probe;"*)
-    exit 0
-    ;;
-  *)
-    echo "unexpected command: $*" >&2
-    exit 2
-    ;;
-esac
-`)
-	t.Setenv("INVOCATION_FILE", invocationFile)
+	writeFailingHealthRecoverDolt(t, binDir, invocationFile)
 	t.Setenv("ACTIVE_BRANCH_COUNT", activeBranchCount)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Cleanup(func() {
-		if state, err := readDoltRuntimeStateFile(layout.StateFile); err == nil && state.PID > 0 {
-			_ = terminateManagedDoltPID(state.PID)
-		}
-	})
-
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"dolt-state", "recover-managed", "--city", cityPath, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--user", "root", "--timeout-ms", "5000"}, &stdout, &stderr)
+	armRecoverManagedDoltPATH(t, layout, binDir, invocationFile)
+	code, stdout, stderr := runRecoverManagedCmd(cityPath, port)
 	if code != 1 {
-		t.Fatalf("run() = %d, want 1; stdout = %s stderr = %s", code, stdout.String(), stderr.String())
+		t.Fatalf("run() = %d, want 1; stdout = %s stderr = %s", code, stdout, stderr)
 	}
-	got := parseDoltStateOutput(t, stdout.String())
-	if got["had_pid"] != "true" {
-		t.Fatalf("had_pid = %q, want true", got["had_pid"])
-	}
-	if got["ready"] != "true" {
-		t.Fatalf("ready = %q, want true", got["ready"])
-	}
-	if got["healthy"] != "false" {
-		t.Fatalf("healthy = %q, want false", got["healthy"])
-	}
-	if !strings.Contains(stderr.String(), "recover-managed") {
-		t.Fatalf("stderr = %q, want recover-managed failure", stderr.String())
-	}
-	failedPID, err := strconv.Atoi(got["pid"])
-	if err != nil {
-		t.Fatalf("parse pid %q: %v", got["pid"], err)
-	}
-	if failedPID <= 0 {
-		t.Fatalf("pid = %q, want replacement pid", got["pid"])
-	}
-	if managedStopPIDAlive(failedPID) {
-		t.Fatalf("replacement pid %d still alive after failed recovery", failedPID)
-	}
-	state, err := readDoltRuntimeStateFile(layout.StateFile)
-	if err != nil {
-		t.Fatalf("readDoltRuntimeStateFile(after failure): %v", err)
-	}
-	if state.Running {
-		t.Fatalf("state.Running = true after failed recovery: %+v", state)
-	}
-	if state.PID != 0 {
-		t.Fatalf("state.PID = %d, want 0 after failed recovery", state.PID)
-	}
-	if _, err := os.Stat(layout.PIDFile); !os.IsNotExist(err) {
-		t.Fatalf("pid file still present after failed recovery: err=%v", err)
-	}
-	if _, err := os.Stat(managedDoltStatePath(cityPath)); !os.IsNotExist(err) {
-		t.Fatalf("published managed state still present after failed recovery: err=%v", err)
-	}
+	assertRecoverManagedHealthFailed(t, cityPath, layout, parseDoltStateOutput(t, stdout), stderr)
 }
 
 func writeFakeDoltSQLBinary(t *testing.T, binDir, invocationFile, body string) {

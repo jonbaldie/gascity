@@ -600,3 +600,457 @@ func cleanupGcBeadsBdStop(t *testing.T, script string, env []string) {
 		_ = stop.Run()
 	})
 }
+
+func fakeManagedConfigWriterGCHeader(invocationFile string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+invocation_file=%q
+subcmd="$1 $2"
+shift 2
+case "$subcmd" in
+`, invocationFile)
+}
+
+func fakeManagedGCWriteManagedCase() string {
+	return `  "dolt-config write-managed")
+    config_file=""
+    host=""
+    port=""
+    data_dir=""
+    log_level="warning"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --file)
+          config_file="$2"
+          shift 2
+          ;;
+        --host)
+          host="$2"
+          shift 2
+          ;;
+        --port)
+          port="$2"
+          shift 2
+          ;;
+        --data-dir)
+          data_dir="$2"
+          shift 2
+          ;;
+        --log-level)
+          log_level="$2"
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 65
+          ;;
+      esac
+    done
+    printf 'gc dolt-config write-managed\n' >> "$invocation_file"
+    mkdir -p "$(dirname "$config_file")"
+    cat > "$config_file" <<EOF
+# rendered by fake gc
+log_level: $log_level
+listener:
+  port: $port
+  host: $host
+  max_connections: 1000
+  read_timeout_millis: 300000
+  write_timeout_millis: 300000
+
+data_dir: "$data_dir"
+
+behavior:
+  auto_gc_behavior:
+    enable: true
+    archive_level: 1
+EOF
+    ;;
+`
+}
+
+func fakeManagedGCAllocatePortCase() string {
+	return `  "dolt-state allocate-port")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--state-file)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state allocate-port\n' >> "$invocation_file"
+    printf '3311\n'
+    ;;
+`
+}
+
+func fakeManagedGCInspectManagedCase() string {
+	return `  "dolt-state inspect-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--port)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state inspect-managed\n' >> "$invocation_file"
+    printf 'managed_pid\t0\n'
+    printf 'managed_source\t\n'
+    printf 'managed_owned\tfalse\n'
+    printf 'managed_deleted_inodes\tfalse\n'
+    printf 'port_holder_pid\t0\n'
+    printf 'port_holder_owned\tfalse\n'
+    printf 'port_holder_deleted_inodes\tfalse\n'
+    ;;
+`
+}
+
+func fakeManagedGCExistingManagedCase() string {
+	return `  "dolt-state existing-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port|--user|--timeout-ms)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state existing-managed\n' >> "$invocation_file"
+    printf 'managed_pid\t0\n'
+    printf 'managed_owned\tfalse\n'
+    printf 'deleted_inodes\tfalse\n'
+    printf 'state_port\t0\n'
+    printf 'ready\tfalse\n'
+    printf 'reusable\tfalse\n'
+    ;;
+`
+}
+
+func fakeManagedGCProbeManagedCase() string {
+	return `  "dolt-state probe-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state probe-managed\n' >> "$invocation_file"
+    printf 'running\tfalse\n'
+    printf 'port_holder_pid\t0\n'
+    printf 'port_holder_owned\tfalse\n'
+    printf 'port_holder_deleted_inodes\tfalse\n'
+    printf 'tcp_reachable\tfalse\n'
+    ;;
+`
+}
+
+func fakeManagedGCWaitReadyCase() string {
+	return `  "dolt-state wait-ready")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port|--user|--pid|--timeout-ms)
+          shift 2
+          ;;
+        --check-deleted)
+          shift 1
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state wait-ready\n' >> "$invocation_file"
+    printf 'ready\ttrue\n'
+    printf 'pid_alive\ttrue\n'
+    printf 'deleted_inodes\tfalse\n'
+    ;;
+`
+}
+
+func fakeManagedGCStopManagedCase() string {
+	return `  "dolt-state stop-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--port)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state stop-managed\n' >> "$invocation_file"
+    printf 'had_pid\ttrue\n'
+    printf 'pid\t123\n'
+    printf 'forced\tfalse\n'
+    ;;
+`
+}
+
+func fakeManagedGCRecoverManagedCase() string {
+	return `  "dolt-state recover-managed")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city|--host|--port|--user|--log-level|--timeout-ms)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state recover-managed\n' >> "$invocation_file"
+    printf 'diagnosed_read_only\t%s\n' "${GC_FAKE_RECOVER_DIAGNOSED_READ_ONLY:-false}"
+    printf 'had_pid\ttrue\n'
+    printf 'forced\tfalse\n'
+    printf 'ready\ttrue\n'
+    printf 'pid\t12345\n'
+    printf 'port\t3311\n'
+    printf 'healthy\ttrue\n'
+    ;;
+`
+}
+
+func fakeManagedGCQueryProbeCase() string {
+	return `  "dolt-state query-probe")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --host|--port|--user)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state query-probe\n' >> "$invocation_file"
+    ;;
+`
+}
+
+func fakeManagedGCReadOnlyCheckCase() string {
+	return `  "dolt-state read-only-check")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --host|--port|--user)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state read-only-check\n' >> "$invocation_file"
+    exit 1
+    ;;
+`
+}
+
+func fakeManagedGCPreflightCleanCase() string {
+	return `  "dolt-state preflight-clean")
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    printf 'gc dolt-state preflight-clean\n' >> "$invocation_file"
+    ;;
+`
+}
+
+func fakeManagedGCRuntimeLayoutCase() string {
+	return `  "dolt-state runtime-layout")
+    city=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city)
+          city="$2"
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    pack_dir="$city/.gc/runtime/packs/dolt-from-gc"
+    printf 'gc dolt-state runtime-layout\n' >> "$invocation_file"
+    printf 'GC_PACK_STATE_DIR\t%s\n' "$pack_dir"
+    printf 'GC_DOLT_DATA_DIR\t%s\n' "$city/.beads/dolt"
+    printf 'GC_DOLT_LOG_FILE\t%s\n' "$pack_dir/dolt.log"
+    printf 'GC_DOLT_STATE_FILE\t%s\n' "$pack_dir/dolt-provider-state.json"
+    printf 'GC_DOLT_PID_FILE\t%s\n' "$pack_dir/dolt.pid"
+    printf 'GC_DOLT_LOCK_FILE\t%s\n' "$pack_dir/dolt.lock"
+    printf 'GC_DOLT_CONFIG_FILE\t%s\n' "$pack_dir/dolt-config.yaml"
+    ;;
+`
+}
+
+func fakeManagedGCStartManagedCase() string {
+	return `  "dolt-state start-managed")
+    city=""
+    host=""
+    port=""
+    log_level="warning"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --city)
+          city="$2"
+          shift 2
+          ;;
+        --host|--port|--user|--log-level|--timeout-ms)
+          if [ "$1" = "--host" ]; then host="$2"; fi
+          if [ "$1" = "--port" ]; then port="$2"; fi
+          if [ "$1" = "--log-level" ]; then log_level="$2"; fi
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 66
+          ;;
+      esac
+    done
+    pack_dir="$city/.gc/runtime/packs/dolt-from-gc"
+    data_dir="$city/.beads/dolt"
+    config_file="$pack_dir/dolt-config.yaml"
+    state_file="$pack_dir/dolt-provider-state.json"
+    pid_file="$pack_dir/dolt.pid"
+    printf 'gc dolt-state start-managed\n' >> "$invocation_file"
+    if [ -n "${GC_FAKE_FD9_STATUS_FILE:-}" ]; then
+      if (: >&9) 2>/dev/null; then
+        printf 'open\n' > "$GC_FAKE_FD9_STATUS_FILE"
+      else
+        printf 'closed\n' > "$GC_FAKE_FD9_STATUS_FILE"
+      fi
+    fi
+    mkdir -p "$pack_dir" "$data_dir"
+    cat > "$config_file" <<EOF
+# rendered by fake gc
+log_level: $log_level
+listener:
+  port: $port
+  host: $host
+  max_connections: 1000
+  read_timeout_millis: 300000
+  write_timeout_millis: 300000
+
+data_dir: "$data_dir"
+
+behavior:
+  auto_gc_behavior:
+    enable: true
+    archive_level: 1
+EOF
+    printf '12345\n' > "$pid_file"
+    printf '{"running":true,"pid":12345,"port":%s,"data_dir":"%s","started_at":"2026-04-14T00:00:00Z"}\n' "$port" "$data_dir" > "$state_file"
+    printf 'ready\ttrue\n'
+    printf 'pid\t12345\n'
+    printf 'port\t%s\n' "$port"
+    printf 'address_in_use\tfalse\n'
+    printf 'attempts\t1\n'
+    ;;
+`
+}
+
+func fakeManagedGCWriteProviderCase() string {
+	return `  "dolt-state write-provider")
+    state_file=""
+    pid=""
+    running=""
+    port=""
+    data_dir=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --file)
+          state_file="$2"
+          shift 2
+          ;;
+        --pid)
+          pid="$2"
+          shift 2
+          ;;
+        --running)
+          running="$2"
+          shift 2
+          ;;
+        --port)
+          port="$2"
+          shift 2
+          ;;
+        --data-dir)
+          data_dir="$2"
+          shift 2
+          ;;
+        --started-at)
+          shift 2
+          ;;
+        *)
+          echo "unexpected arg: $1" >&2
+          exit 67
+          ;;
+      esac
+    done
+    printf 'gc dolt-state write-provider\n' >> "$invocation_file"
+    mkdir -p "$(dirname "$state_file")"
+    printf '{"running":%s,"pid":%s,"port":%s,"data_dir":"%s","started_at":"2026-04-14T00:00:00Z"}\n' "$running" "$pid" "$port" "$data_dir" > "$state_file"
+    ;;
+`
+}
+
+func fakeManagedGCCleanupCases() string {
+	return `  dolt-state\ *cleanup*|dolt-state\ *preflight*|dolt-state\ *quarantine*|dolt-state\ *stale*)
+    printf 'gc %s\n' "$subcmd" >> "$invocation_file"
+    ;;
+  *)
+    echo "unexpected gc args: $subcmd $*" >&2
+    exit 64
+    ;;
+esac
+`
+}
+
+func fakeManagedConfigWriterGCScript(invocationFile string) string {
+	return fakeManagedConfigWriterGCHeader(invocationFile) +
+		fakeManagedGCWriteManagedCase() +
+		fakeManagedGCAllocatePortCase() +
+		fakeManagedGCInspectManagedCase() +
+		fakeManagedGCExistingManagedCase() +
+		fakeManagedGCProbeManagedCase() +
+		fakeManagedGCWaitReadyCase() +
+		fakeManagedGCStopManagedCase() +
+		fakeManagedGCRecoverManagedCase() +
+		fakeManagedGCQueryProbeCase() +
+		fakeManagedGCReadOnlyCheckCase() +
+		fakeManagedGCPreflightCleanCase() +
+		fakeManagedGCRuntimeLayoutCase() +
+		fakeManagedGCStartManagedCase() +
+		fakeManagedGCWriteProviderCase() +
+		fakeManagedGCCleanupCases()
+}
