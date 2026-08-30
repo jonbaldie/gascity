@@ -2457,19 +2457,7 @@ func TestOnFormulaGraphWorkflowPreassignsNonLatchBeadsForFixedAgent(t *testing.T
 	t.Cleanup(func() { applyFeatureFlags(&config.City{}) })
 	cfg.FormulaLayers.City = []string{testFormulaDir(t)}
 	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
-
-	graphFormula := `
-formula = "graph-work"
-version = 2
-contract = "graph.v2"
-
-[[steps]]
-id = "step"
-title = "Do work"
-`
-	if err := os.WriteFile(filepath.Join(cfg.FormulaLayers.City[0], "graph-work.formula.toml"), []byte(graphFormula), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeGraphWorkFormula(t, cfg.FormulaLayers.City[0])
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.Store = beads.NewMemStoreFrom(1, []beads.Bead{
@@ -2489,7 +2477,28 @@ title = "Do work"
 		t.Fatalf("graph workflow runner calls = %d, want 0; calls=%v", len(runner.calls), runner.calls)
 	}
 
-	parent, err := deps.Store.Get("BL-42")
+	assertGraphWorkflowPreassigned(t, deps.Store, stdout.String())
+}
+
+func writeGraphWorkFormula(t *testing.T, dir string) {
+	t.Helper()
+	graphFormula := `
+formula = "graph-work"
+version = 2
+contract = "graph.v2"
+
+[[steps]]
+id = "step"
+title = "Do work"
+`
+	if err := os.WriteFile(filepath.Join(dir, "graph-work.formula.toml"), []byte(graphFormula), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertGraphWorkflowPreassigned(t *testing.T, store beads.Store, stdout string) {
+	t.Helper()
+	parent, err := store.Get("BL-42")
 	if err != nil {
 		t.Fatalf("get parent: %v", err)
 	}
@@ -2500,8 +2509,7 @@ title = "Do work"
 	if rootID == "" {
 		t.Fatal("parent workflow_id missing")
 	}
-
-	root, err := deps.Store.Get(rootID)
+	root, err := store.Get(rootID)
 	if err != nil {
 		t.Fatalf("get workflow root: %v", err)
 	}
@@ -2526,7 +2534,7 @@ title = "Do work"
 	if got := root.Metadata["gc.root_store_ref"]; got != "city:test-city" {
 		t.Fatalf("root gc.root_store_ref = %q, want city:test-city", got)
 	}
-	all, err := deps.Store.ListOpen()
+	all, err := store.ListOpen()
 	if err != nil {
 		t.Fatalf("list workflow beads: %v", err)
 	}
@@ -2564,8 +2572,8 @@ title = "Do work"
 	if assigned == 0 {
 		t.Fatal("expected at least one assigned workflow bead")
 	}
-	if !strings.Contains(stdout.String(), "Attached workflow") {
-		t.Fatalf("stdout = %q, want attached workflow message", stdout.String())
+	if !strings.Contains(stdout, "Attached workflow") {
+		t.Fatalf("stdout = %q, want attached workflow message", stdout)
 	}
 }
 

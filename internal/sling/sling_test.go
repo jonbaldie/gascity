@@ -1562,9 +1562,9 @@ title = "Do work"
 	}
 }
 
-func TestSlingAttachGraphFormulaForceRollsBackNewRootWhenSupersededCloseFails(t *testing.T) {
-	formulaDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(formulaDir, "graph-work.formula.toml"), []byte(`
+func writeGraphWorkFormula(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "graph-work.formula.toml"), []byte(`
 formula = "graph-work"
 version = 2
 contract = "graph.v2"
@@ -1575,16 +1575,18 @@ title = "Do work"
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	cfg := func() *config.City {
-		cfg := &config.City{}
-		cfg.Workspace = config.Workspace{Name: "test"}
-		cfg.Daemon = config.DaemonConfig{FormulaV2: true}
-		cfg.FormulaLayers = config.FormulaLayers{
-			City: []string{formulaDir},
-		}
-		return cfg
-	}()
+func setupForceRollbackGraphAttach(t *testing.T) (SlingDeps, beads.Bead, beads.Bead, *closeAllFailMemStore) {
+	t.Helper()
+	formulaDir := t.TempDir()
+	writeGraphWorkFormula(t, formulaDir)
+	cfg := &config.City{}
+	cfg.Workspace = config.Workspace{Name: "test"}
+	cfg.Daemon = config.DaemonConfig{FormulaV2: true}
+	cfg.FormulaLayers = config.FormulaLayers{
+		City: []string{formulaDir},
+	}
 	formulatest.EnableV2ForTest(t)
 	config.InjectImplicitAgents(cfg)
 	deps := testDeps(cfg, runtime.NewFake(), newFakeRunner().run)
@@ -1614,6 +1616,11 @@ title = "Do work"
 	}
 	failStore := &closeAllFailMemStore{MemStore: baseStore}
 	deps.Store = failStore
+	return deps, source, existingRoot, failStore
+}
+
+func TestSlingAttachGraphFormulaForceRollsBackNewRootWhenSupersededCloseFails(t *testing.T) {
+	deps, source, existingRoot, failStore := setupForceRollbackGraphAttach(t)
 	rootsBefore, err := sourceworkflow.ListLiveRoots(deps.Store, source.ID, deps.StoreRef, deps.StoreRef)
 	if err != nil {
 		t.Fatalf("ListLiveRoots(before): %v", err)

@@ -30,31 +30,7 @@ import (
 // Without this test, a refactor could drop or invert step 11b and the
 // helper-level tests would still pass.
 func TestResolveTemplateSkillsIntegration(t *testing.T) {
-	cityPath := t.TempDir()
-	// Minimal city.toml + pack.toml so PackSkillsDir populates and
-	// the shared catalog discovery picks up skills/.
-	writeTemplateResolveCityConfig(t, cityPath, "file")
-	if err := os.WriteFile(filepath.Join(cityPath, "pack.toml"),
-		[]byte("[pack]\nname = \"skills-test\"\nversion = \"0.1.0\"\nschema = 2\n"),
-		0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Write a skill source that the materializer will enumerate.
-	skillDir := filepath.Join(cityPath, "skills", "plan")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-		[]byte("---\nname: plan\ndescription: test\n---\nbody\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pre-load the city catalog by calling the real discovery path
-	// against cityPath/skills.
-	sharedCat, err := materialize.LoadCityCatalog(filepath.Join(cityPath, "skills"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cityPath, sharedCat := writeTemplateResolveSkillFixtures(t, "skills-test")
 	if len(sharedCat.Entries) != 1 || sharedCat.Entries[0].Name != "plan" {
 		t.Fatalf("unexpected catalog: %+v", sharedCat)
 	}
@@ -594,11 +570,12 @@ func TestResolveTemplateAppendsAssignedSkillsPrompt(t *testing.T) {
 // — it treats `rig/furiosa` as an unknown agent and exits with code 1,
 // failing pre_start[1] on every polecat start in tier C. See
 // TestGastown_PolecatImplementsRefineryMerges.
-func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
+func writeTemplateResolveSkillFixtures(t *testing.T, packName string) (string, materialize.CityCatalog) {
+	t.Helper()
 	cityPath := t.TempDir()
 	writeTemplateResolveCityConfig(t, cityPath, "file")
 	if err := os.WriteFile(filepath.Join(cityPath, "pack.toml"),
-		[]byte("[pack]\nname = \"s\"\nversion = \"0.1.0\"\nschema = 2\n"), 0o644); err != nil {
+		[]byte("[pack]\nname = \""+packName+"\"\nversion = \"0.1.0\"\nschema = 2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	skillDir := filepath.Join(cityPath, "skills", "plan")
@@ -613,6 +590,20 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cityPath, sharedCat
+}
+
+func materializeSkillsPreStartCmd(entries []string) string {
+	for _, entry := range entries {
+		if strings.Contains(entry, "internal materialize-skills") {
+			return entry
+		}
+	}
+	return ""
+}
+
+func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
+	cityPath, sharedCat := writeTemplateResolveSkillFixtures(t, "s")
 
 	// Namepool-themed instance: template is "rig/polecat" (PoolName),
 	// concrete instance name is "furiosa", Dir="rig".
@@ -623,8 +614,8 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 		Scope:    "rig",
 		Provider: "claude",
 		WorkDir:  ".gc/worktrees/rig/polecats/furiosa",
-		PoolName: "rig/polecat",
 	}
+	instance.PoolName = "rig/polecat"
 
 	params := &agentBuildParams{
 		cityName:  "city",
@@ -650,13 +641,7 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 		t.Fatalf("resolveTemplate: %v", err)
 	}
 
-	var materializeCmd string
-	for _, entry := range tp.Hints.PreStart {
-		if strings.Contains(entry, "internal materialize-skills") {
-			materializeCmd = entry
-			break
-		}
-	}
+	materializeCmd := materializeSkillsPreStartCmd(tp.Hints.PreStart)
 	if materializeCmd == "" {
 		t.Fatalf("expected stage-2 materialize-skills PreStart entry; PreStart=%v", tp.Hints.PreStart)
 	}
@@ -687,13 +672,7 @@ func TestResolveTemplatePoolInstanceMaterializeUsesTemplateName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveTemplate singleton: %v", err)
 	}
-	var singletonCmd string
-	for _, entry := range tp2.Hints.PreStart {
-		if strings.Contains(entry, "internal materialize-skills") {
-			singletonCmd = entry
-			break
-		}
-	}
+	singletonCmd := materializeSkillsPreStartCmd(tp2.Hints.PreStart)
 	if singletonCmd != "" && !strings.Contains(singletonCmd, "--agent mayor") {
 		t.Errorf("singleton materialize-skills should carry own qualified name mayor; got: %q", singletonCmd)
 	}

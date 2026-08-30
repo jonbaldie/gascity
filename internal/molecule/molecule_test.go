@@ -1654,9 +1654,8 @@ timeout = "2m"
 	}
 }
 
-func TestCookEndToEndScopedWorkflowStampsRootAndScopeMetadata(t *testing.T) {
-	formulatest.EnableV2ForTest(t)
-	dir := t.TempDir()
+func writeScopedDemoFormula(t *testing.T, dir string) {
+	t.Helper()
 	toml := `
 formula = "scoped-demo"
 version = 2
@@ -1682,16 +1681,10 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if err := os.WriteFile(filepath.Join(dir, "scoped-demo.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatalf("writing formula: %v", err)
 	}
+}
 
-	store := beads.NewMemStore()
-	result, err := Cook(context.Background(), store, "scoped-demo", []string{dir}, Options{})
-	if err != nil {
-		t.Fatalf("Cook: %v", err)
-	}
-	if !result.GraphWorkflow {
-		t.Fatal("result.GraphWorkflow = false, want true")
-	}
-
+func assertScopedDemoCookMetadata(t *testing.T, store beads.Store, result *Result) {
+	t.Helper()
 	root, err := store.Get(result.RootID)
 	if err != nil {
 		t.Fatalf("get root: %v", err)
@@ -1702,7 +1695,6 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := root.Metadata["gc.formula_contract"]; got != "graph.v2" {
 		t.Fatalf("root gc.formula_contract = %q, want graph.v2", got)
 	}
-
 	body, err := store.Get(result.IDMapping["scoped-demo.body"])
 	if err != nil {
 		t.Fatalf("get body: %v", err)
@@ -1710,7 +1702,6 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := body.Metadata["gc.step_ref"]; got != "scoped-demo.body" {
 		t.Fatalf("body gc.step_ref = %q, want %q", got, "scoped-demo.body")
 	}
-
 	work, err := store.Get(result.IDMapping["scoped-demo.work"])
 	if err != nil {
 		t.Fatalf("get work: %v", err)
@@ -1724,7 +1715,6 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := work.Metadata["gc.scope_ref"]; got != "body" {
 		t.Fatalf("work gc.scope_ref = %q, want %q", got, "body")
 	}
-
 	cleanup, err := store.Get(result.IDMapping["scoped-demo.cleanup"])
 	if err != nil {
 		t.Fatalf("get cleanup: %v", err)
@@ -1732,7 +1722,6 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := cleanup.Metadata["gc.scope_ref"]; got != "body" {
 		t.Fatalf("cleanup gc.scope_ref = %q, want %q", got, "body")
 	}
-
 	scopeCheck, err := store.Get(result.IDMapping["scoped-demo.work-scope-check"])
 	if err != nil {
 		t.Fatalf("get scope-check: %v", err)
@@ -1746,7 +1735,6 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := scopeCheck.Metadata["gc.step_ref"]; got != "scoped-demo.work-scope-check" {
 		t.Fatalf("scope-check gc.step_ref = %q, want %q", got, "scoped-demo.work-scope-check")
 	}
-
 	finalizer, err := store.Get(result.IDMapping["scoped-demo.workflow-finalize"])
 	if err != nil {
 		t.Fatalf("get workflow-finalize: %v", err)
@@ -1754,6 +1742,22 @@ metadata = { "gc.scope_ref" = "body", "gc.scope_role" = "teardown", "gc.kind" = 
 	if got := finalizer.Metadata["gc.root_bead_id"]; got != result.RootID {
 		t.Fatalf("workflow-finalize gc.root_bead_id = %q, want %q", got, result.RootID)
 	}
+}
+
+func TestCookEndToEndScopedWorkflowStampsRootAndScopeMetadata(t *testing.T) {
+	formulatest.EnableV2ForTest(t)
+	dir := t.TempDir()
+	writeScopedDemoFormula(t, dir)
+
+	store := beads.NewMemStore()
+	result, err := Cook(context.Background(), store, "scoped-demo", []string{dir}, Options{})
+	if err != nil {
+		t.Fatalf("Cook: %v", err)
+	}
+	if !result.GraphWorkflow {
+		t.Fatal("result.GraphWorkflow = false, want true")
+	}
+	assertScopedDemoCookMetadata(t, store, result)
 }
 
 func residualTitleVarsRecipe() *formula.Recipe {

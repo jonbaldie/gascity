@@ -753,10 +753,9 @@ func TestProcessScopeCheckSkipsOpenRetryDescendantsOnAbort(t *testing.T) {
 	}
 }
 
-func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T) {
-	t.Parallel()
-
-	store := newStrictCloseStore()
+func setupRalphIterationScopeCheckBeads(t *testing.T) (store beads.Store, control, logical, iterationChild, iterationControl beads.Bead) {
+	t.Helper()
+	store = newStrictCloseStore()
 	root := mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "workflow",
 		Type:  "task",
@@ -786,7 +785,7 @@ func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T
 			"gc.outcome":      "fail",
 		},
 	})
-	control := mustCreateWorkflowBead(t, store, beads.Bead{
+	control = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Finalize scope for preflight",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -796,7 +795,7 @@ func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T
 			"gc.scope_role":   "control",
 		},
 	})
-	logical := mustCreateWorkflowBead(t, store, beads.Bead{
+	logical = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review loop",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -808,7 +807,7 @@ func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T
 			"gc.step_ref":     "demo.review-loop",
 		},
 	})
-	iterationChild := mustCreateWorkflowBead(t, store, beads.Bead{
+	iterationChild = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "review claude",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -821,7 +820,7 @@ func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T
 			"gc.step_ref":      "demo.review-loop.iteration.1.review-claude",
 		},
 	})
-	iterationControl := mustCreateWorkflowBead(t, store, beads.Bead{
+	iterationControl = mustCreateWorkflowBead(t, store, beads.Bead{
 		Title: "Finalize scope for review claude",
 		Type:  "task",
 		Metadata: map[string]string{
@@ -838,6 +837,13 @@ func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T
 	mustDepAdd(t, store, body.ID, control.ID, "blocks")
 	mustDepAdd(t, store, logical.ID, iterationControl.ID, "blocks")
 	mustDepAdd(t, store, iterationControl.ID, iterationChild.ID, "blocks")
+	return store, control, logical, iterationChild, iterationControl
+}
+
+func TestProcessScopeCheckSkipsOpenRalphIterationDescendantsOnAbort(t *testing.T) {
+	t.Parallel()
+
+	store, control, logical, iterationChild, iterationControl := setupRalphIterationScopeCheckBeads(t)
 
 	result, err := ProcessControl(store, control, ProcessOptions{})
 	if err != nil {
